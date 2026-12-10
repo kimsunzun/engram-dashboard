@@ -1053,7 +1053,7 @@ pub fn set_usage_slot(
     Ok(())
 }
 
-// ★spawn_into (D-7)★: spawn + tab creation (if needed) + slot assignment in one go. On success, the new agent id.
+// ★spawn_into (D-7)★: spawn + tab creation (if needed) + slot assignment in one go. On success, the started agent with its launch notices.
 //
 // ## ★ordering (ADR-0006 concurrency contract — CRITICAL)★
 // Spawn is a daemon round trip (async), so it finishes first **without holding the ViewManager lock**. Only afterwards is the lock taken and (tab/slot resolution + occupancy check + assignment + re-sync) run as one critical section; notifications go out after the lock is dropped.
@@ -1091,7 +1091,7 @@ pub async fn spawn_into(
     slot: Option<Uuid>,
     backend: Option<String>,
     cwd: String,
-) -> Result<String, SpawnRefusal> {
+) -> Result<SpawnedAgent, SpawnRefusal> {
     spawn_into_placed(
         state,
         subs,
@@ -1104,7 +1104,7 @@ pub async fn spawn_into(
         cwd,
     )
     .await
-    .map(|placed| placed.out.id)
+    .map(|placed| placed.out)
 }
 
 /// The outcome form of [`spawn_into`] — the started agent (`out`, with its launch notices), where it was placed and

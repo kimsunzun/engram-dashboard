@@ -7,6 +7,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
+import { handOverLaunch } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
 import { register } from './registry'
@@ -76,7 +77,8 @@ register({
     //   so the caller must say what it picked. That this command cannot pick codex is not a blank but a placement matter —
     //   the door where a human picks the backend is on the tree side (`agentlist.create*`), and this command is out of the menu
     //   (ADR-0067 — comment below).
-    const agent = await agentClient.spawnAgent(cwd, 'claude')
+    // ADR-0491: the reply goes to the screen's launch consumer.
+    const agent = await handOverLaunch(null, agentClient.spawnAgent(cwd, 'claude'))
     // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
     return useViewStore.getState().assignAgent(viewId, slotId, agent.id)
   },

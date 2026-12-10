@@ -12,7 +12,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Tree, type NodeRendererProps } from 'react-arborist'
 
+import { LaunchRefusedError } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
+import { handOverLaunch, loggable } from '../../lib/launchFeedback'
 import { useAgentStore } from '../../store/agentStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
@@ -181,12 +183,13 @@ export default function AgentList() {
     clearError(agentId)
     // Retry start = the last refusal is no longer the current fact (the spinner takes its place).
     clearActivationRejected(agentId)
-    agentClient
-      .spawnProfile(agentId, false)
+    // ADR-0491: the reply's launch notices and block reasons reach the screen's consumer (T-112).
+    handOverLaunch(agentId, agentClient.spawnProfile(agentId, false))
       .then(() => refreshProfiles())
       .catch(e => {
-        console.error('[spawnProfile]', e)
-        setError(agentId, { key: 'agent.activateFailed', err: String(e) })
+        console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
+        // A structured refusal reaches here as an `Error` where the shell carrier used to give its text — the row keeps that text.
+        setError(agentId, { key: 'agent.activateFailed', err: e instanceof LaunchRefusedError ? e.message : String(e) })
         // The very spot that raises the "failed" badge — the glyph switches at the same moment (the two disagreeing was the defect).
         markActivationRejected(agentId)
       })

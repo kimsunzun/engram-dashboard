@@ -8,10 +8,90 @@ import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
+  LaunchNoticeRow,
+  ProblemRow,
   LibraryReferenceGraphArgs,
   LibraryReferenceGraphOk,
   LibraryRefreshArgs,
   LibraryRefreshOk,
+  LibraryAddMountArgs,
+  LibraryAddMountOk,
+  LibraryCopyArgs,
+  LibraryCopyOk,
+  LibraryDeleteArgs,
+  LibraryDeleteOk,
+  LibraryEmptyTrashArgs,
+  LibraryEmptyTrashOk,
+  LibraryFoldersArgs,
+  LibraryFoldersOk,
+  LibraryListArgs,
+  LibraryListOk,
+  LibraryListTrashArgs,
+  LibraryListTrashOk,
+  LibraryMoveArgs,
+  LibraryMoveOk,
+  LibraryNewFileArgs,
+  LibraryNewFileOk,
+  LibraryNewFolderArgs,
+  LibraryNewFolderOk,
+  LibraryReadArgs,
+  LibraryReadOk,
+  LibraryRelinkArgs,
+  LibraryRelinkOk,
+  LibraryRelocateMountArgs,
+  LibraryRelocateMountOk,
+  LibraryRemoveMountArgs,
+  LibraryRemoveMountOk,
+  LibraryRenameArgs,
+  LibraryRenameOk,
+  LibraryRenameMountArgs,
+  LibraryRenameMountOk,
+  LibraryRestoreArgs,
+  LibraryRestoreOk,
+  LibrarySkillMemberArgs,
+  LibrarySkillMemberOk,
+  LibrarySkillMembersArgs,
+  LibrarySkillMembersOk,
+  LibraryStatusArgs,
+  LibraryStatusOk,
+  PresetAddArgs,
+  PresetAddOk,
+  PresetBackendTagsArgs,
+  PresetBackendTagsOk,
+  PresetCheckArgs,
+  PresetCheckOk,
+  PresetGetArgs,
+  PresetGetOk,
+  PresetPreviewFolderArgs,
+  PresetPreviewFolderOk,
+  PresetRemoveArgs,
+  PresetRemoveOk,
+  PresetReorderArgs,
+  PresetReorderOk,
+  PresetSaveArgs,
+  PresetSaveOk,
+  PresetSetBackendArgs,
+  PresetSetBackendOk,
+  AgentAttachPresetArgs,
+  AgentAttachPresetOk,
+  AgentDetachPresetArgs,
+  AgentDetachPresetOk,
+  AgentDuplicateArgs,
+  AgentDuplicateOk,
+  AgentLaunchBlocksArgs,
+  AgentLaunchBlocksOk,
+  AgentNewAgentPresetArgs,
+  AgentNewAgentPresetOk,
+  AgentPresetsArgs,
+  AgentPresetsOk,
+  AgentReorderPresetsArgs,
+  AgentReorderPresetsOk,
+  AgentRosterSummaryArgs,
+  AgentRosterSummaryOk,
+  AgentSetNewAgentPresetArgs,
+  AgentSetNewAgentPresetOk,
+  AgentSetWorkspaceArgs,
+  AgentSetWorkspaceOk,
 } from './busTypes'
 import type {
   AgentBackendKind,
@@ -49,13 +129,58 @@ export type PeerCommandName = `peer.${string}`
 
 /**
  * The daemon bus commands [`AgentClient.busCommand`] sends, each with its arguments and its answer (the agent crate bindings — `busTypes.ts`).
- * A command joins this map when a screen first calls it.
+ * Every library · preset · agent preset command is here, typed ahead of the screens that call it; any other command joins when a screen first calls it.
  */
 export interface BusCommands {
   // ADR-0427
   'library.referenceGraph': { args: LibraryReferenceGraphArgs; ok: LibraryReferenceGraphOk }
   // ADR-0426: the reference graph's Refresh button — the scan's changed signal then re-fetches the graph.
   'library.refresh': { args: LibraryRefreshArgs; ok: LibraryRefreshOk }
+  // ADR-0419 · ADR-0492: the library screen's commands. `library.move` · `rename` · `copy` · `delete` · `restore` ·
+  //   `emptyTrash` wait the launch deadline on the shell link (`reply_deadline_of`).
+  'library.addMount': { args: LibraryAddMountArgs; ok: LibraryAddMountOk }
+  'library.copy': { args: LibraryCopyArgs; ok: LibraryCopyOk }
+  'library.delete': { args: LibraryDeleteArgs; ok: LibraryDeleteOk }
+  'library.emptyTrash': { args: LibraryEmptyTrashArgs; ok: LibraryEmptyTrashOk }
+  'library.folders': { args: LibraryFoldersArgs; ok: LibraryFoldersOk }
+  'library.list': { args: LibraryListArgs; ok: LibraryListOk }
+  'library.listTrash': { args: LibraryListTrashArgs; ok: LibraryListTrashOk }
+  'library.move': { args: LibraryMoveArgs; ok: LibraryMoveOk }
+  'library.newFile': { args: LibraryNewFileArgs; ok: LibraryNewFileOk }
+  'library.newFolder': { args: LibraryNewFolderArgs; ok: LibraryNewFolderOk }
+  'library.read': { args: LibraryReadArgs; ok: LibraryReadOk }
+  'library.relink': { args: LibraryRelinkArgs; ok: LibraryRelinkOk }
+  'library.relocateMount': { args: LibraryRelocateMountArgs; ok: LibraryRelocateMountOk }
+  'library.removeMount': { args: LibraryRemoveMountArgs; ok: LibraryRemoveMountOk }
+  'library.rename': { args: LibraryRenameArgs; ok: LibraryRenameOk }
+  'library.renameMount': { args: LibraryRenameMountArgs; ok: LibraryRenameMountOk }
+  'library.restore': { args: LibraryRestoreArgs; ok: LibraryRestoreOk }
+  'library.skillMember': { args: LibrarySkillMemberArgs; ok: LibrarySkillMemberOk }
+  'library.skillMembers': { args: LibrarySkillMembersArgs; ok: LibrarySkillMembersOk }
+  'library.status': { args: LibraryStatusArgs; ok: LibraryStatusOk }
+  // The preset editor's commands.
+  'preset.add': { args: PresetAddArgs; ok: PresetAddOk }
+  'preset.backendTags': { args: PresetBackendTagsArgs; ok: PresetBackendTagsOk }
+  'preset.check': { args: PresetCheckArgs; ok: PresetCheckOk }
+  'preset.get': { args: PresetGetArgs; ok: PresetGetOk }
+  'preset.previewFolder': { args: PresetPreviewFolderArgs; ok: PresetPreviewFolderOk }
+  'preset.remove': { args: PresetRemoveArgs; ok: PresetRemoveOk }
+  'preset.reorder': { args: PresetReorderArgs; ok: PresetReorderOk }
+  'preset.save': { args: PresetSaveArgs; ok: PresetSaveOk }
+  'preset.setBackend': { args: PresetSetBackendArgs; ok: PresetSetBackendOk }
+  // ADR-0348 · ADR-0490: the agent preset commands.
+  'agent.attachPreset': { args: AgentAttachPresetArgs; ok: AgentAttachPresetOk }
+  'agent.detachPreset': { args: AgentDetachPresetArgs; ok: AgentDetachPresetOk }
+  'agent.duplicate': { args: AgentDuplicateArgs; ok: AgentDuplicateOk }
+  'agent.launchBlocks': { args: AgentLaunchBlocksArgs; ok: AgentLaunchBlocksOk }
+  'agent.newAgentPreset': { args: AgentNewAgentPresetArgs; ok: AgentNewAgentPresetOk }
+  'agent.presets': { args: AgentPresetsArgs; ok: AgentPresetsOk }
+  'agent.reorderPresets': { args: AgentReorderPresetsArgs; ok: AgentReorderPresetsOk }
+  'agent.rosterSummary': { args: AgentRosterSummaryArgs; ok: AgentRosterSummaryOk }
+  'agent.setNewAgentPreset': { args: AgentSetNewAgentPresetArgs; ok: AgentSetNewAgentPresetOk }
+  'agent.setWorkspace': { args: AgentSetWorkspaceArgs; ok: AgentSetWorkspaceOk }
+  // ADR-0491: `agent.spawn` is not here — its bus answer records the launch notices as shown, and the shell link gives its
+  //   envelope only the shared wait (`reply_deadline_of`).
 }
 
 /**
@@ -77,6 +202,101 @@ export class BusCommandError extends Error {
     this.retry = typeof err.retry === 'string' ? err.retry : null
     this.args = typeof err.args === 'object' && err.args !== null && !Array.isArray(err.args) ? (err.args as Record<string, unknown>) : null
   }
+}
+
+/**
+ * The answer of an activation that started an agent (`Spawned`): the agent, and the launch notices of that start as the daemon sent them —
+ * empty when there were none or this agent was already shown the same set. Notice delivery is withheld until the launch-notice popup
+ * exists, so the daemon records nothing as shown (ADR-0491); the receiver hands them to the screen's consumer (`src/lib/launchFeedback.ts`).
+ */
+// ADR-0348
+export interface SpawnAnswer {
+  agent: AgentInfo
+  notices: LaunchNoticeRow[]
+}
+
+/** Why a launch was refused — `AgentEvent::Error.launch_blocked`, the same object as the bus `agent.spawn` refusal's `args`: one row per reason. */
+export interface LaunchBlocked {
+  reasons: ProblemRow[]
+}
+
+/**
+ * An activation refusal that carries structure (ADR-0348). `blocked` = why the launch was refused (`null` = not a launch block);
+ * `createdAgentId` = the activation created that agent and it did not start — it is asleep: wake it rather than create another
+ * (`null` = none). `message` is the daemon's text as is.
+ */
+export class LaunchRefusedError extends Error {
+  readonly blocked: LaunchBlocked | null
+  readonly createdAgentId: string | null
+
+  constructor(message: string, blocked: LaunchBlocked | null, createdAgentId: string | null) {
+    super(message)
+    this.name = 'LaunchRefusedError'
+    this.blocked = blocked
+    this.createdAgentId = createdAgentId
+  }
+}
+
+function isRecordValue(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** Absent, or a list of strings. */
+function isTextList(v: unknown): boolean {
+  return v === undefined || v === null || (Array.isArray(v) && v.every((item) => typeof item === 'string'))
+}
+
+/** A block reason row whose every field the wording reads has its documented type (`ProblemRow` · `ProblemItemRow`). */
+function isProblemRow(row: unknown): boolean {
+  if (!isRecordValue(row) || typeof row.kind !== 'string' || typeof row.code !== 'string') return false
+  if (row.item != null && typeof row.item !== 'string') return false
+  if (!isTextList(row.via)) return false
+  if (row.line != null && typeof row.line !== 'number') return false
+  if (row.items == null) return true
+  return (
+    Array.isArray(row.items) &&
+    row.items.every((entry: unknown) => isRecordValue(entry) && typeof entry.item === 'string' && isTextList(entry.via))
+  )
+}
+
+// The warnings below name no row content: a row's args are outside text, and a pass-through override can hold a credential.
+
+/**
+ * The launch notice rows of an activation reply (`Spawned.notices` · the `spawn_into` answer — free JSON on the wire). A row without a
+ * string `code` and `text` is dropped with a warning; absent = `[]`.
+ */
+export function readLaunchNotices(raw: unknown): LaunchNoticeRow[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    console.warn(`[launchReply] notices is not a list; dropped type=${typeof raw}`)
+    return []
+  }
+  const rows: LaunchNoticeRow[] = []
+  for (const row of raw) {
+    if (isRecordValue(row) && typeof row.code === 'string' && typeof row.text === 'string') {
+      rows.push({ code: row.code, args: row.args, line: typeof row.line === 'number' ? row.line : null, text: row.text })
+    }
+  }
+  if (rows.length < raw.length) console.warn(`[launchReply] notice rows that do not read dropped count=${raw.length - rows.length}`)
+  return rows
+}
+
+/**
+ * The block object of a refused activation (`Error.launch_blocked` · the `spawn_into` refusal — free JSON on the wire), or `null` when
+ * absent or not `{reasons: [...]}`. A reason whose `kind`, `code`, `item`, `via`, `items` or `line` does not have its documented type
+ * is dropped with a warning — the wording reads them.
+ */
+export function readLaunchBlocked(raw: unknown): LaunchBlocked | null {
+  if (raw === undefined || raw === null) return null
+  if (!isRecordValue(raw) || !Array.isArray(raw.reasons)) {
+    console.warn('[launchReply] launch_blocked without a reasons list; dropped')
+    return null
+  }
+  const reasons = raw.reasons.filter(isProblemRow) as ProblemRow[]
+  if (reasons.length < raw.reasons.length) {
+    console.warn(`[launchReply] block reasons that do not read dropped count=${raw.reasons.length - reasons.length}`)
+  }
+  return { reasons }
 }
 
 /**
@@ -263,8 +483,11 @@ export interface AgentClient {
   getUsageSnapshot(): Promise<UsageSnapshotPull>
 
   // ── commands ──────────────────────────────────────────────────────────────────
-  /** ad-hoc spawn — only cwd and backend, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `backend` is **required** — without it the daemon refuses (no default). */
-  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<AgentInfo>
+  /**
+   * ad-hoc spawn — only cwd and backend, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `backend` is **required** — without it the daemon refuses (no default).
+   * resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons or a created-asleep agent rejects with [`LaunchRefusedError`].
+   */
+  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<SpawnAnswer>
   killAgent(agentId: string): Promise<void>
   interruptAgent(agentId: string): Promise<void>
   writeStdin(agentId: string, data: Uint8Array): Promise<void>
@@ -312,7 +535,8 @@ export interface AgentClient {
     outputFormat?: AgentOutputFormat,
   ): Promise<AgentProfile>
   deleteProfile(agentId: string): Promise<void>
-  spawnProfile(agentId: string, resume: boolean): Promise<AgentInfo>
+  /** Activates a reserved agent. resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons rejects with [`LaunchRefusedError`]. */
+  spawnProfile(agentId: string, resume: boolean): Promise<SpawnAnswer>
   setProfileAutoRestore(agentId: string, autoRestore: boolean): Promise<void>
   /**
    * Set/clear the profile display-name override (ADR-0061, §5): string → store, null → clear (back to the cwd basename). trim, empty-string refusal and unchanged-value skipping are the caller's (UI)

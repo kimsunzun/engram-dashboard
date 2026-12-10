@@ -87,7 +87,7 @@ impl SubscriptionSync for RouterSubs<'_> {
 //
 // backend puts the chosen word on the wire as is — if empty, the daemon rejects it (there is no default on either side).
 // `deliver_notices` = this caller shows the reply's notices to a reader (`SpawnByCwd.deliver_notices`): only the bus
-//   spawner does; the webview does not read them yet (TRD S25 step 20 §7-1 — step 11).
+//   spawner does; the webview reads them but shows nothing yet, so its `spawn_into` asks for none (ADR-0491).
 // ADR-0348 (M13)
 pub(crate) struct DaemonSpawner<'a> {
     pub(crate) client: &'a DaemonClient,
@@ -625,7 +625,46 @@ pub fn set_usage_slot(
 
 // ── composite command: spawn_into (D-7 placement-directed spawn) ──────────────────────────────
 
-// Spawn an agent on the daemon and assign it to a tab slot of `window`; on success returns the new AgentId (String). Order · slot policy · failure visibility are owned by the apply service.
+/// The answer of invoke `spawn_into`: the new agent's id and the daemon's launch notice rows as received
+/// (`{code, args, line?, text}` — the shell does not know the agent types, ADR-0270).
+// ADR-0348
+#[derive(Debug, Clone, PartialEq, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SpawnIntoAnswer {
+    pub agent_id: String,
+    #[ts(type = "Array<unknown>")]
+    pub notices: Vec<serde_json::Value>,
+}
+
+/// The refusal of invoke `spawn_into` — [`SpawnRefusal`] as the webview receives it: `message` = the whole text;
+/// `launch_blocked` = the daemon's `{"reasons": […]}` verbatim; `created_agent_id` = created, asleep and not placed;
+/// `live_agent_id` = started but not placed; `notices` = the rows of a spawn that did start.
+// ADR-0348
+#[derive(Debug, Clone, PartialEq, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SpawnIntoRefusal {
+    pub message: String,
+    #[ts(type = "Record<string, unknown> | null")]
+    pub launch_blocked: Option<serde_json::Map<String, serde_json::Value>>,
+    pub created_agent_id: Option<String>,
+    pub live_agent_id: Option<String>,
+    #[ts(type = "Array<unknown>")]
+    pub notices: Vec<serde_json::Value>,
+}
+
+impl From<SpawnRefusal> for SpawnIntoRefusal {
+    fn from(refusal: SpawnRefusal) -> Self {
+        Self {
+            message: refusal.message,
+            launch_blocked: refusal.launch_blocked,
+            created_agent_id: refusal.created_agent_id.map(|id| id.to_string()),
+            live_agent_id: refusal.live_agent_id,
+            notices: refusal.notices,
+        }
+    }
+}
+
+// Spawn an agent on the daemon and assign it to a tab slot of `window`. Order · slot policy · failure visibility are owned by the apply service.
 #[tauri::command]
 pub async fn spawn_into(
     app: AppHandle,
@@ -637,8 +676,8 @@ pub async fn spawn_into(
     slot: Option<Uuid>,
     backend: Option<String>,
     cwd: String,
-) -> Result<String, String> {
-    let window = resolve_window(&state, &window)?;
+) -> Result<SpawnIntoAnswer, SpawnIntoRefusal> {
+    let window = resolve_window(&state, &window).map_err(SpawnRefusal::from)?;
     apply::spawn_into(
         &state,
         &RouterSubs {
@@ -646,7 +685,7 @@ pub async fn spawn_into(
             client: &client,
         },
         &TauriEvents { app: &app },
-        // ADR-0348 (M13): the webview does not show `Spawned.notices` yet (step 11) — do not let the daemon record them.
+        // ADR-0491: the webview reads `Spawned.notices` but shows nothing yet — do not let the daemon record them.
         &DaemonSpawner {
             client: &client,
             deliver_notices: false,
@@ -658,7 +697,11 @@ pub async fn spawn_into(
         cwd,
     )
     .await
-    .map_err(|refusal| refusal.message)
+    .map(|out| SpawnIntoAnswer {
+        agent_id: out.id,
+        notices: out.notices,
+    })
+    .map_err(SpawnIntoRefusal::from)
 }
 
 // ── measurement reports (webview → shell) ─────────────────────────────────────────────────────
@@ -736,10 +779,41 @@ mod tests {
         item[..end].split_whitespace().collect()
     }
 
+    /// The invoke refusal carries every structured field of the apply service's refusal, as the webview reads them —
+    /// the block reasons verbatim, the created-asleep and the started-unplaced ids, the started spawn's notice rows.
+    // ADR-0348
+    #[test]
+    fn the_spawn_into_refusal_keeps_every_structured_field() {
+        let created = uuid::Uuid::new_v4();
+        let blocked =
+            serde_json::json!({ "reasons": [{ "kind": "broken", "code": "yaml-syntax" }] })
+                .as_object()
+                .cloned();
+        let row = serde_json::json!({ "code": "missing-item-skipped", "args": {}, "text": "t" });
+        let refusal = super::SpawnIntoRefusal::from(crate::layout::SpawnRefusal {
+            message: "refused".into(),
+            launch_blocked: blocked.clone(),
+            created_agent_id: Some(created),
+            live_agent_id: Some("live".into()),
+            notices: vec![row.clone()],
+        });
+        assert_eq!(
+            serde_json::to_value(&refusal).unwrap(),
+            serde_json::json!({
+                "message": "refused",
+                "launch_blocked": blocked,
+                "created_agent_id": created.to_string(),
+                "live_agent_id": "live",
+                "notices": [row],
+            })
+        );
+    }
+
     /// ★Only the bus spawner asks the daemon to record the notices as shown★ — the Tauri `spawn_into` answers the
-    /// webview, which does not show `Spawned.notices` yet (TRD S25 step 20 §7-1 — step 11). Flip it and the set is
+    /// webview, which reads `Spawned.notices` but shows nothing until the launch-notice popup. Flip it and the set is
     /// recorded as shown with nobody having seen it.
     // ADR-0348 (M13)
+    // ADR-0491
     #[test]
     fn only_the_bus_spawner_asks_for_notice_delivery() {
         let tauri = squashed_item("pub async fn spawn_into(");

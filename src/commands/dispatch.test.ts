@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { LaunchRefusedError } from '../api/agentClient'
 import { fireAndForget } from './dispatch'
 import { __resetRegistryForTest, register } from './registry'
 
@@ -43,6 +44,24 @@ describe('fireAndForget (ADR-0055 fire-and-forget safety net)', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(warn).toHaveBeenCalled()
+  })
+
+  // ADR-0348: a launch refusal's rows carry args (a pass-through override can hold a credential), and its message names item
+  //   paths — logged by name, count, codes and created agent only.
+  it('warns a launch refusal by name and codes, not its message or the object that carries its rows', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'codex-passthrough-hooks', args: { arg: 'SECRET' } }
+    const refusal = new LaunchRefusedError('launch blocked: error team/p.yaml (codex-passthrough-hooks)', { reasons: [reason] }, null)
+    register({ id: 'launch.reject', title: () => 'l', run: () => Promise.reject(refusal) })
+    fireAndForget('launch.reject')
+    await Promise.resolve()
+    await Promise.resolve()
+    const logged = 'LaunchRefusedError reasons=1 codes=codex-passthrough-hooks created=none'
+    expect(warn).toHaveBeenCalledWith("[commands] 'launch.reject' failed (async):", logged)
+    register({ id: 'launch.throw', title: () => 'l', run: () => { throw refusal } })
+    fireAndForget('launch.throw')
+    expect(warn).toHaveBeenCalledWith("[commands] 'launch.throw' failed:", logged)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('team/p.yaml')
   })
 
   it('swallows a thenable (non-native Promise) reject too (FIX-3: not narrowed by instanceof)', async () => {

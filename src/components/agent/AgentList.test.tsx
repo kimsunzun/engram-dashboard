@@ -13,7 +13,7 @@ globalThis.ResizeObserver ||= class {
 // ── clientFactory stub ────────────────────────────────────────────────────────
 // ADR-0064: spawn goes through the unified slot menu's agentlist.createAgent command; AgentList does not call registry.run.
 const clientMock = vi.hoisted(() => ({
-  spawnProfile: vi.fn(async () => ({ id: 'a' })),
+  spawnProfile: vi.fn(async () => ({ agent: { id: 'a' }, notices: [] as unknown[] })),
   killAgent: vi.fn(async () => undefined),
   deleteProfile: vi.fn(async () => undefined),
   renameProfile: vi.fn(async () => undefined),
@@ -69,6 +69,7 @@ import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { OVERLAY_SELECTOR } from '../slot/interruptKey'
 import type { AgentInfo, AgentProfile, Capabilities } from '../../api/types'
+import { LaunchRefusedError } from '../../api/agentClient'
 import type { LayoutNode } from '../../api/layoutTypes'
 
 const caps = (): Capabilities => ({
@@ -628,7 +629,7 @@ describe('sync in-flight guard (useRef, FIX#1)', () => {
   it('reserved row double-click spam → spawnProfile only once (busyRef sync block)', () => {
     let resolveSpawn: (() => void) | undefined
     clientMock.spawnProfile.mockImplementationOnce(
-      () => new Promise<{ id: string }>(res => { resolveSpawn = () => res({ id: 'p1' }) }),
+      () => new Promise<{ agent: { id: string }; notices: unknown[] }>(res => { resolveSpawn = () => res({ agent: { id: 'p1' }, notices: [] }) }),
     )
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
     render(<AgentList />)
@@ -689,7 +690,7 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
   it('①④ after a double-click before the answer → spinner, and even if Running rises in the roster meanwhile it is not green', () => {
     let resolveSpawn: (() => void) | undefined
     clientMock.spawnProfile.mockImplementationOnce(
-      () => new Promise<{ id: string }>(res => { resolveSpawn = () => res({ id: 'p1' }) }),
+      () => new Promise<{ agent: { id: string }; notices: unknown[] }>(res => { resolveSpawn = () => res({ agent: { id: 'p1' }, notices: [] }) }),
     )
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
     render(<AgentList />)
@@ -744,8 +745,40 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
     expect(glyphOf('p1').style.color).not.toBe('var(--status-running)')
   })
 
+  // ADR-0491 (T-112): the double-click's reply reaches the launch entry points — the notices of a start, the reasons of a block — and
+  //   the row keeps the daemon's text for a block, as it did when the shell carrier folded the block to text.
+  it('double-click → the launch notices and a block reach the launch entry points; the row keeps the refusal text', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, line: null, text: 'Notice: …' }
+    clientMock.spawnProfile.mockImplementationOnce(async () => ({ agent: { id: 'p1' }, notices: [row] }))
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    fireEvent.doubleClick(rowOf('p1'))
+    await flush()
+    await flush()
+    expect(info).toHaveBeenCalledWith('[launchNotices] agent=p1 count=1 codes=folder-listing-partial')
+
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    clientMock.spawnProfile.mockImplementationOnce(() =>
+      Promise.reject(new LaunchRefusedError('launch blocked: error team/p.yaml (preset-cycle)', { reasons: [reason] }, null)),
+    )
+    fireEvent.doubleClick(rowOf('p1'))
+    await flush()
+    await flush()
+    expect(info).toHaveBeenCalledWith('[launchBlocked] agent=p1 created=none reasons=1 codes=preset-cycle')
+    expect(rowOf('p1').outerHTML).toContain(t('agent.activateFailed', { err: 'launch blocked: error team/p.yaml (preset-cycle)' }))
+    expect(rowOf('p1').outerHTML).not.toContain('LaunchRefusedError')
+    // The refusal's rows carry args (a pass-through override can hold a credential) — the error log gets its name, count, first codes and created agent, never its message or rows.
+    expect(error.mock.calls.flat().some((arg) => arg instanceof LaunchRefusedError)).toBe(false)
+    expect(error).toHaveBeenCalledWith('[spawnProfile] agent=p1', 'LaunchRefusedError reasons=1 codes=preset-cycle created=none')
+    expect(JSON.stringify(error.mock.calls)).not.toContain('team/p.yaml')
+    info.mockRestore()
+    error.mockRestore()
+  })
+
   it('③ success → the usual status glyph (the green filled circle comes only here)', async () => {
-    clientMock.spawnProfile.mockImplementationOnce(async () => ({ id: 'p1' }))
+    clientMock.spawnProfile.mockImplementationOnce(async () => ({ agent: { id: 'p1' }, notices: [] }))
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
     render(<AgentList />)
     fireEvent.doubleClick(rowOf('p1'))
@@ -770,7 +803,7 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
 
     let resolveSpawn: (() => void) | undefined
     clientMock.spawnProfile.mockImplementationOnce(
-      () => new Promise<{ id: string }>(res => { resolveSpawn = () => res({ id: 'p1' }) }),
+      () => new Promise<{ agent: { id: string }; notices: unknown[] }>(res => { resolveSpawn = () => res({ agent: { id: 'p1' }, notices: [] }) }),
     )
     fireEvent.doubleClick(rowOf('p1'))
     expect(glyphOf('p1').dataset.agentGlyphShape).toBe('pending')

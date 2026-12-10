@@ -816,6 +816,69 @@ fn the_table_holds_exactly_the_declared_commands() {
     );
 }
 
+/// No shell bus command reaches `library.emptyTrash`: emptying the trash is the person's alone, and an agent reaches
+/// every shell command through the relay (ADR-0160). No shell command is a `library.*` name, and the only place a shell
+/// source spells the name is its one entry in the reply-deadline list (`LAUNCH_CLASS_ENVELOPES`, which sends nothing) —
+/// the shell builds every envelope it sends from a name it spells.
+// ADR-0419
+#[test]
+fn no_shell_command_reaches_library_empty_trash() {
+    const NAME: &str = "library.emptyTrash";
+    let (_world, ports) = World::build();
+    let table = make_table(ports);
+    let library: Vec<&str> = table
+        .specs()
+        .map(|s| s.name)
+        .filter(|name| name.starts_with("library."))
+        .collect();
+    assert_eq!(library, Vec::<&str>::new());
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("a source folder") {
+            let path = entry.expect("a source entry").path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let deadline_list = src.join("daemon_client").join("connection.rs");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(
+        files.contains(&deadline_list),
+        "the walk reaches the deadline list"
+    );
+    let spelled: Vec<_> = files
+        .iter()
+        .filter(|path| **path != deadline_list)
+        .filter(|path| {
+            std::fs::read_to_string(path)
+                .expect("a source file")
+                .contains(NAME)
+        })
+        .collect();
+    assert_eq!(spelled, Vec::<&std::path::PathBuf>::new());
+
+    let source = std::fs::read_to_string(&deadline_list).expect("the deadline list");
+    assert_eq!(
+        source.matches(NAME).count(),
+        1,
+        "connection.rs spells it once"
+    );
+    let list = source
+        .find("pub const LAUNCH_CLASS_ENVELOPES")
+        .expect("the deadline list's declaration");
+    let list_end = list + source[list..].find("];").expect("the list's end");
+    let at = source.find(NAME).expect("spelled once");
+    assert!(
+        (list..list_end).contains(&at),
+        "the one spelling is the list's entry"
+    );
+}
+
 /// The generation number is pinned by hand (macro contract: raise it when a declaration changes), otherwise two shells with different vocabularies report the same generation. The names-only golden above cannot catch this.
 /// Generation · declaration count · the new command's `since` must move together (same shape as core `command_alphabet.rs`).
 #[test]
@@ -5691,6 +5754,51 @@ fn the_shell_restates_the_daemons_launch_base_and_margin() {
         Duration::from_secs(LAUNCH_MARGIN_SECS),
         daemon::LAUNCH_MARGIN
     );
+}
+
+/// Every command the agent crate declares with the launch deadline class, read from its generated command schema, is
+/// either in the shell's launch-class envelope list or in `NOT_SENT_YET` with its reason — a launch-class command
+/// added there or a class changed fails here until the shell's list follows (the shell does not depend on agent).
+// ADR-0369
+// ADR-0419
+#[test]
+fn the_shell_restates_the_launch_class_library_commands() {
+    use engram_dashboard_lib::daemon_client::LAUNCH_CLASS_ENVELOPES;
+
+    /// Launch-class commands neither the shell nor the webview sends yet, each with why — its first caller moves it
+    /// into `LAUNCH_CLASS_ENVELOPES`.
+    const NOT_SENT_YET: [(&str, &str); 1] = [(
+        "agent.spawn",
+        "its bus answer records the launch notices as shown (ADR-0491); the screen shows none yet",
+    )];
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/engram-dashboard-agent/bindings/commands.schema.json");
+    let schema: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the agent command schema"))
+            .expect("the schema parses");
+    let mut declared: Vec<&str> = schema["commands"]
+        .as_array()
+        .expect("a command list")
+        .iter()
+        .filter(|command| command["deadline"] == "Launch")
+        .filter_map(|command| command["name"].as_str())
+        .collect();
+    declared.sort_unstable();
+    let mut accounted: Vec<&str> = LAUNCH_CLASS_ENVELOPES
+        .iter()
+        .copied()
+        .chain(NOT_SENT_YET.iter().map(|(name, _)| *name))
+        .collect();
+    accounted.sort_unstable();
+    assert!(
+        declared.iter().any(|name| name.starts_with("library.")),
+        "the schema names launch-class library commands"
+    );
+    assert_eq!(accounted, declared);
+    for (name, why) in NOT_SENT_YET {
+        assert!(!LAUNCH_CLASS_ENVELOPES.contains(&name), "{name}: {why}");
+    }
 }
 
 /// Pin 2: every nested pair of the chain holds outer ≥ inner + margin — over the shell's derived wait and over the

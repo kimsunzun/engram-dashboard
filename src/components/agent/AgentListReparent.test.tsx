@@ -6,7 +6,7 @@ import type { MoveHandler } from 'react-arborist'
 
 // ── clientFactory stub ──────────────────────────────────────────────────────────
 const clientMock = vi.hoisted(() => ({
-  spawnProfile: vi.fn(async () => ({ id: 'a' })),
+  spawnProfile: vi.fn(async () => ({ agent: { id: 'a' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
   deleteProfile: vi.fn(async () => undefined),
   renameProfile: vi.fn(async () => undefined),

@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 // so no real call happens. clientFactory also uses Tauri invoke, so it is stubbed.
 // killAgent is stubbed too — the SlotContextMenu 'kill agent' path calls it.
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ id: 'spawned-agent-id' })),
+  spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned-agent-id' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
 }))
 vi.mock('../../api/clientFactory', () => ({

@@ -16,7 +16,7 @@ vi.mock('../store/viewStore', () => ({
 }))
 
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ id: 'spawned' })),
+  spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
 }))
 vi.mock('../api/clientFactory', () => ({
@@ -104,7 +104,7 @@ describe('core content (slotContentCommands) routing', () => {
 
   it('slot.createAgentHere: cwd picked in the dialog → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
     dialogMock.open.mockResolvedValue('C:/picked')
-    clientMock.spawnAgent.mockResolvedValueOnce({ id: 'brand-new' })
+    clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'brand-new' }, notices: [] })
     await run('slot.createAgentHere', CTX)
     expect(dialogMock.open).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: false }))
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/picked', 'claude')

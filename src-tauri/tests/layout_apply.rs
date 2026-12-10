@@ -2790,7 +2790,8 @@ async fn spawn_into_creates_tab_and_places_agent() {
         "C:/tmp".to_string(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
 
     assert_eq!(id, agent.to_string());
     assert_eq!(spawner.calls(), 1);
@@ -2860,7 +2861,8 @@ async fn spawn_into_forwards_a_known_backend() {
             "C:/tmp".to_string(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .id;
 
         assert_eq!(id, agent.to_string());
         assert_eq!(
@@ -2893,7 +2895,8 @@ async fn spawn_into_accepts_blank_backend_as_unspecified() {
         "C:/tmp".to_string(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
 
     // A blank backend passed as "unspecified" is told from the rejection path only after the layout step too (rejection: zero spawns, zero layouts).
     assert_eq!(spawner.calls(), 1);

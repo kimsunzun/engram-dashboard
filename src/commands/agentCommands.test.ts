@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ id: 'new-agent' })),
+  spawnAgent: vi.fn(async () => ({ agent: { id: 'new-agent' }, notices: [] })),
   renameProfile: vi.fn(async () => undefined),
   createClaudeProfile: vi.fn(async () => ({ id: 'new-profile' })),
   createCodexProfile: vi.fn(async () => ({ id: 'new-codex-profile' })),

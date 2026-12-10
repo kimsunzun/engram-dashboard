@@ -171,24 +171,54 @@ pub const LAUNCH_REPLY_BOUND_SECS: u64 = 85;
 // ADR-0369
 pub const LAUNCH_MARGIN_SECS: u64 = 3;
 
-/// How long a launch request (`Spawn` · `SpawnByCwd` · `SpawnProfile`) waits for its reply once written: the launch
-/// bound + the margin, the same sum agent derives — never a literal of its own.
+/// How long a launch request (`Spawn` · `SpawnByCwd` · `SpawnProfile`, and a bus envelope named in
+/// [`LAUNCH_CLASS_ENVELOPES`]) waits for its reply once written: the launch bound + the margin, the same sum agent
+/// derives — never a literal of its own.
 // ADR-0369
 pub const LAUNCH_CALLER_WAIT: Duration =
     Duration::from_secs(LAUNCH_REPLY_BOUND_SECS + LAUNCH_MARGIN_SECS);
 
-/// The reply deadline `cmd` carries on the link: [`LAUNCH_CALLER_WAIT`] for a launch, `None` (= [`REQUEST_TIMEOUT`])
-/// for every other command — a bus envelope (`Command`) included, whatever name it carries: the shell does not learn a
-/// daemon-owned name's class (no Engram caller sends a launch-class envelope; the first one must add that).
+/// The bus envelopes the shell gives the launch wait: the `library.*` file writes the agent crate declares with the
+/// launch deadline class. Restated by name because the shell does not depend on agent (ADR-0270);
+/// `tests/layout_commands.rs` pins the list to the agent's generated command schema. A launch-class envelope not
+/// listed here waits only the shared timeout — the first caller of a launch-class envelope must add it.
 // ADR-0369
+// ADR-0419
+pub const LAUNCH_CLASS_ENVELOPES: [&str; 6] = [
+    "library.move",
+    "library.rename",
+    "library.copy",
+    "library.delete",
+    "library.restore",
+    "library.emptyTrash",
+];
+
+/// The reply deadline `cmd` carries on the link: [`LAUNCH_CALLER_WAIT`] for a launch and for a bus envelope named in
+/// [`LAUNCH_CLASS_ENVELOPES`], `None` (= [`REQUEST_TIMEOUT`]) for every other command — any other envelope included,
+/// whatever name it carries: the shell learns no other daemon-owned name's class.
+// ADR-0369
+// ADR-0419
 fn reply_deadline_of(cmd: &AgentCommand) -> Option<Duration> {
-    matches!(
-        cmd,
+    let launch = match cmd {
         AgentCommand::Spawn { .. }
-            | AgentCommand::SpawnByCwd { .. }
-            | AgentCommand::SpawnProfile { .. }
-    )
-    .then_some(LAUNCH_CALLER_WAIT)
+        | AgentCommand::SpawnByCwd { .. }
+        | AgentCommand::SpawnProfile { .. } => true,
+        AgentCommand::Command { envelope } => envelope_name(envelope)
+            .is_some_and(|name| LAUNCH_CLASS_ENVELOPES.contains(&name.as_str())),
+        _ => false,
+    };
+    launch.then_some(LAUNCH_CALLER_WAIT)
+}
+
+/// The `name` of a raw bus envelope; `None` when it does not read, so that envelope keeps the shared timeout.
+fn envelope_name(envelope: &serde_json::value::RawValue) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    serde_json::from_str::<Named>(envelope.get())
+        .ok()
+        .map(|named| named.name)
 }
 
 /// Where the actor hands what it routes.

@@ -9,6 +9,7 @@ use engram_dashboard_protocol::{
 use tauri::State;
 use uuid::Uuid;
 
+use crate::daemon_client::protocol_state::CommandFailure;
 use crate::daemon_client::DaemonClient;
 use crate::output_channel::WindowChannelRegistry;
 
@@ -195,23 +196,41 @@ pub(crate) async fn forward_to_daemon(
         return Ok(None);
     }
 
-    if crate::daemon_client::protocol_state::command_request_id(&agent_cmd).is_none() {
+    let Some(request_id) = crate::daemon_client::protocol_state::command_request_id(&agent_cmd)
+    else {
         client.send_fire_and_forget(agent_cmd);
         return Ok(None);
-    }
+    };
 
     // ★reply serialization★: the daemon reply (Ack/Spawned/…) is an externally-tagged AgentEvent, so serializing it gives
     //   the `{"Ack":{"request_id":…}}` shape as is — isomorphic to the wire shape the frontend handleEvent expects.
     // ★Disconnect handling★: if send_command returns Err (disconnected / no response received), that message is passed to the frontend so that
     //   the send().catch of ProtocolClient.sendCommand rejects the corresponding pending (blocks a permanent hang).
     //
+    // ★A refused activation goes up as the daemon's `Error` event★ when it carries block reasons or a created-asleep id,
+    //   so the webview's reply reader gets them as the direct WS carrier gives them (ADR-0348); folded to text they would
+    //   be lost. Every other failure stays the invoke failure with the same text.
+    //
     // A reply that never comes while the link stays up (the daemon drops one answer) is bounded by the transport's
-    //   request timeout — the shared 30 s, or the launch wait for `Spawn` · `SpawnByCwd` · `SpawnProfile` (ADR-0181 ·
-    //   ADR-0310 D15 ① · ADR-0369 · `daemon_client::connection::reply_deadline_of`), whose text is
+    //   request timeout — the shared 30 s, or the launch wait for a launch request (ADR-0181 · ADR-0310 D15 ① ·
+    //   ADR-0369 · ADR-0419 · `daemon_client::connection::reply_deadline_of`), whose text is
     //   `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not
     //   yet opened by the driver first waits for the open, bounded by the shared 30 s — so the worst case is that plus
     //   its reply deadline (the open gap is normally milliseconds).
-    let event = client.send_command(agent_cmd).await?;
+    let event = match client.send_command_with_origin(agent_cmd).await {
+        Ok(event) => event,
+        Err(CommandFailure::Daemon {
+            message,
+            launch_blocked,
+            created_agent_id,
+        }) if launch_blocked.is_some() || created_agent_id.is_some() => AgentEvent::Error {
+            request_id: Some(request_id),
+            message,
+            launch_blocked,
+            created_agent_id,
+        },
+        Err(failure) => return Err(failure.to_string()),
+    };
     let value =
         serde_json::to_value(&event).map_err(|e| format!("failed to serialize reply: {e}"))?;
     Ok(Some(value))

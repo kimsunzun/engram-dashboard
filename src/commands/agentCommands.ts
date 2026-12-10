@@ -8,6 +8,7 @@ import { t } from '../i18n'
 import type { AgentProfile, AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { handOverLaunch } from '../lib/launchFeedback'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
 import { matchDeclaredSpelling } from './enumArg'
@@ -85,7 +86,8 @@ register({
     //   split its vocabulary from the backend door with the same id (`agent.spawn` in `engram-dashboard-agent`) — that one is also pinned
     //   to claude for the same reason (the cwd arm of `verb_spawn` in `commands.rs`). The old reason (codex's trust modal blocks the LLM) died by measurement (this file's head comment).
     // ★The LLM path that makes codex is `agent.new`★ — backend and output_format are picked there together.
-    return agentClient.spawnAgent(cwd.trim(), 'claude')
+    // ADR-0491: the reply goes to the screen's launch consumer; the command still answers the agent.
+    return handOverLaunch(null, agentClient.spawnAgent(cwd.trim(), 'claude'))
   },
 })
 

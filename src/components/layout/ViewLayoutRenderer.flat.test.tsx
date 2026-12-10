@@ -39,7 +39,7 @@ vi.mock('../../api/clientFactory', () => ({
     subscribeOutput: vi.fn(async () => ({ unsubscribe: vi.fn() })),
     writeStdin: vi.fn(async () => undefined),
     resizePty: vi.fn(async () => undefined),
-    spawnAgent: vi.fn(async () => ({ id: 'spawned-agent-id' })),
+    spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned-agent-id' }, notices: [] })),
     killAgent: vi.fn(async () => undefined),
     connectionState: 'down',
     onConnectionStateChange: (cb: (s: string) => void) => {

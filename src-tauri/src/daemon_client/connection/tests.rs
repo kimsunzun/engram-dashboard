@@ -5711,8 +5711,8 @@ type Sent = JoinHandle<Result<(), String>>;
 
 /// `Spawn` · `SpawnByCwd` · `SpawnProfile` wait the launch deadline from every sender — the typed `send_command`
 /// (`agent_spawn`), the webview/bus spawner (`DaemonSpawner`) and the webview's forward (`forward_to_daemon`) — while
-/// every other request keeps the shared 30 s, a bus envelope included even when it names a launch verb (the shell does
-/// not learn a daemon-owned name's class). Each expiry reports its own wait.
+/// every other request keeps the shared 30 s, a bus envelope included even when it names a launch verb (the shell
+/// learns only the library file writes' class — the next test). Each expiry reports its own wait.
 #[tokio::test]
 async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_other_request_keeps_30_s(
 ) {
@@ -5823,6 +5823,173 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
             "{sender} — the expiry reports the launch wait, not the shared one"
         );
     }
+}
+
+/// [`advance_keeping_alive`] for a current_thread test, acknowledged instead of slept: each step returns once the link
+/// supervisor has read the daemon's keepalive and parked again on its one timer on the clock (`h.clock.sleepers() == 1`).
+/// The move drops the supervisor's timer if it came due; the supervisor arms the next one only after it has run
+/// everything due by the new time — the reply deadlines included — and a timer that did not come due means nothing of
+/// its was due. One `yield_now` then lets a request task the step answered finish: on the current_thread runtime a task
+/// woken before the yield is polled before the yielding one resumes. No real time passes.
+async fn advance_acknowledged(h: &Harness, endpoint: &MemoryEndpoint, by: Duration) {
+    use engram_dashboard_transport::testing::settle_until;
+
+    let parked = || h.clock.sleepers() == 1;
+    let step = Duration::from_secs(20);
+    assert!(step * 2 < link_policy().idle_timeout);
+    settle_until("the link supervisor parked", parked).await;
+    let mut left = by;
+    while !left.is_zero() {
+        let now = left.min(step);
+        h.clock.advance(now);
+        endpoint.push(Frame::Keepalive);
+        settle_until("the link supervisor acknowledged the step", || {
+            endpoint.unread() == 0 && parked()
+        })
+        .await;
+        tokio::task::yield_now().await;
+        left -= now;
+    }
+}
+
+/// The bus envelopes of the library file writes (`LAUNCH_CLASS_ENVELOPES`) wait the launch deadline from the webview's
+/// forward, while a library read (`library.listTrash`) keeps the shared 30 s — a slow cross-volume move is not cut off
+/// at 30 s while the daemon still runs it: its reply past 30 s is the answer, and with none the wait ends at the launch
+/// deadline.
+// ADR-0419
+#[tokio::test]
+async fn the_library_file_write_envelopes_wait_the_launch_deadline_and_a_library_read_keeps_30_s() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::daemon_client::link::errors::reply_timeout_text;
+    use crate::daemon_client::LAUNCH_CLASS_ENVELOPES;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let forward = |name: &str| {
+        let (request_id, request) = command_request(name);
+        let AgentEvent::CommandRequest { envelope } = request else {
+            panic!("{request:?}");
+        };
+        let cmd = serde_json::to_value(AgentCommand::Command { envelope }).unwrap();
+        let client = h.client.clone();
+        let task = tokio::spawn(async move { forward_to_daemon(&client, cmd).await });
+        (request_id, task)
+    };
+    let writes: Vec<_> = LAUNCH_CLASS_ENVELOPES
+        .iter()
+        .map(|name| (*name, forward(name).1))
+        .collect();
+    let read = forward("library.listTrash").1;
+    let (slow_id, slow) = forward("library.move");
+    let sent = h.commands(&endpoint, writes.len() + 2).await;
+    assert_eq!(sent.len(), writes.len() + 2, "{sent:?}");
+
+    advance_acknowledged(&h, &endpoint, REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+    assert_eq!(
+        joined("library.listTrash", read).await.map(|_| ()),
+        Err(reply_timeout_text(REQUEST_TIMEOUT))
+    );
+    for (name, task) in &writes {
+        assert!(!task.is_finished(), "{name} waits past the shared timeout");
+    }
+    assert!(
+        !slow.is_finished(),
+        "the slow move waits past the shared timeout"
+    );
+
+    let reply =
+        serde_json::to_value(BusReply::ok(slow_id, serde_json::json!({ "moved": 1 }))).unwrap();
+    let answer = AgentEvent::CommandReply {
+        reply: serde_json::value::RawValue::from_string(reply.to_string()).unwrap(),
+    };
+    endpoint.push(text(&answer));
+    assert_eq!(
+        joined("the slow move", slow).await,
+        Ok(Some(serde_json::to_value(&answer).unwrap())),
+        "a reply past 30 s is the answer"
+    );
+
+    let elapsed = REQUEST_TIMEOUT + Duration::from_secs(1);
+    advance_acknowledged(
+        &h,
+        &endpoint,
+        LAUNCH_CALLER_WAIT - elapsed - Duration::from_secs(1),
+    )
+    .await;
+    for (name, task) in &writes {
+        assert!(!task.is_finished(), "{name}: not before the launch wait");
+    }
+    advance_acknowledged(&h, &endpoint, Duration::from_secs(1)).await;
+    for (name, task) in writes {
+        assert_eq!(
+            joined(name, task).await.map(|_| ()),
+            Err(reply_timeout_text(LAUNCH_CALLER_WAIT)),
+            "{name} — the expiry reports the launch wait"
+        );
+    }
+}
+
+/// A forwarded activation the daemon refuses with block reasons or a created-asleep id goes up to the webview as the
+/// daemon's `Error` event with those fields and the request's id, so the webview's reader gets them; a refusal without
+/// them stays the invoke failure with the daemon's text.
+// ADR-0348
+#[tokio::test]
+async fn the_forward_passes_a_structured_launch_refusal_up_as_the_error_event() {
+    use crate::commands::agent::forward_to_daemon;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let forward = || {
+        let client = h.client.clone();
+        let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+            profile_id: uuid::Uuid::new_v4(),
+            resume: false,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        tokio::spawn(async move { forward_to_daemon(&client, cmd).await })
+    };
+    let request_of = |cmd: AgentCommand| match cmd {
+        AgentCommand::SpawnProfile { request_id, .. } => request_id,
+        other => panic!("expected SpawnProfile, got {other:?}"),
+    };
+    let blocked = serde_json::json!({ "reasons": [{ "kind": "broken", "code": "yaml-syntax" }] })
+        .as_object()
+        .cloned();
+    let created = AgentId::new_v4();
+
+    for (launch_blocked, created_agent_id) in [
+        (blocked.clone(), None),
+        (None, Some(created)),
+        (blocked.clone(), Some(created)),
+    ] {
+        let task = forward();
+        let rid = request_of(h.command(&endpoint).await);
+        let refusal = AgentEvent::Error {
+            request_id: Some(rid),
+            message: "launch refused".into(),
+            launch_blocked,
+            created_agent_id,
+        };
+        endpoint.push(text(&refusal));
+        assert_eq!(
+            joined("structured refusal", task).await,
+            Ok(Some(serde_json::to_value(&refusal).unwrap()))
+        );
+    }
+
+    let task = forward();
+    let rid = request_of(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Error {
+        request_id: Some(rid),
+        message: "no such agent".into(),
+        launch_blocked: None,
+        created_agent_id: None,
+    }));
+    assert_eq!(
+        joined("plain refusal", task).await,
+        Err("no such agent".to_owned())
+    );
 }
 
 /// A launch first waits the shared timeout for its connection to open, then its own reply deadline (ADR-0369) — the open
