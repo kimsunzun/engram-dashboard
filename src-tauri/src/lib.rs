@@ -201,7 +201,7 @@ pub fn run() {
         },
     ));
     builder = builder.plugin(tauri_plugin_opener::init());
-    // Native folder picker — the frontend's agent creation (the tree slot menu's create-agent item, etc.) calls it via `open({directory:true})`; permission is `dialog:allow-open` in default.json · popup.json.
+    // Native folder picker — the shell's invoke `os_pick_folder` (`commands/local_os.rs`, ADR-0492) calls it through the Rust API; the webview holds no dialog permission.
     // ★Not a plugin only for folder picking★: the command refusal box (`daemon_client/refusal.rs`) uses it through the Rust API, and `dialog()` panics without this registration — do not remove it even if folder picking goes.
     builder = builder.plugin(tauri_plugin_dialog::init());
 
@@ -592,6 +592,10 @@ pub fn run() {
             // ADR-0428: find-and-focus reports of Library · Agent Presets slots and the library screens' mount read.
             commands::slot_focus_report,
             commands::view_states,
+            // ADR-0492: local OS requests (webview → shell) — screen only, not bus commands.
+            commands::local_os::os_pick_folder,
+            commands::local_os::os_open_path,
+            commands::local_os::os_reveal,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,

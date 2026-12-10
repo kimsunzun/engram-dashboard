@@ -2,8 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// slotContentCommands imports tauri plugin-dialog·clientFactory at top level → mocked for headless.
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
+// slotContentCommands imports clientFactory at top level → mocked for headless.
 vi.mock('../api/clientFactory', () => ({
   agentClient: { spawnAgent: vi.fn(), killAgent: vi.fn() },
   getAgentClient: vi.fn(),

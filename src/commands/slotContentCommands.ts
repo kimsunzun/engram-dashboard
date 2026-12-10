@@ -3,10 +3,9 @@
 //   dedicated commands and contributions are gathered here in one place. Every item attaches to the menu only by command id reference (ADR-0064 invariant —
 //   no direct store calls from the menu).
 
-import { open } from '@tauri-apps/plugin-dialog'
-
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
+import { pickFolder } from '../api/localOs'
 import { handOverLaunch } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
@@ -69,9 +68,8 @@ register({
   //   invoke — the two authorities are separate. async — passes the Promise on so the caller (cdp/menu) can await it.
   run: async args => {
     const { viewId, slotId } = requireCoords(args, 'slot.createAgentHere')
-    // Native OS folder picker window (outside the webview). directory+multiple:false → returns string | null.
-    const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
-    const cwd = typeof picked === 'string' ? picked : null
+    // ADR-0492: the shell's native folder picker (outside the webview) — null = cancelled.
+    const cwd = await pickFolder(t('dialog.pickAgentCwd'))
     if (!cwd) return // cancelled — no-op
     // ★claude is named explicitly★ — the backend field of the spawn packet has no default (the daemon refuses its absence),
     //   so the caller must say what it picked. That this command cannot pick codex is not a blank but a placement matter —

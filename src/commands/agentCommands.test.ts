@@ -25,10 +25,10 @@ vi.mock('../api/clientFactory', () => ({
   getAgentClient: vi.fn(),
 }))
 
-// agentlist.createAgent picks the cwd with the folder dialog (open) — pick/cancel is controlled per test.
-const dialogMock = vi.hoisted(() => ({ open: vi.fn(async () => null as string | null) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: (...args: unknown[]) => dialogMock.open(...(args as [])),
+// agentlist.createAgent picks the cwd with the shell's folder picker (pickFolder → os_pick_folder) — pick/cancel is controlled per test.
+const pickMock = vi.hoisted(() => ({ pickFolder: vi.fn(async (_title: string) => null as string | null) }))
+vi.mock('../api/localOs', () => ({
+  pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
 import './agentCommands' // side-effect register
@@ -49,7 +49,7 @@ beforeEach(() => {
   clientMock.cancelQueuedInput.mockImplementation(async () => 'requested')
   clientMock.interruptAgent.mockReset()
   clientMock.interruptAgent.mockImplementation(async () => undefined)
-  dialogMock.open.mockReset()
+  pickMock.pickFolder.mockReset()
   useAgentStore.setState({ profiles: [] })
   useInterruptStore.setState({ pending: {}, views: {} })
 })
@@ -100,10 +100,13 @@ describe('agent_list creation-family routing', () => {
   const createdProfile = { id: 'p-created', cwd: 'C:/work/engram', display_name: null }
 
   it('createTerminal → calls createClaudeProfile with outputFormat=Terminal', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createTerminal', {})
+
+    // ADR-0492: the folder comes from the shell's picker, titled in the screen's language.
+    expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
 
     expect(clientMock.createClaudeProfile).toHaveBeenCalledWith(
       'C:/work/engram', 'C:/work/engram', [], [], false, 'Terminal',
@@ -114,7 +117,7 @@ describe('agent_list creation-family routing', () => {
   })
 
   it('createJson → calls createClaudeProfile with outputFormat=StreamJson', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createJson', {})
@@ -129,7 +132,7 @@ describe('agent_list creation-family routing', () => {
 
   // ★The door where a human picks the codex interactive TUI★ — like its siblings it only registers and does not spawn; it launches on activation (double click). ★`runAsHuman` here measures the human path, not a gate★ — `humanOnly` was lifted and the two entry points are the same; the LLM side is measured by the entry below.
   it('createCodex (human path) → calls createCodexProfile with outputFormat=Terminal', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await runAsHuman('agentlist.createCodex', {})
@@ -146,7 +149,7 @@ describe('agent_list creation-family routing', () => {
   // ★The place that measures that the mode axis really splits★ — the two codex doors call the same `createCodexProfile`, so
   //   if the mode is not carried or both carry the same value, one of the entry above and this entry goes red.
   it('createCodexJson (human path) → calls createCodexProfile with outputFormat=StreamJson', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await runAsHuman('agentlist.createCodexJson', {})
@@ -162,7 +165,7 @@ describe('agent_list creation-family routing', () => {
 
   // Same gate as sibling `createCodex` (open) — only one side opening or closing is the regression this entry blocks.
   it('createCodexJson: the LLM entry point (registry.run) also makes the same profile as the human path', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createCodexJson', {})
@@ -177,7 +180,7 @@ describe('agent_list creation-family routing', () => {
   // This entry is **a human menu and an LLM command at once**. What kept that double role closed was the **caller axis**, whose premise (the LLM cannot get past codex's trust confirmation modal) died by measurement — canonical rationale = the codex row of `commands::LLM_BACKEND_POLICY` in `engram-dashboard-agent`.
   // ★So what these two measure was flipped★: reviving the gate turns them red. If it ever needs reviving, close that table first — closing only here leaves it makeable through `agent.new` but not this door.
   it('createCodex: the LLM entry point (registry.run) also makes the same profile as the human path', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     await run('agentlist.createCodex', {})
@@ -189,7 +192,7 @@ describe('agent_list creation-family routing', () => {
   })
 
   it('createCodex: the human path (tree menu → fireAndForget) still makes codex', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
 
     // This is the very call `SlotContextMenu` uses for menu items (`fireAndForget(id, …)` in that file).
@@ -202,7 +205,7 @@ describe('agent_list creation-family routing', () => {
   })
 
   it('createAgent (parametric): StreamJson by default without arguments, the given value when args.outputFormat is set', async () => {
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
     await run('agentlist.createAgent', {})
     expect(clientMock.createClaudeProfile).toHaveBeenLastCalledWith(
@@ -210,7 +213,7 @@ describe('agent_list creation-family routing', () => {
     )
     expect(clientMock.listProfiles).toHaveBeenCalledTimes(1)
     expect(useAgentStore.getState().profiles).toEqual([createdProfile])
-    dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+    pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
     await run('agentlist.createAgent', { outputFormat: 'Terminal' })
     expect(clientMock.createClaudeProfile).toHaveBeenLastCalledWith(
       'C:/work/engram', 'C:/work/engram', [], [], false, 'Terminal',
@@ -225,7 +228,7 @@ describe('agent_list creation-family routing', () => {
       ['streamjson', 'StreamJson'],
       ['StreamJSON', 'StreamJson'],
     ] as const) {
-      dialogMock.open.mockResolvedValueOnce('C:/work/engram')
+      pickMock.pickFolder.mockResolvedValueOnce('C:/work/engram')
       clientMock.listProfiles.mockResolvedValueOnce([createdProfile])
       await run('agentlist.createAgent', { outputFormat: given })
       expect(clientMock.createClaudeProfile).toHaveBeenLastCalledWith(
@@ -242,7 +245,7 @@ describe('agent_list creation-family routing', () => {
   })
 
   it('cancel (dialog null) → no-op (client and refetch not called)', async () => {
-    dialogMock.open.mockResolvedValueOnce(null)
+    pickMock.pickFolder.mockResolvedValueOnce(null)
     await run('agentlist.createTerminal', {})
     expect(clientMock.createClaudeProfile).not.toHaveBeenCalled()
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()

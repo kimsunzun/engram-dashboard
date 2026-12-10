@@ -29,9 +29,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use engram_dashboard_base::sync;
-use engram_dashboard_command::{
-    CommandEnvelope, CommandError, CommandReply as BusReply, OwnerToken,
-};
+use engram_dashboard_command::{CommandEnvelope, CommandError, CommandReply as BusReply};
 use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::{
     AgentBackendKind, AgentCommand, AgentEvent, AgentId, UsageLimitSnapshot,
@@ -1962,19 +1960,9 @@ fn start_now<F: Future>(future: F) -> Result<F::Output, Pin<Box<F>>> {
     }
 }
 
-/// The daemon's `agent.list` as a bus command. `owner` is the destination token, which the daemon fills from its own table by
-/// name; `proto_ver` is diagnostics only and the shell declares nothing it sends here, so 1 (as the webview's `busCommand`).
+/// The daemon's `agent.list` as a bus command.
 fn agent_list_command() -> Result<AgentCommand, serde_json::Error> {
-    let envelope = CommandEnvelope {
-        name: "agent.list".to_owned(),
-        request_id: engram_dashboard_command::RequestId::new(),
-        owner: OwnerToken::new("daemon"),
-        proto_ver: 1,
-        args: serde_json::json!({}),
-    };
-    Ok(AgentCommand::Command {
-        envelope: serde_json::value::to_raw_value(&envelope)?,
-    })
+    protocol_state::daemon_command("agent.list", serde_json::json!({}))
 }
 
 /// Hands the rows of an `agent.list` answer to the names port; an answer that does not read as a roster is logged and dropped —

@@ -2034,6 +2034,33 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A `..` name never passes: one that climbs out of the root lands outside it, and one that comes back inside is
+    /// named there by other names than the ones asked.
+    #[test]
+    fn resolve_within_refuses_a_parent_name_whether_it_leaves_the_root_or_comes_back() {
+        let dir = temp_dir("contain-parent");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("f.txt"), "f").unwrap();
+        std::fs::write(dir.join("outside.txt"), "o").unwrap();
+        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(
+            resolve_within(
+                &root,
+                &canonical_root,
+                &["..", "outside.txt"],
+                same_spelling
+            )
+            .unwrap(),
+            Containment::Outside(std::fs::canonicalize(dir.join("outside.txt")).unwrap())
+        );
+        assert_eq!(
+            resolve_within(&root, &canonical_root, &["a", "..", "f.txt"], same_spelling).unwrap(),
+            Containment::Alias(std::fs::canonicalize(root.join("f.txt")).unwrap())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A path longer than Windows' 260-character limit compares with its short root: both sides are canonicalized in
     /// one form.
     #[test]

@@ -61,9 +61,6 @@ vi.mock('../../store/agentStore', () => ({
     { getState: () => agentStoreState },
   ),
 }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: vi.fn(async () => null),
-}))
 
 // ── Slot stub — attaches a mount counter ─────────────────────────────────────────────
 // A slot is drawn in a leaf with `key = slot id`; a leaf remount raises this counter again — with DOM node identity, "same instance survived" is measured from two sides.

@@ -2,12 +2,11 @@
 //
 // ★ADR-0064 slot menu contribution co-location★: knowledge of the tree (agent_list) content is gathered in this module (the common part is owned by '*').
 
-import { open } from '@tauri-apps/plugin-dialog'
-
 import { t } from '../i18n'
 import type { AgentProfile, AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { pickFolder } from '../api/localOs'
 import { handOverLaunch } from '../lib/launchFeedback'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
@@ -19,8 +18,7 @@ import { registerSlotMenu } from './slotMenu'
 //   immutable afterwards — the mode is picked in the pane "Create agent" submenu, which makes a reserved profile (an activation-time override
 //   was rejected: the activation row menu keeps a single "Activate"). Only registers a claude reserved (inactive) profile (does not spawn).
 async function createReserved(make: (cwd: string) => Promise<AgentProfile>) {
-  const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
-  const cwd = typeof picked === 'string' ? picked : null
+  const cwd = await pickFolder(t('dialog.pickAgentCwd'))
   if (!cwd) return // cancelled — no-op
   const profile = await make(cwd)
   // broadcast can be lost (ws queue full, ws.rs:145) and the subscription comes after layout init (eventBus.ts), so right after creation

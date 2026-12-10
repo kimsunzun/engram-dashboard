@@ -1,6 +1,6 @@
 //
 // Strategy: the actions of viewStore.getState() are injected as hoisted spies (the command calls getState().split(...)).
-//   agentClient·plugin-dialog are stubbed too. registry/slotMenu are the real modules (the registration side effect is observed).
+//   agentClient·the folder picker (pickFolder) are stubbed too. registry/slotMenu are the real modules (the registration side effect is observed).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -27,9 +27,9 @@ vi.mock('../api/clientFactory', () => ({
   getAgentClient: vi.fn(),
 }))
 
-const dialogMock = vi.hoisted(() => ({ open: vi.fn(async () => null as string | null) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: (...a: unknown[]) => dialogMock.open(...(a as [])),
+const pickMock = vi.hoisted(() => ({ pickFolder: vi.fn(async (_title: string) => null as string | null) }))
+vi.mock('../api/localOs', () => ({
+  pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
 import './slotCommands' // side-effect register
@@ -44,7 +44,7 @@ beforeEach(() => {
   vs.split.mockClear(); vs.closeSlot.mockClear(); vs.assignAgent.mockClear()
   vs.setSlotContent.mockClear(); vs.moveSlotToWindow.mockClear()
   clientMock.spawnAgent.mockClear(); clientMock.killAgent.mockClear()
-  dialogMock.open.mockClear(); dialogMock.open.mockResolvedValue(null)
+  pickMock.pickFolder.mockClear(); pickMock.pickFolder.mockResolvedValue(null)
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -102,16 +102,16 @@ describe('core content (slotContentCommands) routing', () => {
     expect(vs.setSlotContent).not.toHaveBeenCalled()
   })
 
-  it('slot.createAgentHere: cwd picked in the dialog → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
-    dialogMock.open.mockResolvedValue('C:/picked')
+  it('slot.createAgentHere: cwd picked in the shell folder picker → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
+    pickMock.pickFolder.mockResolvedValue('C:/picked')
     clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'brand-new' }, notices: [] })
     await run('slot.createAgentHere', CTX)
-    expect(dialogMock.open).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: false }))
+    expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/picked', 'claude')
     expect(vs.assignAgent).toHaveBeenCalledWith('v1', 's1', 'brand-new')
   })
-  it('slot.createAgentHere: dialog cancelled (null) → no spawn/assign (no-op)', async () => {
-    dialogMock.open.mockResolvedValue(null)
+  it('slot.createAgentHere: picker cancelled (null) → no spawn/assign (no-op)', async () => {
+    pickMock.pickFolder.mockResolvedValue(null)
     await run('slot.createAgentHere', CTX)
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
     expect(vs.assignAgent).not.toHaveBeenCalled()

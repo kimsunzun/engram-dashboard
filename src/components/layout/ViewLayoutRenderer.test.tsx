@@ -55,11 +55,11 @@ vi.mock('../../store/agentStore', () => ({
   ),
 }))
 
-// ── Native folder dialog stub (ADR-0064) — slot.createAgentHere / agentlist.createAgent call
-//    @tauri-apps/plugin-dialog open. The return (path/null) is swapped per test. ──
-const dialogMock = vi.hoisted(() => ({ open: vi.fn(async () => null as string | null) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: (...args: unknown[]) => dialogMock.open(...(args as [])),
+// ── Native folder picker stub (ADR-0064 · ADR-0492) — slot.createAgentHere / agentlist.createAgent call the shell's
+//    os_pick_folder through pickFolder. The return (path/null) is swapped per test. ──
+const pickMock = vi.hoisted(() => ({ pickFolder: vi.fn(async (_title: string) => null as string | null) }))
+vi.mock('../../api/localOs', () => ({
+  pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
 // ── Three slot stubs — only check mount presence and the props passed, with no real subscription/xterm ─────────────────
@@ -1023,8 +1023,8 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     moveSlotToWindowSpy.mockClear()
     clientMock.spawnAgent.mockClear()
     clientMock.killAgent.mockClear()
-    dialogMock.open.mockClear()
-    dialogMock.open.mockResolvedValue(null)
+    pickMock.pickFolder.mockClear()
+    pickMock.pickFolder.mockResolvedValue(null)
     // ★Tab ownership model (ADR-0057)★: without viewIdOverride, ViewLayoutRenderer falls back to useCurrentViewId() (this webview window's
     //   active tab) to fill ctx.viewId. Set the main window (#/) context and inject windows["main"].active=ACTIVE_VIEW
     //   → the fallback path picks ACTIVE_VIEW. Layout actions are also injected into the store (single surface).
