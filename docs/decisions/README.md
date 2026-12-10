@@ -512,3 +512,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0492](0492-library-file-reads-and-os-open-stay-inside-the-mount.md) | Library file reads and OS open stay inside the mount | Accepted (partly replaced by ADR-0494: decisions 2 3 5 and 6 as landed) |
 | [0493](0493-shared-client-parts-one-floating-layer-one-confirm-dialog.md) | Shared client parts: one floating layer, one confirm dialog, one editor with read-only and no-card modes, find-and-focus by per-slot recency in the shell | Accepted |
 | [0494](0494-detail-reads-as-landed-sorted-bounded-member-pages-the.md) | Detail reads as landed: sorted bounded member pages, the verbatim target as equality key, a checked-to-cap text verdict | Accepted |
+| [0495](0495-the-shell-names-every-known-agent-from-the-daemons-agentlist.md) | The shell names every known agent from the daemon's agent.list, and the Agent Presets panel title follows the agent tree's name rule | Accepted |
