@@ -1,7 +1,7 @@
 # ADR-0492: Library file reads and OS open stay inside the mount
 
-- Status: Accepted (2026-12-10, basis: TRD review passed at `53398e92` (full, 6 rounds; containment and the OS-call recheck from review rounds 1 to 5); the open allowlist waits on hold 22)
-- Related: TRD `docs/process/S25-preset-library/trd.md` 11a (2) · 1-9 「Local OS requests」 · 2-4 hold 22 · PRD R15 · SD16 · SD31 · ADR-0365 (links inside the library) · ADR-0270 (shell does not depend on agent or asset-library) · ADR-0325 (file identity)
+- Status: Accepted (2026-12-10, basis: TRD review passed at `53398e92` (full, 6 rounds; containment and the OS-call recheck from review rounds 1 to 5); the open allowlist waits on hold 22) · partly replaced by ADR-0494 (decisions 2 3 5 and 6 as landed)
+- Related: TRD `docs/process/S25-preset-library/trd.md` 11a (2) · 1-9 「Local OS requests」 · 2-4 hold 22 · PRD R15 · SD16 · SD31 · ADR-0365 (links inside the library) · ADR-0270 (shell does not depend on agent or asset-library) · ADR-0325 (file identity) · Amended by ADR-0494 (decisions 2 3 5 and 6 as landed)
 
 ## Context
 The library screen shows file bodies and a skill's Files list, and lets the user open a file in the OS (PRD SD31: a double-click opens externally) or reveal it. The webview is trusted code but shows untrusted file content, and the webview's opener permission today covers only `opener:allow-open-url` for two usage pages. An unrestricted `os_open_path` would be a widened opener in effect. A path-key comparison checks spelling, not where a junction leads (review rounds 1 and 2). The detail body also needs a daemon-side read (11a (2)), since `library.read` today answers the row, the absolute path, references, an excerpt and settings fields but not the file text.

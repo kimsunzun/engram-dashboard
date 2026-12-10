@@ -508,5 +508,6 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0489](0489-the-built-in-mount-is-named-built-in-was-engram.md) | The built-in mount is named built-in (was engram) | Accepted |
 | [0490](0490-new-agents-get-a-preset-from-one-daemon-setting-stored-in.md) | New agents get a preset from one daemon setting stored in the profile registry | Proposed |
 | [0491](0491-launch-notices-delivery-mode-per-caller-recorded-on-reply-or.md) | Launch notices: delivery mode per caller, recorded on reply or on the popup's acknowledgement | Accepted |
-| [0492](0492-library-file-reads-and-os-open-stay-inside-the-mount.md) | Library file reads and OS open stay inside the mount | Accepted |
+| [0492](0492-library-file-reads-and-os-open-stay-inside-the-mount.md) | Library file reads and OS open stay inside the mount | Accepted (partly replaced by ADR-0494: decisions 2 3 5 and 6 as landed) |
 | [0493](0493-shared-client-parts-one-floating-layer-one-confirm-dialog.md) | Shared client parts: one floating layer, one confirm dialog, one editor with read-only and no-card modes, find-and-focus by per-slot recency in the shell | Accepted |
+| [0494](0494-detail-reads-as-landed-sorted-bounded-member-pages-the.md) | Detail reads as landed: sorted bounded member pages, the verbatim target as equality key, a checked-to-cap text verdict | Accepted |
