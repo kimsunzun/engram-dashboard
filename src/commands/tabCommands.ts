@@ -231,7 +231,16 @@ function optionalUuidArg(v: unknown, name: string): string | null {
 }
 
 // SlotContent union tag whitelist (set_slot_content validation — ADR-0060/0063). ★Order = declared spelling★: whatever letter case the caller uses, the tag sent to the backend folds to an element of this array (CLI and this surface must agree).
-const SLOT_CONTENT_TYPES = ['empty', 'agent', 'agent_list', 'usage', 'reference_graph', 'settings'] as const
+const SLOT_CONTENT_TYPES = [
+  'empty',
+  'agent',
+  'agent_list',
+  'usage',
+  'reference_graph',
+  'settings',
+  'library',
+  'agent_presets',
+] as const
 
 const USAGE_SHOW_FIELDS = ['show_claude', 'show_codex'] as const
 
@@ -269,6 +278,21 @@ function validateSlotContent(content: { type: string } & Record<string, unknown>
     case 'agent_list':
     case 'reference_graph':
       // Unit variant with no extra fields — passes when the tag matches (extra fields are ignored by the backend).
+      break
+    case 'library':
+      // Only the shape is checked here — the shell refuses a number outside 1–4 and a number another slot shows (ADR-0428).
+      if (typeof content.number !== 'number' || !Number.isInteger(content.number)) {
+        throw new Error(
+          `[layout.setSlotContent] library variant requires an integer number (got: ${JSON.stringify(content)})`,
+        )
+      }
+      break
+    case 'agent_presets':
+      if (typeof content.agent_id !== 'string' || content.agent_id.length === 0) {
+        throw new Error(
+          `[layout.setSlotContent] agent_presets variant requires a string agent_id (got: ${JSON.stringify(content)})`,
+        )
+      }
       break
     case 'settings':
       // Only the shape is checked here — the shell refuses a tab it does not open and lists the ones it does (ADR-0462).

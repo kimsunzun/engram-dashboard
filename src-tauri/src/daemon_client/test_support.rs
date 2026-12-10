@@ -340,6 +340,30 @@ impl ThemeWindows for NoThemeWindows {
 
 struct NoSettingsEvents;
 
+struct NoViewEvents;
+
+impl crate::layout::library_view::ViewStateEvents for NoViewEvents {
+    fn library_view_updated(
+        &self,
+        _windows: &[String],
+        _notice: &crate::layout::library_view::LibraryViewNotice,
+    ) {
+    }
+    fn library_selection(&self, _selection: &crate::layout::library_view::LibrarySelection) {}
+    fn library_collapse(
+        &self,
+        _windows: &[String],
+        _notice: &crate::layout::library_view::LibraryCollapseNotice,
+    ) {
+    }
+    fn agent_presets_collapse(
+        &self,
+        _windows: &[String],
+        _notice: &crate::layout::library_view::AgentPresetsNotice,
+    ) {
+    }
+}
+
 impl SettingsEvents for NoSettingsEvents {
     fn changed(&self, _change: &SettingsSnapshot) {}
     fn theme_default_changed(&self) {}
@@ -378,6 +402,7 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
             Arc::default(),
             Arc::new(PopupCounter::default()),
         )),
+        view_events: Arc::new(NoViewEvents),
     })
 }
 

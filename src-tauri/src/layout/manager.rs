@@ -25,6 +25,10 @@
 //!    is forced up within the same operation.
 //! 5. **Multiple agent references allowed:** the same `agent_id` can be assigned to slots of two different Views (two windows watch the same
 //!    agent, progress independent · ADR-0046). A different matter from "one View in two windows" (forbidden by invariant 2).
+//! 6. **One holder per library number:** at most one live slot (in a window) shows `SlotContent::Library { number }` for each number.
+//!    The public write `set_slot_content` refuses a second (`LibraryHeld`), restore folds repeats (`fold_repeated_libraries`) and the
+//!    pop-out revalidates in its phase C (`apply::move_slot`); the private `write_slot_content` does not check, because the pop-out's
+//!    phase A copies the slot through it into a temporary view in no window (ADR-0428).
 //!
 //! ## ★Side table of unknown slot content★
 //! Slot content is written only through `write_slot_content`, and views are removed only through `remove_view`; those two and `close_slot` reap the `unknown_content` side table entries. Calling `tree::set_in_tree` directly or removing from `views` directly revives old raw text in a slot the user changed when saving (§12 R6). The free/occupied decision is `slot_is_free` alone.
@@ -38,14 +42,17 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::dock::{self, DockAnchor, DockSide, DockTreeError};
+use super::find_focus::Recency;
+use super::find_focus::{Candidate, FocusKind, Wanted};
 use super::geometry::{self, has_area, PxRect, RectF64};
+use super::library_view::Panels;
 use super::numbering;
 use super::reference_graph::GraphViewers;
 use super::tab_name::effective_tab_name;
 use super::tree;
 use super::types::{
-    LayoutNode, SlotContent, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View, ViewMeta,
-    ViewSnapshot,
+    LayoutNode, SlotContent, SlotGeneration, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View,
+    ViewMeta, ViewSnapshot,
 };
 use crate::theme::UiTheme;
 use crate::ui_text::Lang;
@@ -81,6 +88,10 @@ pub enum LayoutError {
     SplitTooDeep,
     #[error("the tab name is empty — empty text · whitespace-only names are not accepted")]
     EmptyName,
+    /// Another live slot already shows that library number — a number is shown in one place at a time.
+    // ADR-0428
+    #[error("Library {number} is already open in slot {slot} — focus it with libraryView.open {number} (or slot.openUnique), or close it first")]
+    LibraryHeld { number: u8, slot: Uuid },
 }
 
 /// The result of `ViewManager::set_split_ratio` — `ratio` is the value the shell holds now (just written if `Applied`, otherwise the untouched original).
@@ -332,8 +343,17 @@ pub struct ViewManager {
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
-    // The Reference Graph viewers' registrations, last-touched value and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
+    // The Reference Graph viewers' registrations and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
     pub(super) graph_viewers: GraphViewers,
+    // Find-and-focus: when each live slot was last focused or touched, bound to its content; not saved; pruned on every change. Rules: `super::find_focus`.
+    pub(super) recency: Recency,
+    // Slot → content generation, raised on every content write (`write_slot_content`) and given anew to every slot a restore accept brings in (`adopt_restored`); pruned on every change by the slots the views still hold (`bump_version` → `prune_generations`), so a slot moved between views keeps it. Not saved — a boot-restored slot starts at 0. Rules: `super::find_focus`.
+    pub(super) content_generations: HashMap<Uuid, u64>,
+    next_generation: u64,
+    // Per-number library view state, the shared collapse toggles and the agent preset slot's collapse (`super::library_view`) — saved in `state.json` beside the windows.
+    pub(super) panels: Panels,
+    // +1 on every `panels` change — the writer's third change number (`state::convert::StateRevision`); never reset, like `attrs_rev`.
+    pub(super) panels_rev: u64,
 }
 
 impl Default for ViewManager {
@@ -419,6 +439,11 @@ impl ViewManager {
             agent_names: HashMap::new(),
             lang: Lang::default(),
             graph_viewers: GraphViewers::default(),
+            recency: Recency::default(),
+            content_generations: HashMap::new(),
+            next_generation: 0,
+            panels: Panels::default(),
+            panels_rev: 0,
         }
     }
 
@@ -566,6 +591,13 @@ impl ViewManager {
             split_rects: geo.splits,
             ratio_min: tree::RATIO_MIN,
             ratio_max: tree::RATIO_MAX,
+            slot_generations: tree::slot_ids(&v.layout)
+                .into_iter()
+                .map(|slot_id| SlotGeneration {
+                    slot_id,
+                    generation: self.content_generation(slot_id),
+                })
+                .collect(),
             version: self.version,
         })
     }
@@ -734,6 +766,8 @@ impl ViewManager {
     fn bump_version(&mut self) {
         self.version += 1;
         self.prune_graph_viewers();
+        self.prune_recency();
+        self.prune_generations();
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────────────
@@ -750,6 +784,9 @@ impl ViewManager {
             return Err(LayoutError::SlotNotFound(slot_id));
         }
         self.forget_unknown(view_id, slot_id);
+        self.next_generation += 1;
+        self.content_generations
+            .insert(slot_id, self.next_generation);
         Ok(())
     }
 
@@ -1126,13 +1163,22 @@ impl ViewManager {
         Ok(())
     }
 
-    // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union (Empty/Agent/AgentList/Usage). ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense).
+    // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union. ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense) — except that a library number already shown by another live slot is refused (`LibraryHeld`); writing it again into the slot that shows it is not a conflict.
+    // ADR-0428: the uniqueness check sits on this public door, not on `write_slot_content` — the pop-out's phase A copies a library slot through that private door into a view in no window, which is no second holder (`apply::move_slot` revalidates in phase C).
     pub fn set_slot_content(
         &mut self,
         view_id: Uuid,
         slot_id: Uuid,
         content: SlotContent,
     ) -> Result<(), LayoutError> {
+        if let SlotContent::Library { number } = content {
+            if let Some(holder) = self.library_holder(number, Some(slot_id)) {
+                return Err(LayoutError::LibraryHeld {
+                    number,
+                    slot: holder.slot,
+                });
+            }
+        }
         self.write_slot_content(view_id, slot_id, content)?;
         self.bump_version();
         Ok(())
@@ -1149,6 +1195,48 @@ impl ViewManager {
         self.remember_unknown(view_id, slot_id, raw);
         self.bump_version();
         Ok(())
+    }
+
+    /// The live slot (in a window) showing library `number`, `except` left out — at most one by the rule of [`Self::set_slot_content`].
+    // ADR-0428
+    pub fn library_holder(&self, number: u8, except: Option<Uuid>) -> Option<Candidate> {
+        let wanted = Wanted {
+            kind: FocusKind::Library,
+            library: Some(number),
+            agent: None,
+        };
+        self.candidates(&wanted, except).into_iter().next()
+    }
+
+    /// Restore's fold: a library slot whose number is outside 1–4, or whose number a slot earlier in window-number order → tab row →
+    /// tree preorder already shows, becomes an empty slot. Answers (window id, tab, slot, number) of each one folded.
+    // ADR-0428
+    pub(crate) fn fold_repeated_libraries(&mut self) -> Vec<(String, ViewId, Uuid, u8)> {
+        let mut seen = HashSet::new();
+        let mut folded = Vec::new();
+        for found in self.candidates(&Wanted::kind(FocusKind::Library), None) {
+            let super::find_focus::Identity::Library(number) = found.identity else {
+                continue;
+            };
+            if super::types::LIBRARY_NUMBERS.contains(&number) && seen.insert(number) {
+                continue;
+            }
+            let window_id = self
+                .windows
+                .get(&found.window)
+                .map(|w| w.window_id.clone())
+                .unwrap_or_default();
+            if self
+                .write_slot_content(found.view, found.slot, SlotContent::Empty)
+                .is_ok()
+            {
+                folded.push((window_id, found.view, found.slot, number));
+            }
+        }
+        if !folded.is_empty() {
+            self.bump_version();
+        }
+        folded
     }
 
     // ── move_slot_to_window 2-phase support (§5-3) ───────────────────────────
@@ -1540,6 +1628,12 @@ impl ViewManager {
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
             graph_viewers: _,
+            // Memory of the live run's slots: the copy's slots start untouched, and get fresh generations below.
+            recency: _,
+            content_generations: _,
+            next_generation: _,
+            panels,
+            panels_rev: _,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)
@@ -1585,6 +1679,11 @@ impl ViewManager {
         live.active = main.active;
         live.attrs = main.attrs;
         live.placement_memo = PlacementMemo::default();
+        // ADR-0493: a copy can bring back a slot id of this run with other content — a fresh generation drops every report sent for the old one.
+        for slot in views.values().flat_map(|v| tree::slot_ids(&v.layout)) {
+            self.next_generation += 1;
+            self.content_generations.insert(slot, self.next_generation);
+        }
         self.views.extend(views);
         self.view_owner.extend(view_owner);
         self.unknown_content.extend(unknown_content);
@@ -1597,6 +1696,7 @@ impl ViewManager {
             window.number = number;
             self.insert_window_entry(label, window);
         }
+        self.replace_panels(panels);
         self.bump_version();
         self.attrs_rev += 1;
         Ok(removed)
@@ -3988,6 +4088,30 @@ mod tests {
         )
         .unwrap();
         (mgr, a, b, p)
+    }
+
+    // ADR-0493: a copy may bring back slot ids of this run with other content — its slots get fresh generations, and the old run's
+    //   entries go with their slots.
+    #[test]
+    fn adopt_restored_gives_the_copys_slots_fresh_generations_and_drops_the_old_runs() {
+        let mut mgr = ViewManager::new();
+        let old_main = main_active(&mgr);
+        let old_slot = first_slot_of(&mgr, old_main);
+        mgr.set_slot_content(old_main, old_slot, SlotContent::AgentList)
+            .unwrap();
+        let held = mgr.content_generation(old_slot);
+        let (fresh, a, b, p) = restored_with_popout("slot-popup-2");
+        let copied: Vec<Uuid> = [a.id, b.id, p.id]
+            .iter()
+            .flat_map(|view| tree::slot_ids(&fresh.views[view].layout))
+            .collect();
+
+        mgr.adopt_restored(fresh).unwrap();
+
+        assert!(!mgr.content_generations.contains_key(&old_slot));
+        for slot in copied {
+            assert!(mgr.content_generation(slot) > held, "{slot}");
+        }
     }
 
     #[test]

@@ -332,6 +332,50 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
+  // ADR-0428: until the screens are built, a stand-in names the slot — never the empty-slot "+", which invites replacing it.
+  it('content.type=library slot → the stand-in panel names it "Library <n>" and fills the slot (no +)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'library', number: 2 })} focusedSlotId={null} />)
+    const panel = frameOf('s1').querySelector('[data-slot-pending]')
+    expect(panel?.textContent).toContain('Library 2')
+    expect(panel?.textContent).toContain('This screen is not built yet.')
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  it('the stand-in panel is a region named by its title, described by its line, with a visible keyboard focus ring', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'library', number: 3 })} focusedSlotId={null} />)
+    const panel = frameOf('s1').querySelector<HTMLElement>('[data-slot-pending]')!
+    expect(panel.getAttribute('role')).toBe('region')
+    expect(panel.getAttribute('aria-label')).toBe('Library 3')
+    const described = document.getElementById(panel.getAttribute('aria-describedby') ?? '')
+    expect(described?.textContent).toBe('This screen is not built yet.')
+    // Tailwind 4: outline-none would turn the focus-visible ring's outline style off (jsdom computes no Tailwind, so the classes are checked).
+    expect(panel.className.split(' ')).toEqual(
+      expect.arrayContaining(['focus-visible:outline', 'focus-visible:outline-1', 'focus-visible:outline-accent']),
+    )
+    expect(panel.className.split(' ')).not.toContain('outline-none')
+    // The title is primary text in the theme's foreground; the line under it stays muted.
+    expect(panel.querySelector('span')?.className).toBe('text-foreground')
+    expect(described?.className).toBe('text-muted')
+  })
+
+  // The shell's tab name for an asleep agent comes from its name, so the panel reads the profile when the roster lacks it.
+  it('content.type=agent_presets slot of an asleep agent → the panel names it from its profile, as the tab does', () => {
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: 'QA shown', cwd: '/tmp', parent_id: null, created_at: 0, epoch: 1 }]
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
+    const panel = frameOf('s1').querySelector('[data-slot-pending]')!
+    expect(panel.getAttribute('aria-label')).toBe('Presets - qa-presets')
+    expect(panel.textContent).toContain('Presets - qa-presets')
+  })
+
+  it('content.type=agent_presets slot → the stand-in panel names the agent, the agent word when the roster lacks it', () => {
+    render(
+      <ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'nobody' })} focusedSlotId={null} />,
+    )
+    expect(frameOf('s1').querySelector('[data-slot-pending]')?.textContent).toContain('Presets - Agent')
+    expect(emptyIcons()).toHaveLength(0)
+  })
+
   it('content.type=usage slot → UsageSlot receives the slot content (show_*) and mounts (hasContent=true)', () => {
     render(
       <ViewLayoutRenderer

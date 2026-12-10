@@ -3,6 +3,8 @@ pub mod autostart;
 pub mod discovery;
 pub mod first_paint;
 pub mod layout;
+// ADR-0428: the library view-state notices and the find-and-focus report (`slot_focus_report` · `view_states`).
+pub mod library_view;
 // ADR-0468: the webview's read of the last relayed peer state.
 pub mod peer_state;
 pub mod popout;
@@ -30,6 +32,7 @@ pub use autostart::*;
 pub use discovery::*;
 pub use first_paint::*;
 pub use layout::*;
+pub use library_view::*;
 pub use peer_state::*;
 pub use popout::*;
 pub use reference_graph::*;

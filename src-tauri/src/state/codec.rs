@@ -15,7 +15,9 @@ use uuid::Uuid;
 use super::schema::{
     Bounds, StateFile, TabEntry, TabStrip, WindowEntry, WindowKind, STATE_VERSION,
 };
+use crate::layout::library_view::{self, AgentPresetsCollapse, LibraryViewState, SavedPanels};
 use crate::layout::numbering;
+use crate::layout::types::LIBRARY_NUMBERS;
 use crate::theme::UiTheme;
 
 /// The read cap and also the write cap — text over it makes the next boot fold the whole file as unusable (I4). The caller reads with `engram_dashboard_base::file::read_file_capped` using this value.
@@ -72,6 +74,14 @@ pub enum DecodeWarning {
         window_id: String,
         raw: String,
     },
+    /// A part of the library screens' view state that cannot be read — `field` = `library_views` (one number: `entry`) ·
+    /// `library_collapse` · `agent_presets_collapse`; that part reads as the default and the windows are kept.
+    // ADR-0428
+    PanelDropped {
+        field: &'static str,
+        entry: Option<String>,
+        reason: String,
+    },
 }
 
 impl fmt::Display for DecodeWarning {
@@ -98,6 +108,17 @@ impl fmt::Display for DecodeWarning {
                     "number {raw} of window {window_id} is unusable — discarding it"
                 )
             }
+            DecodeWarning::PanelDropped {
+                field,
+                entry,
+                reason,
+            } => match entry {
+                Some(entry) => write!(
+                    f,
+                    "{field} entry {entry} is unusable — using the default: {reason}"
+                ),
+                None => write!(f, "{field} is unusable — using the default: {reason}"),
+            },
         }
     }
 }
@@ -123,12 +144,19 @@ pub fn decode_parsed(parsed: Parsed) -> Result<(StateFile, Vec<DecodeWarning>), 
         .enumerate()
         .filter_map(|(index, raw)| decode_window(index, raw, &mut warnings))
         .collect();
+    let panels = decode_panels(
+        head.library_views,
+        head.library_collapse,
+        head.agent_presets_collapse,
+        &mut warnings,
+    );
     let state = StateFile {
         version: STATE_VERSION,
         saved_at_ms: head.saved_at_ms,
         clean_exit: head.clean_exit,
         resolved_crash_copy: head.resolved_crash_copy,
         windows,
+        panels,
     };
     Ok((state, warnings))
 }
@@ -189,6 +217,88 @@ struct Head {
     clean_exit: bool,
     resolved_crash_copy: Option<String>,
     windows: Vec<Value>,
+    // Read as raw values so a part that cannot be read folds to its default instead of failing the head (`decode_panels`).
+    #[serde(default)]
+    library_views: Value,
+    #[serde(default)]
+    library_collapse: Value,
+    #[serde(default)]
+    agent_presets_collapse: Value,
+}
+
+/// The library screens' view state, part by part — an absent part is the default without a warning; an unreadable part (or
+/// one number of `library_views`) is the default with a [`DecodeWarning::PanelDropped`]. A part goes through the checks a write
+/// runs (`library_view::check_state` · `check_collapse`), and the numbers are admitted in ascending order, after both header
+/// parts, while the whole fits the saved part's size cap (`library_view::admit_view`) — a hand-edited or foreign file cannot
+/// make every later save fail.
+// ADR-0428
+fn decode_panels(
+    views: Value,
+    collapse: Value,
+    agent_presets: Value,
+    warnings: &mut Vec<DecodeWarning>,
+) -> SavedPanels {
+    let mut drop = |field: &'static str, entry: Option<String>, reason: String| {
+        warnings.push(DecodeWarning::PanelDropped {
+            field,
+            entry,
+            reason,
+        })
+    };
+    let mut panels = SavedPanels::default();
+    // The small parts first, so the library numbers are admitted against what the whole will hold.
+    match agent_presets {
+        Value::Null => {}
+        raw => match AgentPresetsCollapse::deserialize(&raw) {
+            Ok(state) => panels.agent_presets_collapse = state,
+            Err(e) => drop("agent_presets_collapse", None, e.to_string()),
+        },
+    }
+    match collapse {
+        Value::Null => {}
+        raw => match std::collections::BTreeMap::<String, bool>::deserialize(&raw)
+            .map_err(|e| e.to_string())
+            .and_then(|map| library_view::check_collapse(map).map_err(|e| e.to_string()))
+        {
+            Ok(map) => panels.library_collapse = map,
+            Err(reason) => drop("library_collapse", None, reason),
+        },
+    }
+    match views {
+        Value::Null => {}
+        Value::Object(map) => {
+            let mut read = std::collections::BTreeMap::new();
+            for (key, raw) in map {
+                let entry = Some(raw_for_warning(&Value::String(key.clone())));
+                let number = key
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| LIBRARY_NUMBERS.contains(n));
+                match (number, LibraryViewState::deserialize(&raw)) {
+                    (Some(number), Ok(state)) => {
+                        read.insert(number, (entry, state));
+                    }
+                    (None, _) => drop(
+                        "library_views",
+                        entry,
+                        "not a library number 1–4".to_string(),
+                    ),
+                    (Some(_), Err(e)) => drop("library_views", entry, e.to_string()),
+                }
+            }
+            for (number, (entry, state)) in read {
+                if let Err(e) = library_view::admit_view(&mut panels, number, state) {
+                    drop("library_views", entry, e.to_string());
+                }
+            }
+        }
+        other => drop(
+            "library_views",
+            None,
+            format!("not an object: {}", raw_for_warning(&other)),
+        ),
+    }
+    panels
 }
 
 /// The `kind` spelling of [`WindowKind`] — the same `rename_all`, so the same spelling (the round-trip test holds them against each other).
@@ -410,6 +520,7 @@ mod tests {
         let second = tab("Tab two", known(SlotContent::AgentList));
         let popout = tab("View 3", known(SlotContent::ReferenceGraph));
         StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1_759_400_000_000,
             clean_exit: false,
@@ -1118,6 +1229,7 @@ mod tests {
         }
         let only = tab("Deep tab", layout);
         StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,

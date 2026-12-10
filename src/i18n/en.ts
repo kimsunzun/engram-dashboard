@@ -47,6 +47,11 @@ export const en = {
     scrollToBottom: 'Scroll to bottom',
     // A slot kind this build does not know — the screen draws only an icon; this text is its name and tooltip.
     foreignContent: 'Unknown content',
+    // ADR-0428: the stand-in panel of the library and agent preset slots until their screens are built — the slot's name, then one line.
+    libraryTitle: 'Library {number}',
+    presetsTitle: 'Presets - {agent}',
+    presetsAgentUnknown: 'Agent',
+    screenPending: 'This screen is not built yet.',
   },
   window: {
     create: 'New window',

@@ -14,6 +14,7 @@ import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
 import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
 import SettingsSlot from '../../slots/settings/SettingsSlot'
+import PendingScreenSlot from '../../slots/PendingScreenSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
 import { agentPresence } from '../agent/mergeTreeNodes'
@@ -202,12 +203,13 @@ const SlotBody = memo(function SlotBody({
           : presence === 'reserved'
             ? 'stopped'
             : 'noTarget'
-  // The agent_list, usage, reference_graph and settings variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
+  // The agent_list, usage, reference_graph, settings, library and agent_presets variants are renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
   const isAgentList = node.content.type === 'agent_list'
   const isUsage = node.content.type === 'usage'
   const isReferenceGraph = node.content.type === 'reference_graph'
   const isSettings = node.content.type === 'settings'
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings
+  const isPendingScreen = node.content.type === 'library' || node.content.type === 'agent_presets'
+  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isPendingScreen
   return (
     <div
       ref={borderRef}
@@ -277,6 +279,14 @@ const SlotBody = memo(function SlotBody({
         ) : node.content.type === 'settings' ? (
           // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
           <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
+        ) : node.content.type === 'library' ? (
+          // ADR-0428: a stand-in until the library screen is built.
+          <PendingScreenSlot slotId={node.id} title={t('slot.libraryTitle', { number: String(node.content.number) })} />
+        ) : node.content.type === 'agent_presets' ? (
+          <PendingScreenSlot
+            slotId={node.id}
+            title={t('slot.presetsTitle', { agent: presetsAgentName(node.content.agent_id, agents, profiles) })}
+          />
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280
@@ -331,6 +341,19 @@ const SlotBody = memo(function SlotBody({
     </div>
   )
 })
+
+/**
+ * The agent an agent preset slot edits, by the name the shell's tab name uses (`tab_name::slot_label` — the agent's `name`, not
+ * its tree display name): the live roster's, else the profile's for an agent that is asleep; the agent word when neither has it.
+ */
+function presetsAgentName(
+  agentId: string,
+  agents: readonly { id: string; name: string }[],
+  profiles: readonly { id: string; name: string }[],
+): string {
+  const name = agents.find(a => a.id === agentId)?.name ?? profiles.find(p => p.id === agentId)?.name
+  return name !== undefined && name.trim() !== '' ? name : t('slot.presetsAgentUnknown')
+}
 
 /**
  * The open slot menu — assembles the menu ctx. ★If the menu gains store state to show, subscribe here and carry it in ctx (ADR-0252)★ — menu contributions read only ctx (ADR-0064), and subscribing here makes the open menu redraw with that state, the subscription living only while the menu is open. No store state is carried now.

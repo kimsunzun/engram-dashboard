@@ -19,6 +19,8 @@ pub enum SlotKind {
     Usage,
     ReferenceGraph,
     Settings,
+    Library,
+    AgentPresets,
     Unknown,
 }
 
@@ -36,6 +38,10 @@ pub struct LayoutRow {
     pub content: SlotKind,
     pub agent_id: Option<String>,
     pub agent: Option<String>,
+    /// The number of a `Library` area.
+    pub library: Option<u32>,
+    /// Whose presets an `AgentPresets` area edits — the display name, else the agent id (not in the shell roster).
+    pub presets_of: Option<String>,
     pub focused: bool,
     pub x: f64,
     pub y: f64,
@@ -101,6 +107,18 @@ fn all_rows(mgr: &ViewManager, keep_tab: impl Fn(&WindowLabel, ViewId) -> bool) 
                         .and_then(|id| mgr.agent_name(id))
                         .map(str::to_string),
                     agent_id,
+                    library: match content {
+                        SlotContent::Library { number } => Some(u32::from(*number)),
+                        _ => None,
+                    },
+                    presets_of: match content {
+                        SlotContent::AgentPresets { agent_id } => Some(
+                            mgr.agent_name(agent_id)
+                                .unwrap_or(agent_id.as_str())
+                                .to_string(),
+                        ),
+                        _ => None,
+                    },
                     focused: view.focused_slot_id == Some(slot),
                     x: round2(rect.x0),
                     y: round2(rect.y0),
@@ -121,6 +139,8 @@ fn kind(content: &SlotContent) -> SlotKind {
         SlotContent::Usage { .. } => SlotKind::Usage,
         SlotContent::ReferenceGraph => SlotKind::ReferenceGraph,
         SlotContent::Settings { .. } => SlotKind::Settings,
+        SlotContent::Library { .. } => SlotKind::Library,
+        SlotContent::AgentPresets { .. } => SlotKind::AgentPresets,
     }
 }
 

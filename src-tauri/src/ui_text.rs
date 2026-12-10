@@ -257,6 +257,10 @@ pub enum TabWord {
     ReferenceGraph,
     /// The settings slot, whatever tab it shows (ADR-0462).
     Settings,
+    /// A library slot — the tab name adds its number ("Library 1").
+    Library,
+    /// An agent preset slot — the tab name adds the agent ("Presets - <agent>", PRD SD42: content first).
+    Presets,
     /// A slot holding content this build does not know — not a `SlotContent` variant (the in-memory content is `Empty`, the
     /// raw value sits in a side table).
     Foreign,
@@ -264,13 +268,15 @@ pub enum TabWord {
 
 impl TabWord {
     // Add a new variant here too — a word missing from this list passes `tab_name::is_word` and is seeded as an agent name.
-    pub const ALL: [TabWord; 7] = [
+    pub const ALL: [TabWord; 9] = [
         TabWord::EmptySlot,
         TabWord::AgentUnknown,
         TabWord::AgentTree,
         TabWord::Usage,
         TabWord::ReferenceGraph,
         TabWord::Settings,
+        TabWord::Library,
+        TabWord::Presets,
         TabWord::Foreign,
     ];
 }
@@ -285,6 +291,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::En, TabWord::Usage) => "Usage",
         (Lang::En, TabWord::ReferenceGraph) => "Reference graph",
         (Lang::En, TabWord::Settings) => "Settings",
+        (Lang::En, TabWord::Library) => "Library",
+        (Lang::En, TabWord::Presets) => "Presets",
         (Lang::En, TabWord::Foreign) => "Unknown content",
         (Lang::Ko, TabWord::EmptySlot) => "빈 칸",
         (Lang::Ko, TabWord::AgentUnknown) => "에이전트",
@@ -292,6 +300,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::Ko, TabWord::Usage) => "사용량",
         (Lang::Ko, TabWord::ReferenceGraph) => "참조 그래프",
         (Lang::Ko, TabWord::Settings) => "설정",
+        (Lang::Ko, TabWord::Library) => "라이브러리",
+        (Lang::Ko, TabWord::Presets) => "프리셋",
         (Lang::Ko, TabWord::Foreign) => "알 수 없는 내용",
     }
 }

@@ -48,6 +48,8 @@ use engram_dashboard_protocol::AgentBackendKind;
 use uuid::Uuid;
 
 use super::dock::{DockAnchor, DockSide};
+use super::find_focus::{Candidate, Identity, Wanted};
+use super::library_view::{self, ViewNews, ViewRefused, ViewStateEvents};
 use super::manager::{
     CloseTabOutcome, DockError, DockMove, DockTo, Docked, FocusPolicy, NewWindowPlan, ViewId,
     ViewManager, WindowLabel, WindowTabsSnapshot, MAIN_WINDOW_LABEL,
@@ -791,6 +793,310 @@ pub fn open_reference_graph(
     Ok(opened)
 }
 
+// ── Unique slots (ADR-0428) and find-and-focus (ADR-0493) ─────────────────────────────
+
+/// A slot `slot.openUnique` · `slot.focusLast` · `libraryView.open` · `libraryView.reveal` · `agentPresets.open` showed:
+/// `reused` = an open slot was shown and no content written · `pending` = its window was waiting for its first paint, so the
+/// raise did nothing (`window_ctl::Applied::pending`) · `rows` = that tab's layout rows taken under the lock that showed it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotShown {
+    pub window: NewWindow,
+    pub view: ViewId,
+    pub slot: Uuid,
+    pub reused: bool,
+    pub pending: bool,
+    pub rows: Vec<LayoutRow>,
+}
+
+/// Why a slot was not shown. `NotRaised` = the slot is written and shown but its window could not be brought forward — the
+/// change stands, so it is no refusal (as `OpenSettingsError::NotRaised`).
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ShowSlotError {
+    #[error(transparent)]
+    Target(#[from] TargetError),
+    /// The view-state part refused (`libraryView.reveal`) — nothing changed.
+    #[error(transparent)]
+    View(ViewRefused),
+    #[error("{0}")]
+    NotRaised(String),
+}
+
+impl From<ViewRefused> for ShowSlotError {
+    fn from(e: ViewRefused) -> Self {
+        ShowSlotError::View(e)
+    }
+}
+
+// Under the lock, before notices: what one showing step changed.
+struct Revealed {
+    shown: SlotShown,
+    layout: Option<ViewSnapshot>,
+    tabs: Option<WindowTabsPayload>,
+    news: ViewNews,
+}
+
+/// Where a slot opened with no target goes: the first empty area of main's visible tab (`resolve_spawn_slot`, as
+/// `open_reference_graph`).
+fn default_place(mgr: &ViewManager, what: &str) -> Result<(ViewId, Uuid), TargetError> {
+    let view = mgr.list_tabs(MAIN_WINDOW_LABEL).map_err(applied)?.active;
+    let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {
+        TargetError::Apply(format!(
+            "{e} — main's visible tab has no empty area for {what}; give view_id · slot_id or at to put it in an area"
+        ))
+    })?;
+    Ok((view, slot))
+}
+
+/// The target's area, else [`default_place`].
+fn place_for(
+    mgr: &ViewManager,
+    target: Option<&Target>,
+    what: &str,
+) -> Result<(ViewId, Uuid), TargetError> {
+    match target {
+        Some(target) => locate_slot(mgr, target).map(|(at, slot)| (at.view, slot)),
+        None => default_place(mgr, what),
+    }
+}
+
+/// Under the lock: makes the slot's tab its window's visible one, puts the focus on it (as `slot.focus`) and records it in the
+/// find-and-focus record at `now_ms` — a slot the shell shows counts as focused.
+fn reveal_slot(
+    mgr: &mut ViewManager,
+    subs: &dyn SubscriptionSync,
+    view: ViewId,
+    slot: Uuid,
+    reused: bool,
+    now_ms: u64,
+) -> Result<Revealed, TargetError> {
+    let label = mgr
+        .owner_of(view)
+        .cloned()
+        .ok_or_else(|| TargetError::Apply(format!("tab {view} is in no window")))?;
+    if mgr.list_tabs(&label).map_err(applied)?.active != view {
+        mgr.switch_tab(&label, view).map_err(applied)?;
+    }
+    mgr.set_focused_slot(view, slot).map_err(applied)?;
+    mgr.touch_slot(slot, now_ms);
+    subs.resync(mgr);
+    let window = NewWindow::in_model(mgr, &label)
+        .ok_or_else(|| TargetError::Apply(format!("window not found: {label}")))?;
+    let news = ViewNews {
+        selection: mgr.selection_news(),
+        ..ViewNews::default()
+    };
+    Ok(Revealed {
+        shown: SlotShown {
+            window,
+            view,
+            slot,
+            reused,
+            pending: false,
+            rows: rows::rows_of_views(mgr, &[view]),
+        },
+        layout: mgr.snapshot(view).ok(),
+        tabs: tabs_payload(mgr, &label),
+        news,
+    })
+}
+
+/// After the lock: notices, then the window brought forward (never stealing the foreground from another app).
+fn finish_reveal(
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    control: &dyn WindowControl,
+    revealed: Revealed,
+) -> Result<SlotShown, ShowSlotError> {
+    notify(events, revealed.layout, revealed.tabs);
+    library_view::tell(view_events, &revealed.news);
+    let shown = revealed.shown;
+    match control.apply(&shown.window.window, WindowAction::Raise) {
+        Ok(applied) => Ok(SlotShown {
+            pending: applied.pending,
+            ..shown
+        }),
+        Err(e) => Err(ShowSlotError::NotRaised(format!(
+            "slot {} is shown in window {}, but that window could not be brought forward: {e}",
+            shown.slot, shown.window.number
+        ))),
+    }
+}
+
+/// The live slot showing the same content as `content` — the same kind, and for a library the same number, for an agent or
+/// agent preset slot the same agent; the first in window-number order → tab row → tree preorder.
+fn same_content_slot(mgr: &ViewManager, content: &SlotContent) -> Option<(ViewId, Uuid)> {
+    let same = |held: &SlotContent| match (content, held) {
+        (SlotContent::Agent { agent_id: a }, SlotContent::Agent { agent_id: b }) => a == b,
+        _ => match (Identity::of(content), Identity::of(held)) {
+            (Some(want), Some(have)) => want == have,
+            (None, None) => std::mem::discriminant(content) == std::mem::discriminant(held),
+            _ => false,
+        },
+    };
+    target::windows_in_order(mgr)
+        .into_iter()
+        .find_map(|(_, window)| {
+            target::tabs_of(mgr, window).find_map(|(_, view)| {
+                tree::slot_ids(&view.layout)
+                    .into_iter()
+                    .find(|slot| {
+                        mgr.unknown_content(view.id, *slot).is_none()
+                            && tree::find_slot(&view.layout, *slot).is_some_and(|held| same(held))
+                    })
+                    .map(|slot| (view.id, slot))
+            })
+        })
+}
+
+/// `slot.openUnique` (and `libraryView.open`): if a live slot already shows `content` (any window), that slot is shown —
+/// its tab made visible, focus on it, its window brought forward; otherwise `content` is written into `target` (none = the
+/// first empty area of main's visible tab) and shown. `Empty` has no identity and is the caller's refusal. The check and the
+/// write share one lock, so two calls never open two. With no UI it is refused before anything changes (ADR-0447 — a show
+/// command needs a window), as are the other show commands below.
+// ADR-0428 · ADR-0447
+#[allow(clippy::too_many_arguments)]
+pub fn open_unique(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    content: SlotContent,
+    target: Option<&Target>,
+    now_ms: u64,
+) -> Result<SlotShown, ShowSlotError> {
+    content.check_write().map_err(TargetError::Apply)?;
+    host.require_ui().map_err(TargetError::Apply)?;
+    let revealed = {
+        let mut mgr = lock_for(state)?;
+        match same_content_slot(&mgr, &content) {
+            Some((view, slot)) => reveal_slot(&mut mgr, subs, view, slot, true, now_ms)?,
+            None => {
+                let (view, slot) = place_for(&mgr, target, "that slot")?;
+                mgr.set_slot_content(view, slot, content).map_err(applied)?;
+                reveal_slot(&mut mgr, subs, view, slot, false, now_ms)?
+            }
+        }
+    };
+    finish_reveal(events, view_events, control, revealed)
+}
+
+/// `agentPresets.open`: one more agent preset slot for `agent_id` (PRD R30 — even when one is open) in `target` (none = the
+/// first empty area of main's visible tab), shown and focused.
+// ADR-0428
+#[allow(clippy::too_many_arguments)]
+pub fn open_agent_presets(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    agent_id: String,
+    target: Option<&Target>,
+    now_ms: u64,
+) -> Result<SlotShown, ShowSlotError> {
+    host.require_ui().map_err(TargetError::Apply)?;
+    let revealed = {
+        let mut mgr = lock_for(state)?;
+        let (view, slot) = place_for(&mgr, target, "the preset slot")?;
+        mgr.set_slot_content(view, slot, SlotContent::AgentPresets { agent_id })
+            .map_err(applied)?;
+        reveal_slot(&mut mgr, subs, view, slot, false, now_ms)?
+    };
+    finish_reveal(events, view_events, control, revealed)
+}
+
+/// `slot.focusLast`: the shared find-and-focus choice among the live slots matching `wanted` (`exclude` left out) — the most
+/// recently focused or touched, else the first in window order — shown and focused; `Ok(None)` when none matches (the
+/// caller's own fallback follows — PRD R59 ②).
+// ADR-0493
+#[allow(clippy::too_many_arguments)]
+pub fn focus_last(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    wanted: &Wanted,
+    exclude: Option<Uuid>,
+    now_ms: u64,
+) -> Result<Option<SlotShown>, ShowSlotError> {
+    host.require_ui().map_err(TargetError::Apply)?;
+    let revealed = {
+        let mut mgr = lock_for(state)?;
+        match mgr.choose_slot(wanted, exclude) {
+            None => return Ok(None),
+            Some(found) => reveal_slot(&mut mgr, subs, found.view, found.slot, true, now_ms)?,
+        }
+    };
+    finish_reveal(events, view_events, control, revealed).map(Some)
+}
+
+/// `libraryView.reveal`: goes to `path` in library `number` — the folders above it opened, its folder shown (a recorded change
+/// of place), the item selected — and shows that library slot. No number = the find-and-focus choice among the open library
+/// slots, else the first closed number. A closed number opens in the first empty area of main's visible tab.
+// ADR-0428
+#[allow(clippy::too_many_arguments)]
+pub fn reveal_in_library(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    number: Option<u8>,
+    path: &str,
+    now_ms: u64,
+) -> Result<(u8, SlotShown), ShowSlotError> {
+    host.require_ui().map_err(TargetError::Apply)?;
+    let (number, revealed) = {
+        let mut mgr = lock_for(state)?;
+        let number = match number {
+            Some(n) => n,
+            None => {
+                match mgr.choose_slot(&Wanted::kind(super::find_focus::FocusKind::Library), None) {
+                    Some(Candidate {
+                        identity: Identity::Library(n),
+                        ..
+                    }) => n,
+                    _ => mgr.closed_library_number().ok_or_else(|| {
+                        TargetError::Apply("no library number is free".to_string())
+                    })?,
+                }
+            }
+        };
+        let open = mgr.library_slot(number);
+        let (view, slot, reused) = match open {
+            Some(slot) => {
+                let (_, view) = mgr
+                    .slot_place(slot)
+                    .ok_or_else(|| TargetError::Apply(format!("slot {slot} is in no window")))?;
+                (view, slot, true)
+            }
+            None => {
+                let (view, slot) = default_place(&mgr, &format!("Library {number}"))?;
+                (view, slot, false)
+            }
+        };
+        let state_news = mgr.library_reveal_state(number, path)?;
+        if !reused {
+            mgr.set_slot_content(view, slot, SlotContent::Library { number })
+                .map_err(applied)?;
+        }
+        let mut revealed = reveal_slot(&mut mgr, subs, view, slot, reused, now_ms)?;
+        // The state notice is taken again after the slot is open, so the window that now shows the number hears it.
+        revealed.news.view = state_news.view.map(|_| mgr.library_view_notice(number));
+        if revealed.news.selection.is_none() {
+            revealed.news.selection = state_news.selection.or_else(|| mgr.selection_news());
+        }
+        (number, revealed)
+    };
+    finish_reveal(events, view_events, control, revealed).map(|shown| (number, shown))
+}
+
 /// What [`open_settings`] showed — `window` = the identity of the window holding the settings slot (as a new window's answer),
 /// `view` · `slot` = its tab and slot, `reused` = an existing settings slot was shown, `pending` = that reused slot's window was
 /// waiting for its first paint, so the raise did nothing (the first-paint gate shows it soon — `window_ctl::Applied::pending`; always
@@ -1455,6 +1761,28 @@ fn move_slot<T>(
             }
         };
 
+        // ADR-0428: a library slot moves its number — the source must still show it and no other live slot may, checked under
+        //   this lock before the attach; otherwise the copy goes back (and a window opened for it) and nothing moved. The MOVE→COPY
+        //   degradation below would leave two holders.
+        if let SlotContent::Library { number } = src_content {
+            let source_holds = matches!(
+                mgr.slot_content(view_id, slot_id),
+                Ok(ref c) if *c == src_content
+            );
+            let elsewhere = mgr.library_holder(number, Some(slot_id));
+            if !source_holds || elsewhere.is_some() {
+                mgr.drop_detached_view(tmp_view);
+                subs.resync(&mgr);
+                drop(mgr);
+                if is_new_window {
+                    withdraw_new_window(host, &target_label, claim.as_ref());
+                }
+                tracing::warn!(view = %view_id, slot = %slot_id, number, "slot MOVE: library number changed hands during window creation — rolled back");
+                return Err(TargetError::Apply(format!(
+                    "Library {number} changed while the window was being made (the slot was replaced or the number opened elsewhere) — nothing moved; look with layout.get and retry"
+                )));
+            }
+        }
         let inserted = if is_new_window {
             mgr.attach_view_as_new_window(&target_label, tmp_view)
         } else {
@@ -1473,7 +1801,7 @@ fn move_slot<T>(
             )));
         }
 
-        // ★MOVE→COPY degradation is an intended best-effort★: if the source slot is reassigned during phase B (unlocked), still_ours=false and the close is skipped. "Not deleting reassigned wrong content" has top priority, at the price of the original content remaining in both the target tab and the source slot; harmless because the model allows two Views with the same content (progress independent — ADR-0046), so no strict rollback. The same comparison applies when what moved is an empty area: if it was filled in between it mismatches and the filled content survives (ADR-0228).
+        // ★MOVE→COPY degradation is an intended best-effort★ (never for a library slot — its number was revalidated above, ADR-0428): if the source slot is reassigned during phase B (unlocked), still_ours=false and the close is skipped. "Not deleting reassigned wrong content" has top priority, at the price of the original content remaining in both the target tab and the source slot; harmless because the model allows two Views with the same content (progress independent — ADR-0046), so no strict rollback. The same comparison applies when what moved is an empty area: if it was filled in between it mismatches and the filled content survives (ADR-0228).
         // ★load-bearing★: if the source View itself vanished in the gap (tab/window closed), `slot_content` gives `Err`, the comparison fails and the close is skipped; this prevents a malfunction/panic from closing an already-vanished source (do not modify).
         let still_ours = matches!(
             mgr.slot_content(view_id, slot_id),

@@ -46,6 +46,9 @@ use engram_dashboard_lib::layout::commands::{
     WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
+use engram_dashboard_lib::layout::library_view::{
+    AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibraryViewNotice, ViewStateEvents,
+};
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
@@ -418,6 +421,42 @@ fn sent(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Library view-state notice port stand-in — records each notice with the windows it went to.
+#[derive(Default)]
+struct RecordingViewEvents {
+    views: Mutex<Vec<(Vec<String>, LibraryViewNotice)>>,
+    selections: Mutex<Vec<LibrarySelection>>,
+    library_collapses: Mutex<Vec<(Vec<String>, LibraryCollapseNotice)>>,
+    collapses: Mutex<Vec<(Vec<String>, AgentPresetsNotice)>>,
+}
+
+impl ViewStateEvents for RecordingViewEvents {
+    fn library_view_updated(&self, windows: &[String], notice: &LibraryViewNotice) {
+        self.views
+            .lock()
+            .unwrap()
+            .push((windows.to_vec(), notice.clone()));
+    }
+
+    fn library_selection(&self, selection: &LibrarySelection) {
+        self.selections.lock().unwrap().push(selection.clone());
+    }
+
+    fn library_collapse(&self, windows: &[String], notice: &LibraryCollapseNotice) {
+        self.library_collapses
+            .lock()
+            .unwrap()
+            .push((windows.to_vec(), notice.clone()));
+    }
+
+    fn agent_presets_collapse(&self, windows: &[String], notice: &AgentPresetsNotice) {
+        self.collapses
+            .lock()
+            .unwrap()
+            .push((windows.to_vec(), *notice));
+    }
+}
+
 /// Settings notification port stand-in — with no window or Tauri, leaves only 「what was announced when」.
 #[derive(Default)]
 struct FakeSettingsEvents {
@@ -618,6 +657,7 @@ struct World {
     restore: Arc<RestoreCoordinator>,
     labels: Arc<PopupCounter>,
     events: Arc<HookedEvents>,
+    view_events: Arc<RecordingViewEvents>,
 }
 
 impl World {
@@ -648,6 +688,7 @@ impl World {
             labels.clone(),
         ));
         let events = Arc::new(HookedEvents::default());
+        let view_events = Arc::new(RecordingViewEvents::default());
         let ports = LayoutPorts {
             state: state.clone(),
             subs: Arc::new(Subs),
@@ -660,6 +701,7 @@ impl World {
             settings: Arc::clone(&settings),
             settings_events: Arc::clone(&settings_events) as Arc<dyn SettingsEvents>,
             restore: Arc::clone(&restore),
+            view_events: Arc::clone(&view_events) as Arc<dyn ViewStateEvents>,
         };
         (
             World {
@@ -677,6 +719,7 @@ impl World {
                 restore,
                 labels,
                 events,
+                view_events,
             },
             ports,
         )
@@ -770,8 +813,19 @@ fn the_table_holds_exactly_the_declared_commands() {
         names,
         vec![
             "agent.spawnInto",
+            "agentPresets.open",
+            "agentPresets.setCollapse",
             "layout.get",
             "layout.setSlotContent",
+            "libraryView.back",
+            "libraryView.forward",
+            "libraryView.get",
+            "libraryView.navigate",
+            "libraryView.open",
+            "libraryView.reveal",
+            "libraryView.select",
+            "libraryView.setCollapse",
+            "libraryView.setLayout",
             "restore.answer",
             "restore.status",
             "settings.get",
@@ -782,6 +836,8 @@ fn the_table_holds_exactly_the_declared_commands() {
             "slot.assignAgent",
             "slot.close",
             "slot.focus",
+            "slot.focusLast",
+            "slot.openUnique",
             "slot.popout",
             "slot.resolveSpatial",
             "slot.split",
@@ -891,11 +947,21 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 29: the `Peers` content kind leaves `layout.setSlotContent` and the `layout.get` rows.
     // 30: the `settings.open` answer gains `pending` (ADR-0462).
     // 31: `window.unloadAll` (ADR-0460).
-    assert_eq!(CATALOG_VERSION, 31);
-    assert_eq!(COMMAND_SPECS.len(), 38);
+    // 32: the `Library` · `AgentPresets` content kinds (`layout.setSlotContent` · the `layout.get` rows) · `slot.openUnique` · `slot.focusLast` ·
+    //   `libraryView.*` · `agentPresets.open` · `agentPresets.setCollapse` (ADR-0428).
+    assert_eq!(CATALOG_VERSION, 32);
+    assert_eq!(COMMAND_SPECS.len(), 51);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     // ADR-0460
     assert_eq!(WindowUnloadAllArgs::SPEC.since, 31);
+    // ADR-0428
+    for spec in COMMAND_SPECS.iter().filter(|s| {
+        s.name.starts_with("libraryView.")
+            || s.name.starts_with("agentPresets.")
+            || matches!(s.name, "slot.openUnique" | "slot.focusLast")
+    }) {
+        assert_eq!(spec.since, 32, "{}", spec.name);
+    }
     for since in [
         TabMoveArgs::SPEC.since,
         TabDockArgs::SPEC.since,
@@ -3812,6 +3878,7 @@ impl World {
                 text: "{}".to_string(),
                 hash: "h".to_string(),
                 file: StateFile {
+                    panels: Default::default(),
                     version: STATE_VERSION,
                     saved_at_ms: 1_700_000_000_000,
                     clean_exit: false,
@@ -6529,6 +6596,11 @@ fn marked_agent_args() -> BTreeMap<&'static str, Vec<&'static str>> {
         ("tab.dock", vec!["tab_of", "beside"]),
         ("tab.detach", vec!["tab_of"]),
         ("layout.get", vec!["agent"]),
+        // ADR-0428
+        ("slot.openUnique", vec!["agent", "slot_of"]),
+        ("slot.focusLast", vec!["agent"]),
+        ("libraryView.open", vec!["slot_of"]),
+        ("agentPresets.open", vec!["agent", "slot_of"]),
     ])
 }
 
@@ -6598,6 +6670,11 @@ async fn a_name_in_an_agent_reference_arg_is_an_invalid_argument_here() {
         ("slot.assignAgent", _) => json!({ "slot_id": slot }),
         ("layout.setSlotContent", "slot_of") => json!({ "content": "Empty" }),
         ("layout.setSlotContent", _) => json!({ "slot_id": slot, "content": "Agent" }),
+        ("slot.openUnique", "agent") => json!({ "content": "AgentPresets" }),
+        ("slot.openUnique", _) => json!({ "content": "AgentList" }),
+        ("slot.focusLast", _) => json!({ "kind": "AgentPresets" }),
+        ("libraryView.open", _) => json!({ "number": 1 }),
+        ("agentPresets.open", "slot_of") => json!({ "agent": BETA }),
         _ => json!({}),
     };
     let mut checked = 0;
@@ -6620,7 +6697,7 @@ async fn a_name_in_an_agent_reference_arg_is_an_invalid_argument_here() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 19);
+    assert_eq!(checked, 25);
     assert_eq!(world.version(), version, "nothing changes");
 }
 
@@ -8879,4 +8956,595 @@ fn no_shell_declaration_is_named_daemon_stop() {
         decls.iter().all(|decl| decl.name != "daemon.stop"),
         "the registration carries daemon.stop"
     );
+}
+
+// ── library slots · find-and-focus · library view state (ADR-0428) ──
+
+impl World {
+    /// Records a focus report for `slot` at `at_ms` from main, with the slot's live generation (as the webview sends it).
+    fn report(&self, slot: uuid::Uuid, at_ms: u64) {
+        let mut mgr = self.state.0.lock().unwrap();
+        let generation = mgr.content_generation(slot);
+        mgr.report_focus(slot, generation, at_ms, MAIN_WINDOW_LABEL)
+            .expect("the report is recorded");
+    }
+
+    /// Main's visible tab split in two empty areas.
+    fn two_areas(&self) -> (uuid::Uuid, uuid::Uuid, uuid::Uuid) {
+        let view = self.main_tabs().active;
+        let a = self.empty_slot(view);
+        let b = apply::split_slot(&self.state, &Subs, &Events, view, a, SplitDir::LeftRight)
+            .expect("split");
+        (view, a, b)
+    }
+}
+
+#[tokio::test]
+async fn a_library_number_shows_in_one_area_and_rewriting_its_own_area_is_no_conflict() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    let put = |slot: uuid::Uuid| json!({ "view_id": view.to_string(), "slot_id": slot.to_string(), "content": "Library", "number": 1 });
+    ok_of(&receiver, &queue, "layout.setSlotContent", put(a)).await;
+    let error = refused(&receiver, &queue, "layout.setSlotContent", put(b)).await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(error.message().contains("Library 1"), "{}", error.message());
+    assert_eq!(world.content(view, b), Some(SlotContent::Empty));
+    let answer = ok_of(&receiver, &queue, "layout.setSlotContent", put(a)).await;
+    let row = rows(&answer, "layout")
+        .into_iter()
+        .find(|row| row["content"] == "Library")
+        .expect("the library row");
+    assert_eq!(row["library"], 1);
+}
+
+#[tokio::test]
+async fn set_slot_content_takes_a_number_only_for_library_and_an_agent_for_agent_presets() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    let at = |extra: serde_json::Value| {
+        with(
+            &json!({ "view_id": view.to_string(), "slot_id": slot.to_string() }),
+            extra,
+        )
+    };
+    for bad in [
+        json!({ "content": "Usage", "number": 1 }),
+        json!({ "content": "Library" }),
+        json!({ "content": "Library", "number": 5 }),
+        json!({ "content": "AgentPresets" }),
+    ] {
+        let error = refused(&receiver, &queue, "layout.setSlotContent", at(bad.clone())).await;
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+    }
+    assert_eq!(world.content(view, slot), Some(SlotContent::Empty));
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "layout.setSlotContent",
+        at(json!({ "content": "AgentPresets", "assign": BETA })),
+    )
+    .await;
+    assert_eq!(
+        world.content(view, slot),
+        Some(SlotContent::AgentPresets {
+            agent_id: BETA.to_string()
+        })
+    );
+    let row = rows(&answer, "layout").remove(0);
+    assert_eq!(row["content"], "AgentPresets");
+    assert_eq!(row["presets_of"], BETA, "not in the roster, so the id");
+    assert!(
+        row.get("agent").is_none(),
+        "an agent preset area is no output view"
+    );
+}
+
+#[tokio::test]
+async fn open_unique_shows_the_open_area_and_writes_only_when_none_shows_it() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let first = ok_of(
+        &receiver,
+        &queue,
+        "slot.openUnique",
+        json!({ "content": "Library", "number": 2 }),
+    )
+    .await;
+    assert_eq!(first["reused"], false);
+    let slot: uuid::Uuid = first["slot_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        world.content(view, slot),
+        Some(SlotContent::Library { number: 2 })
+    );
+    let again = ok_of(
+        &receiver,
+        &queue,
+        "slot.openUnique",
+        json!({ "content": "Library", "number": 2 }),
+    )
+    .await;
+    assert_eq!(again["reused"], true);
+    assert_eq!(again["slot_id"], first["slot_id"]);
+    assert!(
+        world
+            .control
+            .calls()
+            .contains(&format!("apply:{MAIN_WINDOW_LABEL}:Raise")),
+        "the window is brought forward: {:?}",
+        world.control.calls()
+    );
+    let error = refused(
+        &receiver,
+        &queue,
+        "slot.openUnique",
+        json!({ "content": "Empty" }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn open_unique_with_no_empty_area_names_the_way_out_and_changes_nothing() {
+    let (world, queue, receiver) = queued();
+    world.filled_slot();
+    let version = world.version();
+    let error = refused(
+        &receiver,
+        &queue,
+        "slot.openUnique",
+        json!({ "content": "Library", "number": 1 }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(error.message().contains("slot_id"), "{}", error.message());
+    assert_eq!(world.version(), version);
+}
+
+#[tokio::test]
+async fn library_view_commands_change_the_numbers_state_and_tell_the_window_that_shows_it() {
+    let (world, queue, receiver) = queued();
+    let opened = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.open",
+        json!({ "number": 1 }),
+    )
+    .await;
+    assert_eq!(opened["state"]["open"], true);
+    assert_eq!(opened["state"]["show_builtin"], true, "on by default");
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.navigate",
+        json!({ "number": 1, "folder": "team" }),
+    )
+    .await;
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.navigate",
+        json!({ "number": 1, "folder": "team/skills" }),
+    )
+    .await;
+    let back = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.back",
+        json!({ "number": 1 }),
+    )
+    .await;
+    assert_eq!(back["moved"], true);
+    assert_eq!(back["state"]["folder"], "team");
+    assert_eq!(back["state"]["can_forward"], true);
+    let forward = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.forward",
+        json!({ "number": 1 }),
+    )
+    .await;
+    assert_eq!(forward["state"]["folder"], "team/skills");
+    let end = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.forward",
+        json!({ "number": 1 }),
+    )
+    .await;
+    assert_eq!(end["moved"], false);
+    let selected = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.select",
+        json!({ "number": 1, "paths": ["team/skills/review"], "kinds": ["skill"] }),
+    )
+    .await;
+    assert_eq!(selected["state"]["selection_kinds"], json!(["skill"]));
+    let laid = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLayout",
+        json!({ "number": 1, "show_builtin": false, "sort_column": "name", "filter": ["preset"] }),
+    )
+    .await;
+    assert_eq!(laid["state"]["show_builtin"], false);
+    assert_eq!(laid["state"]["sort_column"], "name");
+    let cleared = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLayout",
+        json!({ "number": 1, "sort_column": "none" }),
+    )
+    .await;
+    assert!(cleared["state"]["sort_column"].is_null());
+    let got = ok_of(&receiver, &queue, "libraryView.get", json!({ "number": 1 })).await;
+    assert_eq!(got["slot_id"], opened["slot_id"]);
+    assert_eq!(got["window_id"], "main");
+    let told = world.view_events.views.lock().unwrap().clone();
+    assert!(!told.is_empty());
+    assert!(told.iter().all(
+        |(windows, notice)| windows == &vec![MAIN_WINDOW_LABEL.to_string()] && notice.number == 1
+    ));
+    for bad in [
+        json!({ "number": 0, "folder": "team" }),
+        json!({ "number": 1, "folder": "team/../x" }),
+    ] {
+        let error = refused(&receiver, &queue, "libraryView.navigate", bad.clone()).await;
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn reveal_without_a_number_opens_the_first_closed_number_at_the_items_folder() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "path": "team/skills/review/SKILL.md" }),
+    )
+    .await;
+    assert_eq!(answer["number"], 1);
+    assert_eq!(answer["reused"], false);
+    assert_eq!(answer["state"]["folder"], "team/skills/review");
+    assert_eq!(
+        answer["state"]["expanded"],
+        json!(["team", "team/skills", "team/skills/review"])
+    );
+    let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        world.content(view, slot),
+        Some(SlotContent::Library { number: 1 })
+    );
+    // Library 1 is open now, so the next reveal goes to it.
+    let again = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "path": "team/x.md" }),
+    )
+    .await;
+    assert_eq!(again["number"], 1);
+    assert_eq!(again["reused"], true);
+}
+
+// PRD R24: focus Library 1, then Library 2; the editor in Library 2 takes Library 1.
+#[tokio::test]
+async fn focus_last_takes_the_most_recent_other_library_and_answers_none_when_absent() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    for (slot, number) in [(a, 1), (b, 2)] {
+        apply::set_slot_content(
+            &world.state,
+            &Subs,
+            &Events,
+            view,
+            slot,
+            SlotContent::Library { number },
+        )
+        .unwrap();
+    }
+    world.report(a, 100);
+    world.report(b, 200);
+    let other = ok_of(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "Library", "exclude": b.to_string() }),
+    )
+    .await;
+    assert_eq!(other["found"], true);
+    assert_eq!(other["slot_id"], a.to_string());
+    let two = ok_of(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "Library", "number": 2 }),
+    )
+    .await;
+    assert_eq!(two["slot_id"], b.to_string());
+    let none = ok_of(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "ReferenceGraph" }),
+    )
+    .await;
+    assert_eq!(none["found"], false);
+    assert!(none.get("slot_id").is_none());
+    let error = refused(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "ReferenceGraph", "number": 1 }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn agent_presets_open_adds_one_more_and_the_shared_headers_tell_the_preset_windows() {
+    let (world, queue, receiver) = queued();
+    let (view, _, _) = world.two_areas();
+    let first = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.open",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    let second = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.open",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_ne!(
+        first["slot_id"], second["slot_id"],
+        "one more even when one is open"
+    );
+    for answer in [&first, &second] {
+        let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(
+            world.content(view, slot),
+            Some(SlotContent::AgentPresets {
+                agent_id: BETA.to_string()
+            })
+        );
+    }
+    let collapsed = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.setCollapse",
+        json!({ "area": "WorkingFolder", "collapsed": true }),
+    )
+    .await;
+    assert_eq!(
+        collapsed,
+        json!({ "working_folder": true, "presets": false })
+    );
+    let told = world.view_events.collapses.lock().unwrap().clone();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].0, vec![MAIN_WINDOW_LABEL.to_string()]);
+    let toggles = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setCollapse",
+        json!({ "id": "detail.presets", "open": true }),
+    )
+    .await;
+    assert_eq!(toggles["open_ids"], json!(["detail.presets"]));
+}
+
+// ADR-0447: a show command needs a window — with no UI it is refused before the layout, the focus, the view state or the record change.
+#[tokio::test]
+async fn with_no_ui_the_show_commands_are_refused_and_change_nothing() {
+    let (world, queue, receiver) = queued();
+    let (view, a, _) = world.two_areas();
+    apply::set_slot_content(
+        &world.state,
+        &Subs,
+        &Events,
+        view,
+        a,
+        SlotContent::Library { number: 1 },
+    )
+    .unwrap();
+    let version = world.version();
+    let (focused, state, touched) = {
+        let mgr = world.state.0.lock().unwrap();
+        (
+            mgr.snapshot(view).unwrap().focused_slot_id,
+            mgr.library_view(1),
+            mgr.library_selection().libraries,
+        )
+    };
+    let raises = world.control.calls().len();
+    world.without_ui();
+    for (verb, args) in [
+        (
+            "slot.openUnique",
+            json!({ "content": "Library", "number": 2 }),
+        ),
+        (
+            "slot.openUnique",
+            json!({ "content": "Library", "number": 1 }),
+        ),
+        ("slot.focusLast", json!({ "kind": "Library" })),
+        ("libraryView.open", json!({ "number": 3 })),
+        (
+            "libraryView.reveal",
+            json!({ "number": 1, "path": "team/skills/x.md" }),
+        ),
+        ("agentPresets.open", json!({ "agent": BETA })),
+    ] {
+        let error = refused(&receiver, &queue, verb, args.clone()).await;
+        assert_eq!(error.code(), ErrorCode::Conflict, "{verb} {args}");
+        assert_eq!(error.message(), NO_UI, "{verb} {args}");
+    }
+    assert_eq!(world.version(), version, "no layout change");
+    let mgr = world.state.0.lock().unwrap();
+    assert_eq!(
+        mgr.snapshot(view).unwrap().focused_slot_id,
+        focused,
+        "no focus change"
+    );
+    assert_eq!(mgr.library_view(1), state, "no view-state change");
+    assert_eq!(
+        mgr.library_selection().libraries,
+        touched,
+        "nothing recorded as focused"
+    );
+    assert_eq!(world.control.calls().len(), raises, "no window raised");
+}
+
+// Both libraries are eligible (none excluded) — the one focused last wins, and a later focus changes the pick.
+#[tokio::test]
+async fn focus_last_picks_the_more_recent_of_two_eligible_libraries() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    for (slot, number) in [(a, 1), (b, 2)] {
+        apply::set_slot_content(
+            &world.state,
+            &Subs,
+            &Events,
+            view,
+            slot,
+            SlotContent::Library { number },
+        )
+        .unwrap();
+    }
+    world.report(a, 100);
+    world.report(b, 200);
+    let first = ok_of(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "Library" }),
+    )
+    .await;
+    assert_eq!(first["slot_id"], b.to_string());
+    world.report(a, 10_000_000_000_000);
+    let second = ok_of(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "Library" }),
+    )
+    .await;
+    assert_eq!(second["slot_id"], a.to_string());
+}
+
+// Reusing an open area writes nothing — its content generation stays, so a focus report in flight for it still counts — and its
+// window is brought forward.
+#[tokio::test]
+async fn open_unique_reuse_keeps_the_content_generation_and_raises_the_window() {
+    let (world, queue, receiver) = queued();
+    let first = ok_of(
+        &receiver,
+        &queue,
+        "slot.openUnique",
+        json!({ "content": "Library", "number": 2 }),
+    )
+    .await;
+    let slot: uuid::Uuid = first["slot_id"].as_str().unwrap().parse().unwrap();
+    let generation = world.state.0.lock().unwrap().content_generation(slot);
+    let raise = format!("apply:{MAIN_WINDOW_LABEL}:Raise");
+    let raised = |calls: Vec<String>| calls.iter().filter(|c| **c == raise).count();
+    let before = raised(world.control.calls());
+    let again = ok_of(
+        &receiver,
+        &queue,
+        "slot.openUnique",
+        json!({ "content": "Library", "number": 2 }),
+    )
+    .await;
+    assert_eq!(again["reused"], true);
+    assert_eq!(
+        world.state.0.lock().unwrap().content_generation(slot),
+        generation
+    );
+    assert_eq!(
+        raised(world.control.calls()),
+        before + 1,
+        "the reuse raised the window"
+    );
+}
+
+#[tokio::test]
+async fn set_collapse_tells_the_library_windows_and_get_reads_the_shared_toggles() {
+    let (world, queue, receiver) = queued();
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.open",
+        json!({ "number": 1 }),
+    )
+    .await;
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setCollapse",
+        json!({ "id": "detail.agents", "open": false }),
+    )
+    .await;
+    let told = world.view_events.library_collapses.lock().unwrap().clone();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].0, vec![MAIN_WINDOW_LABEL.to_string()]);
+    assert_eq!(told[0].1.collapse.get("detail.agents"), Some(&false));
+    let got = ok_of(&receiver, &queue, "libraryView.get", json!({ "number": 1 })).await;
+    assert_eq!(got["closed_ids"], json!(["detail.agents"]));
+    assert_eq!(got["open_ids"], json!([]));
+}
+
+// The saved view state's size cap and the open-folder cap answer CONFLICT with the limit in args — and change nothing.
+#[tokio::test]
+async fn a_view_state_write_with_no_room_is_conflict_with_its_limit() {
+    let (_world, queue, receiver) = queued();
+    let big = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|i| format!("{prefix}/{i:04}-{}", "x".repeat(990)))
+            .collect()
+    };
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.select",
+        json!({ "number": 1, "paths": big("m", 400) }),
+    )
+    .await;
+    let error = refused(
+        &receiver,
+        &queue,
+        "libraryView.select",
+        json!({ "number": 2, "paths": big("n", 200) }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    let args = error.args().expect("the limit travels in args");
+    assert_eq!(args["limit_bytes"], 512 * 1024);
+    let got = ok_of(&receiver, &queue, "libraryView.get", json!({ "number": 2 })).await;
+    assert_eq!(got["state"]["selection"], json!([]));
+    let open: Vec<String> = std::iter::once("m".to_string())
+        .chain((1..512).map(|i| format!("m/f{i}")))
+        .collect();
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLayout",
+        json!({ "number": 3, "expanded": open }),
+    )
+    .await;
+    let error = refused(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "number": 3, "path": "n/a/x.md" }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.args().unwrap()["field"], "expanded");
 }

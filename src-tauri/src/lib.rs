@@ -568,6 +568,9 @@ pub fn run() {
             commands::reference_graph_last_touched,
             commands::reference_graph_open,
             commands::reference_graph_send,
+            // ADR-0428: find-and-focus reports of Library · Agent Presets slots and the library screens' mount read.
+            commands::slot_focus_report,
+            commands::view_states,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,

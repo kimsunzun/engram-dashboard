@@ -57,17 +57,21 @@ pub(crate) struct TauriEvents<'a> {
     pub app: &'a AppHandle,
 }
 
+// ADR-0493: each notice is followed by the library selection summary when the model change moved it (opening, closing or moving a
+//   library slot changes the order) — it takes the layout lock again, which this port's callers have released (contract above).
 impl LayoutEvents for TauriEvents<'_> {
     fn layout_updated(&self, snapshot: &ViewSnapshot) {
         if let Err(e) = self.app.emit(EVT_LAYOUT_UPDATED, snapshot) {
             tracing::warn!("[layout] {EVT_LAYOUT_UPDATED} emit failed: {e}");
         }
+        crate::commands::library_view::publish_selection(self.app);
     }
 
     // The title in the payload is also applied to the OS window — the web does not read that field (TRD S26-window-chrome §4-4).
     fn window_tabs_updated(&self, tabs: &WindowTabsPayload) {
         emit_window_tabs(self.app, tabs);
         crate::chrome::push_title(self.app, tabs);
+        crate::commands::library_view::publish_selection(self.app);
     }
 }
 
@@ -282,8 +286,9 @@ pub fn command_ports(
         control: Arc::new(TauriWindowControl::new(app.clone())),
         themes: themes.clone(),
         settings,
-        settings_events: Arc::new(TauriSettingsEvents::new(app, themes)),
+        settings_events: Arc::new(TauriSettingsEvents::new(app.clone(), themes)),
         restore,
+        view_events: Arc::new(crate::commands::library_view::TauriViewEvents::new(app)),
     }
 }
 

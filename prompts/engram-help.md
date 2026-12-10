@@ -17,7 +17,7 @@ Editing rules — break any one and the screen breaks:
 
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
-  {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*)
+  {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*), the library and agent preset areas (libraryView.* · agentPresets.* · slot.focusLast)
   {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
   {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
@@ -164,7 +164,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets|Unknown) · agent(display name) · library(a Library area's number) · presets_of(whose presets an AgentPresets area edits) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
@@ -196,11 +196,39 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
-      Changes what the area shows. Give assign only for Agent, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets> [--assign <agent>] [--number <1-4>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
+      Changes what the area shows. Give assign only for Agent and AgentPresets (whose presets it edits), number only for Library, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. A library number is shown in one area at a time — CONFLICT if another area shows it (libraryView.open shows that one). To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
   {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
+
+Library areas (Library 1–4) and agent preset areas. Each library number has its own view state (folder, selection, open folders, widths, sort, filter, "Show built-in") that stays when its area closes and returns when it opens again; back/forward history is per number and lasts until the app restarts. These work whether or not the number is open, and answer state — the number's view state. Paths are as the library shows them, starting with the folder (mount) name: team/skills/review/SKILL.md; <list> is a JSON array (["team/a.md"] · [240,600])
+
+  {tool} libraryView.open --number <1-4> [<area>]
+      Shows the area of that number if one is open (its tab shown, focus on it, its window forward); otherwise opens it in <area> or the first empty area of main's visible tab. Reply = reused · window · window_id · view_id · slot_id · state · layout
+  {tool} libraryView.reveal --path <path> [--number <1-4>]
+      Goes to an item's place: opens the folders above it, shows its folder and selects it, then shows that library area. Without number: the library area the user focused last (any window), else the first number not open
+  {tool} libraryView.navigate --number <1-4> [--folder <path>]
+      Shows that folder in the list (omitted = the top, the mounts). back records it
+  {tool} libraryView.back --number <1-4>        {tool} libraryView.forward --number <1-4>
+      One place back / forward. moved false = nothing there
+  {tool} libraryView.select --number <1-4> --paths <list> [--kinds <list of folder|instruction|skill|hook|settings|preset|file>]
+      Sets the selection (and its kinds). An editor's ⇐ adds the selection of the library area focused last
+  {tool} libraryView.setLayout --number <1-4> [--widths <list>] [--sort_column <kind|name|location|none>] [--sort_descending <true|false>] [--filter <list of instruction|skill|hook|settings|preset>] [--expanded <list>] [--show_builtin <true|false>]
+      Changes the given parts only. filter [] = all kinds; expanded is the whole list of folders open in the tree
+  {tool} libraryView.get --number <1-4>
+      Reads the state, where it is open (window_id · slot_id, null when closed) and the shared headers (open_ids · closed_ids)
+  {tool} libraryView.setCollapse --id <id> --open <true|false>
+      One header shared by Library 1–4: library (the tree head) · detail.presets · detail.agents · detail.files
+  {tool} agentPresets.open --agent <agent> [<area>]
+      Opens one more preset area for that agent (even if one is open) in <area> or the first empty area of main's visible tab
+  {tool} agentPresets.setCollapse --area <WorkingFolder|Presets> --collapsed <true|false>
+      One header shared by every agent preset area
+  {tool} slot.openUnique --content <kind> [--number <1-4>] [--agent <agent>] [--settings_tab <id>] [<area>]
+      Shows the area that already shows that content (same kind; same number for Library; same agent for Agent · AgentPresets); only if none does, puts it into <area> or the first empty area of main's visible tab. reused true = an existing area
+  {tool} slot.focusLast --kind <Library|AgentPresets|ReferenceGraph> [--number <1-4>] [--agent <agent>] [--exclude <slot_id>]
+      Shows the area of that kind the user focused or touched last (else the first in window order): its tab shown, focus on it, its window forward. found false = none open, nothing changed
+      None of these opens a window that steals the foreground from another app. INTERNAL = the area is shown but its window could not be brought forward. Those that show an area (libraryView.open · libraryView.reveal · agentPresets.open · slot.openUnique · slot.focusLast) are CONFLICT while the UI is not open, with nothing changed — open it with window.showAll. The saved view state has a size cap: a write past it is CONFLICT (args bytes · limit_bytes) and a reveal that would keep more than 512 open folders is CONFLICT (args field · limit) — clear selections or open folders first; a list of more than 512 paths is INVALID_ARGUMENT
 
   {tool} split.list --view_id <id>
       All dividers of that tab. Per row split_id · dir · ratio · a_slots (areas on the left/top side) · b_slots (areas on the right/bottom side). The divider between areas x and y is the row where x is in one list and y in the other
@@ -279,7 +307,7 @@ A window theme is saved with that window in the screen state and survives restar
 
 data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it is decided from the folder holding the {tool} executable (for an agent, ENGRAM_CLI_EXE in env) — a distribution (release build) uses data/ under that folder; a debug build (target\debug etc.) uses .engram-dev in the first repo root found going up from there (a folder that has .git, or has [workspace] in Cargo.toml), and if there is no root, .engram-dev in that folder.
 ## library
-{tool} library — the library: instruction, skill, hook, settings and preset files in the library's mounts, and the presets attached to agents. When an agent starts, it gets what its attached presets list.
+{tool} library — the library: instruction, skill, hook, settings and preset files in the library's mounts, and the presets attached to agents. When an agent starts, it gets what its attached presets list. The library screens on the dashboard (the Library 1–4 areas and the agent preset areas — open, reveal an item, view state, go to the area used last) are libraryView.* · agentPresets.* · slot.focusLast in {tool} help window.
 
 The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in read-only mount built-in holds built-in/default (the Default preset — the priming and the default settings, which new agents get unless the preset attached to new agents (agent.newAgentPreset) or their presets say otherwise) · built-in/priming · built-in/settings/default; they cannot be edited, and the old spelling engram:/… is refused.
 

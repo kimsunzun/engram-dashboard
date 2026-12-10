@@ -38,6 +38,10 @@ export const ko = {
     scrollToBottom: '맨 아래로',
     // TRD S21-storage §6-2: a slot kind this version does not know — drawn as an icon plus this text (name and tooltip).
     foreignContent: '알 수 없는 내용',
+    libraryTitle: '라이브러리 {number}',
+    presetsTitle: '프리셋 - {agent}',
+    presetsAgentUnknown: '에이전트',
+    screenPending: '아직 만들어지지 않은 화면입니다.',
   },
   window: {
     create: '새 창',

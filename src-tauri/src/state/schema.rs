@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::layout::library_view::SavedPanels;
 use crate::layout::{SlotContent, SplitDir};
 use crate::theme::UiTheme;
 
@@ -24,6 +25,28 @@ pub struct StateFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_crash_copy: Option<String>,
     pub windows: Vec<WindowEntry>,
+    /// The library screens' view state — optional fields beside `windows` (`library_views` · `library_collapse` · `agent_presets_collapse`)
+    /// that still read when missing, so `version` is not bumped (header 「Field addition rule」).
+    // ADR-0428
+    #[serde(flatten)]
+    pub panels: SavedPanels,
+}
+
+/// What a save writes besides the file header — the windows and the library screens' view state. A bare window list is a
+/// screen with the default view state.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Screen {
+    pub windows: Vec<WindowEntry>,
+    pub panels: SavedPanels,
+}
+
+impl From<Vec<WindowEntry>> for Screen {
+    fn from(windows: Vec<WindowEntry>) -> Self {
+        Screen {
+            windows,
+            panels: SavedPanels::default(),
+        }
+    }
 }
 
 /// One window. `id` = the persisted identity — fixed `main`, and for a popout the UUID drawn when the window was first created; not the runtime label (TRD §6-3). Shape checks (duplicate `id`s · a missing main) are not done here — the restore side (`from_persisted`) re-establishes them.
@@ -207,6 +230,8 @@ mod tests {
                     } => "usage",
                     SlotContent::ReferenceGraph => "reference_graph",
                     SlotContent::Settings { tab: _ } => "settings",
+                    SlotContent::Library { number: _ } => "library",
+                    SlotContent::AgentPresets { agent_id: _ } => "agent_presets",
                 });
             }
             LayoutNode::Split {
@@ -261,9 +286,19 @@ mod tests {
                     split(
                         SplitDir::TopBottom,
                         slot(SlotContent::ReferenceGraph),
-                        slot(SlotContent::Settings {
-                            tab: "pc_connection".to_string(),
-                        }),
+                        split(
+                            SplitDir::LeftRight,
+                            slot(SlotContent::Settings {
+                                tab: "pc_connection".to_string(),
+                            }),
+                            split(
+                                SplitDir::TopBottom,
+                                slot(SlotContent::Library { number: 2 }),
+                                slot(SlotContent::AgentPresets {
+                                    agent_id: "a-2".to_string(),
+                                }),
+                            ),
+                        ),
                     ),
                 ),
                 focused_slot_id: None,
@@ -297,6 +332,8 @@ mod tests {
                 "usage",
                 "reference_graph",
                 "settings",
+                "library",
+                "agent_presets",
                 "left_right",
                 "top_bottom",
             ])

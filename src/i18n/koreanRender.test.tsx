@@ -27,6 +27,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         split_rects: [],
         ratio_min: 0.1,
         ratio_max: 0.9,
+        slot_generations: [],
         version: 1,
       }
     }
