@@ -670,6 +670,26 @@ pub fn agent_names_updated(
     announce_renamed_windows(state, events, |mgr| mgr.update_agent_names(names))
 }
 
+/// Hands out the number of one `agent.list` ask ([`ViewManager::ask_agent_roster`]) — the daemon connection takes it when it sends the ask.
+/// `new_link` = the first ask of a new daemon link: the live set is forgotten first ([`ViewManager::forget_live_agents`]), under the same lock.
+pub fn ask_agent_roster(state: &LayoutState, new_link: bool) -> Result<u64, String> {
+    let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
+    if new_link {
+        mgr.forget_live_agents();
+    }
+    Ok(mgr.ask_agent_roster())
+}
+
+/// Applies the `agent.list` answer to ask `ask` to the name ledger ([`ViewManager::update_roster_names`]) and announces the windows whose automatic tab name changed (same shape as [`agent_names_updated`]).
+pub fn agent_roster_answered(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    ask: u64,
+    names: &[(String, String)],
+) -> Result<(), String> {
+    announce_renamed_windows(state, events, |mgr| mgr.update_roster_names(ask, names))
+}
+
 /// Makes automatic tab names (and so OS window titles) in `lang` and announces, at a new version, only the windows where an automatic tab's visible name actually changed (same shape as [`agent_names_updated`]). Nothing changed (same language, or only named tabs) = no bump, no notification. Not [`sync_titles`]: that does not bump, so the web and the OS title would drop the payload as not newer.
 // ★Tab notifications only★, like `agent_names_updated`.
 // ADR-0373

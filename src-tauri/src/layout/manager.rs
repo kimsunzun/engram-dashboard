@@ -338,8 +338,13 @@ pub struct ViewManager {
     closed_labels: HashSet<WindowLabel>,
     // Closing popouts (label → that window), not saved. If that window's `Destroyed` never comes, the number stays taken until the run ends (accepted). (TRD S26-window-chrome §4-1 W7)
     closing: HashMap<WindowLabel, Closing>,
-    // Agent id → display name: a derived cache of the names from the daemon's `AgentListUpdated`, not saved. Tab auto names read it (an agent without an entry is "Agent"). Production writes only through `update_agent_names` (daemon list — overwrites) and `seed_agent_names` (boot · copy accept — empty entries only); nothing removes entries. (TRD S26-window-chrome §4-3)
+    // Agent id → display name (the daemon's canonical name, ADR-0101), a derived cache, not saved. Tab auto names read it (an agent without an entry is "Agent"). Production writes only through `update_agent_names` (the live list — overwrites), `update_roster_names` (an `agent.list` answer — names agents that are not live, and is the only remover) and `seed_agent_names` (boot · copy accept — empty entries only). (TRD S26-window-chrome §4-3)
     agent_names: HashMap<String, String>,
+    // The ids of the latest live list — an `agent.list` answer never overwrites their names (the live list is the newer word for a live agent). Not saved.
+    live_agents: HashSet<String>,
+    // The last `agent.list` ask handed out and the newest one whose answer was applied — an answer older than an applied one is dropped. Never reset. Not saved.
+    roster_asked: u64,
+    roster_applied: u64,
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
@@ -437,6 +442,9 @@ impl ViewManager {
             closed_labels: HashSet::new(),
             closing: HashMap::new(),
             agent_names: HashMap::new(),
+            live_agents: HashSet::new(),
+            roster_asked: 0,
+            roster_applied: 0,
             lang: Lang::default(),
             graph_viewers: GraphViewers::default(),
             recency: Recency::default(),
@@ -642,11 +650,49 @@ impl ViewManager {
         self.agent_names.get(agent_id).map(String::as_str)
     }
 
-    /// Overwrites `names` (agent id, display name) into the name ledger without removing: slots of agents dropped from the list (dead) keep the last name. Returns the labels of windows where an auto-named tab's visible name actually changed (sorted, no duplicates); if any, `version` goes up, otherwise it stays — the web drops tab notices with the same version, and the writer rewrites tab names in the file only when the version changes. (TRD S26-window-chrome §4-3)
+    /// Overwrites `names` (agent id, display name — the whole live list) into the name ledger without removing: slots of agents dropped from the list (dead) keep the last name until an `agent.list` answer names them ([`Self::update_roster_names`]). Returns the labels of windows where an auto-named tab's visible name actually changed (sorted, no duplicates); if any, `version` goes up, otherwise it stays — the web drops tab notices with the same version, and the writer rewrites tab names in the file only when the version changes. (TRD S26-window-chrome §4-3)
     pub(crate) fn update_agent_names(&mut self, names: &[(String, String)]) -> Vec<WindowLabel> {
         self.rename_auto_tabs(|mgr| {
+            mgr.live_agents = names.iter().map(|(agent_id, _)| agent_id.clone()).collect();
             for (agent_id, name) in names {
                 mgr.agent_names.insert(agent_id.clone(), name.clone());
+            }
+        })
+    }
+
+    /// Forgets which agents the last live list held — on a new daemon link only, before its first `agent.list` ask is numbered. The old
+    /// link's live set would make [`Self::update_roster_names`] skip agents that stopped (and were renamed) while the link was down, and the
+    /// new link's answer can arrive before its greeting live list (a reply does not wait in the inbox); that live list rebuilds the set.
+    pub(crate) fn forget_live_agents(&mut self) {
+        self.live_agents.clear();
+    }
+
+    /// Hands out the number of one `agent.list` ask — taken when the ask is sent and given back with its answer ([`Self::update_roster_names`]).
+    pub(crate) fn ask_agent_roster(&mut self) -> u64 {
+        self.roster_asked += 1;
+        self.roster_asked
+    }
+
+    /// Applies the answer to `agent.list` ask `ask` — `names` = (agent id, canonical name) of every agent the daemon knows, live or not. An answer to an ask older than one already applied changes nothing. Ids of the latest live list keep their live-list name (that list may be newer than the answer, and for a live agent both carry the same name); every other answered id takes its name; ids neither answered nor live (a deleted profile, an old seed) leave the ledger. Same return and `version` contract as [`Self::update_agent_names`].
+    pub(crate) fn update_roster_names(
+        &mut self,
+        ask: u64,
+        names: &[(String, String)],
+    ) -> Vec<WindowLabel> {
+        if ask <= self.roster_applied {
+            return Vec::new();
+        }
+        self.roster_applied = ask;
+        self.rename_auto_tabs(|mgr| {
+            let answered: HashSet<&str> = names.iter().map(|(id, _)| id.as_str()).collect();
+            // The live set must be this link's — a new link clears it first (`forget_live_agents`), or a stale set hides new names here.
+            let live = &mgr.live_agents;
+            mgr.agent_names
+                .retain(|id, _| answered.contains(id.as_str()) || live.contains(id));
+            for (agent_id, name) in names {
+                if !live.contains(agent_id) {
+                    mgr.agent_names.insert(agent_id.clone(), name.clone());
+                }
             }
         })
     }
@@ -1625,6 +1671,10 @@ impl ViewManager {
             closed_labels: _,
             closing: _,
             agent_names: seeds,
+            // The live run's knowledge of the daemon — the copy holds none.
+            live_agents: _,
+            roster_asked: _,
+            roster_applied: _,
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
             graph_viewers: _,
@@ -2817,6 +2867,122 @@ mod tests {
         mgr.update_agent_names(&names(&[("a2", "beta")]));
         assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["myproj", "Work"]);
         assert_eq!(mgr.agent_name("a1"), Some("myproj"));
+    }
+
+    // A sleeping agent is named only by an `agent.list` answer — its presets slot reads "Presets - <name>", not the agent word.
+    #[test]
+    fn an_agent_list_answer_names_a_sleeping_agent_for_its_presets_tab() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot_of(&mgr, view);
+        mgr.set_slot_content(
+            view,
+            slot,
+            SlotContent::AgentPresets {
+                agent_id: "a1".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["Presets - Agent"]);
+        let ver = mgr.version;
+
+        let ask = mgr.ask_agent_roster();
+        assert_eq!(
+            mgr.update_roster_names(ask, &names(&[("a1", "agentcwd")])),
+            [MAIN_WINDOW_LABEL]
+        );
+        assert_eq!(mgr.version, ver + 1);
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["Presets - agentcwd"]);
+    }
+
+    // The live list is the newer word for a live agent: an answer asked before it does not overwrite that name.
+    #[test]
+    fn an_answer_does_not_overwrite_a_name_from_the_live_list() {
+        let mut mgr = agents_in_two_windows();
+        let ask = mgr.ask_agent_roster();
+        mgr.update_agent_names(&names(&[("a1", "renamed")]));
+
+        mgr.update_roster_names(ask, &names(&[("a1", "old"), ("a2", "beta")]));
+
+        assert_eq!(mgr.agent_name("a1"), Some("renamed"));
+        assert_eq!(
+            mgr.agent_name("a2"),
+            Some("beta"),
+            "not live — the answer names it"
+        );
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["renamed", "Work"]);
+    }
+
+    // A new link: the old live set must not hide a name the agent got while the link was down, though the answer beats the greeting live list.
+    #[test]
+    fn a_new_link_forgets_the_live_set_so_its_first_answer_names_every_agent() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot_of(&mgr, view);
+        mgr.set_slot_content(
+            view,
+            slot,
+            SlotContent::AgentPresets {
+                agent_id: "a1".into(),
+            },
+        )
+        .unwrap();
+        mgr.update_agent_names(&names(&[("a1", "old")]));
+
+        mgr.forget_live_agents();
+        let ask = mgr.ask_agent_roster();
+        mgr.update_roster_names(ask, &names(&[("a1", "new")]));
+        mgr.update_agent_names(&[]);
+
+        assert_eq!(mgr.agent_name("a1"), Some("new"));
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["Presets - new"]);
+    }
+
+    #[test]
+    fn an_answer_older_than_an_applied_one_changes_nothing() {
+        let mut mgr = agents_in_two_windows();
+        let first = mgr.ask_agent_roster();
+        let second = mgr.ask_agent_roster();
+        mgr.update_roster_names(second, &names(&[("a1", "new")]));
+        let ver = mgr.version;
+
+        assert!(mgr
+            .update_roster_names(first, &names(&[("a1", "old")]))
+            .is_empty());
+        assert_eq!(mgr.agent_name("a1"), Some("new"));
+        assert_eq!(mgr.version, ver);
+    }
+
+    #[test]
+    fn an_answer_drops_names_neither_answered_nor_live() {
+        let mut mgr = agents_in_two_windows();
+        mgr.update_agent_names(&names(&[("a1", "myproj")]));
+        mgr.seed_agent_names(names(&[("gone", "seeded")]));
+        let ask = mgr.ask_agent_roster();
+
+        mgr.update_roster_names(ask, &names(&[("a2", "beta")]));
+
+        assert_eq!(mgr.agent_name("a1"), Some("myproj"), "live — kept");
+        assert_eq!(mgr.agent_name("a2"), Some("beta"));
+        assert_eq!(
+            mgr.agent_name("gone"),
+            None,
+            "a deleted profile leaves the ledger"
+        );
+    }
+
+    // live → stopped: the agent keeps its last live name until the next answer names it as the daemon names it asleep.
+    #[test]
+    fn a_stopped_agent_takes_its_name_from_the_next_answer() {
+        let mut mgr = agents_in_two_windows();
+        mgr.update_agent_names(&names(&[("a1", "live-name")]));
+        mgr.update_agent_names(&[]);
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["live-name", "Work"]);
+
+        let ask = mgr.ask_agent_roster();
+        mgr.update_roster_names(ask, &names(&[("a1", "asleep-name")]));
+
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["asleep-name", "Work"]);
     }
 
     #[test]

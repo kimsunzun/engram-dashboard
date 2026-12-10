@@ -140,12 +140,16 @@ impl SharedUsageInterest {
     }
 }
 
-/// Port receiving the name part of the daemon's `AgentListUpdated` — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`lib.rs`) calling `layout::apply::agent_names_updated`; harness = discard (`NoAgentNames`) · recording type.
+/// Port receiving agent names — the name part of the daemon's `AgentListUpdated` (the daemon's session list — live agents plus ended sessions not yet reaped) and the rows of the `agent.list` answers the driver asks for (every agent the daemon knows, live or not) — fills the agent-name ledger tab auto-names read (TRD S26-window-chrome §4-3). Real = the shell assembly (`lib.rs`) calling `layout::apply::agent_names_updated` · `agent_roster_answered`; harness = discard (`NoAgentNames`) · recording type.
 /// - Separate from `events::DaemonEvents` (its doc forbids widening): that port only notifies the frontend while this one edits shell state (the ledger inside the layout lock).
 /// - The driver calls it holding no lock: the real one takes the layout lock, inside which the usage interest lock is taken ([`SharedUsageInterest`]) — calling it under that lock is the reverse order.
 /// - Never blocks beyond the layout lock's short critical section and swallows failures: a failed ledger edit is no reason to roll the connection back, and the next list refills it.
 pub trait AgentNamesSink: Send + Sync {
     fn agents(&self, agents: &[AgentInfo]);
+    /// The number of one `agent.list` ask, taken when it is sent — `None` = this port keeps no names from `agent.list` (a harness that does not measure them), so the driver sends no ask. `new_link` = the first ask of a new link (the port forgets the old link's live agents first).
+    fn ask_roster(&self, new_link: bool) -> Option<u64>;
+    /// The (agent id, name) rows of the answer to ask `ask`.
+    fn roster(&self, ask: u64, names: &[(String, String)]);
 }
 
 /// Discards the name-ledger port — harness-only, `#[cfg(test)]` for the same reason as `events::NoDaemonEvents`: in production it would let a client be assembled whose tab names stay at 「agent」 though the daemon list arrives.
@@ -155,6 +159,10 @@ pub(crate) struct NoAgentNames;
 #[cfg(test)]
 impl AgentNamesSink for NoAgentNames {
     fn agents(&self, _agents: &[AgentInfo]) {}
+    fn ask_roster(&self, _new_link: bool) -> Option<u64> {
+        None
+    }
+    fn roster(&self, _ask: u64, _names: &[(String, String)]) {}
 }
 
 #[cfg(test)]

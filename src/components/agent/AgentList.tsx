@@ -3,7 +3,7 @@
 //!
 //! ★State = shape, not color (icon)★ (ADR-0062): state stays distinguishable on e-ink (monochrome) by choosing the shape via statusGlyphIcon, not color literals. ◐ (awaiting input) is vocabulary only (no backend signal, never lit).
 //!
-//! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061)★ (shared basename util). cwd is not shown (name only).
+//! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
 //! with stopPropagation to show the item-targeted menu (activate/open/kill/rename/delete). Actions flow only through agentClient / viewStore (backend-authoritative invoke→emit) — no raw invoke/ptyApi (ADR-0011).
@@ -18,8 +18,7 @@ import { handOverLaunch, loggable } from '../../lib/launchFeedback'
 import { useAgentStore } from '../../store/agentStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
-import { basename } from '../../util/basename'
-import { mergeTreeNodes, type AgentTreeNode } from './mergeTreeNodes'
+import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
 import { selectOpenTarget } from './selectOpenTarget'
 import { isFailureBlocked, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { failureLine } from './failureKinds'
@@ -268,8 +267,8 @@ export default function AgentList() {
       .finally(() => endInFlight(childId))
   }
 
-  // Display name = display_name override ?? cwd basename (ADR-0061). Starting a rename seeds the draft and `draftStart` with it.
-  const displayNameOf = (node: AgentTreeNode): string => node.displayName ?? basename(node.cwd)
+  // Starting a rename seeds the draft and `draftStart` with the shown name.
+  const displayNameOf = treeDisplayName
 
   // The row menu is closed by the caller.
   const beginEdit = (node: AgentTreeNode) => {

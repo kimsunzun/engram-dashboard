@@ -2,7 +2,7 @@
 //!
 //! One actor task per client owns the routing: the registry's dialer registrations, [`RouteState`] and the inbox pumps meet on it, and it is the only place that applies what [`route`] returns (connection state · frontend broadcasts · replay events · daemon command requests · usage snapshots · output frames). Callers' round trips run on the callers' tasks through a registry clone, never on the actor.
 //!
-//! - ★The actor never awaits anything that waits on an inbox★ (transport invariant 1, transitively — see `link::pump`): no `Peer::request`, no `Peer::close_after_flush` future, no `Registry::close_all`. Its awaits are its two channels and the replay deadline timer on the injected clock; it writes with `notify_in`, and the one request it makes (the registration) it only queues — the reply is awaited on another task.
+//! - ★The actor never awaits anything that waits on an inbox★ (transport invariant 1, transitively — see `link::pump`): no `Peer::request`, no `Peer::close_after_flush` future, no `Registry::close_all`. Its awaits are its two channels and the replay deadline timer on the injected clock; it writes with `notify_in`, and the requests it makes (the registration, the `agent.list` ask) it only queues — the reply is awaited on another task.
 //! - ★Every add is one actor step★: `register` (a fresh dial address) + `adopt` + `Registry::add` + `spawn_pump`, with `adopt`'s output applied; a re-add of the key takes the same step. Every `Ended` gives its dial registration back, current or replaced handle.
 //! - ★Routing is the only source of connection state★: `close` removes the peer and shows nothing itself; the `Closed` that follows shows `Down`.
 //! - ★Retries never run out★: network failures retry without limit on the capped backoff ([`link_policy`], ADR-0346). ★No refusal is retried★: terminal ones stop in the transport (the dialer's version check · `ShellHandshake`), and a refusal the transport would retry (a refusal close code other than 4001 — `RejectKind::of`; 0 · 1000 · 1001 · 4000 are not refusals) stops here: the actor removes the peer when it routes that `ConnectFailed`. Best effort: the transport has already scheduled its next attempt, so an actor delayed past the first backoff lets one more dial out before the stop lands. A first connect shows its first failure as `Down` at once and keeps retrying in the background (`link::route`).
@@ -11,9 +11,9 @@
 //! - ★The boot hold★: the production client holds every band of a never-connected handle from its construction until the app's launch start answers (its last attempt failed, or the attach after it answered; with `daemon.startOnLaunch` off it ends in setup — `daemon_client::start`), or any handle connects, or [`BOOT_START_CAP`] passes from construction. A window opened later is never held. Its end is an actor step that shows what each current handle's last answer calls for (`RouteState::end_boot_start_hold`). The volume band (a start refused for the data folder's drive, ADR-0399) is not held: it is a start's own answer (`link::route`).
 //! - ★Subscribe · Unsubscribe · RequestReplay go through this one actor, in order, onto one peer queue★. A replay request checks the window routing when the actor takes it, so an `Unsubscribe` queued before it is written first and the check sees the routing that `Unsubscribe` came from; the `Subscribe` of a merged request is checked again when the one before it resolves.
 //! - ★Replay flights belong to the routed connection★ (`LinkUp` … `LinkDown`): every write goes out with `notify_in` on that connection only, and `LinkDown` clears the flights. A replay `Subscribe` that cannot be written, or an output frame too short to read, drops that connection (`Peer::drop_link_in`, back to the backoff); the actor clears its flights at once and handles none of its later output frames or driver events (its broadcasts and lifecycle events still pass).
-//! - ★A connection is opened by the actor before any caller writes on it★: on `LinkUp` the actor queues the usage subscribe and the command registration (`RegisterCommands`, every connect), then publishes the generation as opened, with the close epoch of its handle. Callers bind their writes to the connection live when they were called and write only once it is published, never on "the peer is live" alone: a round trip that comes while that connection is live but not yet opened waits for the publish (bounded by the request timeout) and fails if the connection ends meanwhile — it never moves on to a later connection (ADR-0195); a fire-and-forget waits in the gate's pending list, which the actor writes out when that connection opens (older ones dropped). So a command sent while a connection opens goes out after that connection's on-open writes, and a publish older than a close the caller saw counts as closed, so `close()` followed by a write fails at once.
+//! - ★A connection is opened by the actor before any caller writes on it★: on `LinkUp` the actor queues the usage subscribe, the command registration (`RegisterCommands`, every connect) and the `agent.list` ask, then publishes the generation as opened, with the close epoch of its handle. Callers bind their writes to the connection live when they were called and write only once it is published, never on "the peer is live" alone: a round trip that comes while that connection is live but not yet opened waits for the publish (bounded by the request timeout) and fails if the connection ends meanwhile — it never moves on to a later connection (ADR-0195); a fire-and-forget waits in the gate's pending list, which the actor writes out when that connection opens (older ones dropped). So a command sent while a connection opens goes out after that connection's on-open writes, and a publish older than a close the caller saw counts as closed, so `close()` followed by a write fails at once.
 //! - ★The gate★ (`Gate` — one leaf lock shared by the callers and the actor) holds the opened connection and the pending fire-and-forgets. A caller writes a fire-and-forget on an opened connection while holding it; the actor writes the pending ones and sets the opened connection while holding it; a round trip writes only after it saw the opened connection there. So ★one caller's fire-and-forget then round trip keep their order★; ★there is no order across callers★, nor between fire-and-forgets and Subscribe · Unsubscribe · RequestReplay (those go through the actor; fire-and-forgets go to the peer directly).
-//! - ★The registration's reply is never awaited on the actor★: its request is queued in the `LinkUp` step and the reply is read on a spawned task, which logs it and shows a daemon refusal in the refusal box.
+//! - ★The registration's reply is never awaited on the actor★: its request is queued in the `LinkUp` step and the reply is read on a spawned task, which logs it and shows a daemon refusal in the refusal box. The `agent.list` ask (every connect and after every profile list) goes the same way; its answer goes to the names port.
 //! - ★A daemon command request is applied off the actor★ (`InboundReceiver::accept`) and its outcome goes back only on the connection it came on (`send_command_outcome` with the request's generation).
 //! - ★Usage subscribes are read and queued under the usage lock★ (the actor's open · nudge · snapshot resend and a caller's ⟳ pre-subscribe alike), so the order the interest is read in is the order the subscribes reach the peer queue and the last one on the wire is the latest interest. The usage socket epoch is the routed generation; it does not rewind across re-adds (`Registry::add`).
 // ADR-0046
@@ -29,7 +29,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use engram_dashboard_base::sync;
-use engram_dashboard_command::{CommandEnvelope, CommandError, CommandReply as BusReply};
+use engram_dashboard_command::{
+    CommandEnvelope, CommandError, CommandReply as BusReply, OwnerToken,
+};
 use engram_dashboard_platform::process::ProcessIdentity;
 use engram_dashboard_protocol::{
     AgentBackendKind, AgentCommand, AgentEvent, AgentId, UsageLimitSnapshot,
@@ -1570,7 +1572,7 @@ impl Driver {
         self.opened_tx.send_replace(());
     }
 
-    /// Opens connection `generation` (module doc): queues the usage subscribe and the command registration, then, under the gate, writes this connection's pending fire-and-forgets (older ones dropped, newer kept) and sets it as opened. With no peer (the user closed; the connection's tail is still routed) nothing is written or opened, but the usage state still pairs this open with the `LinkDown` to come.
+    /// Opens connection `generation` (module doc): queues the usage subscribe, the command registration and the `agent.list` ask, then, under the gate, writes this connection's pending fire-and-forgets (older ones dropped, newer kept) and sets it as opened. With no peer (the user closed; the connection's tail is still routed) nothing is written or opened, but the usage state still pairs this open with the `LinkDown` to come.
     fn on_link_up(&mut self, generation: Generation) {
         self.open = Some(generation);
         let peer = self.registry.get(self.key.peer_id());
@@ -1586,6 +1588,7 @@ impl Driver {
             return;
         };
         self.register_commands(&peer, generation);
+        self.ask_agent_names(&peer, generation, true);
         if let Some(code) = &self.ui_language {
             write_ui_language(&peer, generation, code, "open");
         }
@@ -1684,6 +1687,33 @@ impl Driver {
         }
     }
 
+    /// Asks the daemon's `agent.list` on connection `generation` and hands its (id, name) rows to the names port — the only
+    /// source of names for agents that are not live (the live list names live ones only). Asked on every connect and after
+    /// every profile list; the ask is numbered and queued in this step, the answer read on a spawned task (module doc), so
+    /// the port can drop an answer older than one it applied. `new_link` = the connect's ask (the port forgets the old link's live agents).
+    fn ask_agent_names(&self, peer: &Peer<ShellWire>, generation: Generation, new_link: bool) {
+        let Some(ask) = self.names.ask_roster(new_link) else {
+            return;
+        };
+        let cmd = match agent_list_command() {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::error!(error = %e, "agent.list ask not encoded (agent_list_command)");
+                return;
+            }
+        };
+        let names = self.names.clone();
+        let peer = peer.clone();
+        match start_now(async move { peer.request_in(generation, cmd, None).await }) {
+            Ok(answer) => apply_agent_list(answer, ask, names.as_ref(), generation),
+            Err(reply) => {
+                tokio::spawn(async move {
+                    apply_agent_list(reply.await, ask, names.as_ref(), generation);
+                });
+            }
+        }
+    }
+
     /// One output frame of connection `generation` to the windows that show its agent (`frame_relay`).
     fn relay_output(&mut self, generation: Generation, bytes: &[u8]) {
         let windows = &self.windows;
@@ -1727,14 +1757,24 @@ impl Driver {
                     self.status_tx.send_replace(status.clone());
                     self.events.connection_status(&status);
                 }
-                Routed::Broadcast { generation, event } => relay_broadcast(
-                    &self.peer_cache,
-                    self.open,
-                    self.events.as_ref(),
-                    self.names.as_ref(),
-                    generation,
-                    &event,
-                ),
+                Routed::Broadcast { generation, event } => {
+                    relay_broadcast(
+                        &self.peer_cache,
+                        self.open,
+                        self.events.as_ref(),
+                        self.names.as_ref(),
+                        generation,
+                        &event,
+                    );
+                    // A profile list follows every roster change (created · renamed · deleted agent), which changes what `agent.list` answers.
+                    if matches!(event, AgentEvent::ProfileListUpdated { .. })
+                        && self.open == Some(generation)
+                    {
+                        if let Some(peer) = self.registry.get(self.key.peer_id()) {
+                            self.ask_agent_names(&peer, generation, false);
+                        }
+                    }
+                }
                 // Notices stay log-only — bands come from `Routed::Status`; routing already logged the refusal.
                 Routed::Notice(notice) => {
                     tracing::debug!(peer = %self.key.peer_id(), ?notice, "daemon link notice")
@@ -1920,6 +1960,85 @@ fn start_now<F: Future>(future: F) -> Result<F::Output, Pin<Box<F>>> {
         Poll::Ready(output) => Ok(output),
         Poll::Pending => Err(future),
     }
+}
+
+/// The daemon's `agent.list` as a bus command. `owner` is the destination token, which the daemon fills from its own table by
+/// name; `proto_ver` is diagnostics only and the shell declares nothing it sends here, so 1 (as the webview's `busCommand`).
+fn agent_list_command() -> Result<AgentCommand, serde_json::Error> {
+    let envelope = CommandEnvelope {
+        name: "agent.list".to_owned(),
+        request_id: engram_dashboard_command::RequestId::new(),
+        owner: OwnerToken::new("daemon"),
+        proto_ver: 1,
+        args: serde_json::json!({}),
+    };
+    Ok(AgentCommand::Command {
+        envelope: serde_json::value::to_raw_value(&envelope)?,
+    })
+}
+
+/// Hands the rows of an `agent.list` answer to the names port; an answer that does not read as a roster is logged and dropped —
+/// the ledger keeps what it had and the next ask reads again.
+fn apply_agent_list(
+    answer: Result<ShellIn, RequestError>,
+    ask: u64,
+    names: &dyn AgentNamesSink,
+    generation: Generation,
+) {
+    match answer {
+        // A link drop on a normal reconnect — the next connection asks again.
+        Err(RequestError::Disconnected { sent, .. }) => tracing::debug!(
+            generation = generation.0,
+            ask,
+            sent,
+            "agent.list ask lost to a link drop; next connection asks again"
+        ),
+        answer => match agent_list_names(answer) {
+            Ok(rows) => names.roster(ask, &rows),
+            Err(e) => tracing::warn!(
+                generation = generation.0,
+                ask,
+                error = %e,
+                "agent.list answer not applied; agent names unchanged (agent_list_names)"
+            ),
+        },
+    }
+}
+
+/// The (agent id, name) rows of an `agent.list` answer.
+// Reads only `agents[].id` and `agents[].name`; the producer is `verb_list` (`crates/engram-dashboard-agent/src/commands.rs`,
+//   row `AgentRow`). The shell does not depend on that crate, so a field renamed there compiles and every answer is dropped here (logged).
+pub(crate) fn agent_list_names(
+    answer: Result<ShellIn, RequestError>,
+) -> Result<Vec<(String, String)>, String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        agents: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        id: String,
+        name: String,
+    }
+    let raw = match answer {
+        Ok(ShellIn::Event(AgentEvent::CommandReply { reply })) => reply,
+        Ok(ShellIn::Event(AgentEvent::Error { message, .. })) => {
+            return Err(format!("daemon error: {}", mask_reason(&message)))
+        }
+        Ok(ShellIn::Event(_)) => return Err("an event that is not a command reply".to_owned()),
+        Ok(ShellIn::Output(_)) => return Err("an output frame".to_owned()),
+        Err(e) => return Err(request_error_text(&e)),
+    };
+    let reply = protocol_state::reply_from_wire(&raw).map_err(|e| e.to_string())?;
+    let value = reply
+        .outcome
+        .map_err(|e| format!("refused: {}", mask_reason(&e.to_string())))?;
+    let answer: Answer = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    Ok(answer
+        .agents
+        .into_iter()
+        .map(|row| (row.id, row.name))
+        .collect())
 }
 
 /// Logs the registration's answer; a daemon refusal also goes to the refusal box (ADR-0281 — a local failure does not).

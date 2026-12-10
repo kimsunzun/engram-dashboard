@@ -103,7 +103,7 @@ fn launch_daemon_plan(start_on_launch: bool) -> LaunchDaemon {
     }
 }
 
-// Daemon agent list → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
+// Daemon agent list and `agent.list` answers → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
 struct LayoutAgentNames {
     layout: crate::layout::LayoutState,
     app: tauri::AppHandle,
@@ -123,6 +123,27 @@ impl crate::daemon_client::AgentNamesSink for LayoutAgentNames {
             tracing::warn!(
                 "could not update the agent name ledger (tab names follow from the next list): {e}"
             );
+        }
+    }
+
+    fn ask_roster(&self, new_link: bool) -> Option<u64> {
+        match crate::layout::apply::ask_agent_roster(&self.layout, new_link) {
+            Ok(ask) => Some(ask),
+            Err(e) => {
+                tracing::warn!("agent.list ask not numbered — not sent (ask_roster): {e}");
+                None
+            }
+        }
+    }
+
+    fn roster(&self, ask: u64, names: &[(String, String)]) {
+        if let Err(e) = crate::layout::apply::agent_roster_answered(
+            &self.layout,
+            &crate::commands::layout::TauriEvents { app: &self.app },
+            ask,
+            names,
+        ) {
+            tracing::warn!("agent.list answer not applied to the agent name ledger (roster): {e}");
         }
     }
 }

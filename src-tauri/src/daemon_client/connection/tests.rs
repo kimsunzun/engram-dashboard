@@ -6196,3 +6196,148 @@ async fn a_launch_whose_connection_does_not_open_within_the_shared_timeout_gives
     drop(usage);
     joined("connect", connect).await.expect("connected");
 }
+
+// ── agent.list name feed ──
+
+/// A bus reply to `request_id` with `outcome` as its JSON outcome.
+fn bus_reply(
+    request_id: engram_dashboard_command::RequestId,
+    outcome: serde_json::Value,
+) -> AgentEvent {
+    let reply = serde_json::json!({ "request_id": request_id, "outcome": outcome });
+    AgentEvent::CommandReply {
+        reply: serde_json::value::to_raw_value(&reply).unwrap(),
+    }
+}
+
+/// An `agent.list` answer in the producer's shape (`verb_list` in the agent crate).
+fn roster_answer(rows: &[(&str, &str, &str)]) -> serde_json::Value {
+    let agents: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, name, state)| {
+            serde_json::json!({ "id": id, "name": name, "state": state, "cwd": "C:/w", "parent": null })
+        })
+        .collect();
+    serde_json::json!({
+        "agents": agents,
+        "store": { "agents": { "state": "Writable", "reason": null, "file_version": null } },
+    })
+}
+
+#[test]
+fn agent_list_names_reads_the_id_and_name_of_every_row() {
+    let rid = engram_dashboard_command::RequestId::new();
+    let answer = bus_reply(
+        rid,
+        serde_json::json!({ "Ok": roster_answer(&[("a1", "live-one", "live"), ("a2", "agentcwd", "sleeping")]) }),
+    );
+    assert_eq!(
+        agent_list_names(Ok(ShellIn::Event(answer))),
+        Ok(vec![
+            ("a1".to_owned(), "live-one".to_owned()),
+            ("a2".to_owned(), "agentcwd".to_owned())
+        ])
+    );
+}
+
+#[test]
+fn agent_list_names_refuses_what_is_not_a_roster() {
+    let rid = engram_dashboard_command::RequestId::new();
+    let refused = bus_reply(
+        rid,
+        serde_json::json!({ "Err": { "code": "INTERNAL", "message": "no", "retry": null } }),
+    );
+    let misshapen = bus_reply(rid, serde_json::json!({ "Ok": { "rows": [] } }));
+    let daemon_error = AgentEvent::Error {
+        request_id: None,
+        message: "unknown command".into(),
+        launch_blocked: None,
+        created_agent_id: None,
+    };
+    for answer in [refused, misshapen, daemon_error] {
+        assert!(agent_list_names(Ok(ShellIn::Event(answer))).is_err());
+    }
+}
+
+// Every connect asks `agent.list` and hands the answer to the names port; a relayed profile list asks again with a newer number.
+#[tokio::test]
+async fn a_connect_and_every_profile_list_ask_agent_list_and_the_answer_reaches_the_names_port() {
+    let h = Harness::new(live());
+    h.events.take_roster();
+    let endpoint = h.connected().await;
+
+    let AgentCommand::Command { envelope } = h.command(&endpoint).await else {
+        panic!("the connect asks agent.list");
+    };
+    let envelope = protocol_state::envelope_from_wire(&envelope).expect("a readable envelope");
+    assert_eq!(envelope.name, "agent.list");
+    endpoint.push(text(&bus_reply(
+        envelope.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[("a2", "agentcwd", "sleeping")]) }),
+    )));
+    wait_for("the answer reaches the port", || {
+        h.events
+            .seen()
+            .iter()
+            .any(|line| line == "roster:1:a2=agentcwd")
+    })
+    .await;
+
+    endpoint.push(text(&AgentEvent::ProfileListUpdated { profiles: vec![] }));
+    let AgentCommand::Command { envelope } = h.command(&endpoint).await else {
+        panic!("a profile list asks agent.list again");
+    };
+    let envelope = protocol_state::envelope_from_wire(&envelope).expect("a readable envelope");
+    assert_eq!(envelope.name, "agent.list");
+    endpoint.push(text(&bus_reply(
+        envelope.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[]) }),
+    )));
+    wait_for("the second answer reaches the port", || {
+        h.events.seen().iter().any(|line| line == "roster:2:")
+    })
+    .await;
+}
+
+// Asks are numbered when sent, so two in flight whose answers come back in reverse order keep their own numbers (the ledger then
+//   drops the older one — `ViewManager::update_roster_names`). Only the connect's ask is a new link's.
+#[tokio::test]
+async fn two_asks_in_flight_keep_their_numbers_when_answered_in_reverse_order() {
+    let h = Harness::new(live());
+    h.events.take_roster();
+    let endpoint = h.connected().await;
+    let AgentCommand::Command { envelope: first } = h.command(&endpoint).await else {
+        panic!("the connect asks agent.list");
+    };
+    endpoint.push(text(&AgentEvent::ProfileListUpdated { profiles: vec![] }));
+    let AgentCommand::Command { envelope: second } = h.command(&endpoint).await else {
+        panic!("a profile list asks agent.list again");
+    };
+    let first = protocol_state::envelope_from_wire(&first).expect("a readable envelope");
+    let second = protocol_state::envelope_from_wire(&second).expect("a readable envelope");
+
+    endpoint.push(text(&bus_reply(
+        second.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[("a1", "new", "sleeping")]) }),
+    )));
+    wait_for("the second answer reaches the port", || {
+        h.events.seen().iter().any(|line| line == "roster:2:a1=new")
+    })
+    .await;
+    endpoint.push(text(&bus_reply(
+        first.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[("a1", "old", "sleeping")]) }),
+    )));
+    wait_for("the first answer reaches the port", || {
+        h.events.seen().iter().any(|line| line == "roster:1:a1=old")
+    })
+    .await;
+
+    let asks: Vec<String> = h
+        .events
+        .seen()
+        .into_iter()
+        .filter(|line| line.starts_with("ask:"))
+        .collect();
+    assert_eq!(asks, ["ask:1:true", "ask:2:false"]);
+}

@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { FileQuestionMark, Plus } from 'lucide-react'
 
 import type { LayoutNode, SlotRect } from '../../api/layoutTypes'
+import type { AgentInfo, AgentProfile } from '../../api/types'
 import { useCurrentViewId, useViewStore } from '../../store/viewStore'
 import { useAgentStore } from '../../store/agentStore'
 import TerminalSlot from '../slot/TerminalSlot'
@@ -17,7 +18,7 @@ import SettingsSlot from '../../slots/settings/SettingsSlot'
 import PendingScreenSlot from '../../slots/PendingScreenSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
-import { agentPresence } from '../agent/mergeTreeNodes'
+import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
 import SlotContextMenu from '../slot/SlotContextMenu'
 import { SlotErrorBoundary } from '../slot/SlotErrorBoundary'
 import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
@@ -343,16 +344,12 @@ const SlotBody = memo(function SlotBody({
 })
 
 /**
- * The agent an agent preset slot edits, by the name the shell's tab name uses (`tab_name::slot_label` — the agent's `name`, not
- * its tree display name): the live roster's, else the profile's for an agent that is asleep; the agent word when neither has it.
+ * The agent an agent preset slot edits, by the tree's name (`agentTreeName`). It must equal the shell's tab name for the slot
+ * (`src-tauri/src/layout/tab_name.rs` `slot_label`), which is the daemon's display name — rename, else folder name (ADR-0101).
  */
-function presetsAgentName(
-  agentId: string,
-  agents: readonly { id: string; name: string }[],
-  profiles: readonly { id: string; name: string }[],
-): string {
-  const name = agents.find(a => a.id === agentId)?.name ?? profiles.find(p => p.id === agentId)?.name
-  return name !== undefined && name.trim() !== '' ? name : t('slot.presetsAgentUnknown')
+function presetsAgentName(agentId: string, agents: AgentInfo[], profiles: AgentProfile[]): string {
+  const name = agentTreeName(agentId, agents, profiles)
+  return name !== null && name.trim() !== '' ? name : t('slot.presetsAgentUnknown')
 }
 
 /**

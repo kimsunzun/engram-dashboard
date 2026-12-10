@@ -2915,6 +2915,8 @@ fn no_usage_limits(backend: &AgentBackend) -> CommandError {
     ))
 }
 
+// The shell reads `agents[].id` and `agents[].name` of this answer for its tab names (`agent_list_names` in
+//   `src-tauri/src/daemon_client/connection.rs`) without depending on this crate — renaming either field still compiles, and the shell then drops every answer (logged).
 fn verb_list(host: &dyn AgentCommandHost) -> Result<AgentListOk, CommandError> {
     // ★Everything is built from one roster lookup★: name · liveness · cwd · hierarchy must come from the same snapshot for the rows within
     //   one response

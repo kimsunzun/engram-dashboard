@@ -359,13 +359,28 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(described?.className).toBe('text-muted')
   })
 
-  // The shell's tab name for an asleep agent comes from its name, so the panel reads the profile when the roster lacks it.
-  it('content.type=agent_presets slot of an asleep agent → the panel names it from its profile, as the tab does', () => {
-    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: 'QA shown', cwd: '/tmp', parent_id: null, created_at: 0, epoch: 1 }]
+  // The panel names the agent as the tree does — the shell's tab name for the slot is the daemon's display name, the same rule (ADR-0101).
+  it('content.type=agent_presets slot of an asleep agent with a rename → the panel names it by the rename, not the creation name', () => {
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: 'QA shown', cwd: '/tmp/agentcwd', parent_id: null, created_at: 0, epoch: 1 }]
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
     const panel = frameOf('s1').querySelector('[data-slot-pending]')!
-    expect(panel.getAttribute('aria-label')).toBe('Presets - qa-presets')
-    expect(panel.textContent).toContain('Presets - qa-presets')
+    expect(panel.getAttribute('aria-label')).toBe('Presets - QA shown')
+    expect(panel.textContent).toContain('Presets - QA shown')
+  })
+
+  it('content.type=agent_presets slot of an asleep agent without a rename → the panel names it by its folder', () => {
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: null, cwd: 'C:\\data\\agentcwd', parent_id: null, created_at: 0, epoch: 1 }]
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
+    expect(frameOf('s1').querySelector('[data-slot-pending]')?.getAttribute('aria-label')).toBe('Presets - agentcwd')
+  })
+
+  // The tree names a live agent by its profile's rename, else its session's folder (`mergeTreeNodes` → `treeDisplayName`) — not by
+  //   `AgentInfo.name` and not by the profile's own folder, so all three differ here.
+  it('content.type=agent_presets slot of a live agent → the panel names it by the folder of its session, as the tree does', () => {
+    agentStoreState.agents = [{ id: 'a-9', name: 'roster-name', cwd: '/tmp/agentcwd', status: { type: 'Running' }, capabilities: {} }]
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: null, cwd: '.', parent_id: null, created_at: 0, epoch: 1 }]
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
+    expect(frameOf('s1').querySelector('[data-slot-pending]')?.getAttribute('aria-label')).toBe('Presets - agentcwd')
   })
 
   it('content.type=agent_presets slot → the stand-in panel names the agent, the agent word when the roster lacks it', () => {
