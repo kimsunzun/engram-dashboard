@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::daemon_client::protocol_state::CommandFailure;
 use crate::daemon_client::DaemonClient;
+use crate::launch_block::{launch_seen, LaunchBlockedReasons};
 use crate::output_channel::WindowChannelRegistry;
 
 fn parse_uuid(s: &str, what: &str) -> Result<Uuid, String> {
@@ -145,21 +146,26 @@ pub async fn request_replay(
 // - Without a request_id (Resize etc.) → fire-and-forget, `Ok(None)` (no reply to raise).
 // - The subscription set (Subscribe/Unsubscribe/UsageSubscribe) → blocked before that, `Ok(None)` (see the body comment below).
 // Return `Ok(Some(value))` = a control event (reply) to raise to the frontend, `Ok(None)` = nothing to raise.
+// The webview's activations are the screen's launches: their block reasons are kept per agent for the block window
+//   (`crate::launch_block`) — the only writer of that store. An LLM's or the CLI's launch never comes through here.
 #[tauri::command]
 pub async fn forward_daemon_command(
     client: tauri::State<'_, std::sync::Arc<DaemonClient>>,
+    reasons: tauri::State<'_, Arc<LaunchBlockedReasons>>,
     cmd: serde_json::Value,
 ) -> Result<Option<serde_json::Value>, String> {
-    forward_to_daemon(&client, cmd).await
+    forward_to_daemon(&client, cmd, Some(&reasons)).await
 }
 
 /// The refusal of a webview `StopDaemon` — the daemon is stopped only by the person (tray 「Stop daemon」 · Quit).
 pub(crate) const WEBVIEW_STOP_REFUSED: &str =
     "StopDaemon is refused: a page cannot stop the daemon — the person stops it from the tray (Stop daemon) or with Quit";
 
+/// `reasons` = the block-reason store an activation's reply is shown to (`None` = kept nowhere).
 pub(crate) async fn forward_to_daemon(
     client: &DaemonClient,
     cmd: serde_json::Value,
+    reasons: Option<&LaunchBlockedReasons>,
 ) -> Result<Option<serde_json::Value>, String> {
     let agent_cmd: engram_dashboard_protocol::AgentCommand =
         serde_json::from_value(cmd).map_err(|e| format!("failed to parse AgentCommand: {e}"))?;
@@ -217,7 +223,24 @@ pub(crate) async fn forward_to_daemon(
     //   `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not
     //   yet opened by the driver first waits for the open, bounded by the shared 30 s — so the worst case is that plus
     //   its reply deadline (the open gap is normally milliseconds).
-    let event = match client.send_command_with_origin(agent_cmd).await {
+    // The mark is taken before the send: a refusal is checked against the agent's starts seen since (`LaunchBlockedReasons::observe`).
+    let screen_launch = reasons
+        .filter(|_| {
+            matches!(
+                agent_cmd,
+                AgentCommand::Spawn { .. }
+                    | AgentCommand::SpawnProfile { .. }
+                    | AgentCommand::SpawnByCwd { .. }
+            )
+        })
+        .map(|store| (store, agent_cmd.clone(), store.mark()));
+    let reply = client.send_command_with_origin(agent_cmd).await;
+    if let Some((store, activation, sent)) = screen_launch {
+        if let Some(seen) = launch_seen(&activation, &reply) {
+            store.observe(seen, sent);
+        }
+    }
+    let event = match reply {
         Ok(event) => event,
         Err(CommandFailure::Daemon {
             message,

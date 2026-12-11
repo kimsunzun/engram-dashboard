@@ -272,6 +272,7 @@ pub fn command_ports(
     settings: Arc<SettingsService>,
     themes: ThemeControl,
     restore: Arc<RestoreCoordinator>,
+    launch_blocks: Arc<crate::launch_block::LaunchBlocks>,
 ) -> crate::layout::commands::LayoutPorts {
     crate::layout::commands::LayoutPorts {
         state,
@@ -289,6 +290,7 @@ pub fn command_ports(
         settings_events: Arc::new(TauriSettingsEvents::new(app.clone(), themes)),
         restore,
         view_events: Arc::new(crate::commands::library_view::TauriViewEvents::new(app)),
+        launch_blocks,
     }
 }
 

@@ -248,6 +248,16 @@ pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
     }
 }
 
+/// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
+/// last). Built once, when the window opens.
+pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
+    let content = match lang {
+        Lang::En => "Launch blocked",
+        Lang::Ko => "실행 막힘",
+    };
+    format!("{content} - {agent} - Engram")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabWord {
     EmptySlot,
@@ -516,5 +526,17 @@ mod tests {
             all.extend(words);
         }
         assert_distinct_and_filled(&all, "both languages");
+    }
+
+    // PRD SD42: content first, the agent next, the app name last — in both languages.
+    #[test]
+    fn the_block_window_title_reads_content_agent_then_app() {
+        assert_eq!(
+            launch_blocked_title(Lang::En, "reviewer"),
+            "Launch blocked - reviewer - Engram"
+        );
+        let ko = launch_blocked_title(Lang::Ko, "reviewer");
+        assert!(ko.ends_with(" - reviewer - Engram"), "{ko}");
+        assert_ne!(ko, launch_blocked_title(Lang::En, "reviewer"));
     }
 }

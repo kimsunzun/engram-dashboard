@@ -52,6 +52,7 @@ use super::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SettingsTabId, SlotContent, SplitDir,
     SubscriptionSync, WindowHost, MAIN_WINDOW_LABEL,
 };
+use crate::launch_block::{BlockedShown, LaunchBlocks, ShowBlockedRefusal, ShowRefusal};
 use crate::settings::{
     reset_and_notify, set_and_notify, SettingsError, SettingsEvents, SettingsService,
 };
@@ -83,13 +84,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   `agentPresets.setCollapse` join (ADR-0428).
 // Generation 33: the settings tab `agents` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0462); the
 //   settings kind `id-set` joins the `settings.set` · `settings.schema` summaries (ADR-0493).
+// Generation 34: `agentPresets.showBlocked` joins (the launch-block window — `crate::launch_block`).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 33;
+    catalog_version: 34;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -283,6 +285,16 @@ declare_commands! {
         line: Option<u32>,
         /// The notice as one readable line.
         text: String,
+    }
+
+    /// How agentPresets.showBlocked ended — `Opened` = the agent's block window opened · `Reused` = it was open: its list was replaced
+    /// and it came forward · `NotBlocked` = nothing blocks a launch of the agent, nothing opened · `NoWindow` = blocked, but the agent
+    /// has no library preset attached (only built-in/default, or nothing), so no window opens.
+    enum BlockedOutcome {
+        Opened,
+        Reused,
+        NotBlocked,
+        NoWindow,
     }
 
     /// Creates one more empty tab in the window and activates it. Without name it is an auto name — it changes following that tab's focused area (for an agent, its name)
@@ -1268,6 +1280,23 @@ declare_commands! {
         working_folder: bool,
         presets: bool,
     } errors [CONFLICT];
+
+    /// Shows the launch-block window of agent (name or id) if a launch of it is blocked — beside main's agent tree, without taking the
+    /// foreground; one window per agent (an open one is reused). The reasons: with its window open, what launching it now would meet
+    /// (agent.launchBlocks — the list is refreshed); else those of the agent's last launch from the screen that was refused, else
+    /// agent.launchBlocks. Answer = shown (Opened · Reused · NotBlocked · NoWindow) · reasons
+    /// (the block rows, as agent.spawn's args.reasons; [] for NotBlocked). Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent ·
+    /// CONFLICT if no UI is open (nothing changed — window.showAll opens it) or the daemon refused the read (args as the daemon sent them) ·
+    /// INTERNAL if the daemon could not be asked or the window did not open.
+    #[effect(Write)]
+    #[since(34)]
+    "agentPresets.showBlocked" => args AgentPresetsShowBlockedArgs {
+        #[agent_ref]
+        agent: String,
+    } -> ok AgentPresetsShowBlockedOk {
+        shown: BlockedOutcome,
+        reasons: Json,
+    } errors [NOT_FOUND, CONFLICT];
 }
 
 /// Every real object the handlers of this table hold — ★injected at assembly★ (ADR-0155 decision 5 / rule T-1).
@@ -1296,6 +1325,9 @@ pub struct LayoutPorts {
     /// The library view-state notices (`library-view:updated` · `library-views:selection` · `library-views:collapse` · `agent-presets:collapse`)
     /// — same events as the Tauri focus report path.
     pub view_events: Arc<dyn ViewStateEvents>,
+    /// The launch-block window's show decision and window ledger — **the same instance** as the human path (`show_launch_blocked`)
+    /// and the `Destroyed` arm.
+    pub launch_blocks: Arc<LaunchBlocks>,
 }
 
 /// Assembles the shell's command table — ★the only place where real handler objects come in★ (rule T-1); growing commands changes the declaration block and one line here, not the assembly site (`lib.rs`).
@@ -1621,6 +1653,14 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         "libraryView.setCollapse",
         blocking_handler(move |args: LibraryViewSetCollapseArgs| {
             verb_library_set_collapse(&p, args)
+        }),
+    );
+    // A daemon round trip, as `agent.spawnInto`.
+    plug(
+        &mut table,
+        "agentPresets.showBlocked",
+        Arc::new(ShowBlocked {
+            ports: Arc::clone(&ports),
         }),
     );
     let p = Arc::clone(&ports);
@@ -2341,6 +2381,58 @@ fn notice_rows(raw: Vec<serde_json::Value>) -> Vec<LaunchNoticeRow> {
             }
         })
         .collect()
+}
+
+/// The handler of `agentPresets.showBlocked` — async (daemon reads), so not [`blocking_handler`]; the body runs inside the
+/// future, as in [`SpawnInto`].
+struct ShowBlocked {
+    ports: Arc<LayoutPorts>,
+}
+
+impl CommandHandler for ShowBlocked {
+    fn call(&self, args: serde_json::Value) -> CommandFuture {
+        let ports = Arc::clone(&self.ports);
+        Box::pin(async move {
+            let args: AgentPresetsShowBlockedArgs = serde_json::from_value(args)
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+            let ok = verb_show_blocked(&ports, args).await?;
+            serde_json::to_value(ok).map_err(|e| CommandError::internal(e.to_string()))
+        })
+    }
+}
+
+// ADR-0302 decision 5: an LLM's show request never takes the foreground (`focus` false); no anchor — the bus has no row rectangle,
+//   so the window opens at its default place.
+async fn verb_show_blocked(
+    ports: &LayoutPorts,
+    args: AgentPresetsShowBlockedArgs,
+) -> Result<AgentPresetsShowBlockedOk, CommandError> {
+    let agent = agent_arg("agent", &args.agent)?;
+    let shown = ports
+        .launch_blocks
+        .show(&agent.to_string(), None, false)
+        .await
+        .map_err(show_blocked_error)?;
+    Ok(AgentPresetsShowBlockedOk {
+        shown: match shown.shown {
+            BlockedShown::Opened => BlockedOutcome::Opened,
+            BlockedShown::Reused => BlockedOutcome::Reused,
+            BlockedShown::NotBlocked => BlockedOutcome::NotBlocked,
+            BlockedShown::NoWindow => BlockedOutcome::NoWindow,
+        },
+        reasons: serde_json::Value::Array(shown.reasons),
+    })
+}
+
+/// A show refusal as a bus error — the code and args of [`ShowBlockedRefusal`]'s mapping (the human invoke answers the same).
+fn show_blocked_error(refusal: ShowRefusal) -> CommandError {
+    let parts = ShowBlockedRefusal::from(refusal);
+    let code = ErrorCode::from_wire(&parts.code).unwrap_or(ErrorCode::Internal);
+    let error = CommandError::of(code, parts.message);
+    match parts.args {
+        Some(args) if !args.is_empty() => error.with_args(args),
+        _ => error,
+    }
 }
 
 /// The refusal of a word-version spawn → a bus error: [`locate_error`]'s code and text, with "nothing was started" appended if the word picked no area (including no window); other pre-spawn refusals (occupied) = CONFLICT; failures after spawn are as in the id version ([`spawn_not_applied`]).

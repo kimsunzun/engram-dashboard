@@ -3,6 +3,8 @@ pub mod autostart;
 pub mod discovery;
 pub mod first_paint;
 pub mod layout;
+// The launch-block window's Tauri side — daemon reads, the window, and its invokes (`crate::launch_block`).
+pub mod launch_block;
 // ADR-0428: the library view-state notices and the find-and-focus report (`slot_focus_report` · `view_states`).
 pub mod library_view;
 // ADR-0492: the webview's local OS requests — folder picker, open and reveal of a library file (not bus commands).

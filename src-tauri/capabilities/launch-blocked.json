@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "launch-blocked",
+  "description": "Permissions of the launch-block windows (launch-blocked-*, built at runtime by the shell — src-tauri/src/launch_block.rs, whose BLOCK_LABEL_PREFIX matches this glob). core:default (invoke) for the page's read of its content and its close (shell invokes launch_blocked_view · close_launch_blocked) + core:event:default (listen to launch-blocked:updated and the theme · language pushes). No window-close permission: × and Esc go through the shell invoke, as the pop-outs' window buttons do.",
+  "windows": [
+    "launch-blocked-*"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default"
+  ]
+}

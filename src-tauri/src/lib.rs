@@ -5,6 +5,8 @@ pub mod daemon_client;
 pub mod discovery;
 mod file_hooks;
 mod first_paint;
+// The launch-block window — the reasons of the last refused screen launch per agent, the show decision and the window ledger.
+pub mod launch_block;
 pub mod layout;
 pub mod output_channel;
 pub mod output_router;
@@ -111,6 +113,17 @@ struct LayoutAgentNames {
 
 impl crate::daemon_client::AgentNamesSink for LayoutAgentNames {
     fn agents(&self, agents: &[engram_dashboard_protocol::AgentInfo]) {
+        // A running agent's last screen launch no longer blocks — whoever started it (`crate::launch_block`).
+        if let Some(reasons) = self
+            .app
+            .try_state::<std::sync::Arc<crate::launch_block::LaunchBlockedReasons>>()
+        {
+            reasons.forget_started(
+                crate::launch_block::running_agents(agents)
+                    .iter()
+                    .map(String::as_str),
+            );
+        }
         let names: Vec<(String, String)> = agents
             .iter()
             .map(|agent| (agent.id.to_string(), agent.name.clone()))
@@ -259,6 +272,11 @@ pub fn run() {
     let setup_webview_env = webview_env.clone();
     builder = builder.manage(webview_env);
 
+    // The block reasons of each agent's last refused screen launch — managed in the builder: the webview's activation carrier
+    //   (`forward_daemon_command`) writes it from a window's first command on.
+    let launch_reasons = std::sync::Arc::new(crate::launch_block::LaunchBlockedReasons::default());
+    builder = builder.manage(launch_reasons.clone());
+
     // ADR-0443 · ADR-0460: whether the UI exists, its build entry and Close windows — managed before any window; setup hands it the build inputs.
     let ui_host = std::sync::Arc::new(crate::ui_host::UiHost::default());
     let setup_ui_host = ui_host.clone();
@@ -336,6 +354,18 @@ pub fn run() {
             ) {
                 Ok(client) => {
                     let client = std::sync::Arc::new(client);
+                    // The launch-block windows — one instance for the bus table, the webview invokes and the `Destroyed` arm; its reasons
+                    //   store is the one `forward_daemon_command` writes.
+                    let launch_blocks = std::sync::Arc::new(crate::launch_block::LaunchBlocks::new(
+                        launch_reasons.clone(),
+                        std::sync::Arc::new(crate::commands::launch_block::DaemonBlockedSource {
+                            client: client.clone(),
+                        }),
+                        std::sync::Arc::new(crate::commands::launch_block::TauriBlockWindows {
+                            app: app.handle().clone(),
+                        }),
+                    ));
+                    app.manage(launch_blocks.clone());
                     // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
                     // ★The order is the contract★: the table's spawn port holds this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
                     // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
@@ -351,6 +381,7 @@ pub fn run() {
                                     settings.clone(),
                                     theme_control.clone(),
                                     setup_restore.clone(),
+                                    launch_blocks,
                                 ),
                             ),
                             crate::layout::commands::CATALOG_VERSION,
@@ -493,6 +524,8 @@ pub fn run() {
                             });
                         }
                     }
+                    // A gone block window leaves its agent's ledger entry, so the next show opens a new one (`crate::launch_block`).
+                    crate::commands::launch_block::on_window_destroyed(window.app_handle(), &label);
                     // Prewarm pool: a pool window is removed and rebuilt, and an adopted window waiting to be shown completes that rebuild (same completion as the handed-over show and the safety deadline — once per label). (TRD S21-slot-docking §3-9)
                     crate::commands::spare::on_spare_window_destroyed(window.app_handle(), &label);
                 }
@@ -596,6 +629,10 @@ pub fn run() {
             commands::local_os::os_pick_folder,
             commands::local_os::os_open_path,
             commands::local_os::os_reveal,
+            // The launch-block window: the human show request (the same service as the bus `agentPresets.showBlocked`), its page's read and close.
+            commands::launch_block::show_launch_blocked,
+            commands::launch_block::launch_blocked_view,
+            commands::launch_block::close_launch_blocked,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,
@@ -679,6 +716,36 @@ mod tests {
         for name in ["quit_app", "daemon_shutdown", "daemon_stop", "stop_daemon"] {
             assert!(!list.contains(name), "{name} is registered: {list}");
         }
+    }
+
+    /// A destroyed block window leaves its agent's ledger entry — the `Destroyed` arm hands every label to the launch-block cleanup
+    /// (which ignores other labels), outside the pop-out condition. Read from this file's production part.
+    #[test]
+    fn the_destroyed_arm_hands_every_label_to_the_block_window_cleanup() {
+        let source = include_str!("lib.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("the test module")];
+        let start = production
+            .find("tauri::WindowEvent::Destroyed =>")
+            .expect("the Destroyed arm");
+        let arm = &production[start
+            ..start
+                + production[start..]
+                    .find("tauri::WindowEvent::Moved")
+                    .expect("the next arm")];
+        let cleanup = arm
+            .find("crate::commands::launch_block::on_window_destroyed(")
+            .expect("the block window cleanup is called");
+        let popup_gate = arm
+            .find("if crate::commands::popout::is_popup_label(")
+            .expect("the pop-out gate");
+        let popup_end = popup_gate
+            + arm[popup_gate..]
+                .find("\n                    }\n")
+                .expect("the gate's end");
+        assert!(
+            cleanup > popup_end,
+            "the cleanup must not sit inside the pop-out condition: {arm}"
+        );
     }
 
     fn relaunch_shows(args: &[&str]) -> bool {

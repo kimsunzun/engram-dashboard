@@ -429,7 +429,56 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
             Arc::new(PopupCounter::default()),
         )),
         view_events: Arc::new(NoViewEvents),
+        launch_blocks: Arc::new(crate::launch_block::LaunchBlocks::new(
+            Arc::default(),
+            Arc::new(NoBlockPorts),
+            Arc::new(NoBlockPorts),
+        )),
     })
+}
+
+// These suites never ask agentPresets.showBlocked — both ports refuse, so a stray call fails loudly instead of opening anything.
+struct NoBlockPorts;
+
+impl crate::launch_block::BlockedSource for NoBlockPorts {
+    fn launch_blocks<'a>(
+        &'a self,
+        _agent: &'a str,
+    ) -> crate::launch_block::PortFuture<
+        'a,
+        Result<crate::launch_block::DryRun, crate::launch_block::SourceRefusal>,
+    > {
+        Box::pin(async {
+            Err(crate::launch_block::SourceRefusal::Unreachable(
+                "no daemon in this harness".into(),
+            ))
+        })
+    }
+
+    fn attachments<'a>(
+        &'a self,
+        _agent: &'a str,
+    ) -> crate::launch_block::PortFuture<
+        'a,
+        Result<crate::launch_block::Attachments, crate::launch_block::SourceRefusal>,
+    > {
+        Box::pin(async {
+            Err(crate::launch_block::SourceRefusal::Unreachable(
+                "no daemon in this harness".into(),
+            ))
+        })
+    }
+}
+
+impl crate::launch_block::BlockWindowHost for NoBlockPorts {
+    fn require_ui(&self) -> Result<(), String> {
+        Err("no UI in this harness".into())
+    }
+    fn open(&self, _request: &crate::launch_block::OpenBlockWindow) -> Result<(), String> {
+        Err("no windows in this harness".into())
+    }
+    fn raise(&self, _label: &str, _focus: bool) {}
+    fn refresh(&self, _label: &str, _view: &crate::launch_block::BlockView) {}
 }
 
 // One shell command the daemon delivers (the shape in which an LLM's `engram layout.setSlotContent …` reaches the shell).

@@ -512,6 +512,12 @@ export const ko = {
     codexWorkingFolderUnsafe: 'codex 터미널 모드는 이 작업 폴더에서 시작할 수 없음',
     blockUnknown: '거부됨({code})',
   },
+  launchBlocked: {
+    title: '실행 막힘',
+    close: '닫기',
+    readFailed: '실행이 막힌 이유를 읽지 못했습니다.',
+    none: '지금은 실행을 막는 것이 없습니다.',
+  },
   peers: {
     refresh: '새로 고침',
     loading: 'PC 목록을 읽는 중…',

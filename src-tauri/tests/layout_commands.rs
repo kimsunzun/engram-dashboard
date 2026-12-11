@@ -36,14 +36,18 @@ use engram_dashboard_lib::daemon_client::link::wire::ShellWire;
 use engram_dashboard_lib::daemon_client::protocol_state::{
     command_request_id, decls_from_wire, envelope_from_wire, event_reply_request_id,
 };
+use engram_dashboard_lib::launch_block::{
+    Attachments, BlockView, BlockWindowHost, BlockedSource, DryRun, LaunchBlockedReasons,
+    LaunchBlocks, LaunchSeen, OpenBlockWindow, PortFuture, SourceRefusal,
+};
 use engram_dashboard_lib::layout::apply;
 use engram_dashboard_lib::layout::commands::{
-    make_table, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs,
-    SettingsOpenArgs, SettingsResetArgs, SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs,
-    SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
-    WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
-    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs,
-    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs,
+    RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs, SettingsSchemaArgs,
+    SettingsSetArgs, SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs,
+    TabMoveArgs, WindowCloseArgs, WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs,
+    WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs,
+    WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::library_view::{
@@ -367,6 +371,89 @@ fn agent_id(id: &str) -> uuid::Uuid {
     uuid::Uuid::parse_str(id).expect("UUID")
 }
 
+/// Both launch-block ports: the daemon reads answer from `dry` · `presets` (per agent id; absent = no reason · no preset) and log
+/// what was asked; the window side records builds and raises and asks the window port's UI flag (`World::without_ui`).
+struct BlockPorts {
+    windows: Arc<Windows>,
+    dry: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    presets: Mutex<BTreeMap<String, Vec<String>>>,
+    asked: Mutex<Vec<String>>,
+    opened: Mutex<Vec<OpenBlockWindow>>,
+    raised: Mutex<Vec<(String, bool)>>,
+}
+
+impl BlockPorts {
+    fn new(windows: Arc<Windows>) -> Self {
+        BlockPorts {
+            windows,
+            dry: Mutex::default(),
+            presets: Mutex::default(),
+            asked: Mutex::default(),
+            opened: Mutex::default(),
+            raised: Mutex::default(),
+        }
+    }
+}
+
+impl BlockedSource for BlockPorts {
+    fn launch_blocks<'a>(
+        &'a self,
+        agent: &'a str,
+    ) -> PortFuture<'a, Result<DryRun, SourceRefusal>> {
+        Box::pin(async move {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("agent.launchBlocks {agent}"));
+            Ok(DryRun {
+                reasons: self
+                    .dry
+                    .lock()
+                    .unwrap()
+                    .get(agent)
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+        })
+    }
+
+    fn attachments<'a>(
+        &'a self,
+        agent: &'a str,
+    ) -> PortFuture<'a, Result<Attachments, SourceRefusal>> {
+        Box::pin(async move {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("agent.presets {agent}"));
+            Ok(Attachments {
+                name: "beta".into(),
+                presets: self
+                    .presets
+                    .lock()
+                    .unwrap()
+                    .get(agent)
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+        })
+    }
+}
+
+impl BlockWindowHost for BlockPorts {
+    fn require_ui(&self) -> Result<(), String> {
+        WindowHost::require_ui(self.windows.as_ref())
+    }
+    fn open(&self, request: &OpenBlockWindow) -> Result<(), String> {
+        self.opened.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    fn raise(&self, label: &str, focus: bool) {
+        self.raised.lock().unwrap().push((label.to_owned(), focus));
+    }
+    fn refresh(&self, _label: &str, _view: &BlockView) {}
+}
+
 /// Window-side stand-in of the theme push — fixed window list, records what was sent; `refuse` = windows that cannot receive.
 struct RecordingWindows {
     labels: Vec<String>,
@@ -658,6 +745,9 @@ struct World {
     labels: Arc<PopupCounter>,
     events: Arc<HookedEvents>,
     view_events: Arc<RecordingViewEvents>,
+    /// The launch-block ports (both sides) and the reasons store the table's `LaunchBlocks` holds.
+    blocks: Arc<BlockPorts>,
+    launch_reasons: Arc<LaunchBlockedReasons>,
 }
 
 impl World {
@@ -689,6 +779,8 @@ impl World {
         ));
         let events = Arc::new(HookedEvents::default());
         let view_events = Arc::new(RecordingViewEvents::default());
+        let blocks = Arc::new(BlockPorts::new(Arc::clone(&windows)));
+        let launch_reasons = Arc::new(LaunchBlockedReasons::default());
         let ports = LayoutPorts {
             state: state.clone(),
             subs: Arc::new(Subs),
@@ -702,6 +794,11 @@ impl World {
             settings_events: Arc::clone(&settings_events) as Arc<dyn SettingsEvents>,
             restore: Arc::clone(&restore),
             view_events: Arc::clone(&view_events) as Arc<dyn ViewStateEvents>,
+            launch_blocks: Arc::new(LaunchBlocks::new(
+                Arc::clone(&launch_reasons),
+                Arc::clone(&blocks) as Arc<dyn BlockedSource>,
+                Arc::clone(&blocks) as Arc<dyn BlockWindowHost>,
+            )),
         };
         (
             World {
@@ -720,6 +817,8 @@ impl World {
                 labels,
                 events,
                 view_events,
+                blocks,
+                launch_reasons,
             },
             ports,
         )
@@ -815,6 +914,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "agent.spawnInto",
             "agentPresets.open",
             "agentPresets.setCollapse",
+            "agentPresets.showBlocked",
             "layout.get",
             "layout.setSlotContent",
             "libraryView.back",
@@ -951,15 +1051,17 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     //   `libraryView.*` · `agentPresets.open` · `agentPresets.setCollapse` (ADR-0428).
     // 33: the `agents` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0462) · the `id-set` settings
     //   kind in the `settings.set` · `settings.schema` summaries (ADR-0493).
-    assert_eq!(CATALOG_VERSION, 33);
-    assert_eq!(COMMAND_SPECS.len(), 51);
+    // 34: `agentPresets.showBlocked` (the launch-block window).
+    assert_eq!(CATALOG_VERSION, 34);
+    assert_eq!(COMMAND_SPECS.len(), 52);
+    assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     // ADR-0460
     assert_eq!(WindowUnloadAllArgs::SPEC.since, 31);
     // ADR-0428
     for spec in COMMAND_SPECS.iter().filter(|s| {
-        s.name.starts_with("libraryView.")
-            || s.name.starts_with("agentPresets.")
+        (s.name.starts_with("libraryView.") || s.name.starts_with("agentPresets."))
+            && s.name != "agentPresets.showBlocked"
             || matches!(s.name, "slot.openUnique" | "slot.focusLast")
     }) {
         assert_eq!(spec.since, 32, "{}", spec.name);
@@ -6763,6 +6865,7 @@ fn marked_agent_args() -> BTreeMap<&'static str, Vec<&'static str>> {
         ("slot.focusLast", vec!["agent"]),
         ("libraryView.open", vec!["slot_of"]),
         ("agentPresets.open", vec!["agent", "slot_of"]),
+        ("agentPresets.showBlocked", vec!["agent"]),
     ])
 }
 
@@ -6859,7 +6962,7 @@ async fn a_name_in_an_agent_reference_arg_is_an_invalid_argument_here() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 25);
+    assert_eq!(checked, 26);
     assert_eq!(world.version(), version, "nothing changes");
 }
 
@@ -9499,6 +9602,131 @@ async fn agent_presets_open_adds_one_more_and_the_shared_headers_tell_the_preset
     )
     .await;
     assert_eq!(toggles["open_ids"], json!(["detail.presets"]));
+}
+
+/// `agentPresets.showBlocked` over the table: the reasons the shell kept from the agent's last refused screen launch open its block
+/// window without the foreground (an LLM's request) and are the answer; with the window open, later calls take the current verdict (the
+/// dry run): blocked reuses the window, none answers `NotBlocked` and opens nothing.
+#[tokio::test]
+async fn agent_presets_show_blocked_shows_the_last_screen_launchs_reasons_then_the_dry_run() {
+    let (world, queue, receiver) = queued();
+    world
+        .blocks
+        .presets
+        .lock()
+        .unwrap()
+        .insert(BETA.into(), vec!["team/review.yaml".into()]);
+    let row = json!({ "kind": "broken", "item": "team/review.yaml", "via": [], "code": "yaml-syntax", "args": {}, "line": 3 });
+    world.launch_reasons.observe(
+        LaunchSeen::Blocked {
+            agent: BETA.into(),
+            reasons: vec![row.clone()],
+        },
+        world.launch_reasons.mark(),
+    );
+
+    let first = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.showBlocked",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_eq!(first, json!({ "shown": "Opened", "reasons": [row] }));
+    let opened = world.blocks.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert!(
+        !opened[0].focus,
+        "an LLM's show takes no foreground (ADR-0302 decision 5)"
+    );
+    assert_eq!(opened[0].anchor, None);
+    assert_eq!(
+        world.blocks.asked.lock().unwrap().clone(),
+        vec![format!("agent.presets {BETA}")],
+        "held reasons — no dry run"
+    );
+
+    // With its window open, the request asks the current verdict (the dry run) — not the held rows.
+    world
+        .blocks
+        .dry
+        .lock()
+        .unwrap()
+        .insert(BETA.into(), vec![row.clone()]);
+    let again = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.showBlocked",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_eq!(again["shown"], "Reused");
+    assert_eq!(again["reasons"], json!([row]));
+    assert_eq!(
+        world.blocks.raised.lock().unwrap().clone(),
+        vec![(opened[0].label.clone(), false)]
+    );
+    assert_eq!(
+        world.blocks.opened.lock().unwrap().len(),
+        1,
+        "one window per agent"
+    );
+
+    world.launch_reasons.observe(
+        LaunchSeen::Cleared { agent: BETA.into() },
+        world.launch_reasons.mark(),
+    );
+    world.blocks.dry.lock().unwrap().clear();
+    let cleared = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.showBlocked",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_eq!(cleared, json!({ "shown": "NotBlocked", "reasons": [] }));
+    assert_eq!(world.blocks.opened.lock().unwrap().len(), 1);
+}
+
+// PRD R61 · SD20 · ADR-0447: no window for an agent with no library preset (its reasons still answer); with no UI a refusal before any
+//   daemon read, nothing opened.
+#[tokio::test]
+async fn agent_presets_show_blocked_opens_nothing_for_a_presetless_agent_or_without_ui() {
+    let (world, queue, receiver) = queued();
+    let row = json!({ "kind": "broken", "item": "working-folder:C:/gone", "code": "folder-not-found", "args": {} });
+    world
+        .blocks
+        .dry
+        .lock()
+        .unwrap()
+        .insert(BETA.into(), vec![row.clone()]);
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.showBlocked",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_eq!(answer, json!({ "shown": "NoWindow", "reasons": [row] }));
+    assert!(world.blocks.opened.lock().unwrap().is_empty());
+
+    world.blocks.asked.lock().unwrap().clear();
+    world.without_ui();
+    let error = refused(
+        &receiver,
+        &queue,
+        "agentPresets.showBlocked",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), NO_UI);
+    assert!(
+        world.blocks.asked.lock().unwrap().is_empty(),
+        "no daemon read"
+    );
+    assert!(world.blocks.opened.lock().unwrap().is_empty());
 }
 
 // ADR-0447: a show command needs a window — with no UI it is refused before the layout, the focus, the view state or the record change.

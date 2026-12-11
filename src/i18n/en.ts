@@ -559,6 +559,13 @@ export const en = {
     codexWorkingFolderUnsafe: 'codex terminal mode cannot start in this working folder',
     blockUnknown: 'refused ({code})',
   },
+  // The launch-block window (`src/pages/LaunchBlockedPage.tsx`) — its reasons are `launch.*` lines.
+  launchBlocked: {
+    title: 'Launch blocked',
+    close: 'Close',
+    readFailed: 'Could not read why the launch was blocked.',
+    none: 'Nothing blocks this launch now.',
+  },
   // ADR-0394: the PC link's words (the PC connection tab, its dialogs and main's approval popup). Names, IDs and other text that come from
   //   the daemon or an agent are placed into these as values only.
   peers: {

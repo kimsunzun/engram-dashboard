@@ -3147,7 +3147,9 @@ async fn a_frontend_command_whose_reply_never_comes_fails_after_30_s_with_the_re
     let client = h.client.clone();
     let cmd = serde_json::to_value(list()).unwrap();
     let forward =
-        tokio::spawn(async move { crate::commands::agent::forward_to_daemon(&client, cmd).await });
+        tokio::spawn(
+            async move { crate::commands::agent::forward_to_daemon(&client, cmd, None).await },
+        );
     assert!(matches!(
         h.command(&endpoint).await,
         AgentCommand::ListAgents { .. }
@@ -3454,7 +3456,7 @@ async fn forward_drops_a_webview_usage_subscribe() {
     })
     .unwrap();
     assert_eq!(
-        crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+        crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
         Ok(None)
     );
     let m = marker(&h.client);
@@ -3474,7 +3476,7 @@ async fn forward_drops_a_webview_peer_subscribe() {
     let endpoint = h.connected().await;
     let cmd = serde_json::to_value(AgentCommand::PeerSubscribe { subscribed: true }).unwrap();
     assert_eq!(
-        crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+        crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
         Ok(None)
     );
     let m = marker(&h.client);
@@ -3500,7 +3502,7 @@ async fn forward_refuses_a_webview_stop_daemon_and_writes_nothing() {
         })
         .unwrap();
         assert_eq!(
-            crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+            crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
             Err(crate::commands::agent::WEBVIEW_STOP_REFUSED.to_string())
         );
     }
@@ -3519,7 +3521,7 @@ async fn forward_refuses_a_webview_stop_daemon_and_writes_nothing() {
 async fn assert_forward_refuses_and_writes_nothing(cmd: serde_json::Value) {
     let h = Harness::new(live());
     let endpoint = h.connected().await;
-    let refused = crate::commands::agent::forward_to_daemon(&h.client, cmd).await;
+    let refused = crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await;
     assert!(
         matches!(&refused, Err(m) if m.starts_with("failed to parse the AgentCommand command field")),
         "{refused:?}"
@@ -5726,7 +5728,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
     let forward = |cmd: AgentCommand| -> Sent {
         let client = h.client.clone();
         let cmd = serde_json::to_value(cmd).unwrap();
-        tokio::spawn(async move { forward_to_daemon(&client, cmd).await.map(|_| ()) })
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, None).await.map(|_| ()) })
     };
     let typed_spawn: Sent = {
         let client = h.client.clone();
@@ -5872,7 +5874,7 @@ async fn the_library_file_write_envelopes_wait_the_launch_deadline_and_a_library
         };
         let cmd = serde_json::to_value(AgentCommand::Command { envelope }).unwrap();
         let client = h.client.clone();
-        let task = tokio::spawn(async move { forward_to_daemon(&client, cmd).await });
+        let task = tokio::spawn(async move { forward_to_daemon(&client, cmd, None).await });
         (request_id, task)
     };
     let writes: Vec<_> = LAUNCH_CLASS_ENVELOPES
@@ -5947,7 +5949,7 @@ async fn the_forward_passes_a_structured_launch_refusal_up_as_the_error_event() 
             request_id: RequestId::new(),
         })
         .unwrap();
-        tokio::spawn(async move { forward_to_daemon(&client, cmd).await })
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, None).await })
     };
     let request_of = |cmd: AgentCommand| match cmd {
         AgentCommand::SpawnProfile { request_id, .. } => request_id,
@@ -5990,6 +5992,102 @@ async fn the_forward_passes_a_structured_launch_refusal_up_as_the_error_event() 
         joined("plain refusal", task).await,
         Err("no such agent".to_owned())
     );
+}
+
+/// The webview's forward shows each activation's reply to the block-reason store it is given: a block keeps that agent's
+/// rows, a later start of it clears them; a forward given no store (`None`) keeps nothing.
+#[tokio::test]
+async fn the_forward_keeps_a_screen_launchs_block_reasons_until_that_agent_starts() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::launch_block::LaunchBlockedReasons;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let store = Arc::new(LaunchBlockedReasons::default());
+    let agent = AgentId::new_v4();
+    let forward = |store: Option<Arc<LaunchBlockedReasons>>| {
+        let client = h.client.clone();
+        let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+            profile_id: agent,
+            resume: false,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, store.as_deref()).await })
+    };
+    let request_of = |cmd: AgentCommand| match cmd {
+        AgentCommand::SpawnProfile { request_id, .. } => request_id,
+        other => panic!("expected SpawnProfile, got {other:?}"),
+    };
+    let row = serde_json::json!({ "kind": "broken", "code": "yaml-syntax", "args": {} });
+    let refuse = |rid| AgentEvent::Error {
+        request_id: Some(rid),
+        message: "launch refused".into(),
+        launch_blocked: serde_json::json!({ "reasons": [row.clone()] })
+            .as_object()
+            .cloned(),
+        created_agent_id: None,
+    };
+
+    let task = forward(None);
+    endpoint.push(text(&refuse(request_of(h.command(&endpoint).await))));
+    joined("refused, no store", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), None);
+
+    let task = forward(Some(Arc::clone(&store)));
+    endpoint.push(text(&refuse(request_of(h.command(&endpoint).await))));
+    joined("refused", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), Some(vec![row.clone()]));
+
+    let task = forward(Some(Arc::clone(&store)));
+    let rid = request_of(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Spawned {
+        request_id: rid,
+        agent: wire_agent(agent, "a"),
+        notices: None,
+    }));
+    joined("started", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), None);
+}
+
+/// A refusal that reaches the forward after the daemon's list showed the agent running (a later start by the CLI) is older
+/// than that start: the forward's mark, taken before the send, drops it.
+#[tokio::test]
+async fn a_screen_launchs_refusal_older_than_the_agents_start_is_not_kept() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::launch_block::LaunchBlockedReasons;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let store = Arc::new(LaunchBlockedReasons::default());
+    let agent = AgentId::new_v4();
+    let task = {
+        let client = h.client.clone();
+        let store = Arc::clone(&store);
+        let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+            profile_id: agent,
+            resume: false,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, Some(&store)).await })
+    };
+    let rid = match h.command(&endpoint).await {
+        AgentCommand::SpawnProfile { request_id, .. } => request_id,
+        other => panic!("expected SpawnProfile, got {other:?}"),
+    };
+    // The launch is on the wire; the agent is then seen running before its refusal comes back.
+    store.forget_started([agent.to_string().as_str()]);
+    endpoint.push(text(&AgentEvent::Error {
+        request_id: Some(rid),
+        message: "launch refused".into(),
+        launch_blocked: serde_json::json!({ "reasons": [{ "kind": "broken", "code": "yaml-syntax", "args": {} }] })
+            .as_object()
+            .cloned(),
+        created_agent_id: None,
+    }));
+    joined("refused", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), None);
 }
 
 /// A launch first waits the shared timeout for its connection to open, then its own reply deadline (ADR-0369) — the open
