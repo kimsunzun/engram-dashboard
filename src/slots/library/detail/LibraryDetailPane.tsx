@@ -8,6 +8,8 @@
 // A preset name goes to that preset (`libraryView.reveal` — its place in the tree, selected); an agent name shows that agent's
 //   open preset slot (`slot.focusLast`, SD17). When none is open the status line says so — selecting the agent's tree row
 //   instead comes with step 13 ④, as does the header's Graph button (OD6).
+// `ItemDetail` is also the preset editor's row card (`DetailFlyout`, PRD R15 — one component): its links come in as callbacks,
+//   so it is bound to no library number.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Folder, type LucideIcon } from 'lucide-react'
@@ -16,8 +18,8 @@ import type { LibraryReadOk, LibraryStatusOk, SkillMemberRow } from '../../../ap
 import { focusLast } from '../../../api/libraryScreenCommand'
 import { openPath, type LibraryFile } from '../../../api/localOs'
 import { t } from '../../../i18n'
+import { lastPart } from '../../../lib/libraryPath'
 import { kindIcon } from '../kindIcon'
-import type { LibraryActions } from '../libraryActions'
 import {
   useLibraryList,
   useLibrarySkillMember,
@@ -50,11 +52,6 @@ const COUNT_KEYS = {
   file: 'libraryDetail.countFile',
 } as const satisfies Record<SelectionKind, string>
 
-function lastPart(path: string): string {
-  const parts = path.split('/')
-  return parts[parts.length - 1] ?? path
-}
-
 function parentOf(path: string): string | null {
   const cut = path.lastIndexOf('/')
   return cut < 0 ? null : path.slice(0, cut)
@@ -75,7 +72,13 @@ export default function LibraryDetailPane({ view, status, actions }: LibraryPane
       </div>
     )
   }
-  return <ItemDetail path={path} status={status} actions={actions} />
+  return (
+    <ItemDetail
+      path={path}
+      status={status}
+      links={{ revealPreset: actions.reveal, showAgent: focusLast, setCollapse: actions.setCollapse }}
+    />
+  )
 }
 
 function Header({ icon: Icon, name }: { icon: LucideIcon | null; name: string }) {
@@ -141,10 +144,21 @@ function SeveralView({ paths, counts }: { paths: string[]; counts: { kind: Selec
   )
 }
 
-function ItemDetail({ path, status, actions }: { path: string; status: LibraryQuery<LibraryStatusOk>; actions: LibraryActions }) {
+/** What an item's detail does for its links and toggles. Each rejects with the refusal, which the detail shows in its status line. */
+export interface ItemDetailLinks {
+  /** A preset name: go to that preset's place in the library. */
+  revealPreset(path: string): Promise<void>
+  /** An agent name: show that agent's open preset slot; resolves whether one was open. */
+  showAgent(agentId: string): Promise<boolean>
+  /** Opens or collapses one of the toggles Library 1–4 share (`libraryView.setCollapse`). */
+  setCollapse(id: string, open: boolean): Promise<void>
+}
+
+/** One item's detail — header, location, toggles, body (PRD R15 · SD16). */
+export function ItemDetail({ path, status, links }: { path: string; status: LibraryQuery<LibraryStatusOk>; links: ItemDetailLinks }) {
   const { data, dataPath, error } = useDetailRead(path)
   if (data !== undefined && dataPath !== null) {
-    return <ItemView key={dataPath} path={dataPath} read={data} status={status.data} actions={actions} />
+    return <ItemView key={dataPath} path={dataPath} read={data} status={status.data} links={links} />
   }
   return (
     <div className="flex flex-col gap-1">
@@ -170,12 +184,12 @@ function ItemView({
   path,
   read,
   status,
-  actions,
+  links,
 }: {
   path: string
   read: LibraryReadOk
   status: LibraryStatusOk | undefined
-  actions: LibraryActions
+  links: ItemDetailLinks
 }) {
   const collapse = useLibraryCollapse()
   const kind = read.row.kind ?? null
@@ -200,18 +214,18 @@ function ItemView({
   }
   const goToPreset = (preset: string) => {
     setNote(null)
-    actions.reveal(preset).catch((e: unknown) => setNote(t('libraryDetail.revealFailed', { why: failureWhy(e) })))
+    links.revealPreset(preset).catch((e: unknown) => setNote(t('libraryDetail.revealFailed', { why: failureWhy(e) })))
   }
   const goToAgent = (agentId: string) => {
     setNote(null)
-    focusLast(agentId).then(
+    links.showAgent(agentId).then(
       found => setNote(found ? null : t('libraryDetail.noPresetSlot')),
       (e: unknown) => setNote(t('libraryDetail.focusFailed', { why: failureWhy(e) })),
     )
   }
   const setToggle = (id: string, open: boolean) => {
     setNote(null)
-    actions.setCollapse(id, open).catch((e: unknown) => setNote(t('libraryDetail.toggleFailed', { why: failureWhy(e) })))
+    links.setCollapse(id, open).catch((e: unknown) => setNote(t('libraryDetail.toggleFailed', { why: failureWhy(e) })))
   }
   const presetLines: LinkLine[] = [
     ...read.presets_direct.map(preset => ({ label: preset, onPress: () => goToPreset(preset) })),

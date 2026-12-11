@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import {
   applyEdit,
+  bound,
   canRedo,
+  checkArgs,
   canUndo,
   createDraft,
   currentId,
@@ -13,6 +15,7 @@ import {
   loaded,
   markSaved,
   redo,
+  saveArgs,
   undo,
   type DraftLists,
   type PresetDraft,
@@ -137,7 +140,7 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
     expect(markSaved(d, clean).savedId).toBeNull()
   })
 
-  it('loaded starts the draft, starts afresh when a clean draft meets other lists, keeps it when the same or when unsaved', () => {
+  it('loaded starts the draft, starts afresh when a clean draft meets other lists, keeps it when the same, keeps unsaved edits', () => {
     const first = loaded(null, 'p', lists())
     expect(currentLists(first)).toEqual(lists())
     const edited = applyEdit(first, { type: 'remove', section: 'presets', index: 0 })
@@ -146,7 +149,68 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
     const outside = loaded(saved, 'p', lists({ hooks: [e('team/h')] }))
     expect(paths(outside, 'hooks')).toEqual(['team/h'])
     expect(canUndo(outside)).toBe(false)
-    expect(loaded(edited, 'p', lists({ hooks: [e('team/h')] }))).toBe(edited)
+    expect(outside.instance).not.toBe(saved.instance)
+    const kept = loaded(edited, 'p', lists({ hooks: [e('team/h')] }))
+    expect(currentLists(kept)).toEqual(currentLists(edited))
+    expect(kept.instance).toBe(edited.instance)
+  })
+
+  it('an outside change under unsaved edits moves the saved marker to the snapshot equal to the file, else to none', () => {
+    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
+    const afterFirst = currentLists(d)
+    d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
+    // The file now differs from every snapshot: undoing back to the old saved snapshot is not "saved".
+    const other = loaded(d, 'p', lists({ hooks: [e('team/h')] }))
+    expect(other.savedId).toBeNull()
+    expect(isDirty(undo(undo(other)))).toBe(true)
+    // The file now equals the first edit (another window saved it): that snapshot is the clean point.
+    const same = loaded(d, 'p', afterFirst)
+    expect(isDirty(same)).toBe(true)
+    expect(isDirty(undo(same))).toBe(false)
+    // The file now equals what is shown: clean.
+    expect(isDirty(loaded(d, 'p', currentLists(d)))).toBe(false)
+  })
+
+  it('a save or check leaves out hooks and folders while they equal the file, so the entries the daemon cannot model there stay', () => {
+    let d = createDraft('p', lists({ hooks: [e('team/h', 'claude')] }), 7 as unknown as bigint)
+    d = applyEdit(d, { type: 'remove', section: 'instructions', index: 0 })
+    expect(checkArgs(d)).toEqual({
+      path: 'p',
+      presets: [{ path: 'team/inner.yaml' }],
+      instructions: [{ path: 'team/b.md', backend: null }],
+      skills: [{ path: 'team/review', backend: 'codex' }],
+      settings: [{ path: 'team/s.yaml' }],
+    })
+    expect(saveArgs(d, d.generation!).root_generation).toBe(7)
+    d = applyEdit(d, { type: 'setTag', section: 'hooks', index: 0, backend: null })
+    d = applyEdit(d, { type: 'remove', section: 'folders', index: 0 })
+    expect(checkArgs(d)).toMatchObject({ hooks: [{ path: 'team/h', backend: null }], folders: [] })
+  })
+
+  it('bound replaces the generation every time (null unbinds); loaded keeps it, also when a clean draft starts afresh', () => {
+    const g = (n: number) => n as unknown as bigint
+    const d = bound(createDraft('p', lists()), g(3))
+    expect(d.generation).toBe(3)
+    expect(bound(d, g(3))).toBe(d)
+    const moved = bound(d, g(4))
+    expect(moved.generation).toBe(4)
+    expect(saveArgs(moved, moved.generation!).root_generation).toBe(4)
+    expect(bound(moved, null).generation).toBeNull()
+    const edited = applyEdit(moved, { type: 'remove', section: 'presets', index: 0 })
+    expect(loaded(edited, 'p', lists({ hooks: [e('team/h')] })).generation).toBe(4)
+    const fresh = loaded(moved, 'p', lists({ hooks: [e('team/h')] }))
+    expect(fresh.instance).not.toBe(moved.instance)
+    expect(fresh.generation).toBe(4)
+    expect(loaded(null, 'p', lists()).generation).toBeNull()
+  })
+
+  it('markSaved makes that snapshot the file; applyPathMap rewrites the file too', () => {
+    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
+    d = markSaved(d, currentId(d))
+    expect(d.file).toEqual(currentLists(d))
+    d = applyEdit(d, { type: 'applyPathMap', map: { 'team/a.md': 'team/z.md' } })
+    expect(d.file.instructions.map(x => x.path)).toEqual(['team/z.md', 'team/b.md'])
+    expect(isDirty(d)).toBe(false)
   })
 
   it('entryArgs sends a tag only for instructions, skills and hooks, and folders as plain paths', () => {

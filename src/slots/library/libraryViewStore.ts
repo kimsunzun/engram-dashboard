@@ -5,8 +5,8 @@
 //   (`library-view:updated` = one stream per number, `library-views:collapse` = one), and a `view_states` read is the lower bound
 //   for every stream. Listening starts before the read, so no notice can fall between them.
 // `library-view:updated` reaches only windows showing that number, so a number shown later can hold a stale copy: every library slot
-//   re-reads `view_states` when it mounts (`refreshLibraryViewStates`). The selection summary (`library-views:selection`) is not held —
-//   nothing in the library screen reads it.
+//   re-reads `view_states` when it mounts (`refreshLibraryViewStates`). The selection summary (`library-views:selection`, one stream)
+//   reaches every window; the preset editor's ⇐ reads it, and re-reads `view_states` before it takes the paths of another number.
 // ADR-0428
 
 import { invoke } from '@tauri-apps/api/core'
@@ -14,14 +14,16 @@ import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 
 import type { LibraryCollapseNotice } from '../../../src-tauri/bindings/LibraryCollapseNotice'
+import type { LibrarySelection } from '../../../src-tauri/bindings/LibrarySelection'
 import type { LibraryViewNotice } from '../../../src-tauri/bindings/LibraryViewNotice'
 import type { LibraryViewState } from '../../../src-tauri/bindings/LibraryViewState'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 
-export type { LibraryViewState }
+export type { LibrarySelection, LibraryViewState }
 
 const EVT_LIBRARY_VIEW = 'library-view:updated'
 const EVT_LIBRARY_COLLAPSE = 'library-views:collapse'
+const EVT_LIBRARY_SELECTION = 'library-views:selection'
 const CMD_VIEW_STATES = 'view_states'
 
 /** One library number as the shell last sent it. */
@@ -37,11 +39,13 @@ export type LibraryCollapse = Readonly<Record<string, boolean>>
 interface LibraryViewStoreState {
   views: Partial<Record<number, LibraryView>>
   collapse: LibraryCollapse
+  /** The open library slots, most recently focused first, with the kinds of their selection; `null` until the first read or notice. */
+  selection: LibrarySelection | null
   /** The last failed `view_states` read, `null` once a read succeeds. */
   readError: string | null
 }
 
-const useStore = create<LibraryViewStoreState>(() => ({ views: {}, collapse: {}, readError: null }))
+const useStore = create<LibraryViewStoreState>(() => ({ views: {}, collapse: {}, selection: null, readError: null }))
 
 /** The contact point with Tauri — tests plug in a fake. `listen` resolves to the registration's release. */
 export interface LibraryViewIpc {
@@ -56,6 +60,7 @@ const tauriIpc: LibraryViewIpc = {
 
 const viewRevs = new Map<number, number>()
 let collapseRev = -1
+let selectionRev = -1
 let installing: Promise<boolean> | null = null
 
 function applyView(notice: LibraryViewNotice): void {
@@ -73,6 +78,12 @@ function applyCollapse(revision: number, collapse: LibraryCollapseNotice['collap
   useStore.setState({ collapse: open })
 }
 
+function applySelection(selection: LibrarySelection): void {
+  if (selection.revision <= selectionRev) return
+  selectionRev = selection.revision
+  useStore.setState({ selection })
+}
+
 // The shell exports these shapes as types, so a mismatch means a broken build — dropped with a log rather than painted.
 function isViewNotice(raw: unknown): raw is LibraryViewNotice {
   const n = raw as Partial<LibraryViewNotice> | null
@@ -84,19 +95,27 @@ function isCollapseNotice(raw: unknown): raw is LibraryCollapseNotice {
   return typeof n?.revision === 'number' && typeof n.collapse === 'object' && n.collapse !== null
 }
 
+function isSelectionNotice(raw: unknown): raw is LibrarySelection {
+  const n = raw as Partial<LibrarySelection> | null
+  return typeof n?.revision === 'number' && Array.isArray(n.libraries)
+}
+
 /**
  * Reads the whole view state from the shell and applies what is newer than what this window holds. A failure is kept in
- * `readError` (and logged) — the slot shows it.
+ * `readError` (and logged) — the slot shows it — and is also what this resolves to; `null` = the read succeeded.
  */
-export async function refreshLibraryViewStates(ipc: LibraryViewIpc = tauriIpc): Promise<void> {
+export async function refreshLibraryViewStates(ipc: LibraryViewIpc = tauriIpc): Promise<string | null> {
   try {
     const read = await ipc.invoke<ViewStates>(CMD_VIEW_STATES)
     for (const library of read.libraries) applyView(library)
     applyCollapse(read.revision, read.library_collapse)
+    applySelection(read.selection)
     useStore.setState({ readError: null })
+    return null
   } catch (e) {
     console.error(`[libraryViewStore] ${CMD_VIEW_STATES} failed: ${String(e)}`)
     useStore.setState({ readError: String(e) })
+    return String(e)
   }
 }
 
@@ -121,6 +140,12 @@ export function installLibraryViewStore(ipc: LibraryViewIpc = tauriIpc): Promise
           else console.warn(`[libraryViewStore] ${EVT_LIBRARY_COLLAPSE}: not the notice shape — dropped`, raw)
         }),
       )
+      releases.push(
+        await ipc.listen(EVT_LIBRARY_SELECTION, raw => {
+          if (isSelectionNotice(raw)) applySelection(raw)
+          else console.warn(`[libraryViewStore] ${EVT_LIBRARY_SELECTION}: not the notice shape — dropped`, raw)
+        }),
+      )
       return true
     } catch (e) {
       for (const release of releases) release()
@@ -138,6 +163,16 @@ export function useLibraryView(number: number): LibraryView | null {
   return useStore(s => s.views[number] ?? null)
 }
 
+/** Library `number`'s view as this window holds it now, outside render — `null` when it holds none. */
+export function readLibraryView(number: number): LibraryView | null {
+  return useStore.getState().views[number] ?? null
+}
+
+/** The selection summary (`library-views:selection`) as the shell last sent it — `null` until the first read or notice. */
+export function useLibrarySelection(): LibrarySelection | null {
+  return useStore(s => s.selection)
+}
+
 /** The header open set shared by Library 1–4 (`libraryView.setCollapse` ids — `library`, `detail.presets` …). */
 export function useLibraryCollapse(): LibraryCollapse {
   return useStore(s => s.collapse)
@@ -152,6 +187,7 @@ export function useLibraryViewReadError(): string | null {
 export function resetLibraryViewStoreForTest(): void {
   viewRevs.clear()
   collapseRev = -1
+  selectionRev = -1
   installing = null
-  useStore.setState({ views: {}, collapse: {}, readError: null })
+  useStore.setState({ views: {}, collapse: {}, selection: null, readError: null })
 }

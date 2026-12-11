@@ -19,9 +19,11 @@ import type {
   LibrarySkillMemberOk,
   LibrarySkillMembersOk,
   LibraryStatusOk,
+  PresetBackendTagsOk,
   PresetCheckArgs,
   PresetCheckOk,
   PresetGetOk,
+  PresetPreviewFolderOk,
   PresetSaveOk,
   SkillMemberRow,
 } from '../../api/busTypes'
@@ -75,11 +77,13 @@ export function useLibraryFolders(): LibraryQuery<LibraryFoldersOk> {
 /**
  * `library.list` — `folder` (`null` = the top), searched by `query` over it and its subfolders when given, narrowed to `kinds`
  * when given (`SkillFile` / `HookFile` match only themselves — the caller sends them beside `Skill` / `Hook`).
+ * `enabled` false = no fetch (a search with no term yet).
  */
 export function useLibraryList(
   folder: string | null,
   query: string | null,
   kinds: readonly LibraryKind[] | null,
+  enabled = true,
 ): LibraryQuery<LibraryListOk> & {
   /** `data` is the last answer of another search or filter in this folder, kept while this one loads. */
   isPlaceholderData: boolean
@@ -87,6 +91,7 @@ export function useLibraryList(
   const q = useQuery({
     queryKey: [ROOT, 'list', folder, query, kinds],
     queryFn: () => agentClient.busCommand('library.list', { folder, query, kinds: kinds ? [...kinds] : null }),
+    enabled,
     // A new search term or filter in the same folder keeps the last answer drawn until its own lands (no blank list per key);
     //   another folder starts empty rather than showing the folder left.
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[2] === folder ? previous : undefined),
@@ -99,9 +104,30 @@ export function useLibraryRead(path: string | null): LibraryQuery<LibraryReadOk>
   return useBus(['read', path], 'library.read', { path: path ?? '', text: true }, path !== null)
 }
 
-/** `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch. */
-export function usePresetGet(path: string | null): LibraryQuery<PresetGetOk> {
-  return useBus(['preset', path], 'preset.get', { path: path ?? '' }, path !== null)
+/** Counts `preset.get` starts and committed views together — orders a read against the last save of its preset. */
+let presetClock = 0
+/** By preset path: the clock when its committed view was last put (`putPresetView`). */
+const committedAt = new Map<string, number>()
+
+/**
+ * `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch. A read
+ * that started before the preset's last committed view was put answers that view instead of its own older one — the committed
+ * view must not be replaced by a read that may predate the save. `dataUpdatedAt` moves with every answer, also one equal to the
+ * last (whose `data` keeps its identity).
+ */
+export function usePresetGet(path: string | null): LibraryQuery<PresetGetOk> & { dataUpdatedAt: number } {
+  const key = [ROOT, 'preset', path]
+  const q = useQuery({
+    queryKey: key,
+    queryFn: async () => {
+      const started = ++presetClock
+      const answer = await agentClient.busCommand('preset.get', { path: path ?? '' })
+      const committed = (committedAt.get(path ?? '') ?? 0) > started ? libraryQueryClient.getQueryData<PresetGetOk>(key) : undefined
+      return committed ?? answer
+    },
+    enabled: path !== null,
+  })
+  return { ...view(q), dataUpdatedAt: q.dataUpdatedAt }
 }
 
 /**
@@ -120,8 +146,33 @@ export function usePresetCheck(args: PresetCheckArgs | null): LibraryQuery<Prese
   )
 }
 
-/** Puts a preset edit's answer (the preset as committed) where `usePresetGet` reads it, without a fetch. */
+/** `preset.backendTags` — the backend words a preset row's tag may take (the daemon's selectable list). */
+export function usePresetBackendTags(): LibraryQuery<PresetBackendTagsOk> {
+  return useBus(['presetBackendTags'], 'preset.backendTags', {})
+}
+
+/**
+ * `preset.previewFolder {folder}` — what each backend loads from a folder entry (claude's set is a prediction,
+ * `PreviewLoadRow.predicted`) and why `preset.add` would refuse it; `null` = no fetch. A folder row's detail card reads it.
+ */
+export function usePresetPreviewFolder(folder: string | null): LibraryQuery<PresetPreviewFolderOk> {
+  return useBus(['previewFolder', folder], 'preset.previewFolder', { folder: folder ?? '' }, folder !== null)
+}
+
+/** The `usePresetPreviewFolder` read, run now and through the same cache — the folder section's check before an add. */
+export function fetchPresetPreviewFolder(folder: string): Promise<PresetPreviewFolderOk> {
+  return libraryQueryClient.fetchQuery({
+    queryKey: [ROOT, 'previewFolder', folder],
+    queryFn: () => agentClient.busCommand('preset.previewFolder', { folder }),
+  })
+}
+
+/**
+ * Puts a preset view newer than any read in flight where `usePresetGet` reads it, without a fetch — an edit's answer (the preset as
+ * committed), or the read the editor sends after a new root generation.
+ */
 export function putPresetView(answer: PresetSaveOk): void {
+  committedAt.set(answer.path, ++presetClock)
   libraryQueryClient.setQueryData<PresetGetOk>([ROOT, 'preset', answer.path], answer)
 }
 
@@ -193,5 +244,6 @@ export function invalidateLibrary(): Promise<void> {
 /** Tests only: drop every cached read. */
 export function clearLibraryQueriesForTest(): void {
   followUps.clear()
+  committedAt.clear()
   libraryQueryClient.clear()
 }

@@ -119,13 +119,20 @@ function readsFrom(answers: Record<string, LibraryReadOk | Error>) {
 }
 
 async function openToggles(ids: string[]) {
-  const collapse = Object.fromEntries(ids.map(id => [id, true]))
+  const states: ViewStates = {
+    revision: 1,
+    libraries: [],
+    library_collapse: Object.fromEntries(ids.map(id => [id, true])),
+    agent_presets: { working_folder: false, presets: false },
+    selection: { revision: 1, libraries: [] },
+  }
+  const logged = vi.spyOn(console, 'error')
   await act(async () => {
-    await refreshLibraryViewStates({
-      listen: async () => () => {},
-      invoke: async <T,>() => ({ revision: 1, libraries: [], library_collapse: collapse }) as unknown as ViewStates as T,
-    })
+    await refreshLibraryViewStates({ listen: async () => () => {}, invoke: async <T,>() => states as T })
   })
+  // The refresh applied the whole read — a failed one would log and keep its error.
+  expect(logged).not.toHaveBeenCalled()
+  logged.mockRestore()
 }
 
 beforeEach(() => {

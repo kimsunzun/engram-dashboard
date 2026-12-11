@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import ContextMenu, { type ContextMenuItem } from './ContextMenu'
@@ -128,5 +129,201 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
   it('the marker prefix names the row attributes', () => {
     render(<ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={() => {}} markerPrefix="tree-menu" />)
     expect(document.querySelector('[data-tree-menu-item="a"]')).not.toBeNull()
+  })
+})
+
+/** The menu takes the focus one frame after it opens — the layer places (and shows) it first. */
+async function nextFrame() {
+  await act(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+  })
+}
+
+/** A focused opener, and a menu that unmounts when it closes. */
+function Opened({ items, outer }: { items: ContextMenuItem[]; outer?: () => void }) {
+  const [open, setOpen] = useState(true)
+  return (
+    <div onKeyDown={outer}>
+      {open ? <ContextMenu x={0} y={0} items={items} onClose={() => setOpen(false)} /> : null}
+    </div>
+  )
+}
+
+function opener(): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.textContent = 'opener'
+  document.body.appendChild(button)
+  button.focus()
+  return button
+}
+
+const menu = () => document.querySelector('[role="menu"]') as HTMLElement | null
+const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+
+describe('ContextMenu — keyboard', () => {
+  afterEach(() => document.body.querySelectorAll('button').forEach(b => b.remove()))
+
+  it('takes the focus when it opens; ↓ / ↑ wrap over the enabled rows and Home / End go to the ends', async () => {
+    opener()
+    const items: ContextMenuItem[] = [
+      { id: 'a', label: 'A' },
+      { id: 'b', label: 'B', disabled: true },
+      { id: 'c', label: 'C' },
+    ]
+    render(<Opened items={items} />)
+    await nextFrame()
+    expect(document.activeElement).toBe(menu())
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('a'))
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('c'))
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('a'))
+    press('ArrowUp')
+    expect(document.activeElement).toBe(row('c'))
+    press('Home')
+    expect(document.activeElement).toBe(row('a'))
+    press('End')
+    expect(document.activeElement).toBe(row('c'))
+  })
+
+  it('Enter and Space run the focused row and close the menu; the focus goes back to the opener', async () => {
+    for (const key of ['Enter', ' ']) {
+      const back = opener()
+      const run = vi.fn()
+      render(<Opened items={[{ id: 'run', label: 'Run', onSelect: run }]} />)
+      await nextFrame()
+      press('ArrowDown')
+      press(key)
+      expect(run, key).toHaveBeenCalledTimes(1)
+      expect(menu(), key).toBeNull()
+      expect(document.activeElement, key).toBe(back)
+      cleanup()
+    }
+  })
+
+  it('Esc and Tab close it with the focus back on the opener; the keys it handles reach neither the tree around it nor the window', async () => {
+    for (const key of ['Escape', 'Tab']) {
+      const back = opener()
+      const outer = vi.fn()
+      const onWindow = vi.fn()
+      window.addEventListener('keydown', onWindow)
+      render(<Opened items={[{ id: 'a', label: 'A' }]} outer={outer} />)
+      await nextFrame()
+      press('ArrowDown')
+      press(key)
+      window.removeEventListener('keydown', onWindow)
+      expect(menu(), key).toBeNull()
+      expect(document.activeElement, key).toBe(back)
+      expect(outer, key).not.toHaveBeenCalled()
+      expect(onWindow, key).not.toHaveBeenCalled()
+      cleanup()
+    }
+  })
+
+  it('→ opens a submenu with the focus on its first row; ← closes it onto its row; Esc in it closes only the submenu', async () => {
+    opener()
+    const child = vi.fn()
+    render(
+      <Opened
+        items={[
+          { id: 'new', label: 'New', children: [{ id: 'off', label: 'Off', disabled: true }, { id: 'folder', label: 'Folder', onSelect: child }] },
+          { id: 'other', label: 'Other' },
+        ]}
+      />,
+    )
+    await nextFrame()
+    press('ArrowDown')
+    const parent = document.querySelector('[data-context-menu-container="new"] [role="menuitem"]') as HTMLElement
+    expect(document.activeElement).toBe(parent)
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('folder'))
+    press('ArrowLeft')
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(document.activeElement).toBe(parent)
+    press('Enter')
+    expect(document.activeElement).toBe(row('folder'))
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('folder'))
+    press('Escape')
+    expect(document.activeElement).toBe(parent)
+    expect(menu()).not.toBeNull()
+    press('ArrowRight')
+    press('Enter')
+    expect(child).toHaveBeenCalledTimes(1)
+    expect(menu()).toBeNull()
+  })
+
+  it('↓ from a row whose submenu is open closes that submenu', async () => {
+    opener()
+    render(<Opened items={[{ id: 'new', label: 'New', children: [{ id: 'folder', label: 'Folder' }] }, { id: 'other', label: 'Other' }]} />)
+    await nextFrame()
+    press('ArrowDown')
+    fireEvent.mouseEnter(document.querySelector('[data-context-menu-container="new"]') as HTMLElement)
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).not.toBeNull()
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('other'))
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+  })
+
+  it('a window resize closing a submenu that holds the focus puts the focus on its row, so the arrows still work', async () => {
+    opener()
+    render(<Opened items={[{ id: 'new', label: 'New', children: [{ id: 'folder', label: 'Folder' }] }, { id: 'other', label: 'Other' }]} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('folder'))
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    const parent = document.querySelector('[data-context-menu-container="new"] [role="menuitem"]') as HTMLElement
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(document.activeElement).toBe(parent)
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('other'))
+  })
+
+  it('the pointer leaving a submenu that holds the focus puts the focus on its row, so Esc still closes the menu', async () => {
+    const back = opener()
+    render(<Opened items={[{ id: 'new', label: 'New', children: [{ id: 'folder', label: 'Folder' }] }]} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('folder'))
+    fireEvent.mouseLeave(document.querySelector('[data-context-menu-container="new"]') as HTMLElement)
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('[data-context-menu-container="new"] [role="menuitem"]'))
+    press('Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(back)
+  })
+
+  it('a submenu disabled while it holds the focus closes with the focus on its row', async () => {
+    opener()
+    const items = (disabled: boolean): ContextMenuItem[] => [
+      { id: 'new', label: 'New', disabled, children: [{ id: 'folder', label: 'Folder' }] },
+    ]
+    const { rerender } = render(<ContextMenu x={0} y={0} items={items(false)} onClose={() => {}} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('folder'))
+    rerender(<ContextMenu x={0} y={0} items={items(true)} onClose={() => {}} />)
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('[data-context-menu-container="new"] [role="menuitem"]'))
+  })
+
+  it('a row whose action moves the focus keeps it there after the menu closes', async () => {
+    opener()
+    const field = document.createElement('input')
+    document.body.appendChild(field)
+    render(<Opened items={[{ id: 'rename', label: 'Rename', onSelect: () => field.focus() }]} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('Enter')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(field)
+    field.remove()
   })
 })

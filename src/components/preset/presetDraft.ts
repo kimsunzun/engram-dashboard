@@ -1,13 +1,20 @@
 // The preset editor's draft: the six lists of one preset as a person edits them before [Save], with an undo history of whole
 //   snapshots and the marker of the snapshot that matches the file. One plain, serialisable object keyed by its preset path, so a
 //   later draft store can persist it (hold 23 — not built: the draft lives only in the editor's memory and goes when it unmounts).
-// Every function here is pure: it returns a new draft and never changes the one it is given.
+// Every function here returns a new draft and never changes the one it is given; `createDraft` also takes a fresh instance number.
+// The draft also holds the lists the file has now (`file` — the last `preset.get` / `preset.save` answer) and the root generation its
+//   path was read under (`generation`, bound by the editor): the saved marker names the snapshot equal to `file`, and a list equal to
+//   the file's is left out of a save or check where the daemon allows it (`hooks`, `folders`), so the entries of those lists it cannot
+//   model stay in the file (ADR-0338 · ADR-0420).
 // The daemon judges the draft (`preset.check`) and writes it (`preset.save`); this module does not resolve, validate or order
 //   anything beyond the edits themselves.
 
-import type { PresetGetOk, PresetSaveArgs } from '../../api/busTypes'
+import type { LibraryStatusOk, PresetCheckArgs, PresetGetOk, PresetSaveArgs } from '../../api/busTypes'
 
 type PresetEntryArg = PresetSaveArgs['presets'][number]
+
+/** `library.status` `root_generation` — a save under another one is refused (`root-generation-stale`). */
+export type RootGeneration = LibraryStatusOk['root_generation']
 
 /** The lists that hold library entries; `folders` holds absolute folders. */
 export type EntrySection = 'presets' | 'instructions' | 'skills' | 'hooks' | 'settings'
@@ -34,8 +41,17 @@ interface Snapshot {
 }
 
 export interface PresetDraft {
+  /** Unique per draft started — a save reply is matched to the draft it was sent from, not only to a snapshot id. */
+  instance: number
   /** The preset the draft saves to — re-keyed when a move or rename reply names it. */
   path: string
+  /** The lists the file has, as last read or saved. */
+  file: DraftLists
+  /**
+   * The root generation the preset was last read under — a read sent after the `library.status` answer that gave it, so the read
+   * went through the mounts that generation names; `null` = none such yet, and [Save] waits.
+   */
+  generation: RootGeneration | null
   snapshots: Snapshot[]
   /** The index of the snapshot shown. */
   at: number
@@ -73,8 +89,15 @@ export function listsOf(view: Pick<PresetGetOk, DraftSection>): DraftLists {
   }
 }
 
-export function createDraft(path: string, lists: DraftLists): PresetDraft {
-  return { path, snapshots: [{ id: 0, lists }], at: 0, savedId: 0, nextId: 1 }
+let instances = 0
+
+export function createDraft(path: string, lists: DraftLists, generation: RootGeneration | null = null): PresetDraft {
+  return { instance: ++instances, path, file: lists, generation, snapshots: [{ id: 0, lists }], at: 0, savedId: 0, nextId: 1 }
+}
+
+/** The draft under `generation` — the one a read or save of it went through; `null` = none known (a new one is being read). */
+export function bound(draft: PresetDraft, generation: RootGeneration | null): PresetDraft {
+  return draft.generation === generation ? draft : { ...draft, generation }
 }
 
 export function currentLists(draft: PresetDraft): DraftLists {
@@ -111,16 +134,17 @@ export function redo(draft: PresetDraft): PresetDraft {
  * the ● comes back); when `id` is no longer in the history (an edit after an undo cut it off), no snapshot matches the file.
  */
 export function markSaved(draft: PresetDraft, id: number): PresetDraft {
-  return { ...draft, savedId: draft.snapshots.some(s => s.id === id) ? id : null }
+  const saved = draft.snapshots.find(s => s.id === id)
+  return { ...draft, savedId: saved ? id : null, file: saved ? saved.lists : draft.file }
+}
+
+function sameEntries(a: readonly DraftEntry[], b: readonly DraftEntry[]): boolean {
+  return a.length === b.length && a.every((e, i) => e.path === b[i].path && e.backend === b[i].backend)
 }
 
 /** True when the two have the same entries in the same order. */
 export function sameLists(a: DraftLists, b: DraftLists): boolean {
-  return DRAFT_SECTIONS.every(
-    section =>
-      a[section].length === b[section].length &&
-      a[section].every((e, i) => e.path === b[section][i].path && e.backend === b[section][i].backend),
-  )
+  return DRAFT_SECTIONS.every(section => sameEntries(a[section], b[section]))
 }
 
 function withSection(lists: DraftLists, section: DraftSection, entries: DraftEntry[]): DraftLists {
@@ -192,7 +216,10 @@ export function applyPathMap(draft: PresetDraft, map: Readonly<Record<string, st
     return { id, lists: rewrite(s.lists) }
   })
   return {
+    instance: draft.instance,
     path: map[draft.path] ?? draft.path,
+    file: rewrite(draft.file),
+    generation: draft.generation,
     snapshots,
     at: draft.at,
     savedId: draft.savedId === null ? null : (ids.get(draft.savedId) ?? null),
@@ -201,13 +228,20 @@ export function applyPathMap(draft: PresetDraft, map: Readonly<Record<string, st
 }
 
 /**
- * The draft after `preset.get` answered `lists`: a first answer starts the draft; a clean draft whose lists differ (the file
- * changed outside this editor) starts afresh, its history dropped; an unsaved draft is kept as it is (no banner — the next save
- * overwrites, last save wins).
+ * The draft after the file was read (or a save answered) with `lists`: a first answer starts the draft; a clean draft whose lists
+ * differ (the file changed outside this editor) starts afresh, its history dropped; an unsaved draft keeps its edits (no banner —
+ * the next save overwrites, last save wins) and its saved marker moves to the snapshot equal to the file — the one shown first — or
+ * to none. The generation stays as it was: only the editor knows which `library.status` answer a read pairs with (`bound`).
  */
 export function loaded(draft: PresetDraft | null, path: string, lists: DraftLists): PresetDraft {
-  if (draft === null || (!isDirty(draft) && !sameLists(currentLists(draft), lists))) return createDraft(path, lists)
-  return draft
+  if (draft === null || (!isDirty(draft) && !sameLists(currentLists(draft), lists))) {
+    return createDraft(path, lists, draft?.generation ?? null)
+  }
+  const shown = draft.snapshots[draft.at]
+  const match = sameLists(shown.lists, lists) ? shown : [...draft.snapshots].reverse().find(s => sameLists(s.lists, lists))
+  const savedId = match ? match.id : null
+  if (savedId === draft.savedId && sameLists(draft.file, lists)) return draft
+  return { ...draft, savedId, file: lists }
 }
 
 /** One edit as a new undo step after the snapshot shown (a redo tail is cut off). An edit that changes nothing adds no step. */
@@ -219,6 +253,27 @@ export function applyEdit(draft: PresetDraft, edit: DraftEdit): PresetDraft {
   const snapshots = [...draft.snapshots.slice(0, draft.at + 1), { id: draft.nextId, lists }]
   const savedId = draft.savedId !== null && snapshots.some(s => s.id === draft.savedId) ? draft.savedId : null
   return { ...draft, snapshots, at: snapshots.length - 1, savedId, nextId: draft.nextId + 1 }
+}
+
+/**
+ * The `preset.check` arguments of the snapshot shown. `hooks` and `folders` are left out while they equal the file's — the daemon
+ * then keeps the file's own lists, the entries it cannot model included (a hook with an unknown backend word …); the four other
+ * lists are always sent and replace the file's whole (ADR-0338), so their unmodeled entries go on a save.
+ */
+export function checkArgs(draft: PresetDraft): PresetCheckArgs {
+  const lists = currentLists(draft)
+  const { hooks, folders, ...rest } = entryArgs(lists)
+  return {
+    path: draft.path,
+    ...rest,
+    ...(sameEntries(lists.hooks, draft.file.hooks) ? {} : { hooks }),
+    ...(sameEntries(lists.folders, draft.file.folders) ? {} : { folders }),
+  }
+}
+
+/** The `preset.save` arguments of the snapshot shown: `checkArgs` under `generation` — a stale one is refused, nothing written. */
+export function saveArgs(draft: PresetDraft, generation: RootGeneration): PresetSaveArgs {
+  return { ...checkArgs(draft), root_generation: generation }
 }
 
 /** The entry lists as `preset.save` / `preset.check` take them — a tag only where the section carries one. */

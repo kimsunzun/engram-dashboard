@@ -12,6 +12,8 @@ import { severityOf } from './presetProblems'
 
 /** Lines shown before "+N more" (SD44). */
 export const PROBLEM_LINES_SHOWN = 5
+/** The most of the editor's height the list takes once opened in full — past it the list scrolls, so the rows keep their room. */
+export const PROBLEM_LIST_MAX_HEIGHT = '40%'
 
 export function problemLine(row: ProblemRow): string {
   const reason = blockReasonText(row)
@@ -40,7 +42,11 @@ export default function ProblemList({
   const shown = all ? rows : rows.slice(0, PROBLEM_LINES_SHOWN)
   const hidden = rows.length - shown.length
   return (
-    <div className="shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
+    <div
+      data-problem-list=""
+      className="shrink-0 overflow-y-auto"
+      style={{ maxHeight: PROBLEM_LIST_MAX_HEIGHT, borderBottom: '1px solid var(--border)' }}
+    >
       <ul aria-label={t('presetEditor.problems')}>
         {shown.map((row, i) => {
           const blocking = severityOf(row) === 'blocking'

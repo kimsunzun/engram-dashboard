@@ -2,11 +2,14 @@
 //   (PRD R59: no per-feature copy). Its role is drawing and closing: a row's action is the caller's `onSelect`, so the slot menu routes
 //   it to the command registry (`SlotContextMenu`) and a screen to its own handler. It closes on a press outside it (capture phase —
 //   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`) and after a row runs.
-// ★There is no keyboard navigation (arrows, Home/End, type-ahead) and no Esc close★ (known gap of this menu).
+// Keyboard (WAI-ARIA menu pattern): the focus moves into the menu when it opens; ↑ / ↓ (wrapping), Home / End move between enabled
+//   rows; → / Enter / Space open a submenu and ← / Esc close it; Enter / Space run a row; Esc and Tab close the menu. Handled keys go no
+//   further (neither to the React tree around the opener nor to the window's key table). No type-ahead.
+// When it closes with the focus inside it, the focus goes back to where it was when the menu opened — unless a row's action moved it.
 // ADR-0493
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, SyntheticEvent } from 'react'
+import type { CSSProperties, KeyboardEvent, SyntheticEvent } from 'react'
 
 import { useLanguage } from '../../i18n/react'
 import FloatingLayer from './FloatingLayer'
@@ -79,10 +82,69 @@ function highlightOff(e: SyntheticEvent<HTMLElement>) {
   e.currentTarget.style.background = 'transparent'
 }
 
+/** The rows of `menu` itself (not of a submenu inside it) that can be focused. */
+function enabledRows(menu: Element): HTMLElement[] {
+  return [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter(
+    r => r.closest('[role="menu"]') === menu && r.getAttribute('aria-disabled') !== 'true',
+  )
+}
+
+/** ↑ / ↓ / Home / End inside the menu holding the focus; `false` = not such a key. */
+function moveFocus(e: KeyboardEvent<HTMLElement>, top: HTMLElement): boolean {
+  const active = document.activeElement as HTMLElement | null
+  const menu = active?.closest<HTMLElement>('[role="menu"]') ?? top
+  const rows = enabledRows(menu)
+  if (rows.length === 0) return ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)
+  const at = active ? rows.indexOf(active) : -1
+  const last = rows.length - 1
+  const next =
+    e.key === 'ArrowDown' ? (at < 0 || at === last ? 0 : at + 1)
+    : e.key === 'ArrowUp' ? (at <= 0 ? last : at - 1)
+    : e.key === 'Home' ? 0
+    : e.key === 'End' ? last
+    : null
+  if (next === null) return false
+  rows[next].focus()
+  return true
+}
+
 export default function ContextMenu({ x, y, items, onClose, markerPrefix = 'context-menu', portal = true }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   // ADR-0373: a language switch changes the labels and so the menu size — re-render so the layer measures again.
   useLanguage()
+  const [opener] = useState(() => document.activeElement as HTMLElement | null)
+
+  useEffect(() => {
+    // The layer keeps the box hidden, and so unfocusable, until a render after this one has placed it.
+    const id = requestAnimationFrame(() => ref.current?.focus())
+    return () => cancelAnimationFrame(id)
+  }, [])
+
+  // A layout cleanup runs while the menu is still in the document, so the focus can still be seen inside it.
+  useLayoutEffect(() => {
+    const menu = ref.current
+    return () => {
+      if (menu?.contains(document.activeElement) && opener?.isConnected) opener.focus()
+    }
+  }, [opener])
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (moveFocus(e, ref.current!)) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      const active = document.activeElement as HTMLElement | null
+      if (active && active !== ref.current && ref.current!.contains(active)) active.click()
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      onClose()
+    } else {
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+  }
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -98,9 +160,11 @@ export default function ContextMenu({ x, y, items, onClose, markerPrefix = 'cont
       anchor={{ kind: 'point', x, y }}
       portal={portal}
       role="menu"
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
       // ADR-0237: while open, the chat area's Esc does not interrupt the turn (marker of `interruptKey.ts`).
       data-engram-overlay="1"
-      style={{ ...MENU_STYLE, zIndex: 1000, fontFamily: 'var(--font-ui)', fontSize: '12px' }}
+      style={{ ...MENU_STYLE, zIndex: 1000, fontFamily: 'var(--font-ui)', fontSize: '12px', outline: 'none' }}
     >
       {items.map(item => (
         <div key={item.id} role="none">
@@ -122,9 +186,12 @@ function LeafRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
       {...{ [`data-${prefix}-item`]: item.id }}
       {...(item.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
       {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
-      style={enabled ? ROW_STYLE : DISABLED_ROW_STYLE}
+      tabIndex={-1}
+      style={{ ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE), outline: 'none' }}
       onMouseEnter={enabled ? highlightOn : undefined}
       onMouseLeave={enabled ? highlightOff : undefined}
+      onFocus={enabled ? highlightOn : undefined}
+      onBlur={enabled ? highlightOff : undefined}
       onClick={e => {
         e.stopPropagation()
         if (!enabled) return
@@ -148,14 +215,23 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
   const flyoutRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number } | null>(null)
+  const itemRef = useRef<HTMLDivElement>(null)
+  // Opened from the keyboard: its first row takes the focus once the flyout is placed (it is hidden, so unfocusable, before).
+  const [focusChild, setFocusChild] = useState(false)
   // ADR-0373: the flyout's size follows its labels' language — measure again on a switch.
   const lang = useLanguage()
   const enabled = !item.disabled
-  // Disabled while open: close, so the row is not left expanded and does not reopen from the old state when enabled again.
-  if (open && !enabled) {
+  // Every close of the submenu goes through here: a focused row inside it would go with it and leave the focus on <body>, where
+  //   the menu's keys no longer reach — so the focus moves to the submenu's own row first.
+  const closeSubmenu = () => {
+    if (flyoutRef.current?.contains(document.activeElement)) itemRef.current?.focus()
     setOpen(false)
     setFlyoutPos(null)
   }
+  // Disabled while open: close, so the row is not left expanded and does not reopen from the old state when enabled again.
+  useLayoutEffect(() => {
+    if (open && !enabled) closeSubmenu()
+  })
 
   useLayoutEffect(() => {
     if (!isContainer || !open || !rowRef.current || !flyoutRef.current) return
@@ -166,18 +242,35 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
     )
   }, [isContainer, open, lang])
 
+  useEffect(() => {
+    if (!open || !focusChild || !flyoutPos || !flyoutRef.current) return
+    enabledRows(flyoutRef.current)[0]?.focus()
+    setFocusChild(false)
+  }, [open, focusChild, flyoutPos])
+
   // A window resize moves the parent menu (FloatingLayer) but not this fixed flyout — close it; hovering the row opens and measures it again.
   useEffect(() => {
     if (!open) return
-    const close = () => {
-      setOpen(false)
-      setFlyoutPos(null)
-    }
-    window.addEventListener('resize', close)
-    return () => window.removeEventListener('resize', close)
+    window.addEventListener('resize', closeSubmenu)
+    return () => window.removeEventListener('resize', closeSubmenu)
   }, [open])
 
   if (!isContainer) return <LeafRow item={item} prefix={prefix} onClose={onClose} />
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!enabled) return
+    const inFlyout = flyoutRef.current?.contains(e.target as Node) ?? false
+    if (!inFlyout && e.target === itemRef.current && (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) {
+      setOpen(true)
+      setFocusChild(true)
+    } else if (inFlyout && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
+      closeSubmenu()
+    } else {
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+  }
 
   return (
     <div
@@ -186,9 +279,11 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
       role="none"
       style={{ position: 'relative' }}
       onMouseEnter={enabled ? () => setOpen(true) : undefined}
-      onMouseLeave={() => {
-        setOpen(false)
-        setFlyoutPos(null)
+      onMouseLeave={closeSubmenu}
+      onKeyDown={onKeyDown}
+      // The focus left the row and its submenu (↑ / ↓ to another row): the submenu closes.
+      onBlur={e => {
+        if (open && !e.currentTarget.contains(e.relatedTarget as Node | null)) closeSubmenu()
       }}
     >
       <div
@@ -198,15 +293,18 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
         {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
         style={{
           ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE),
+          outline: 'none',
           display: 'flex',
           justifyContent: 'space-between',
           gap: '12px',
           alignItems: 'center',
         }}
-        tabIndex={enabled ? 0 : -1}
-        onFocus={enabled ? () => setOpen(true) : undefined}
+        ref={itemRef}
+        tabIndex={-1}
         onMouseEnter={enabled ? highlightOn : undefined}
         onMouseLeave={enabled ? highlightOff : undefined}
+        onFocus={enabled ? highlightOn : undefined}
+        onBlur={enabled ? highlightOff : undefined}
       >
         <span>{item.label}</span>
         <span style={{ opacity: 0.6 }}>▶</span>

@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ProblemRow } from '../../api/busTypes'
-import { folderItem, marksByRow, rowKey, severityOf, splitKey, targetsOf, worstInside } from './presetProblems'
+import { folderItem, marksByRow, rowKey, severityOf, splitKey, stateProblem, targetsOf, worstInside } from './presetProblems'
 
 const row = (over: Partial<ProblemRow>): ProblemRow => ({ kind: 'broken', code: 'yaml-syntax', args: {}, ...over })
 
 describe('presetProblems — where a problem row lands in the editor', () => {
-  it('missing and a mount not registered or not there are skipped (⚠); broken, conflict and an unusable mount block (⛔)', () => {
+  it('missing and an absent mount (not registered, missing, not a folder) are skipped (⚠); broken, conflict and an unusable mount block (⛔)', () => {
     expect(severityOf(row({ kind: 'missing', code: 'not-found' }))).toBe('warning')
     expect(severityOf(row({ kind: 'library_unavailable', args: { mount: 'm', message: 'not registered' } }))).toBe('warning')
     expect(severityOf(row({ kind: 'library_unavailable', args: { mount: 'm', message: 'missing' } }))).toBe('warning')
-    expect(severityOf(row({ kind: 'library_unavailable', args: { mount: 'm', message: 'not a folder' } }))).toBe('blocking')
+    expect(severityOf(row({ kind: 'library_unavailable', args: { mount: 'm', message: 'not a folder' } }))).toBe('warning')
+    expect(severityOf(row({ kind: 'library_unavailable', args: { mount: 'm', message: 'Access is denied. (os error 5)' } }))).toBe('blocking')
     expect(severityOf(row({ kind: 'broken' }))).toBe('blocking')
     expect(severityOf(row({ kind: 'conflict' }))).toBe('blocking')
   })
@@ -51,5 +52,18 @@ describe('presetProblems — where a problem row lands in the editor', () => {
     expect(worstInside(marks, rowKey(['team/inner.yaml'], 'team/deep.yaml'))).toBe('blocking')
     expect(worstInside(marks, rowKey([], 'team/a.md'))).toBeNull()
     expect(marks.get(rowKey([], 'team/inner.yaml'))).toHaveLength(1)
+  })
+
+  it("a row's own state becomes a problem row about it: not-found is missing, library-unavailable keeps its mount, the rest is broken", () => {
+    expect(stateProblem({ code: 'not-found', args: { path: 'm/a.md' } }, 'm/a.md', ['p'])).toEqual({
+      kind: 'missing',
+      item: 'm/a.md',
+      via: ['p'],
+      code: 'not-found',
+      args: { path: 'm/a.md' },
+      line: null,
+    })
+    expect(stateProblem({ code: 'library-unavailable', args: { mount: 'm', message: 'x' } }, 'm/a.md', []).kind).toBe('library_unavailable')
+    expect(stateProblem({ code: 'yaml-syntax', args: {}, line: 3 }, 'm/a.md', []).kind).toBe('broken')
   })
 })

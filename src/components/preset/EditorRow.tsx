@@ -1,6 +1,7 @@
 // One row of the preset editor: ⋮⋮ handle slot · kind icon · name · tag slot · its ⚠ / ⛔ mark (and a collapsed preset row's
-//   worst mark of what it contains) · × remove. A missing item is drawn dotted with "Not found". The row is focusable; when the
-//   editor asks for it (a problem line was pressed) it scrolls into view, takes the focus and flashes its border.
+//   worst mark of what it contains) · × remove. A missing item is drawn dotted with "Not found" — a missing folder entry reads
+//   "Folder not found — <path>" and an unreadable one says "Cannot be read" (PRD R22). The row is focusable; when the editor asks
+//   for it (a problem line was pressed) it scrolls into view, takes the focus and flashes its border.
 
 import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, X, type LucideIcon } from 'lucide-react'
@@ -17,12 +18,16 @@ export interface EditorRowProps {
   name: string
   /** The tooltip — the full path. */
   title: string
+  /** A folder entry (`name` = its path): folder wording for not found and unreadable, and no [Relink] (R22). */
+  folder?: boolean
   /** Nesting level: 0 = the editor's own lists, 1 = inside an expanded preset row, … */
   depth: number
   /** The ⋮⋮ reorder handle — piece D supplies it; absent = none drawn. */
   handle?: ReactNode
   /** The backend tag — piece D supplies the chip that changes it; absent = none drawn. */
   tag?: ReactNode
+  /** Drawn right after "Not found" on a missing row — piece C's [Relink]; absent or a row that is not missing = none. */
+  afterMissing?: ReactNode
   /** The problem rows about this row itself. */
   marks: readonly ProblemRow[]
   /** A collapsed preset row: the worst mark of the rows inside it (uncounted, SD37); `null` = none or expanded. */
@@ -59,6 +64,8 @@ export default function EditorRow(props: EditorRowProps) {
 
   const own = worst(marks)
   const missing = marks.some(m => m.kind === 'missing')
+  const missingFolder = missing && props.folder === true
+  const unreadableFolder = props.folder === true && marks.some(m => m.code === 'folder-unreadable')
   const Icon = props.icon
   const Chevron = expanded ? ChevronDown : ChevronRight
   return (
@@ -90,9 +97,11 @@ export default function EditorRow(props: EditorRowProps) {
       {props.handle}
       {expanded !== undefined ? <Chevron size={12} aria-hidden="true" className="shrink-0" /> : null}
       <Icon size={14} aria-hidden="true" className="shrink-0" />
-      <span className="truncate">{props.name}</span>
+      <span className="truncate">{missingFolder ? t('presetEditor.folderNotFound', { path: props.name }) : props.name}</span>
       {props.tag}
-      {missing ? <span className="shrink-0 text-muted">{t('presetEditor.notFound')}</span> : null}
+      {missing && !missingFolder ? <span className="shrink-0 text-muted">{t('presetEditor.notFound')}</span> : null}
+      {missing && !missingFolder ? props.afterMissing : null}
+      {unreadableFolder ? <span className="shrink-0 text-muted">{t('presetEditor.cannotBeRead')}</span> : null}
       {own ? (
         <span className="shrink-0" data-row-mark={own} title={marks.map(problemLine).join('\n')}>
           <ProblemMark blocking={own === 'blocking'} />

@@ -8,7 +8,9 @@ import {
   installLibraryViewStore,
   refreshLibraryViewStates,
   resetLibraryViewStoreForTest,
+  readLibraryView,
   useLibraryCollapse,
+  useLibrarySelection,
   useLibraryView,
   useLibraryViewReadError,
   type LibraryViewIpc,
@@ -73,7 +75,7 @@ afterEach(() => {
 })
 
 describe('libraryViewStore — the drawing copy of the shell view state (ADR-0428)', () => {
-  it('listens to both notices before it reads, and a read fills every number and the shared toggles', async () => {
+  it('listens to the three notices before it reads, and a read fills every number and the shared toggles', async () => {
     const f = fakeIpc(async () => read(5, ['team', null, null, null], { 'detail.presets': true }))
     const h = views()
     expect(h.result.current.one).toBeNull()
@@ -81,7 +83,12 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
       expect(await installLibraryViewStore(f.ipc)).toBe(true)
       await refreshLibraryViewStates(f.ipc)
     })
-    expect(f.log).toEqual(['listen library-view:updated', 'listen library-views:collapse', 'invoke view_states'])
+    expect(f.log).toEqual([
+      'listen library-view:updated',
+      'listen library-views:collapse',
+      'listen library-views:selection',
+      'invoke view_states',
+    ])
     expect(h.result.current.one?.state.folder).toBe('team')
     expect(h.result.current.two?.state.folder).toBeNull()
     expect(h.result.current.collapse).toEqual({ 'detail.presets': true })
@@ -142,7 +149,7 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it('a failed read is kept as the read error and cleared by the next good read', async () => {
+  it('a failed read is kept as the read error, returned to the caller, and cleared by the next good read', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     let fail = true
     const f = fakeIpc(async () => {
@@ -150,16 +157,19 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
       return read(1, ['team', null, null, null])
     })
     const h = views()
+    let failed: string | null = null
     await act(async () => {
       await installLibraryViewStore(f.ipc)
-      await refreshLibraryViewStates(f.ipc)
+      failed = await refreshLibraryViewStates(f.ipc)
     })
     expect(h.result.current.error).toBe('Error: layout lock poisoned')
+    expect(failed).toBe('Error: layout lock poisoned')
     fail = false
     await act(async () => {
-      await refreshLibraryViewStates(f.ipc)
+      failed = await refreshLibraryViewStates(f.ipc)
     })
     expect(h.result.current.error).toBeNull()
+    expect(failed).toBeNull()
     expect(h.result.current.one?.state.folder).toBe('team')
   })
 
@@ -167,7 +177,7 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
     const f = fakeIpc(async () => read(1, [null, null, null, null]))
     await installLibraryViewStore(f.ipc)
     await installLibraryViewStore(f.ipc)
-    expect(f.ipc.listen).toHaveBeenCalledTimes(2)
+    expect(f.ipc.listen).toHaveBeenCalledTimes(3)
   })
 
   it('a failed listen releases what it registered, reports false, and the next install tries again', async () => {
@@ -187,6 +197,47 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
     expect(f.released).toEqual(['library-view:updated'])
     expect(h.result.current.error).toBe('Error: no event plugin')
     await expect(installLibraryViewStore(f.ipc)).resolves.toBe(true)
-    expect(listen).toHaveBeenCalledTimes(4)
+    expect(listen).toHaveBeenCalledTimes(5)
+  })
+})
+
+describe('libraryViewStore — the selection summary the preset editor\'s ⇐ reads', () => {
+  const row = (number: number, kinds: string[]) => ({ number, kinds, touched_at: null })
+
+  it('a read fills the summary; a newer notice replaces it and an older one is dropped', async () => {
+    const answer = { ...read(3, [null, null, null, null]), selection: { revision: 3, libraries: [row(1, ['skill'])] } }
+    const f = fakeIpc(async () => answer)
+    const h = renderHook(() => useLibrarySelection())
+    expect(h.result.current).toBeNull()
+    await act(async () => {
+      await installLibraryViewStore(f.ipc)
+      await refreshLibraryViewStates(f.ipc)
+    })
+    expect(h.result.current?.libraries).toEqual([row(1, ['skill'])])
+    f.emit('library-views:selection', { revision: 5, libraries: [row(2, []), row(1, ['skill'])] })
+    f.emit('library-views:selection', { revision: 4, libraries: [row(3, ['preset'])] })
+    expect(h.result.current?.libraries).toEqual([row(2, []), row(1, ['skill'])])
+  })
+
+  it('a summary of another shape is dropped with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const f = fakeIpc(async () => read(1, [null, null, null, null]))
+    const h = renderHook(() => useLibrarySelection())
+    await act(async () => {
+      await installLibraryViewStore(f.ipc)
+    })
+    f.emit('library-views:selection', { revision: 2 })
+    expect(h.result.current).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('readLibraryView gives the number as held now, outside render', async () => {
+    const f = fakeIpc(async () => read(1, ['team', null, null, null]))
+    expect(readLibraryView(1)).toBeNull()
+    await act(async () => {
+      await installLibraryViewStore(f.ipc)
+      await refreshLibraryViewStates(f.ipc)
+    })
+    expect(readLibraryView(1)?.state.folder).toBe('team')
   })
 })

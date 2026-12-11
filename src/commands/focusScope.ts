@@ -15,11 +15,16 @@ export function focusedLibrarySlot(): Element | null {
   return document.activeElement?.closest(`[${LIBRARY_SLOT_ATTR}]`) ?? null
 }
 
-/** The number (1–4) of the library slot holding the keyboard focus; `null` when the focus is in none. */
-export function focusedLibraryNumber(): number | null {
-  const slot = focusedLibrarySlot()
+/** The number (1–4) of the library slot around `el`; `null` when it sits in none. */
+export function libraryNumberAround(el: Element | null): number | null {
+  const slot = el?.closest(`[${LIBRARY_SLOT_ATTR}]`)
   const number = Number(slot?.getAttribute(LIBRARY_SLOT_ATTR))
   return slot && Number.isInteger(number) ? number : null
+}
+
+/** The number (1–4) of the library slot holding the keyboard focus; `null` when the focus is in none. */
+export function focusedLibraryNumber(): number | null {
+  return libraryNumberAround(document.activeElement)
 }
 
 /** True while the focused element is the marked element of `scope` or inside it. */

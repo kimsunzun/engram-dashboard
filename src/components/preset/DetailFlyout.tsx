@@ -1,0 +1,494 @@
+// The preset editor's row card and row gestures (PRD R27 · R29 · E1 · SD14–16 · SD32). A press on an item row — instruction ·
+//   skill · hook · settings, also inside an expanded preset — toggles a card with that item's detail (the library pane's
+//   `ItemDetail`, one component); ↑ / ↓ step the card through those rows in screen order. The card floats in the window's top
+//   layer at the left edge of the editor, from the editor's top at its full height (`FloatingLayer` `fullHeight`) — in a library
+//   slot that is the left edge of the right-hand area, so it covers the list. It closes on Esc (`presetEditor.closeCard`, focus in
+//   the editor or the card), ×, a press outside the card and the rows, its own row pressed again, or a press on a row with no card.
+// A folder row's card is the folder scan preview instead (`preset.previewFolder` through `usePresetPreviewFolder`); preset rows open no
+//   card (a press expands them). `noCard` (the block window) draws no card; the right-click menu ("Show in reference graph") and
+//   the double-click (go to the item in the library) are the same in every mode and only on item rows.
+// Closing the card or the row menu while it holds the focus puts the focus back on the row (else the editor's root), never on
+//   <body> — the editor's keys stay live. A press on empty space in the editor clears the selected row (PRD R46).
+// A refused graph or library action shows in one line at the bottom of the editor (failure rule a).
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import { X } from 'lucide-react'
+
+import type { PresetPreviewFolderOk } from '../../api/busTypes'
+import { focusLast, runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import { FOCUS_SCOPE_ATTR, libraryNumberAround, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
+import { runAsHuman } from '../../commands/registry'
+import { t, type StringKey } from '../../i18n'
+import { escapeControls } from '../../lib/launchText'
+import { lastPart } from '../../lib/libraryPath'
+import ContextMenu from '../ui/ContextMenu'
+import FloatingLayer from '../ui/FloatingLayer'
+import type { Rect } from '../ui/floatingPlacement'
+import { failureWhy } from '../../slots/library/detail/detailWords'
+import { ItemDetail, type ItemDetailLinks } from '../../slots/library/detail/LibraryDetailPane'
+import { libraryActions } from '../../slots/library/libraryActions'
+import { useLibraryStatus, usePresetPreviewFolder } from '../../slots/library/libraryQueries'
+import type { EditorRowProps } from './EditorRow'
+import { refusalText } from './FolderSection'
+import type { DraftSection } from './presetDraft'
+import { attachEditorKeys, type EditorKeyHandlers } from './presetEditorCommands'
+import { failureText } from './presetWords'
+import type { SelectedRow } from './PresetEditor'
+
+/** The rows that are library items: they open the item card, carry the row menu and go to the library on a double-click. */
+const ITEM_SECTIONS: ReadonlySet<DraftSection> = new Set<DraftSection>(['instructions', 'skills', 'hooks', 'settings'])
+/** The rows a press opens a card for — the items, and the folders (their scan preview). */
+const CARD_SECTIONS: ReadonlySet<DraftSection> = new Set<DraftSection>([...ITEM_SECTIONS, 'folders'])
+
+type PreviewLoad = PresetPreviewFolderOk['loads'][number]
+
+const MODE_WORDS = { Terminal: 'presetEditorB.modeTerminal', StreamJson: 'presetEditorB.modeStreamJson' } as const satisfies Record<
+  PreviewLoad['mode'],
+  StringKey
+>
+
+const KIND_WORDS = {
+  Instructions: 'presetEditorB.kindInstructions',
+  Rule: 'presetEditorB.kindRule',
+  Skill: 'presetEditorB.kindSkill',
+  Agent: 'presetEditorB.kindAgent',
+  Command: 'presetEditorB.kindCommand',
+  SkillRoot: 'presetEditorB.kindSkillRoot',
+} as const satisfies Record<PreviewLoad['set']['loads'][number]['kind'], StringKey>
+
+const CARD_WIDTH_PX = 360
+
+/** The attribute every editor row carries with its key (`EditorRow`). */
+const ROW_KEY_ATTR = 'data-row-key'
+
+/** Goes to `path`'s place in the library slot around `el` (`libraryView.reveal`); rejects when `el` is in no library slot. */
+function revealInLibrary(el: Element | null, path: string): Promise<void> {
+  const number = libraryNumberAround(el)
+  if (number === null) return Promise.reject(new Error(t('presetEditorB.noLibrarySlot')))
+  return libraryActions(number).reveal(path)
+}
+
+/** The card's links: a preset name goes to it in the library slot around the editor, an agent name to its preset slot. */
+function cardLinks(root: Element | null): ItemDetailLinks {
+  return {
+    revealPreset: path => revealInLibrary(root, path),
+    showAgent: focusLast,
+    setCollapse: async (id, open) => {
+      await runLibraryScreenCommand('libraryView.setCollapse', { id, open })
+    },
+  }
+}
+
+/** ↑ / ↓ alone, not already handled (a list in the card steps its own rows) and not typed into a field. */
+function stepOf(e: KeyboardEvent): 1 | -1 | null {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return null
+  const target = e.target
+  if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select') !== null)) return null
+  return e.key === 'ArrowDown' ? 1 : -1
+}
+
+/** What a press may land on without clearing the insertion point: the editor's controls. */
+const CONTROLS = 'button, input, textarea, select, a, label, [role="button"], [contenteditable="true"]'
+
+function stopContextMenu(e: ReactMouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+}
+
+function rowElements(root: Element): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(`[${ROW_KEY_ATTR}]`))
+}
+
+/** `el`'s rectangle, measured again when it or the window resizes. */
+function useRectOf(el: HTMLElement): Rect | null {
+  const [rect, setRect] = useState<Rect | null>(null)
+  useLayoutEffect(() => {
+    const measure = () => {
+      const { left, top, right, bottom } = el.getBoundingClientRect()
+      setRect(prev =>
+        prev !== null && prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom
+          ? prev
+          : { left, top, right, bottom },
+      )
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    // jsdom has no ResizeObserver — same handling as `FloatingLayer`.
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    ro?.observe(el)
+    return () => {
+      window.removeEventListener('resize', measure)
+      ro?.disconnect()
+    }
+  }, [el])
+  return rect
+}
+
+export interface DetailFlyoutProps {
+  row: SelectedRow
+  /** The element the card attaches to: at its left edge, from its top at its full height — the editor's root. */
+  edge: HTMLElement
+  links: ItemDetailLinks
+  /** The editor's key handlers: the card is part of the editor's focus scope (Esc · Ctrl+Z · Ctrl+S act from inside it). */
+  keys: EditorKeyHandlers
+  onStep: (delta: 1 | -1) => void
+  onClose: () => void
+  /** Set to the card's element while it is mounted. */
+  cardRef: RefObject<HTMLDivElement | null>
+}
+
+/** The row's detail card. */
+export default function DetailFlyout({ row, edge, links, keys, onStep, onClose, cardRef }: DetailFlyoutProps) {
+  const status = useLibraryStatus()
+  const rect = useRectOf(edge)
+  const [el, setEl] = useState<HTMLDivElement | null>(null)
+  const setRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      cardRef.current = node
+      setEl(node)
+    },
+    [cardRef],
+  )
+  // A portal leaves the editor's DOM, so the card attaches itself to the editor's keys (`attachEditorKeys`).
+  useEffect(() => (el ? attachEditorKeys(el, keys) : undefined), [el, keys])
+  if (rect === null) return null
+  const name = row.section === 'folders' ? row.path : lastPart(row.path)
+  return (
+    <FloatingLayer
+      ref={setRef}
+      anchor={{ kind: 'fullHeight', side: 'left', rect, area: rect }}
+      gap={0}
+      role="dialog"
+      aria-label={t('presetEditorB.cardLabel', { name })}
+      tabIndex={-1}
+      data-detail-card=""
+      {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
+      className="focus:outline-none"
+      style={{
+        width: CARD_WIDTH_PX,
+        boxSizing: 'border-box',
+        padding: '6px 8px',
+        background: 'var(--bg-secondary)',
+        border: '1px solid var(--border)',
+        borderRadius: '4px',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+        zIndex: 900,
+        fontFamily: 'var(--font-ui)',
+        fontSize: '12px',
+      }}
+      onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
+        const delta = stepOf(e.nativeEvent)
+        if (delta === null) return
+        e.preventDefault()
+        onStep(delta)
+      }}
+    >
+      <button
+        type="button"
+        aria-label={t('presetEditorB.closeCard')}
+        title={t('presetEditorB.closeCard')}
+        className="absolute rounded px-0.5 hover:bg-[var(--row-hover-bg)]"
+        style={{ top: 6, right: 6 }}
+        onClick={onClose}
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
+      {/* Room for × beside the header. */}
+      <div className="h-full min-h-0" style={{ paddingRight: 20 }}>
+        {row.section === 'folders' ? (
+          <FolderPreview folder={row.path} />
+        ) : (
+          <ItemDetail path={row.path} status={status} links={links} />
+        )}
+      </div>
+    </FloatingLayer>
+  )
+}
+
+/** A folder row's card: what each backend and mode would load from the folder, and why `preset.add` would refuse it. */
+function FolderPreview({ folder }: { folder: string }) {
+  const preview = usePresetPreviewFolder(folder)
+  const answer = preview.data
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-1">
+      <h2 className="flex min-w-0 shrink-0 items-center gap-1 font-semibold" data-detail-header="">
+        <span className="truncate" title={folder}>
+          {folder}
+        </span>
+      </h2>
+      {preview.error ? (
+        <p role="alert" style={{ color: 'var(--cue-warning)' }}>
+          {t('presetEditorB.folderFailed', { why: failureText(preview.error) })}
+        </p>
+      ) : null}
+      {!answer && !preview.error ? <p className="text-muted">{t('presetEditor.loading')}</p> : null}
+      {answer ? (
+        <div className="min-h-0 flex-1 overflow-auto" data-detail-body="" style={{ borderTop: '1px solid var(--border)' }}>
+          {answer.refused ? <p style={{ color: 'var(--cue-blocking)' }}>{refusalText(answer.refused)}</p> : null}
+          {answer.unlisted ? (
+            <p style={{ color: 'var(--cue-warning)' }}>{t('presetEditorB.folderUnlisted', { why: escapeControls(answer.unlisted) })}</p>
+          ) : null}
+          {answer.truncated ? <p className="text-muted">{t('presetEditorB.folderTruncated')}</p> : null}
+          {answer.skipped.length > 0 ? (
+            <p className="text-muted">{t('presetEditorB.folderSkipped', { paths: escapeControls(answer.skipped.join(', ')) })}</p>
+          ) : null}
+          {answer.loads.map(load => (
+            <section key={`${load.backend}:${load.mode}`} aria-label={`${load.backend} · ${t(MODE_WORDS[load.mode])}`}>
+              <h3 className="font-semibold">
+                {load.backend} · {t(MODE_WORDS[load.mode])}
+                {load.predicted ? <span className="text-muted"> · {t('presetEditorB.folderPredicted')}</span> : null}
+              </h3>
+              {load.unread ? (
+                <p style={{ color: 'var(--cue-warning)' }}>{t('presetEditorB.folderUnread', { why: escapeControls(load.unread) })}</p>
+              ) : null}
+              {load.set.loads.length === 0 ? <p className="text-muted">{t('presetEditorB.folderLoadsNothing')}</p> : null}
+              <ul>
+                {load.set.loads.map(item => (
+                  <li key={item.path} className="truncate" title={item.path}>
+                    {t(KIND_WORDS[item.kind])} · {item.path}
+                  </li>
+                ))}
+                {load.set.unsure.map(item => (
+                  <li key={`unsure:${item.path}`} className="truncate" style={{ color: 'var(--cue-warning)' }} title={item.message ?? undefined}>
+                    {t('presetEditorB.folderUnsure', { path: item.path, why: item.why })}
+                  </li>
+                ))}
+                {load.set.malformed.map(item => (
+                  <li key={`malformed:${item.path}`} className="truncate" style={{ color: 'var(--cue-warning)' }}>
+                    {t('presetEditorB.folderMalformed', { path: item.path, code: item.code })}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+export interface DetailCardOptions {
+  /** The editor's root — its rows, its focus scope and the edge the card attaches to. */
+  rootRef: RefObject<HTMLElement | null>
+  noCard: boolean
+  /** The editor's key handlers, read when a key acts (the card's own scope hands its keys to them). */
+  keysRef: RefObject<EditorKeyHandlers>
+  /** Sets the editor's selected row; `null` clears it. */
+  select: (row: SelectedRow | null) => void
+  /** Draws the card instead of `DetailFlyout` (`PresetEditorProps.cardSlot`). */
+  cardSlot?: (row: SelectedRow) => ReactNode
+}
+
+export interface DetailCard {
+  /** A row press, after the row was selected: opens its card, swaps the open one for it, or closes it. */
+  pressed: (row: SelectedRow) => void
+  /** Esc: closes the open card; with none open, clears the selection (PRD E1). */
+  closeCard: () => void
+  /** An item row's right-click menu and double-click; a row with a card is also recorded for ↑ / ↓. */
+  gestures: (row: SelectedRow) => Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'>
+  /** The card, the row menu and the failure line — the editor renders this once. */
+  layer: ReactNode
+}
+
+/** The card's state and the row gestures of one editor. */
+export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: DetailCardOptions): DetailCard {
+  const [open, setOpen] = useState<SelectedRow | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const menuFrom = useRef<HTMLElement | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  // Item rows by key, recorded as they render — ↑ / ↓ find the next one in screen order among the rows on screen.
+  const rows = useRef(new Map<string, SelectedRow>())
+  const shown = noCard ? null : open
+
+  // Closing the card while the focus is in it would drop the focus to <body>, and the editor's keys with it: the focus goes back to
+  //   the card's row, else to the editor's root.
+  const returnFocus = (key: string | null) => {
+    const root = rootRef.current
+    if (!root || !cardRef.current?.contains(document.activeElement)) return
+    const row = key === null ? undefined : rowElements(root).find(el => el.getAttribute(ROW_KEY_ATTR) === key)
+    ;(row ?? root).focus()
+  }
+  const close = () => {
+    returnFocus(shown?.key ?? null)
+    setOpen(null)
+  }
+  const step = (delta: 1 | -1) => {
+    const root = rootRef.current
+    if (!root || shown === null) return
+    const order = rowElements(root).filter(el => rows.current.has(el.getAttribute(ROW_KEY_ATTR) ?? ''))
+    const at = order.findIndex(el => el.getAttribute(ROW_KEY_ATTR) === shown.key)
+    const target = at < 0 ? undefined : order[at + delta]
+    if (!target) return
+    const row = rows.current.get(target.getAttribute(ROW_KEY_ATTR) ?? '')
+    if (!row) return
+    select(row)
+    setOpen(row)
+    target.scrollIntoView({ block: 'nearest' })
+    // The focus follows from row to row; from inside the card it stays in the card.
+    if (root.contains(document.activeElement)) target.focus()
+  }
+  const stepRef = useRef(step)
+  stepRef.current = step
+
+  const cardOpen = shown !== null
+  useEffect(() => {
+    const root = rootRef.current
+    if (!cardOpen || !root) return
+    const onKey = (e: KeyboardEvent) => {
+      const delta = stepOf(e)
+      if (delta === null) return
+      e.preventDefault()
+      stepRef.current(delta)
+    }
+    const onPress = (e: MouseEvent) => {
+      const target = e.target
+      if (!(target instanceof Element)) return
+      if (cardRef.current?.contains(target)) return
+      // A row press opens, swaps or closes the card itself; the row menu acts on the row.
+      if (root.contains(target) && target.closest(`[${ROW_KEY_ATTR}]`) !== null) return
+      if (target.closest('[data-engram-overlay]') !== null) return
+      setOpen(null)
+    }
+    root.addEventListener('keydown', onKey)
+    // Capture phase, as `ContextMenu` — a press on the window-drag area never reaches the bubble phase.
+    document.addEventListener('mousedown', onPress, true)
+    return () => {
+      root.removeEventListener('keydown', onKey)
+      document.removeEventListener('mousedown', onPress, true)
+    }
+  }, [cardOpen, rootRef])
+
+  // The open row went (removed, or its preset folded): its card goes too.
+  useEffect(() => {
+    const root = rootRef.current
+    if (shown === null || !root) return
+    if (!rowElements(root).some(el => el.getAttribute(ROW_KEY_ATTR) === shown.key)) {
+      returnFocus(null)
+      setOpen(null)
+    }
+  })
+
+  // PRD R46: a press on empty space in the editor clears the insertion point; a press on a row or on a control (the "+", a chip, a
+  //   field) keeps it, and so does a press outside the editor (E1).
+  const selectRef = useRef(select)
+  selectRef.current = select
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const onPress = (e: MouseEvent) => {
+      const target = e.target
+      if (!(target instanceof Element)) return
+      const kept = target.closest(`[${ROW_KEY_ATTR}], ${CONTROLS}`)
+      if (kept !== null && root.contains(kept)) return
+      // A press on a scroll bar is no press on the content.
+      if (target instanceof HTMLElement && target.clientWidth > 0 && (e.offsetX > target.clientWidth || e.offsetY > target.clientHeight)) return
+      selectRef.current(null)
+    }
+    root.addEventListener('mousedown', onPress)
+    return () => root.removeEventListener('mousedown', onPress)
+  }, [rootRef])
+
+  const keys = useMemo<EditorKeyHandlers>(
+    () => ({
+      undo: () => keysRef.current.undo(),
+      redo: () => keysRef.current.redo(),
+      save: () => keysRef.current.save(),
+      closeCard: () => keysRef.current.closeCard(),
+    }),
+    [keysRef],
+  )
+
+  const pressed = (row: SelectedRow) => {
+    if (noCard) return
+    setOpen(prev => (!CARD_SECTIONS.has(row.section) || prev?.key === row.key ? null : row))
+  }
+  const closeCard = () => {
+    if (shown !== null) close()
+    else select(null)
+  }
+  const showInGraph = (path: string) => {
+    setNote(null)
+    // The command the LLM calls (`referenceGraph.show {item}`), on the human path.
+    Promise.resolve()
+      .then(() => runAsHuman('referenceGraph.show', { item: path }))
+      .catch((e: unknown) => setNote(t('presetEditorB.graphFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })))
+  }
+  const reveal = (path: string) => {
+    setNote(null)
+    revealInLibrary(rootRef.current, path).catch((e: unknown) =>
+      setNote(t('presetEditorB.revealFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })),
+    )
+  }
+  const gestures = (row: SelectedRow): Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'> => {
+    if (CARD_SECTIONS.has(row.section)) rows.current.set(row.key, row)
+    if (!ITEM_SECTIONS.has(row.section)) return {}
+    return {
+      onContextMenu: (e: ReactMouseEvent<HTMLDivElement>) => {
+        e.preventDefault()
+        // The slot's own menu (`LayoutLeaf`) listens above — this menu replaces it here.
+        e.stopPropagation()
+        menuFrom.current = e.currentTarget
+        setMenu({ x: e.clientX, y: e.clientY, path: row.path })
+      },
+      onDoubleClick: () => reveal(row.path),
+    }
+  }
+  const closeMenu = useCallback(() => {
+    setMenu(null)
+    // A press on a menu row (not focusable) left the focus on <body>: it goes back to the row the menu came from. A press outside
+    //   the menu moves the focus where it lands, so it is left alone.
+    const active = document.activeElement
+    if (active === null || active === document.body) (menuFrom.current?.isConnected ? menuFrom.current : rootRef.current)?.focus()
+    menuFrom.current = null
+  }, [rootRef])
+
+  const root = rootRef.current
+  const layer = (
+    <>
+      {/* The card and the menu render through portals, but their events still bubble up the React tree: a right-click in them must
+          not reach the slot's own menu (`LayoutLeaf`). */}
+      <div style={{ display: 'contents' }} onContextMenu={stopContextMenu}>
+        {shown !== null && cardSlot ? cardSlot(shown) : null}
+        {shown !== null && !cardSlot && root ? (
+          <DetailFlyout
+            row={shown}
+            edge={root}
+            links={cardLinks(root)}
+            keys={keys}
+            onStep={delta => stepRef.current(delta)}
+            onClose={close}
+            cardRef={cardRef}
+          />
+        ) : null}
+        {menu ? (
+          <ContextMenu
+            x={menu.x}
+            y={menu.y}
+            markerPrefix="preset-row-menu"
+            onClose={closeMenu}
+            items={[{ id: 'show-in-graph', label: t('presetEditorB.showInGraph'), onSelect: () => showInGraph(menu.path) }]}
+          />
+        ) : null}
+      </div>
+      {note ? (
+        <p role="alert" className="shrink-0" style={{ color: 'var(--cue-warning)' }}>
+          {note}
+        </p>
+      ) : null}
+    </>
+  )
+  return { pressed, closeCard, gestures, layer }
+}

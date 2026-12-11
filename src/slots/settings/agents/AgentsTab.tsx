@@ -1,7 +1,7 @@
 // ADR-0462 · ADR-0493: the Agents tab of the settings slot (id `agents`). "Confirmation dialogs" brings back every confirmation
 //   hidden by "Do not ask me again": the button resets the shell settings key `confirm.hidden` through `settingsClient`, the same
-//   settings service write as the LLM's bus `settings.reset confirm.hidden`. "Preset attached to new agents" is only a placeholder
-//   line here — its value is the daemon's, and its picker comes with the library screen.
+//   settings service write as the LLM's bus `settings.reset confirm.hidden`. "Preset attached to new agents" is the daemon's value,
+//   shown and set by `NewAgentPresetPicker` (the bus `agent.newAgentPreset` / `agent.setNewAgentPreset`).
 // ★A failed reset shows under the button★ — the person who clicked waits there (failure reporting rule a).
 // ★The button turns off with `aria-disabled`, not `disabled`★ — a focused button that becomes `disabled` after its own reset drops
 //   keyboard focus to the page (the same rule as `Btn` in `pcLink/peerUi.tsx`); while off a click does nothing.
@@ -11,6 +11,7 @@ import { useEffect, useId, useState, type CSSProperties } from 'react'
 
 import { CONFIRM_HIDDEN_KEY as HIDDEN_KEY } from '../../../api/confirmHidden'
 import { settingsClient } from '../../../api/settingsClient'
+import NewAgentPresetPicker from '../../../components/preset/NewAgentPresetPicker'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 
@@ -50,8 +51,9 @@ export default function AgentsTab() {
           {t('settings.newAgentPreset')}
         </div>
         <div data-testid="settings-new-agent-preset" style={MUTED}>
-          {t('settings.comingSoon')}
+          {t('presetEditorC.pickerHint')}
         </div>
+        <NewAgentPresetPicker />
       </section>
       <section aria-labelledby={confirmHeading} style={SECTION}>
         <div id={confirmHeading} style={HEADING}>

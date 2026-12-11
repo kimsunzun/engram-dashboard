@@ -1,5 +1,5 @@
 // ADR-0462 · ADR-0493: the Agents tab — the reset of hidden confirmations over the real settings client (only the Tauri IPC is fake),
-//   and the placeholder line of the preset attached to new agents.
+//   and the section of the preset attached to new agents (its picker's own tests: `NewAgentPresetPicker.test.tsx`).
 // The client is one module instance for the file, so each push carries a higher `rev`, and the not-yet-received case runs first.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -22,6 +22,16 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
     }),
   }
 })
+
+vi.mock('../../../api/clientFactory', () => ({
+  agentClient: {
+    busCommand: async (name: string) => {
+      if (name === 'agent.newAgentPreset') return { set: false }
+      throw new Error(`unexpected ${name}`)
+    },
+    onLibraryChanged: () => () => {},
+  },
+}))
 
 import { settingsClient } from '../../../api/settingsClient'
 import { t } from '../../../i18n'
@@ -57,11 +67,14 @@ describe('AgentsTab', () => {
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
   })
 
-  it('shows the confirmation section and the placeholder line of the preset attached to new agents', () => {
+  it('shows the confirmation section and the preset attached to new agents with its grey line and its picker', async () => {
     render(<AgentsTab />)
     expect(screen.getByRole('region', { name: t('settings.confirmations') })).toBeTruthy()
-    expect(screen.getByRole('region', { name: t('settings.newAgentPreset') })).toBeTruthy()
-    expect(screen.getByTestId('settings-new-agent-preset').textContent).toBe(t('settings.comingSoon'))
+    const presetSection = screen.getByRole('region', { name: t('settings.newAgentPreset') })
+    expect(screen.getByTestId('settings-new-agent-preset').textContent).toBe(t('presetEditorC.pickerHint'))
+    const picker = screen.getByTestId('new-agent-preset-button')
+    expect(presetSection.contains(picker)).toBe(true)
+    await waitFor(() => expect(picker.textContent).toContain(t('presetEditorC.pickerDefault')))
     expect(button().textContent).toBe(t('settings.resetHidden'))
   })
 

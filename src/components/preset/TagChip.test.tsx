@@ -1,0 +1,254 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const daemon = vi.hoisted(() => ({
+  busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
+  answers: new Map<string, unknown>(),
+}))
+vi.mock('../../api/clientFactory', () => ({
+  agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
+}))
+
+import type { PresetGetOk } from '../../api/busTypes'
+import { installKeybindings } from '../../commands/keybindings'
+import { __resetRegistryForTest } from '../../commands/registry'
+import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import PresetEditor, { type PresetEditorProps } from './PresetEditor'
+import { tagMenuItems } from './TagChip'
+
+const ROOT = 'team/p.yaml'
+
+function preset(path: string, over: Partial<PresetGetOk> = {}): PresetGetOk {
+  return {
+    path,
+    rev: 'r1',
+    presets: [],
+    instructions: [],
+    skills: [],
+    hooks: [],
+    settings: [],
+    folders: [],
+    conflicts: [],
+    problems: [],
+    notices: [],
+    agents: 0,
+    ...over,
+  }
+}
+
+/** Answers by `name path`, else by `name`; a function answer gets the args, an Error answer is thrown. */
+function answer(key: string, value: unknown) {
+  daemon.answers.set(key, value)
+}
+
+const calls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name)
+
+/** Runs every timer and promise due within `ms` of virtual time, inside act. */
+async function advance(ms = 0) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
+const row = (name: string) => screen.getByRole('listitem', { name })
+const unsaved = () => screen.queryByLabelText('Unsaved changes')
+
+function installDaemon() {
+  daemon.answers.clear()
+  daemon.busCommand.mockReset()
+  daemon.busCommand.mockImplementation(async (name, args) => {
+    const path = (args as { path?: string }).path
+    const value = daemon.answers.has(`${name} ${path}`) ? daemon.answers.get(`${name} ${path}`) : daemon.answers.get(name)
+    if (value === undefined) throw new Error(`unexpected ${name} ${path}`)
+    if (value instanceof Error) throw value
+    return typeof value === 'function' ? (value as (a: unknown) => unknown)(args) : value
+  })
+}
+
+const VIEW = preset(ROOT, {
+  presets: [{ path: 'team/inner.yaml', line: 1 }],
+  instructions: [{ path: 'team/rules.md', line: 2 }],
+  skills: [{ path: 'team/zeta', backend: 'codex', line: 3 }],
+  hooks: [
+    { path: 'team/hooky', backend: 'gemini', line: 4 },
+    { path: 'team/hook2', line: 5 },
+  ],
+  settings: [{ path: 'team/s.yaml', line: 5 }],
+})
+
+const INNER = preset('team/inner.yaml', { instructions: [{ path: 'team/n.md', backend: 'claude', line: 1 }] })
+
+async function mount(props: Partial<PresetEditorProps> = {}) {
+  render(
+    <LibraryQueryProvider>
+      <PresetEditor path={ROOT} {...props} />
+    </LibraryQueryProvider>,
+  )
+  await advance()
+}
+
+const chip = (name: string, tag: string) => within(row(name)).getByRole('button', { name: `Backend tag of ${name}: ${tag}` })
+const menuRows = () =>
+  [...document.querySelectorAll('[data-tag-menu-item]')].map(r => `${r.getAttribute('aria-checked') === 'true' ? '✓' : ''}${(r.textContent ?? '').replace('✓', '').trim()}`)
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  __resetRegistryForTest()
+  Element.prototype.scrollIntoView = vi.fn()
+  installDaemon()
+  answer(`preset.get ${ROOT}`, VIEW)
+  answer('preset.get team/inner.yaml', INNER)
+  answer('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
+  answer('preset.backendTags', { tags: ['claude', 'codex'] })
+  answer('preset.save', (args: { path: string }) => preset(args.path))
+  answer('library.status', { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 1 })
+})
+
+afterEach(() => {
+  cleanup()
+  clearLibraryQueriesForTest()
+  vi.useRealTimers()
+})
+
+describe('TagChip — the chip on instruction, skill and hook rows', () => {
+  it('a press lists Common and the words preset.backendTags offers, the row\'s own checked, and does not select the row', async () => {
+    await mount()
+    expect(calls('preset.backendTags')).toEqual([])
+    fireEvent.click(chip('zeta', 'codex'))
+    await advance()
+    expect(calls('preset.backendTags')).toEqual([['preset.backendTags', {}]])
+    expect(menuRows()).toEqual(['Common', 'claude', '✓codex'])
+    expect(row('zeta').hasAttribute('data-selected')).toBe(false)
+  })
+
+  it('a pick is a draft edit: the chip shows it, ● appears, and Save sends the tag', async () => {
+    await mount()
+    fireEvent.click(chip('zeta', 'codex'))
+    await advance()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'claude' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(chip('zeta', 'claude')).toBeTruthy()
+    expect(unsaved()).not.toBeNull()
+    fireEvent.click(chip('rules.md', 'Common'))
+    await advance()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'codex' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await advance()
+    const sent = calls('preset.save')[0][1] as { instructions: unknown; skills: unknown }
+    expect(sent.instructions).toEqual([{ path: 'team/rules.md', backend: 'codex' }])
+    expect(sent.skills).toEqual([{ path: 'team/zeta', backend: 'claude' }])
+  })
+
+  it('Common takes the tag off; an undo puts it back', async () => {
+    await mount()
+    fireEvent.click(chip('zeta', 'codex'))
+    await advance()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Common' }))
+    expect(chip('zeta', 'Common')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
+    expect(chip('zeta', 'codex')).toBeTruthy()
+    expect(unsaved()).toBeNull()
+  })
+
+  it('a word the daemon no longer offers stays listed, checked, on its own row', async () => {
+    await mount()
+    fireEvent.click(chip('hooky', 'gemini'))
+    await advance()
+    expect(menuRows()).toEqual(['Common', 'claude', 'codex', '✓gemini'])
+  })
+
+  it('a refused read shows why in the menu, with nothing to pick', async () => {
+    answer('preset.backendTags', new Error('connection lost'))
+    await mount()
+    fireEvent.click(chip('zeta', 'codex'))
+    await advance()
+    expect(menuRows()).toEqual(['The backend tags could not be read: connection lost'])
+    expect(screen.getByRole('menuitem').getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('presets and settings rows carry no chip', async () => {
+    await mount()
+    for (const name of ['inner.yaml', 's.yaml']) {
+      expect(within(row(name)).queryByRole('button', { name: /^Backend tag/ }), name).toBeNull()
+    }
+  })
+
+  it('rows inside an expanded preset and a read-only editor show a set tag as plain text, and a common one not at all', async () => {
+    await mount()
+    fireEvent.click(row('inner.yaml'))
+    await advance()
+    expect(within(row('n.md')).queryByRole('button', { name: /^Backend tag/ })).toBeNull()
+    expect(row('n.md').textContent).toContain('claude')
+    cleanup()
+    await mount({ readOnly: true })
+    expect(screen.queryByRole('button', { name: /^Backend tag/ })).toBeNull()
+    expect(row('zeta').textContent).toContain('codex')
+    expect(row('rules.md').textContent).not.toContain('Common')
+  })
+})
+
+describe('TagChip — closing its menu and the focus', () => {
+  /** The menu takes the focus one frame after it opens. */
+  async function nextFrame() {
+    await act(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+    })
+  }
+  const press = (key: string, more: Record<string, unknown> = {}) => fireEvent.keyDown(document.activeElement!, { key, ...more })
+
+  it('a pick by keyboard closes the menu onto the chip, and Ctrl+Z right after undoes it', async () => {
+    const dispose = installKeybindings(undefined, false)
+    try {
+      await mount()
+      chip('zeta', 'codex').focus()
+      fireEvent.click(chip('zeta', 'codex'))
+      await advance()
+      await nextFrame()
+      expect(document.activeElement?.getAttribute('role')).toBe('menu')
+      press('ArrowDown')
+      press('ArrowDown')
+      press('Enter')
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(document.activeElement).toBe(chip('zeta', 'claude'))
+      press('z', { ctrlKey: true })
+      expect(chip('zeta', 'codex')).toBeTruthy()
+    } finally {
+      dispose()
+    }
+  })
+
+  it('Esc closes the menu onto the chip without a change', async () => {
+    await mount()
+    chip('zeta', 'codex').focus()
+    fireEvent.click(chip('zeta', 'codex'))
+    await advance()
+    await nextFrame()
+    press('Escape')
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(chip('zeta', 'codex'))
+    expect(unsaved()).toBeNull()
+  })
+
+  it('a move of the row while its menu is open closes the menu — a pick would set the tag of the row that moved in', async () => {
+    await mount()
+    const button = chip('hooky', 'gemini')
+    button.focus()
+    fireEvent.click(button)
+    await advance()
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    fireEvent.keyDown(button, { key: 'ArrowDown', altKey: true })
+    expect(within(screen.getByRole('list', { name: 'Hooks' })).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))).toEqual([
+      'hook2',
+      'hooky',
+    ])
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+})
+
+describe('tagMenuItems', () => {
+  it('shows a loading row until the words arrive', () => {
+    expect(tagMenuItems(null, { data: undefined, error: null }, () => {}).map(i => [i.label, i.disabled])).toEqual([
+      ['Loading…', true],
+    ])
+  })
+})

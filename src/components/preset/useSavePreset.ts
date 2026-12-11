@@ -1,54 +1,77 @@
-// The [Save] state machine over `preset.save` (PRD R47 · SD8): a save sends the lists of one draft snapshot, named by its id;
-//   on success the answer (the preset as committed) goes into the query data and the caller marks that snapshot saved — the ●
-//   clears only if it is still the one shown, so an edit made during the save stays unsaved; on refusal the draft is kept and the
-//   reason shows at the button (failure rule a). When saves overlap, only the reply of the last one sent is applied.
-// No `base_rev` (last save wins, G53) and no `root_generation` (a save of the current mounts). `hooks` and `folders` are always sent.
+// The [Save] state machine over `preset.save` (PRD R47 · SD8). One save is out at a time: `save` sends nothing while one is out (the
+//   editor turns [Save] and Ctrl+S off meanwhile), so each save is built from the draft as the last answer left it — two saves out
+//   together raced (a later one leaving out a list the earlier one was still changing; a refusal hidden behind a later edit).
+// On success the caller marks the snapshot it sent saved — in the draft it was sent from only, and only that snapshot, so an edit
+//   made during the save stays unsaved — then the answer (the preset as committed) goes into the query data and a failure line goes.
+//   On failure the draft is kept and the reason shows until the next successful save or a dismiss, whatever the draft has become
+//   meanwhile (failure rule a).
+// No `base_rev` (last save wins, G53); `root_generation` = the request's (`presetDraft.saveArgs`).
 
 import { useCallback, useRef, useState } from 'react'
 
 import { agentClient } from '../../api/clientFactory'
-import type { PresetSaveOk } from '../../api/busTypes'
+import type { PresetSaveArgs, PresetSaveOk } from '../../api/busTypes'
+import { escapeControls } from '../../lib/launchText'
+import { reasonCode } from '../../lib/refusalCode'
 import { putPresetView } from '../../slots/library/libraryQueries'
-import { entryArgs, type DraftLists } from './presetDraft'
+import type { RootGeneration } from './presetDraft'
 import { failureText } from './presetWords'
 
-export type SaveState = { status: 'idle' } | { status: 'saving' } | { status: 'refused'; why: string }
-
-/** One save: the snapshot `id` of the draft for `path`, with its `lists`. */
-export interface SaveRequest {
-  id: number
-  path: string
-  lists: DraftLists
+export interface SaveState {
+  /** A save is out. */
+  saving: boolean
+  /** Why the last save failed; `null` = it did not, or the line was dismissed. */
+  failure: string | null
 }
 
+/** One save: snapshot `id` of draft `instance`, as `preset.save` arguments under root generation `generation`. */
+export interface SaveRequest {
+  instance: number
+  id: number
+  generation: RootGeneration
+  args: PresetSaveArgs
+}
+
+/** `busy` = another save was out, so this one was not sent. */
+export type SaveOutcome = { status: 'saved' } | { status: 'failed'; error: unknown } | { status: 'busy' }
+
 /**
- * The save machine of one editor. `onSaved(id)` runs when the last save sent succeeded, with the snapshot id it sent; the answer
- * goes into the query data right after it, so the editor sees the snapshot marked saved before it sees the committed lists.
+ * The save machine of one editor. `onSaved(request)` runs when a save succeeded; the answer goes into the query data right after
+ * it, so the editor sees the snapshot marked saved before it sees the committed lists.
  */
-export function useSavePreset(onSaved: (id: number) => void): { state: SaveState; save: (request: SaveRequest) => void } {
-  const [state, setState] = useState<SaveState>({ status: 'idle' })
-  const sent = useRef(0)
+export function useSavePreset(onSaved: (request: SaveRequest) => void): {
+  state: SaveState
+  save: (request: SaveRequest) => Promise<SaveOutcome>
+  dismiss: () => void
+} {
+  const [state, setState] = useState<SaveState>({ saving: false, failure: null })
+  const out = useRef(false)
   const latestOnSaved = useRef(onSaved)
   latestOnSaved.current = onSaved
 
-  const save = useCallback((request: SaveRequest) => {
-    const number = ++sent.current
-    setState({ status: 'saving' })
-    agentClient.busCommand('preset.save', { path: request.path, ...entryArgs(request.lists) }).then(
-      (answer: PresetSaveOk) => {
-        if (number !== sent.current) return
-        latestOnSaved.current(request.id)
+  const save = useCallback((request: SaveRequest): Promise<SaveOutcome> => {
+    if (out.current) return Promise.resolve({ status: 'busy' })
+    out.current = true
+    setState(s => ({ ...s, saving: true }))
+    return agentClient.busCommand('preset.save', request.args).then(
+      (answer: PresetSaveOk): SaveOutcome => {
+        out.current = false
+        latestOnSaved.current(request)
         putPresetView(answer)
-        setState({ status: 'idle' })
+        setState({ saving: false, failure: null })
+        return { status: 'saved' }
       },
-      (e: unknown) => {
-        if (number !== sent.current) return
-        const why = failureText(e)
-        console.error(`[PresetEditor] preset.save refused: ${why}`)
-        setState({ status: 'refused', why })
+      (e: unknown): SaveOutcome => {
+        out.current = false
+        const code = reasonCode(e)
+        if (code === null) console.error(`[PresetEditor] preset.save failed: ${escapeControls(String(e))}`)
+        else console.error(`[PresetEditor] preset.save refused: ${escapeControls(code)}`)
+        setState({ saving: false, failure: failureText(e) })
+        return { status: 'failed', error: e }
       },
     )
   }, [])
+  const dismiss = useCallback(() => setState(s => ({ ...s, failure: null })), [])
 
-  return { state, save }
+  return { state, save, dismiss }
 }

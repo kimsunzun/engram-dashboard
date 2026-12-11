@@ -4,7 +4,7 @@
 // A row is named by its key: the preset rows it sits under (from the editor's top level down) and its own path — a folder entry's
 //   path carries the daemon's `folder:` tag, as the problem rows name it (agent `launch.rs`).
 
-import type { ProblemRow } from '../../api/busTypes'
+import type { ProblemRow, ReasonRow } from '../../api/busTypes'
 
 export type Severity = 'warning' | 'blocking'
 
@@ -28,16 +28,31 @@ export function splitKey(key: string): { chain: string[]; item: string } {
 }
 
 /**
- * ⚠ for what a launch skips — a missing item, and a mount that is not registered or not there; ⛔ for what blocks it (a broken
- * or unreadable item, a conflict, a mount that cannot be used). Same split as `ProblemRow`'s own doc.
+ * The `message` words of an absent mount (asset-library `resolve.rs` `RootState::Absent`: `NOT_REGISTERED`, and
+ * `FolderStatus::why`) — a launch skips its items. The row carries no other field that tells absent from unusable; an unusable
+ * mount's message is the OS's own diagnostic.
+ */
+const ABSENT_MOUNT_WORDS: ReadonlySet<unknown> = new Set(['not registered', 'missing', 'not a folder'])
+
+/**
+ * ⚠ for what a launch skips — a missing item, and an absent mount; ⛔ for what blocks it (a broken or unreadable item, a conflict,
+ * a mount that is there but cannot be used). The split of `resolve.rs` `skips`.
  */
 export function severityOf(row: ProblemRow): Severity {
   if (row.kind === 'missing') return 'warning'
   if (row.kind === 'library_unavailable') {
-    const message = (row.args as { message?: unknown } | null)?.message
-    return message === 'not registered' || message === 'missing' ? 'warning' : 'blocking'
+    return ABSENT_MOUNT_WORDS.has((row.args as { message?: unknown } | null)?.message) ? 'warning' : 'blocking'
   }
   return 'blocking'
+}
+
+/**
+ * A row's own `PresetEntryRow.state` (from `preset.get`) as a problem row about it — for a row no problem row names, as the items
+ * of a mount that cannot be read (one `library_unavailable` row stands for them, naming no item).
+ */
+export function stateProblem(state: ReasonRow, item: string, via: readonly string[]): ProblemRow {
+  const kind = state.code === 'not-found' ? 'missing' : state.code === 'library-unavailable' ? 'library_unavailable' : 'broken'
+  return { kind, item, via: [...via], code: state.code, args: state.args, line: state.line ?? null }
 }
 
 export function worst(rows: readonly ProblemRow[]): Severity | null {
@@ -55,6 +70,28 @@ export function targetsOf(row: ProblemRow, root: string): string[] {
   if (row.kind === 'conflict') return (row.items ?? []).map(entry => rowKey(chainOf(entry.via, root), entry.item))
   if (row.item == null) return []
   return [rowKey(chainOf(row.via ?? [], root), row.item)]
+}
+
+/** The codes of a list entry the daemon's reader cannot model (asset-library `format/read.rs` `read_item` · `read_folder`). */
+const UNMODELED_CODES: ReadonlySet<string> = new Set(['item-shape-invalid', 'item-path-invalid', 'backend-tag-unknown'])
+
+/**
+ * The open preset's own line problems about entries the daemon cannot model in one of `lists` — a save that sends such a list
+ * replaces it whole and drops them (ADR-0338). They are the `broken` rows naming the preset itself with no chain, `args` =
+ * `{list, index, …}`. Read them from `preset.get`: a `preset.check` leaves out the line problems of the entries a save drops.
+ */
+export function unmodeledRows(rows: readonly ProblemRow[], root: string, lists: ReadonlySet<string>): ProblemRow[] {
+  return rows.filter(row => {
+    const list = (row.args as { list?: unknown } | null)?.list
+    return (
+      row.kind === 'broken' &&
+      row.item === root &&
+      (row.via ?? []).length === 0 &&
+      UNMODELED_CODES.has(row.code) &&
+      typeof list === 'string' &&
+      lists.has(list)
+    )
+  })
 }
 
 /** The problem rows by the key of each row they mark. */

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProblemRow } from '../../api/busTypes'
-import ProblemList, { PROBLEM_LINES_SHOWN } from './ProblemList'
+import ProblemList, { PROBLEM_LINES_SHOWN, PROBLEM_LIST_MAX_HEIGHT } from './ProblemList'
 
 afterEach(cleanup)
 
@@ -41,5 +41,15 @@ describe('ProblemList — the problems under the head (R51 · SD44)', () => {
     fireEvent.click(first.querySelector('button')!)
     expect(onPress).toHaveBeenCalledWith(broken)
     expect(second.querySelector('button')).toBeNull()
+  })
+
+  it('opened in full it keeps to its own share of the height and scrolls, so the rows below keep their room', () => {
+    const rows = Array.from({ length: 40 }, (_, i) => missing(`team/${i}.md`))
+    render(<ProblemList rows={rows} canPress={() => true} onPress={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '+35 more' }))
+    const box = document.querySelector<HTMLElement>('[data-problem-list]')!
+    expect(box.style.maxHeight).toBe(PROBLEM_LIST_MAX_HEIGHT)
+    expect(box.className).toContain('overflow-y-auto')
+    expect(box.className).toContain('shrink-0')
   })
 })

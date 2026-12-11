@@ -1,0 +1,214 @@
+// The Settings picker "Preset attached to new agents" (PRD R44 · SD5): a button showing the chosen preset by label — "None",
+//   "Default (built-in)" or a user preset's name, never a path — that opens a popup of None · Default (built-in) · a separator ·
+//   a search of presets (`SearchList`, built-ins left out: user presets come only as search results, at most 100 drawn). A
+//   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). Closing
+//   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too.
+// The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
+//   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls. A failed write shows under
+//   the button (failure reporting rule a).
+// It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
+
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+
+import type { AgentNewAgentPresetOk } from '../../api/busTypes'
+import { agentClient } from '../../api/clientFactory'
+import { t } from '../../i18n'
+import { useLanguage } from '../../i18n/react'
+import { escapeControls } from '../../lib/launchText'
+import { lastPart } from '../../lib/libraryPath'
+import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import FloatingLayer from '../ui/FloatingLayer'
+import type { Rect } from '../ui/floatingPlacement'
+import { failureText } from './presetWords'
+import SearchList from './SearchList'
+
+export const BUILT_IN_DEFAULT = 'built-in/default'
+const BUILT_IN_PREFIX = 'built-in/'
+/** Search results drawn at most (PRD R44). */
+export const PICKER_RESULT_CAP = 100
+
+/** The preset new agents get: a path, or `null` = none. Not set = `built-in/default`. */
+function chosen(answer: AgentNewAgentPresetOk): string | null {
+  return answer.set ? (answer.preset ?? null) : BUILT_IN_DEFAULT
+}
+
+function label(preset: string | null): string {
+  if (preset === null) return t('presetEditorC.pickerNone')
+  if (preset === BUILT_IN_DEFAULT) return t('presetEditorC.pickerDefault')
+  return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
+}
+
+type Value = { status: 'loading' } | { status: 'ready'; preset: string | null } | { status: 'failed'; why: string }
+
+export default function NewAgentPresetPicker() {
+  return (
+    <LibraryQueryProvider>
+      <Picker />
+    </LibraryQueryProvider>
+  )
+}
+
+function Picker() {
+  useLanguage()
+  const [value, setValue] = useState<Value>({ status: 'loading' })
+  const [failure, setFailure] = useState<string | null>(null)
+  const [anchor, setAnchor] = useState<Rect | null>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    let live = true
+    // A malformed answer lands in the failure branch too, as a read that did not go through.
+    const readValue = () =>
+      agentClient
+        .busCommand('agent.newAgentPreset', {})
+        .then(answer => {
+          if (live) setValue({ status: 'ready', preset: chosen(answer) })
+        })
+        .catch((e: unknown) => {
+          if (live) setValue({ status: 'failed', why: failureText(e) })
+        })
+    void readValue()
+    const release = agentClient.onLibraryChanged(() => void readValue())
+    return () => {
+      live = false
+      release()
+    }
+  }, [])
+
+  const close = useCallback((how: 'outside' | 'inside') => {
+    setAnchor(null)
+    if (how === 'inside') buttonRef.current?.focus()
+    // A press outside moves the focus itself once its event is done; only a press on nothing focusable leaves it on <body>.
+    else
+      setTimeout(() => {
+        if (document.activeElement === null || document.activeElement === document.body) buttonRef.current?.focus()
+      }, 0)
+  }, [])
+  const choose = (preset: string | null) => {
+    close('inside')
+    setFailure(null)
+    agentClient
+      .busCommand('agent.setNewAgentPreset', { preset })
+      .then(answer => setValue({ status: 'ready', preset: chosen(answer) }))
+      .catch((e: unknown) => setFailure(failureText(e)))
+  }
+  const current = value.status === 'ready' ? value.preset : undefined
+
+  return (
+    <div className="flex flex-col gap-1">
+      <button
+        ref={buttonRef}
+        type="button"
+        data-testid="new-agent-preset-button"
+        aria-haspopup="dialog"
+        aria-expanded={anchor !== null}
+        title={current ?? undefined}
+        style={BUTTON}
+        onClick={() => setAnchor(anchor === null && buttonRef.current ? buttonRef.current.getBoundingClientRect() : null)}
+      >
+        {current !== undefined ? label(current) : value.status === 'loading' ? t('presetEditorC.pickerLoading') : '—'}
+        <span aria-hidden="true"> ▾</span>
+      </button>
+      {value.status === 'failed' ? (
+        <div role="alert" style={FAILURE}>
+          {t('presetEditorC.pickerReadFailed', { why: value.why })}
+        </div>
+      ) : null}
+      {failure !== null ? (
+        <div role="alert" style={FAILURE}>
+          {t('presetEditorC.pickerSetFailed', { why: failure })}
+        </div>
+      ) : null}
+      {anchor !== null ? <Popup anchor={anchor} current={current} buttonRef={buttonRef} onChoose={choose} onClose={close} /> : null}
+    </div>
+  )
+}
+
+function Popup({
+  anchor,
+  current,
+  buttonRef,
+  onChoose,
+  onClose,
+}: {
+  anchor: Rect
+  current: string | null | undefined
+  buttonRef: RefObject<HTMLButtonElement | null>
+  onChoose: (preset: string | null) => void
+  onClose: (how: 'outside' | 'inside') => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // Capture phase, as `ContextMenu`. A press on the button itself is its own toggle.
+    const onPress = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (ref.current && !ref.current.contains(target) && !buttonRef.current?.contains(target)) onClose('outside')
+    }
+    document.addEventListener('mousedown', onPress, true)
+    return () => document.removeEventListener('mousedown', onPress, true)
+  }, [onClose, buttonRef])
+  const pinned = (preset: string | null) => (
+    <button
+      type="button"
+      aria-pressed={current === preset}
+      className="w-full rounded px-1 text-left hover:bg-[var(--row-hover-bg)]"
+      onClick={() => onChoose(preset)}
+    >
+      {label(preset)}
+    </button>
+  )
+  return (
+    <FloatingLayer
+      ref={ref}
+      anchor={{ kind: 'side', rect: anchor, side: 'bottom' }}
+      role="dialog"
+      aria-label={t('settings.newAgentPreset')}
+      // ADR-0237: while open, the chat area's Esc does not interrupt the turn.
+      data-engram-overlay="1"
+      style={POPUP}
+      // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
+      onContextMenu={e => e.stopPropagation()}
+      onKeyDown={e => {
+        if (e.key !== 'Escape') return
+        e.stopPropagation()
+        onClose('inside')
+      }}
+    >
+      <div role="group" aria-label={t('settings.newAgentPreset')}>
+        {pinned(null)}
+        {pinned(BUILT_IN_DEFAULT)}
+      </div>
+      <div role="separator" style={{ height: 1, background: 'var(--border)', margin: '4px 0' }} />
+      <SearchList
+        kinds={['Preset']}
+        label={t('presetEditorC.searchPresets')}
+        hide={row => row.path.startsWith(BUILT_IN_PREFIX)}
+        cap={PICKER_RESULT_CAP}
+        onPick={row => onChoose(row.path)}
+        onEscape={() => onClose('inside')}
+      />
+    </FloatingLayer>
+  )
+}
+
+const BUTTON: CSSProperties = {
+  alignSelf: 'flex-start',
+  padding: '4px 10px',
+  border: '1px solid var(--border)',
+  borderRadius: '4px',
+  background: 'var(--bg-secondary)',
+  color: 'var(--text)',
+  font: 'inherit',
+  cursor: 'pointer',
+}
+const FAILURE: CSSProperties = { color: 'var(--status-danger)' }
+const POPUP: CSSProperties = {
+  width: 320,
+  padding: 6,
+  background: 'var(--bg-secondary)',
+  border: '1px solid var(--border)',
+  borderRadius: 4,
+  boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+  boxSizing: 'border-box',
+  zIndex: 1000,
+}
