@@ -477,7 +477,14 @@ impl crate::launch_block::BlockWindowHost for NoBlockPorts {
     fn open(&self, _request: &crate::launch_block::OpenBlockWindow) -> Result<(), String> {
         Err("no windows in this harness".into())
     }
-    fn raise(&self, _label: &str, _focus: bool) {}
+    fn raise<'a>(
+        &'a self,
+        _label: &'a str,
+        _focus: bool,
+    ) -> crate::launch_block::PortFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn close(&self, _label: &str) {}
     fn refresh(&self, _label: &str, _view: &crate::launch_block::BlockView) {}
 }
 

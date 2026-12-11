@@ -10,9 +10,10 @@
 //!   and the `lib.rs` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
 //!   dropped, not kept ([`LaunchBlockedReasons::observe`]).
 //! - **Nothing opens by itself**: a refused launch only records; a window opens only on an explicit show request.
-//! - **At most one window per agent**: [`LaunchBlocks`] reserves the agent's entry under its lock before it builds, so two
-//!   requests at once reuse one window; the entry leaves on the window's `Destroyed` ([`LaunchBlocks::forget_window`], called
-//!   from the `lib.rs` `Destroyed` arm) or when its build fails.
+//! - **At most one window per agent**: the show requests of one agent run one at a time ([`LaunchBlocks::show`]), so a
+//!   second request finds the first one's window and reuses it. The entry leaves on × · Esc and on the window's `Destroyed`
+//!   ([`LaunchBlocks::forget_window`]), when a reuse finds its window gone ([`BlockWindowHost::raise`] answers `false` — a fresh
+//!   window replaces it), on a [`BlockedShown::NoWindow`] answer (the window is closed), or when its build fails.
 //! - **Reasons are codes + args** (PRD R49): the rows go to the window and to the caller as the daemon sent them — the
 //!   shell reads none of their fields (ADR-0270 — it does not know the agent crate's row type).
 // ADR-0446 · ADR-0348
@@ -25,7 +26,6 @@ use std::sync::{Arc, Mutex};
 use engram_dashboard_base::sync;
 use engram_dashboard_protocol::{AgentCommand, AgentEvent};
 use serde_json::Value;
-use tokio::sync::watch;
 
 use crate::daemon_client::protocol_state::CommandFailure;
 use crate::state::placement::MonitorArea;
@@ -119,8 +119,9 @@ pub fn running_agents(agents: &[engram_dashboard_protocol::AgentInfo]) -> Vec<St
         .collect()
 }
 
-/// When a screen launch was sent, in the store's count of running clears — taken by [`LaunchBlockedReasons::mark`] before
-/// the send and handed back with the reply to [`LaunchBlockedReasons::observe`].
+/// When a screen launch was sent, in the store's count of running clears — taken by [`LaunchBlockedReasons::mark`] as the
+/// launch is handed to the connection (`DaemonClient::send_command_on_sent` — not before a wait for the connection to open)
+/// and handed back with the reply to [`LaunchBlockedReasons::observe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchMark(u64);
 
@@ -277,8 +278,13 @@ pub trait BlockWindowHost: Send + Sync {
     fn require_ui(&self) -> Result<(), String>;
     /// Builds the window hidden and holds it for its first paint. `Err` = no window was left behind.
     fn open(&self, request: &OpenBlockWindow) -> Result<(), String>;
-    /// Brings an open block window forward (`focus` as in [`OpenBlockWindow::focus`]); a gone label does nothing.
-    fn raise(&self, label: &str, focus: bool);
+    /// Brings block window `label` forward (`focus` as in [`OpenBlockWindow::focus`]) if it is still open — the OS window
+    /// exists and the ledger still holds `label` — and answers whether it did. The check and the raise run where × · Esc
+    /// and `Destroyed` run (the main thread), so no close falls between them; `false` = nothing raised — the window is gone, or
+    /// the main thread could not be reached (the event loop ended), in which case it may still exist.
+    fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool>;
+    /// Destroys block window `label`; a gone label does nothing.
+    fn close(&self, label: &str);
     /// Hands an open block window its new content.
     fn refresh(&self, label: &str, view: &BlockView);
 }
@@ -406,9 +412,6 @@ impl From<Shown> for ShowBlockedAnswer {
 struct BlockEntry {
     label: String,
     view: BlockView,
-    /// The build's outcome — `None` while it runs, then whether the window opened. A request that finds the entry waits on it,
-    /// so it never answers `Reused` for a window whose build then failed.
-    built: watch::Receiver<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -421,27 +424,15 @@ struct Ledger {
     labels: u64,
 }
 
-/// What [`LaunchBlocks::reserve`] took.
-enum Reserved {
-    /// A new entry: build its window and send the outcome.
-    Build {
-        label: String,
-        built: watch::Sender<Option<bool>>,
-    },
-    /// The agent's existing entry: wait for its build; `shows` = its list after the reservation.
-    Wait {
-        label: String,
-        built: watch::Receiver<Option<bool>>,
-        shows: Vec<Value>,
-    },
-}
-
 /// The show decision and the block-window ledger — one per shell, shared by the bus table (`LayoutPorts::launch_blocks`),
 /// the webview invokes and the `Destroyed` arm.
 pub struct LaunchBlocks {
     reasons: Arc<LaunchBlockedReasons>,
     source: Arc<dyn BlockedSource>,
     host: Arc<dyn BlockWindowHost>,
+    /// agent id → its show turn ([`Self::show`]). Never pruned — one small entry per distinct id ever asked about (the bus
+    /// accepts any UUID, so an id that is not a real agent leaves one too).
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// A leaf lock: no port is called and nothing is awaited under it.
     ledger: Mutex<Ledger>,
 }
@@ -456,6 +447,7 @@ impl LaunchBlocks {
             reasons,
             source,
             host,
+            turns: Mutex::default(),
             ledger: Mutex::default(),
         }
     }
@@ -463,8 +455,18 @@ impl LaunchBlocks {
     /// "Show the launch-block view of `agent` (an id) if it is blocked". The reasons: with its window open, the current verdict
     /// (the daemon's dry run `agent.launchBlocks` — an open window's list is refreshed, never re-shown from what was kept); else
     /// those of its last refused screen launch when the shell holds them; else the dry run. No reason →
-    /// [`BlockedShown::NotBlocked`]; no library preset attached → [`BlockedShown::NoWindow`] (in both, an open window's list is
-    /// emptied); else its block window opens, or the open one is reused with these reasons. Takes no reasons from its caller.
+    /// [`BlockedShown::NotBlocked`] (an open window's list is emptied); no library preset attached → [`BlockedShown::NoWindow`]
+    /// (an open window is closed); else its block window opens, or the open one is reused with these reasons. Takes no reasons
+    /// from its caller.
+    ///
+    /// The requests of one agent run one at a time, each whole — from reading whether its window is open to opening or reusing
+    /// it — so no other show changes that agent's window or list meanwhile; only its close (× · Esc, `Destroyed`) can, and the
+    /// reuse answers `Reused` only for a window [`BlockWindowHost::raise`] found still open. Requests of different agents run
+    /// side by side.
+    ///
+    /// Never call it on the main thread or block the main thread on it: the reuse awaits a closure posted to the main thread
+    /// (`commands::launch_block::TauriBlockWindows::raise`), which would then never run.
+    // ADR-0497
     pub async fn show(
         &self,
         agent: &str,
@@ -473,17 +475,10 @@ impl LaunchBlocks {
     ) -> Result<Shown, ShowRefusal> {
         // ADR-0447: asked before any daemon read, so a refusal changes nothing.
         self.host.require_ui().map_err(ShowRefusal::NoUi)?;
-        // The window this request starts with — its verdict applies to that window only: one opened while the daemon was asked
-        //   came with a newer refusal.
-        let open = sync::lock(&self.ledger)
-            .entries
-            .get(agent)
-            .map(|entry| entry.label.clone());
-        let held = if open.is_some() {
-            None
-        } else {
-            self.reasons.held(agent)
-        };
+        let turn = Arc::clone(sync::lock(&self.turns).entry(agent.to_owned()).or_default());
+        let _turn = turn.lock().await;
+        let open = sync::lock(&self.ledger).entries.contains_key(agent);
+        let held = if open { None } else { self.reasons.held(agent) };
         let reasons = match held {
             Some(held) => held,
             None => {
@@ -495,7 +490,9 @@ impl LaunchBlocks {
             }
         };
         if reasons.is_empty() {
-            self.empty_window(agent, open.as_deref());
+            if let Some((label, view)) = self.replace_view(agent, None, &reasons) {
+                self.host.refresh(&label, &view);
+            }
             return Ok(Shown {
                 shown: BlockedShown::NotBlocked,
                 reasons,
@@ -507,9 +504,16 @@ impl LaunchBlocks {
             .await
             .map_err(ShowRefusal::Source)?;
         // PRD R61 · SD20 (the user's decision): never a window for an agent with no library preset — a refusal of such an
-        //   agent is about its working folder or command line, and its agent tree row shows it.
+        //   agent is about its working folder or command line, and its agent tree row shows it. An emptied window would say
+        //   nothing blocks it.
         if attached.presets.is_empty() {
-            self.empty_window(agent, open.as_deref());
+            let label = sync::lock(&self.ledger)
+                .entries
+                .remove(agent)
+                .map(|entry| entry.label);
+            if let Some(label) = label {
+                self.host.close(&label);
+            }
             return Ok(Shown {
                 shown: BlockedShown::NoWindow,
                 reasons,
@@ -517,151 +521,83 @@ impl LaunchBlocks {
         }
         // ADR-0447: the daemon reads took time — the UI may have gone meanwhile.
         self.host.require_ui().map_err(ShowRefusal::NoUi)?;
-        self.open_or_reuse(
-            agent,
-            open.as_deref(),
-            attached.name,
-            reasons,
-            anchor,
-            focus,
-        )
-        .await
-    }
-
-    /// Empties the list of `agent`'s window when it is still `started_with` (the window the request started with) — a window
-    /// opened since keeps its list.
-    fn empty_window(&self, agent: &str, started_with: Option<&str>) {
-        let Some(label) = started_with else {
-            return;
-        };
-        let view = {
-            let mut guard = sync::lock(&self.ledger);
-            let ledger = &mut *guard;
-            match ledger.entries.get_mut(agent) {
-                Some(entry) if entry.label == label => {
-                    ledger.revision += 1;
-                    entry.view.revision = ledger.revision;
-                    entry.view.reasons = Vec::new();
-                    Some(entry.view.clone())
-                }
-                _ => None,
+        if let Some((label, view)) = self.replace_view(agent, Some(&attached.name), &reasons) {
+            self.host.refresh(&label, &view);
+            if self.host.raise(&label, focus).await {
+                return Ok(Shown {
+                    shown: BlockedShown::Reused,
+                    reasons,
+                });
             }
-        };
-        if let Some(view) = view {
-            self.host.refresh(label, &view);
+            self.forget_window(&label);
         }
+        self.open(agent, attached.name, reasons, anchor, focus)
     }
 
-    /// Takes `agent`'s ledger entry: a new one to build, or the existing one to wait for. The existing entry takes `reasons`
-    /// unless it is a window other than `started_with` (opened while this request asked the daemon — its list is newer).
-    fn reserve(
+    /// Gives `agent`'s open window `reasons` (and `agent_name` when given) under a new revision — its label and new view, or
+    /// `None` when it has no window open.
+    fn replace_view(
         &self,
         agent: &str,
-        started_with: Option<&str>,
-        agent_name: &str,
+        agent_name: Option<&str>,
         reasons: &[Value],
-    ) -> Reserved {
+    ) -> Option<(String, BlockView)> {
         let mut guard = sync::lock(&self.ledger);
         let ledger = &mut *guard;
+        let entry = ledger.entries.get_mut(agent)?;
         ledger.revision += 1;
-        let revision = ledger.revision;
-        match ledger.entries.get_mut(agent) {
-            Some(entry) => {
-                if started_with.is_none_or(|label| label == entry.label) {
-                    entry.view.revision = revision;
-                    entry.view.reasons = reasons.to_vec();
-                    entry.view.agent_name = agent_name.to_owned();
-                }
-                Reserved::Wait {
-                    label: entry.label.clone(),
-                    built: entry.built.clone(),
-                    shows: entry.view.reasons.clone(),
-                }
-            }
-            None => {
-                ledger.labels += 1;
-                let label = format!("{BLOCK_LABEL_PREFIX}{}", ledger.labels);
-                let (built, outcome) = watch::channel(None);
-                ledger.entries.insert(
-                    agent.to_owned(),
-                    BlockEntry {
-                        label: label.clone(),
-                        view: BlockView {
-                            revision,
-                            agent_id: agent.to_owned(),
-                            agent_name: agent_name.to_owned(),
-                            reasons: reasons.to_vec(),
-                        },
-                        built: outcome,
-                    },
-                );
-                Reserved::Build { label, built }
-            }
+        entry.view.revision = ledger.revision;
+        entry.view.reasons = reasons.to_vec();
+        if let Some(name) = agent_name {
+            entry.view.agent_name = name.to_owned();
         }
+        Some((entry.label.clone(), entry.view.clone()))
     }
 
-    async fn open_or_reuse(
+    /// Opens `agent`'s block window. The entry goes in before the build — the page reads its view (`launch_blocked_view`)
+    /// as soon as it loads, which may be before `open` returns — and leaves if the build fails.
+    fn open(
         &self,
         agent: &str,
-        started_with: Option<&str>,
         agent_name: String,
         reasons: Vec<Value>,
         anchor: Option<(String, BlockAnchor)>,
         focus: bool,
     ) -> Result<Shown, ShowRefusal> {
-        // One window per agent: the entry is taken under the lock before the build, so a request meanwhile finds it and waits
-        //   for that build's outcome instead of building a second window. A turn repeats only when the window waited for was
-        //   closed before this request resumed.
-        loop {
-            match self.reserve(agent, started_with, &agent_name, &reasons) {
-                Reserved::Build { label, built } => {
-                    let request = OpenBlockWindow {
-                        label: label.clone(),
-                        agent_name,
-                        anchor,
-                        focus,
-                    };
-                    let opened = self.host.open(&request);
-                    if opened.is_err() {
-                        self.forget_window(&label);
-                    }
-                    // A waiter that lost its receiver is gone — nothing to tell.
-                    let _ = built.send(Some(opened.is_ok()));
-                    opened.map_err(ShowRefusal::NotOpened)?;
-                    return Ok(Shown {
-                        shown: BlockedShown::Opened,
-                        reasons,
-                    });
-                }
-                Reserved::Wait {
-                    label,
-                    mut built,
-                    shows,
-                } => {
-                    // A sender dropped without an outcome (its build panicked) counts as a failed build.
-                    let ok = built
-                        .wait_for(Option::is_some)
-                        .await
-                        .map(|outcome| *outcome == Some(true))
-                        .unwrap_or(false);
-                    if !ok {
-                        return Err(ShowRefusal::NotOpened(
-                            "the block window being built for this agent did not open".to_owned(),
-                        ));
-                    }
-                    // × · Esc may have closed it while this request waited (`close_launch_blocked` forgets the entry first): a
-                    //   gone window is not reused — the next turn builds a fresh one.
-                    if let Some(view) = self.view_of(&label) {
-                        self.host.refresh(&label, &view);
-                        self.host.raise(&label, focus);
-                        return Ok(Shown {
-                            shown: BlockedShown::Reused,
-                            reasons: shows,
-                        });
-                    }
-                }
-            }
+        let label = {
+            let mut guard = sync::lock(&self.ledger);
+            let ledger = &mut *guard;
+            ledger.revision += 1;
+            ledger.labels += 1;
+            let label = format!("{BLOCK_LABEL_PREFIX}{}", ledger.labels);
+            ledger.entries.insert(
+                agent.to_owned(),
+                BlockEntry {
+                    label: label.clone(),
+                    view: BlockView {
+                        revision: ledger.revision,
+                        agent_id: agent.to_owned(),
+                        agent_name: agent_name.clone(),
+                        reasons: reasons.clone(),
+                    },
+                },
+            );
+            label
+        };
+        let request = OpenBlockWindow {
+            label: label.clone(),
+            agent_name,
+            anchor,
+            focus,
+        };
+        if let Err(why) = self.host.open(&request) {
+            self.forget_window(&label);
+            return Err(ShowRefusal::NotOpened(why));
         }
+        Ok(Shown {
+            shown: BlockedShown::Opened,
+            reasons,
+        })
     }
 
     /// The content of block window `label` — `None` for a label that is not an open block window.
@@ -674,8 +610,8 @@ impl LaunchBlocks {
     }
 
     /// Drops the entry of block window `label` — its close was asked (`close_launch_blocked`: the OS destroy only posts, so a
-    /// show in that gap must open a fresh window, not reuse the dying one), it is gone (`Destroyed`), or its build failed. A
-    /// later show of that agent opens a new window under a new label.
+    /// show in that gap must open a fresh window, not reuse the dying one), it is gone (`Destroyed`, or found gone by
+    /// [`BlockWindowHost::raise`]), or its build failed. A later show of that agent opens a new window under a new label.
     pub fn forget_window(&self, label: &str) {
         sync::lock(&self.ledger)
             .entries
@@ -991,9 +927,12 @@ mod tests {
     struct Host {
         no_ui: AtomicBool,
         fail_open: AtomicBool,
+        /// `raise` finds the window gone — × · Esc or `Destroyed` came first.
+        gone_on_raise: AtomicBool,
         opened: Mutex<Vec<OpenBlockWindow>>,
         raised: Mutex<Vec<(String, bool)>>,
         refreshed: Mutex<Vec<(String, BlockView)>>,
+        closed: Mutex<Vec<String>>,
     }
 
     impl BlockWindowHost for Host {
@@ -1011,8 +950,13 @@ mod tests {
             sync::lock(&self.opened).push(request.clone());
             Ok(())
         }
-        fn raise(&self, label: &str, focus: bool) {
+        fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool> {
             sync::lock(&self.raised).push((label.to_owned(), focus));
+            let raised = !self.gone_on_raise.load(Ordering::SeqCst);
+            Box::pin(async move { raised })
+        }
+        fn close(&self, label: &str) {
+            sync::lock(&self.closed).push(label.to_owned());
         }
         fn refresh(&self, label: &str, view: &BlockView) {
             sync::lock(&self.refreshed).push((label.to_owned(), view.clone()));
@@ -1572,145 +1516,6 @@ mod tests {
         );
     }
 
-    // ── A build in progress ──
-
-    /// A host whose `open` reports that it entered and then waits for the test to release it with the build's outcome.
-    struct SlowHost {
-        inner: Host,
-        entered: std::sync::mpsc::Sender<()>,
-        release: Mutex<std::sync::mpsc::Receiver<bool>>,
-    }
-
-    impl BlockWindowHost for SlowHost {
-        fn require_ui(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn open(&self, request: &OpenBlockWindow) -> Result<(), String> {
-            self.entered.send(()).unwrap();
-            let ok = sync::lock(&self.release).recv().unwrap();
-            if ok {
-                self.inner.open(request)
-            } else {
-                Err("build failed".into())
-            }
-        }
-        fn raise(&self, label: &str, focus: bool) {
-            self.inner.raise(label, focus)
-        }
-        fn refresh(&self, label: &str, view: &BlockView) {
-            self.inner.refresh(label, view)
-        }
-    }
-
-    /// Two requests for one agent while the first build runs. Once the second waits for that build, `meanwhile` runs, then the
-    /// builds end with `outcomes` in order (the first build's, then any later one's). Returns both answers and the host.
-    fn racing_requests(
-        outcomes: &[bool],
-        meanwhile: impl FnOnce(&LaunchBlocks),
-    ) -> (
-        Result<Shown, ShowRefusal>,
-        Result<Shown, ShowRefusal>,
-        Arc<SlowHost>,
-    ) {
-        let (entered, entered_rx) = std::sync::mpsc::channel();
-        let (release_tx, release) = std::sync::mpsc::channel();
-        let host = Arc::new(SlowHost {
-            inner: Host::default(),
-            entered,
-            release: Mutex::new(release),
-        });
-        let reasons = Arc::new(LaunchBlockedReasons::default());
-        let source = Arc::new(Source::default());
-        sync::lock(&source.presets).insert("a".into(), vec!["team/p.yaml".into()]);
-        reasons.observe(
-            LaunchSeen::Blocked {
-                agent: "a".into(),
-                reasons: vec![row("one")],
-            },
-            reasons.mark(),
-        );
-        sync::lock(&source.dry).insert("a".into(), vec![row("two")]);
-        let blocks = Arc::new(LaunchBlocks::new(
-            Arc::clone(&reasons),
-            source as Arc<dyn BlockedSource>,
-            Arc::clone(&host) as Arc<dyn BlockWindowHost>,
-        ));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .build()
-            .unwrap();
-        let first = runtime.spawn({
-            let blocks = Arc::clone(&blocks);
-            async move { blocks.show("a", None, true).await }
-        });
-        entered_rx.recv().unwrap();
-        let second = runtime.spawn({
-            let blocks = Arc::clone(&blocks);
-            async move { blocks.show("a", None, false).await }
-        });
-        // The second request has taken the entry (its dry-run list replaced the view) and now waits for the build.
-        let label = format!("{BLOCK_LABEL_PREFIX}1");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while blocks.view_of(&label).map(|view| view.reasons) != Some(vec![row("two")]) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the second request never reached the ledger"
-            );
-            std::thread::yield_now();
-        }
-        meanwhile(&blocks);
-        for ok in outcomes {
-            release_tx.send(*ok).unwrap();
-        }
-        let first = runtime.block_on(first).unwrap();
-        let second = runtime.block_on(second).unwrap();
-        (first, second, host)
-    }
-
-    #[test]
-    fn a_request_during_a_build_waits_for_it_and_reuses_the_window_it_built() {
-        let (first, second, host) = racing_requests(&[true], |_| {});
-        assert_eq!(first.unwrap().shown, BlockedShown::Opened);
-        assert_eq!(second.unwrap().shown, BlockedShown::Reused);
-        assert_eq!(sync::lock(&host.inner.opened).len(), 1, "one window");
-        let refreshed = sync::lock(&host.inner.refreshed).clone();
-        assert_eq!(
-            refreshed.last().unwrap().1.reasons,
-            vec![row("two")],
-            "the waiter hands over the newest view"
-        );
-    }
-
-    #[test]
-    fn a_request_during_a_build_that_fails_answers_the_failure_not_reused() {
-        let (first, second, host) = racing_requests(&[false], |_| {});
-        assert_eq!(first, Err(ShowRefusal::NotOpened("build failed".into())));
-        assert!(
-            matches!(second, Err(ShowRefusal::NotOpened(_))),
-            "{second:?}"
-        );
-        assert!(sync::lock(&host.inner.raised).is_empty());
-    }
-
-    // × · Esc between the build's end and the waiter's resume: the waiter does not answer `Reused` for the gone window.
-    #[test]
-    fn a_request_whose_awaited_window_was_closed_meanwhile_opens_a_fresh_one() {
-        let first_label = format!("{BLOCK_LABEL_PREFIX}1");
-        let (first, second, host) =
-            racing_requests(&[true, true], |blocks| blocks.forget_window(&first_label));
-        assert_eq!(first.unwrap().shown, BlockedShown::Opened);
-        assert_eq!(second.unwrap().shown, BlockedShown::Opened);
-        let labels: Vec<String> = sync::lock(&host.inner.opened)
-            .iter()
-            .map(|request| request.label.clone())
-            .collect();
-        assert_eq!(labels, vec![first_label, format!("{BLOCK_LABEL_PREFIX}2")]);
-        assert!(
-            sync::lock(&host.inner.raised).is_empty(),
-            "no raise queued for the gone window"
-        );
-    }
-
     #[test]
     fn a_refusal_sent_before_the_agents_last_start_does_not_bring_its_reasons_back() {
         let store = LaunchBlockedReasons::default();
@@ -1739,7 +1544,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_agent_with_no_library_preset_empties_its_open_window() {
+    fn a_blocked_agent_with_no_library_preset_closes_its_open_window() {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("one")]);
@@ -1751,18 +1556,67 @@ mod tests {
         let shown = run(w.blocks.show("a", None, true)).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::NoWindow);
-        assert!(w.blocks.view_of(&label).unwrap().reasons.is_empty());
-        let refreshed = sync::lock(&w.host.refreshed).clone();
-        assert_eq!(refreshed.len(), 1);
-        assert_eq!(refreshed[0].0, label);
-        assert!(refreshed[0].1.reasons.is_empty());
+        assert_eq!(shown.reasons, vec![row("folder")]);
+        assert_eq!(w.blocks.view_of(&label), None, "its entry left");
+        assert_eq!(sync::lock(&w.host.closed).clone(), vec![label]);
+        assert!(
+            sync::lock(&w.host.refreshed).is_empty(),
+            "closed, not emptied"
+        );
     }
 
-    /// A source whose next dry run waits for the test: it signals `entered`, then waits for `release`.
+    // × · Esc or `Destroyed` after the show read the open window and before its raise: no `Reused` for a gone window.
+    #[test]
+    fn a_window_the_reuse_raise_finds_gone_is_replaced_by_a_fresh_one() {
+        let w = world();
+        w.attach("a");
+        w.hold("a", vec![row("one")]);
+        run(w.blocks.show("a", None, true)).unwrap();
+        let first = w.opened()[0].label.clone();
+        w.host.gone_on_raise.store(true, Ordering::SeqCst);
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("two")]);
+
+        let shown = run(w.blocks.show("a", None, true)).unwrap();
+
+        assert_eq!(shown.shown, BlockedShown::Opened);
+        assert_eq!(shown.reasons, vec![row("two")]);
+        let labels: Vec<String> = w
+            .opened()
+            .into_iter()
+            .map(|request| request.label)
+            .collect();
+        let second = format!("{BLOCK_LABEL_PREFIX}2");
+        assert_eq!(labels, vec![first.clone(), second.clone()]);
+        assert_eq!(
+            sync::lock(&w.host.raised).clone(),
+            vec![(first.clone(), true)]
+        );
+        assert_eq!(w.blocks.view_of(&first), None);
+        assert_eq!(w.blocks.view_of(&second).unwrap().reasons, vec![row("two")]);
+    }
+
+    /// A source whose first read of a gated agent signals `entered`, then waits for the test's release.
+    #[derive(Default)]
     struct GatedSource {
         inner: Source,
         entered: tokio::sync::Notify,
-        release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        gates: Mutex<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    impl GatedSource {
+        fn gate(&self, agent: &str) -> tokio::sync::oneshot::Sender<()> {
+            let (release, gate) = tokio::sync::oneshot::channel();
+            sync::lock(&self.gates).insert(agent.into(), gate);
+            release
+        }
+
+        async fn pass(&self, agent: &str) {
+            let gate = sync::lock(&self.gates).remove(agent);
+            if let Some(release) = gate {
+                self.entered.notify_one();
+                release.await.unwrap();
+            }
+        }
     }
 
     impl BlockedSource for GatedSource {
@@ -1771,11 +1625,7 @@ mod tests {
             agent: &'a str,
         ) -> PortFuture<'a, Result<DryRun, SourceRefusal>> {
             Box::pin(async move {
-                let gate = sync::lock(&self.release).take();
-                if let Some(release) = gate {
-                    self.entered.notify_one();
-                    release.await.unwrap();
-                }
+                self.pass(agent).await;
                 self.inner.launch_blocks(agent).await
             })
         }
@@ -1784,65 +1634,148 @@ mod tests {
             &'a self,
             agent: &'a str,
         ) -> PortFuture<'a, Result<Attachments, SourceRefusal>> {
-            self.inner.attachments(agent)
+            Box::pin(async move {
+                self.pass(agent).await;
+                self.inner.attachments(agent).await
+            })
         }
     }
 
-    // A show that started on window 1 and whose dry run comes back after window 1 was closed and window 2 opened on a newer
-    //   refusal: its empty verdict is dropped — window 2 keeps its list.
-    #[test]
-    fn a_late_verdict_for_a_closed_window_leaves_the_window_opened_since_alone() {
+    struct GatedWorld {
+        reasons: Arc<LaunchBlockedReasons>,
+        source: Arc<GatedSource>,
+        host: Arc<Host>,
+        blocks: Arc<LaunchBlocks>,
+    }
+
+    fn gated_world() -> GatedWorld {
         let reasons = Arc::new(LaunchBlockedReasons::default());
-        let source = Arc::new(GatedSource {
-            inner: Source::default(),
-            entered: tokio::sync::Notify::new(),
-            release: Mutex::new(None),
-        });
+        let source = Arc::new(GatedSource::default());
         let host = Arc::new(Host::default());
-        sync::lock(&source.inner.presets).insert("a".into(), vec!["team/p.yaml".into()]);
         let blocks = Arc::new(LaunchBlocks::new(
             Arc::clone(&reasons),
             Arc::clone(&source) as Arc<dyn BlockedSource>,
             Arc::clone(&host) as Arc<dyn BlockWindowHost>,
         ));
-        let hold = |code: &str| {
-            reasons.observe(
+        GatedWorld {
+            reasons,
+            source,
+            host,
+            blocks,
+        }
+    }
+
+    impl GatedWorld {
+        fn attach(&self, agent: &str) {
+            sync::lock(&self.source.inner.presets).insert(agent.into(), vec!["team/p.yaml".into()]);
+        }
+        fn hold(&self, agent: &str, reasons: Vec<Value>) {
+            self.reasons.observe(
                 LaunchSeen::Blocked {
-                    agent: "a".into(),
-                    reasons: vec![row(code)],
+                    agent: agent.into(),
+                    reasons,
                 },
-                reasons.mark(),
-            )
-        };
+                self.reasons.mark(),
+            );
+        }
+        fn spawn_show(
+            &self,
+            agent: &'static str,
+            focus: bool,
+        ) -> tokio::task::JoinHandle<Result<Shown, ShowRefusal>> {
+            let blocks = Arc::clone(&self.blocks);
+            tokio::spawn(async move { blocks.show(agent, None, focus).await })
+        }
+    }
+
+    /// Yields to the other tasks of the current-thread runtime until `done` holds (a bounded number of turns).
+    async fn settle(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..10_000 {
+            if done() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("not reached: {what}");
+    }
+
+    #[test]
+    fn two_shows_of_one_agent_at_once_open_one_window_and_the_second_reuses_it_with_the_current_list(
+    ) {
+        let w = gated_world();
+        w.attach("a");
+        w.hold("a", vec![row("one")]);
+        sync::lock(&w.source.inner.dry).insert("a".into(), vec![row("two")]);
+        let release = w.source.gate("a");
         run(async {
-            hold("one");
-            blocks.show("a", None, true).await.unwrap();
-            let first = format!("{BLOCK_LABEL_PREFIX}1");
-            let (release_tx, release) = tokio::sync::oneshot::channel();
-            *sync::lock(&source.release) = Some(release);
-            // The dry run finds nothing (no row set for "a").
-            let late = tokio::spawn({
-                let blocks = Arc::clone(&blocks);
-                async move { blocks.show("a", None, false).await }
-            });
-            source.entered.notified().await;
+            let first = w.spawn_show("a", true);
+            // The first holds its turn and waits in its attachments read (held reasons — no dry run).
+            w.source.entered.notified().await;
+            let second = w.spawn_show("a", false);
+            let turn = Arc::clone(&sync::lock(&w.blocks.turns)["a"]);
+            // The map, the first, this test and the second: the second has its turn handle and waits on it.
+            settle("the second waits for the first's turn", || {
+                Arc::strong_count(&turn) == 4
+            })
+            .await;
+            assert!(sync::lock(&w.host.opened).is_empty(), "nothing built yet");
+            release.send(()).unwrap();
 
-            blocks.forget_window(&first);
-            hold("three");
+            let first = first.await.unwrap().unwrap();
+            let second = second.await.unwrap().unwrap();
+            assert_eq!(first.shown, BlockedShown::Opened);
+            assert_eq!(first.reasons, vec![row("one")]);
+            assert_eq!(second.shown, BlockedShown::Reused);
             assert_eq!(
-                blocks.show("a", None, true).await.unwrap().shown,
-                BlockedShown::Opened
+                second.reasons,
+                vec![row("two")],
+                "the open window's current verdict"
             );
-            let second = format!("{BLOCK_LABEL_PREFIX}2");
-            release_tx.send(()).unwrap();
-
-            assert_eq!(late.await.unwrap().unwrap().shown, BlockedShown::NotBlocked);
-            assert_eq!(
-                blocks.view_of(&second).unwrap().reasons,
-                vec![row("three")],
-                "the late empty verdict did not clear the newer window"
-            );
-            assert!(sync::lock(&host.refreshed).is_empty());
         });
+        let opened = sync::lock(&w.host.opened).clone();
+        assert_eq!(opened.len(), 1, "one window");
+        assert_eq!(
+            w.blocks.view_of(&opened[0].label).unwrap().reasons,
+            vec![row("two")],
+            "the panel shows what the second answered"
+        );
+        let refreshed = sync::lock(&w.host.refreshed).clone();
+        assert_eq!(refreshed.last().unwrap().1.reasons, vec![row("two")]);
+        assert_eq!(
+            sync::lock(&w.host.raised).clone(),
+            vec![(opened[0].label.clone(), false)]
+        );
+    }
+
+    #[test]
+    fn one_agents_slow_show_does_not_hold_up_another_agents() {
+        let w = gated_world();
+        w.attach("a");
+        w.attach("b");
+        sync::lock(&w.source.inner.dry).insert("a".into(), vec![row("x")]);
+        w.hold("b", vec![row("y")]);
+        let release = w.source.gate("a");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let slow = w.spawn_show("a", true);
+                // a's show waits in its dry run.
+                w.source.entered.notified().await;
+                // Hang guard only: a show of b held behind a's turn would never end.
+                let other = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    w.blocks.show("b", None, true),
+                )
+                .await
+                .expect("b's show is not held up by a's")
+                .unwrap();
+                assert_eq!(other.shown, BlockedShown::Opened);
+                assert!(!slow.is_finished(), "a's show still waits");
+                release.send(()).unwrap();
+                assert_eq!(slow.await.unwrap().unwrap().shown, BlockedShown::Opened);
+            });
+        assert_eq!(sync::lock(&w.host.opened).len(), 2);
     }
 }

@@ -653,6 +653,16 @@ impl LinkClient {
         &self,
         cmd: AgentCommand,
     ) -> Result<AgentEvent, CommandFailure> {
+        self.send_command_on_sent(cmd, || ()).await
+    }
+
+    /// [`Self::send_command`], running `on_sent` once right before the command is handed to the opened connection's writer —
+    /// after any wait for the connection to open; not at all when the call fails before that.
+    pub(crate) async fn send_command_on_sent(
+        &self,
+        cmd: AgentCommand,
+        on_sent: impl FnOnce() + Send,
+    ) -> Result<AgentEvent, CommandFailure> {
         use CommandFailure::Local;
 
         if protocol_state::command_request_id(&cmd).is_none() {
@@ -670,6 +680,8 @@ impl LinkClient {
                 .map_err(Local)?;
         }
         let reply_deadline = reply_deadline_of(&cmd);
+        // `request_in` queues the command on its first poll, with no await between this call and that.
+        on_sent();
         match peer.request_in(generation, cmd, reply_deadline).await {
             Ok(ShellIn::Event(event)) => protocol_state::classify_reply(Ok(event)),
             // `ShellWire::reply_tag` never tags an output frame, so none answers a request.

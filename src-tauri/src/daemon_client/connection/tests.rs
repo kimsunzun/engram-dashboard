@@ -6090,6 +6090,68 @@ async fn a_screen_launchs_refusal_older_than_the_agents_start_is_not_kept() {
     assert_eq!(store.held(&agent.to_string()), None);
 }
 
+/// A start seen while the screen launch still waited for its connection to open is older than that launch: the mark is taken
+/// as the launch goes out, so the refusal that comes back is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::await_holding_lock)] // Holding the usage lock is the device: it stops the actor in its `LinkUp` step.
+async fn a_screen_launchs_refusal_is_kept_over_a_start_seen_while_it_waited_to_be_sent() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::launch_block::LaunchBlockedReasons;
+
+    let h = Harness::new(live());
+    let connect = h.connect();
+    let (endpoint, _) = h.next_link().await;
+    let usage = h.client.usage_interest().lock();
+    endpoint.push(hello());
+    wait_for("the peer is live", || {
+        h.peer_state() == Some(PeerState::Live)
+    })
+    .await;
+
+    let store = LaunchBlockedReasons::default();
+    let agent = AgentId::new_v4();
+    let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+        profile_id: agent,
+        resume: false,
+        request_id: RequestId::new(),
+    })
+    .unwrap();
+    let mut call = Box::pin(forward_to_daemon(&h.client, cmd, Some(&store)));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(
+        call.as_mut().poll(&mut cx).is_pending(),
+        "waits for its connection to open"
+    );
+    // The agent is seen running while the launch has not gone out yet.
+    store.forget_started([agent.to_string().as_str()]);
+    drop(usage);
+    joined("connect", connect).await.expect("connected");
+
+    let row = serde_json::json!({ "kind": "broken", "code": "yaml-syntax", "args": {} });
+    let answer = async {
+        let rid = match h
+            .command_until(&endpoint, |cmd| {
+                matches!(cmd, AgentCommand::SpawnProfile { .. })
+            })
+            .await
+        {
+            AgentCommand::SpawnProfile { request_id, .. } => request_id,
+            other => panic!("expected SpawnProfile, got {other:?}"),
+        };
+        endpoint.push(text(&AgentEvent::Error {
+            request_id: Some(rid),
+            message: "launch refused".into(),
+            launch_blocked: serde_json::json!({ "reasons": [row.clone()] })
+                .as_object()
+                .cloned(),
+            created_agent_id: None,
+        }));
+    };
+    let (forwarded, ()) = tokio::join!(call, answer);
+    forwarded.unwrap();
+    assert_eq!(store.held(&agent.to_string()), Some(vec![row]));
+}
+
 /// A launch first waits the shared timeout for its connection to open, then its own reply deadline (ADR-0369) — the open
 /// wait does not eat into the reply wait, and the total is at most the two summed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -547,6 +547,16 @@ impl DaemonClient {
         self.link.send_command(cmd).await
     }
 
+    /// [`Self::send_command_with_origin`], running `on_sent` once as the command is handed to the connection — after any wait
+    /// for the connection to open; not at all when the call fails before that. Contract: `LinkClient::send_command_on_sent`.
+    pub async fn send_command_on_sent(
+        &self,
+        cmd: AgentCommand,
+        on_sent: impl FnOnce() + Send,
+    ) -> Result<AgentEvent, protocol_state::CommandFailure> {
+        self.link.send_command_on_sent(cmd, on_sent).await
+    }
+
     // ── T6b: fire-and-forget plane (Subscribe/Unsubscribe/Resize — no reply) ─────────────
     /// Writes `Unsubscribe` on the open connection behind earlier unsubscribes and replay requests; with none open it does nothing (the daemon drops a connection's subscriptions with it). Never blocks (the layout calls it under its lock). Contract: `LinkClient::unsubscribe`.
     pub fn unsubscribe(&self, agent_id: AgentId) {

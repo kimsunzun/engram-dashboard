@@ -223,7 +223,8 @@ pub(crate) async fn forward_to_daemon(
     //   `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not
     //   yet opened by the driver first waits for the open, bounded by the shared 30 s — so the worst case is that plus
     //   its reply deadline (the open gap is normally milliseconds).
-    // The mark is taken before the send: a refusal is checked against the agent's starts seen since (`LaunchBlockedReasons::observe`).
+    // The mark is taken as the launch goes out, not before its wait for the connection to open: a refusal is checked against
+    //   the agent's starts seen since (`LaunchBlockedReasons::observe`), and a start seen during that wait is older than it.
     let screen_launch = reasons
         .filter(|_| {
             matches!(
@@ -233,9 +234,14 @@ pub(crate) async fn forward_to_daemon(
                     | AgentCommand::SpawnByCwd { .. }
             )
         })
-        .map(|store| (store, agent_cmd.clone(), store.mark()));
-    let reply = client.send_command_with_origin(agent_cmd).await;
-    if let Some((store, activation, sent)) = screen_launch {
+        .map(|store| (store, agent_cmd.clone()));
+    let mut sent = None;
+    let reply = client
+        .send_command_on_sent(agent_cmd, || {
+            sent = screen_launch.as_ref().map(|(store, _)| store.mark());
+        })
+        .await;
+    if let (Some((store, activation)), Some(sent)) = (screen_launch, sent) {
         if let Some(seen) = launch_seen(&activation, &reply) {
             store.observe(seen, sent);
         }

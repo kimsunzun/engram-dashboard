@@ -216,33 +216,29 @@ impl BlockWindowHost for TauriBlockWindows {
         Ok(())
     }
 
-    fn raise(&self, label: &str, focus: bool) {
-        let app = self.app.clone();
-        let label = label.to_owned();
-        let posted = self.app.run_on_main_thread(move || {
-            let Some(window) = app.get_webview_window(&label) else {
-                return;
-            };
-            // Still waiting for its first paint: the first-paint gate shows it — a person's request turns an LLM's raise-only
-            //   reveal into an activating one, so the person's focus survives.
-            if crate::first_paint::is_held(&app, &label) {
-                if focus {
-                    crate::first_paint::activate_on_reveal(&app, &label);
-                }
-                return;
+    // Awaits the main thread: `LaunchBlocks::show` is its only caller, and its callers (the async invoke `show_launch_blocked`, the
+    //   bus handler run on the connection's runtime) never run on the main thread or block it on a show.
+    fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool> {
+        Box::pin(async move {
+            let (done, raised) = tokio::sync::oneshot::channel();
+            let app = self.app.clone();
+            let label = label.to_owned();
+            if let Err(e) = self.app.run_on_main_thread(move || {
+                let _ = done.send(raise_on_main(&app, &label, focus));
+            }) {
+                tracing::warn!(error = %e, "block window: raise not posted to the main thread");
+                return false;
             }
-            if focus {
-                let _ = window.show();
-                let _ = window.unminimize();
-                if let Err(e) = window.set_focus() {
-                    tracing::debug!(label, error = %e, "block window: could not take focus");
-                }
-            } else {
-                crate::first_paint::raise_without_activation(&window.as_ref().window());
+            // Dropped unrun = the event loop ended: nothing was raised.
+            raised.await.unwrap_or(false)
+        })
+    }
+
+    fn close(&self, label: &str) {
+        if let Some(window) = self.app.get_webview_window(label) {
+            if let Err(e) = window.destroy() {
+                tracing::warn!(label, error = %e, "block window: destroy failed");
             }
-        });
-        if let Err(e) = posted {
-            tracing::warn!(error = %e, "block window: raise not posted to the main thread");
         }
     }
 
@@ -251,6 +247,35 @@ impl BlockWindowHost for TauriBlockWindows {
             tracing::warn!(label, error = %e, "block window: {EVT_BLOCK_VIEW} emit failed");
         }
     }
+}
+
+/// [`BlockWindowHost::raise`] on the main thread — where `close_launch_blocked` (a sync command) and the `Destroyed` arm run, so
+/// the window cannot go between the check and the raise.
+fn raise_on_main(app: &AppHandle, label: &str, focus: bool) -> bool {
+    let held = app
+        .try_state::<Arc<LaunchBlocks>>()
+        .is_some_and(|blocks| blocks.view_of(label).is_some());
+    let Some(window) = app.get_webview_window(label).filter(|_| held) else {
+        return false;
+    };
+    // Still waiting for its first paint: the first-paint gate shows it — a person's request turns an LLM's raise-only
+    //   reveal into an activating one, so the person's focus survives.
+    if crate::first_paint::is_held(app, label) {
+        if focus {
+            crate::first_paint::activate_on_reveal(app, label);
+        }
+        return true;
+    }
+    if focus {
+        let _ = window.show();
+        let _ = window.unminimize();
+        if let Err(e) = window.set_focus() {
+            tracing::debug!(label, error = %e, "block window: could not take focus");
+        }
+    } else {
+        crate::first_paint::raise_without_activation(&window.as_ref().window());
+    }
+    true
 }
 
 /// The `Destroyed` arm's part (`lib.rs`): a gone block window leaves the ledger, so the next show of its agent opens anew.
@@ -321,8 +346,8 @@ pub fn close_launch_blocked(
     if !is_block_label(window.label()) {
         return Err(format!("{} is not a block window", window.label()));
     }
-    // `destroy` only posts and `Destroyed` comes later — the entry leaves now, so a show in that gap opens a fresh window
-    //   instead of answering `Reused` for this dying one.
+    // `destroy` only posts and `Destroyed` comes later — the entry leaves now, so a show in that gap finds it gone
+    //   (`raise_on_main`) and opens a fresh window instead of answering `Reused` for this dying one.
     blocks.forget_window(window.label());
     window.destroy().map_err(|e| e.to_string())
 }

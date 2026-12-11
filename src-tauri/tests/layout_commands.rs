@@ -448,9 +448,11 @@ impl BlockWindowHost for BlockPorts {
         self.opened.lock().unwrap().push(request.clone());
         Ok(())
     }
-    fn raise(&self, label: &str, focus: bool) {
+    fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool> {
         self.raised.lock().unwrap().push((label.to_owned(), focus));
+        Box::pin(async { true })
     }
+    fn close(&self, _label: &str) {}
     fn refresh(&self, _label: &str, _view: &BlockView) {}
 }
 
