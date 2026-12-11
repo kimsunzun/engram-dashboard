@@ -515,3 +515,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0495](0495-the-shell-names-every-known-agent-from-the-daemons-agentlist.md) | The shell names every known agent from the daemon's agent.list, and the Agent Presets panel title follows the agent tree's name rule | Accepted |
 | [0496](0496-the-local-os-helpers-folder-picker-open-in-the-desktop-app.md) | The local OS helpers (folder picker, open in the desktop app, reveal in Explorer) are screen-only, with no bus or LLM verb | Accepted |
 | [0497](0497-launch-block-window-shows-run-one-at-a-time-per-agent-a.md) | Launch-block window shows run one at a time per agent; a reuse answers only for a window still open | Accepted |
+| [0498](0498-shared-floating-placement-is-the-apps-own-rule-a-failed.md) | Shared floating placement is the app's own rule; a failed hidden-confirmation save shows in its dialog; unregistered key rows fall through | Accepted |
