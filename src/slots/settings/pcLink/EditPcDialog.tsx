@@ -4,7 +4,7 @@
 //   A typed value remembers the saved value it was typed over and goes when that saved value moves (changed elsewhere), so the field
 //   shows the new one — no silent revert by a later Save (the tab's draft rule). A refusal shows in the dialog (failure rule a) and
 //   keeps it open; nothing here turns exposure on.
-// ★[Remove] asks first★ (`ConfirmDialog`: Cancel is the default answer, Enter cancels, the confirm button waits out the hold); only its
+// ★[Remove] asks first★ (the shared `ConfirmDialog`: Cancel is the default answer, the confirm button waits out the hold); only its
 //   [Remove] removes. Removed for this run but not saved → the dialog stays with the restart warning and [Close]. A PC removed
 //   elsewhere while the dialog is open → it says so and offers only [Close]; an open confirm goes with it and does not come back if
 //   the same ID is listed again — `peers.remove` names only the ID, so a stale confirm would remove whatever entry is listed then.
@@ -17,8 +17,9 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { runAsHuman } from '../../../commands/registry'
 import { t } from '../../../i18n'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { Modal } from '../../../components/ui/Modal'
-import { ConfirmDialog, DialogField, PlainButton } from './ConfirmDialog'
+import { DialogField, PlainButton } from './dialogParts'
 import { Btn, groupId, input, muted, NoticeLine, Outside, Sentence, type Notice } from './peerUi'
 
 /** What a person typed in a field, and the saved value it was typed over. */
@@ -221,10 +222,11 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           testId="pc-remove"
           title={<Sentence text={t('pcLink.removeTitle', { name: '{name}' })} values={{ name: lastName.current }} />}
           confirmLabel={t('peers.remove')}
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => {
+          danger
+          hold
+          onAnswer={answer => {
             setConfirming(false)
-            void remove()
+            if (answer === 'confirm') void remove()
           }}
         />
       )}

@@ -8,41 +8,10 @@ import { fireAndForget } from '../../commands/dispatch'
 import type { CommandArgs } from '../../commands/registry'
 import type { ResolvedSlotMenuItem, SlotMenuCtx } from '../../commands/slotMenu'
 import { useLanguage } from '../../i18n/react'
+import FloatingLayer from '../ui/FloatingLayer'
+import { FLOATING_MARGIN } from '../ui/floatingPlacement'
 
-/** Keeps the menu from sitting flush against the window edge. */
-const MENU_MARGIN = 4
-
-/**
- * Gap between the anchor (opening point) and the menu rectangle — ★larger than the double-click recognition radius★ (ADR-0143 decision 4). Windows treats a second click inside a rectangle around the first as a double-click; its width/height are `SM_CXDOUBLECLK`/`SM_CYDOUBLECLK` (default 4px), so the radius is 2px — 4x here covers a user-doubled tolerance (registry `DoubleClickWidth`).
- * With gap 0 the anchor would sit flush against the menu corner, and double-clicking an empty slot would land the second click on an item and run it — in a lower slot the menu flips upward so `Close` ends up under the cursor, and the layout is not on disk so it cannot be undone.
- */
-export const ANCHOR_GAP = 8
-
-/**
- * Prevents the menu being cut off at the window edge (Bug1). The anchor stays `ANCHOR_GAP` outside the menu whichever way it is placed.
- */
-export function clampMenuPosition(
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  vw: number,
-  vh: number,
-): { top: number; left: number } {
-  return { top: placeAlongAxis(y, h, vh), left: placeAlongAxis(x, w, vw) }
-}
-
-// ★Flip, do not push★: pushing moves the anchor *inside* the menu and puts an item under the cursor; an empty slot opens the same menu on left-click (ADR-0141·0142), so one double-click would run the item under the cursor (Close removes the slot). Flipping keeps the anchor outside in any direction.
-// ★ANCHOR_GAP is added in both directions (ADR-0143 decision 4)★: merely touching the corner lets a double-click's second click land on an item — the gap is applied in this one helper so both axes and directions share the rule.
-// Only when it still leaves the screen after flipping (menu larger than the viewport) does it fall back to pushing — "stays on screen" then beats the anchor rule.
-function placeAlongAxis(anchor: number, size: number, viewport: number): number {
-  const forward = anchor + ANCHOR_GAP
-  if (forward + size <= viewport) return forward
-  const flipped = anchor - ANCHOR_GAP - size
-  if (flipped >= 0) return flipped
-  return Math.max(MENU_MARGIN, Math.min(anchor, viewport - size - MENU_MARGIN))
-}
-
+// Not `placeFloating`: its flip to the left needs FLOATING_MARGIN of room and it pushes from the row's right edge — folding it in would move the flyout in those edge cases.
 export function flyoutPosition(
   anchorLeft: number,
   anchorRight: number,
@@ -53,12 +22,12 @@ export function flyoutPosition(
   vh: number,
 ): { top: number; left: number } {
   const overflowRight = anchorRight + fw > vw
-  const fitsLeft = anchorLeft - fw >= MENU_MARGIN
+  const fitsLeft = anchorLeft - fw >= FLOATING_MARGIN
   const left = overflowRight && fitsLeft ? anchorLeft - fw : anchorRight
   // Extreme-case defense for when it still overflows after flipping.
-  const clampedLeft = Math.max(MENU_MARGIN, Math.min(left, Math.max(MENU_MARGIN, vw - fw - MENU_MARGIN)))
+  const clampedLeft = Math.max(FLOATING_MARGIN, Math.min(left, Math.max(FLOATING_MARGIN, vw - fw - FLOATING_MARGIN)))
   const top =
-    anchorTop + fh > vh ? Math.max(MENU_MARGIN, Math.min(anchorTop, vh - fh - MENU_MARGIN)) : anchorTop
+    anchorTop + fh > vh ? Math.max(FLOATING_MARGIN, Math.min(anchorTop, vh - fh - FLOATING_MARGIN)) : anchorTop
   return { top, left: clampedLeft }
 }
 
@@ -73,17 +42,8 @@ interface SlotContextMenuProps {
 
 export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ top: number; left: number }>({ top: y, left: x })
-  // ADR-0373: a language switch changes the titles and so the menu size — measure again.
-  const lang = useLanguage()
-
-  // ★Position correction before paint (Bug1)★: useLayoutEffect avoids a visual jump (measuring needs the mount, so up to one frame of re-layout is accepted).
-  useLayoutEffect(() => {
-    if (!ref.current) return
-    const rect = ref.current.getBoundingClientRect()
-    setPos(clampMenuPosition(x, y, rect.width, rect.height, window.innerWidth, window.innerHeight))
-    // items.length is in deps: if the item count changes while the menu stays open at the same x/y, the height changes and needs re-measuring (`items` is a new array every render, so length is a stable trigger).
-  }, [x, y, items.length, lang])
+  // ADR-0373: a language switch changes the titles and so the menu size — re-render so the layer measures again.
+  useLanguage()
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -96,15 +56,14 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
 
   // ★Its role is drawing only — there is no keyboard navigation (arrows, Home/End, type-ahead)★ (known gap · this whole menu).
   return (
-    <div
+    <FloatingLayer
       ref={ref}
+      anchor={{ kind: 'point', x, y }}
+      portal={false}
       role="menu"
       // ADR-0237: while open, the chat area's Esc does not interrupt the turn (marker of `interruptKey.ts`) — this menu does not close on Esc, but an Esc pressed with the menu up must not interrupt the turn behind it.
       data-engram-overlay="1"
       style={{
-        position: 'fixed',
-        top: pos.top,
-        left: pos.left,
         background: 'var(--bg-secondary)',
         border: '1px solid var(--border)',
         borderRadius: '4px',
@@ -123,7 +82,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
           <MenuRow item={item} ctx={ctx} onClose={onClose} />
         </div>
       ))}
-    </div>
+    </FloatingLayer>
   )
 }
 
@@ -205,6 +164,17 @@ function MenuRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: Slot
       flyoutPosition(anchor.left, anchor.right, anchor.top, fly.width, fly.height, window.innerWidth, window.innerHeight),
     )
   }, [isContainer, open, lang])
+
+  // A window resize moves the parent menu (FloatingLayer) but not this fixed flyout — close it; hovering the row opens and measures it again.
+  useEffect(() => {
+    if (!open) return
+    const close = () => {
+      setOpen(false)
+      setFlyoutPos(null)
+    }
+    window.addEventListener('resize', close)
+    return () => window.removeEventListener('resize', close)
+  }, [open])
 
   if (!isContainer) return <LeafRow item={item} ctx={ctx} onClose={onClose} />
 

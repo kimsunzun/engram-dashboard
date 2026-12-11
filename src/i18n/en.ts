@@ -379,6 +379,12 @@ export const en = {
     contentPrivate: 'Content hidden',
     noPath: '(no path)', // Name of a path-derived label when the path is blank (`basename` in `src/util/basename.ts`).
   },
+  // ADR-0493: the shared confirmation dialog (`components/ui/ConfirmDialog.tsx`).
+  confirm: {
+    cancel: 'Cancel',
+    doNotAskAgain: 'Do not ask me again',
+    hideFailed: "Could not save 'Do not ask me again' ({error}). Uncheck it to continue without saving.",
+  },
   // ADR-0462: the settings slot and its tab list.
   settings: {
     open: 'Open settings',

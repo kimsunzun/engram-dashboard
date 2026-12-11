@@ -9,12 +9,10 @@
 
 import { useEffect, useId, useState, type CSSProperties } from 'react'
 
+import { CONFIRM_HIDDEN_KEY as HIDDEN_KEY } from '../../../api/confirmHidden'
 import { settingsClient } from '../../../api/settingsClient'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
-
-// ADR-0493: the key and its "" = none hidden are the shell's (`src-tauri/src/settings/registry.rs` `confirm.hidden`).
-const HIDDEN_KEY = 'confirm.hidden'
 
 export default function AgentsTab() {
   useLanguage()

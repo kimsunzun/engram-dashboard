@@ -340,6 +340,12 @@ export const ko = {
     contentPrivate: '내용 비공개',
     noPath: '(경로 없음)',
   },
+  // ADR-0493: the shared confirmation dialog (`components/ui/ConfirmDialog.tsx`).
+  confirm: {
+    cancel: '취소',
+    doNotAskAgain: '다시 묻지 않기',
+    hideFailed: "'다시 묻지 않기'를 저장하지 못했습니다({error}). 체크를 해제하면 저장하지 않고 계속합니다.",
+  },
   // ADR-0462: the settings slot and its tab list.
   settings: {
     open: '설정 열기',

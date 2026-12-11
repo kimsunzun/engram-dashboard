@@ -144,8 +144,8 @@ vi.mock('@xterm/addon-fit', () => ({
 import '../../commands/contributions'
 import ViewLayoutRenderer from './ViewLayoutRenderer'
 import { setLanguage } from '../../i18n'
-// The menu placement anchor gap (ADR-0143 decision 4) belongs to SlotContextMenu — here the coordinate expectations derive from that constant.
-import { ANCHOR_GAP } from '../slot/SlotContextMenu'
+// The menu placement anchor gap (ADR-0143 decision 4) belongs to the shared placement rule (`ui/floatingPlacement`) — here the coordinate expectations derive from that constant.
+import { ANCHOR_GAP } from '../ui/floatingPlacement'
 import type { LayoutNode, SlotContent, SplitDir } from '../../api/layoutTypes'
 import type { AgentInfo, Capabilities } from '../../api/types'
 import { useViewStore } from '../../store/viewStore'

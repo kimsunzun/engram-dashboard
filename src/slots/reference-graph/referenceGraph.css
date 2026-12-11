@@ -184,15 +184,10 @@
 .rg-root .react-flow__edge.rg-edge-quiet { opacity: 0.45; }
 .rg-root .react-flow__edge.rg-edge-dim { opacity: var(--rg-dim-opacity); }
 
-/* ADR-0429: a popup is portalled to the window top layer — natural size, capped at the window, scrolling inside;
-   a tooltip takes no pointer, so it is clipped instead (its content names what it left out). */
+/* The popup's look — placement, cap, scrolling and the tooltip's clipping belong to `FloatingLayer` (ADR-0429). */
 .rg-popup {
-  position: fixed;
   z-index: 10000;
   box-sizing: border-box;
-  max-width: calc(100vw - 8px);
-  max-height: calc(100vh - 8px);
-  overflow: auto;
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -204,6 +199,5 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.rg-popup-tip { overflow: hidden; pointer-events: none; }
 .rg-popup-title { font-weight: 600; }
 .rg-popup-problem { color: var(--graph-problem); }

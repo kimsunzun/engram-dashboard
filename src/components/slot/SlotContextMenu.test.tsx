@@ -11,7 +11,8 @@ vi.mock('../../commands/dispatch', () => ({
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
 }))
 
-import SlotContextMenu, { ANCHOR_GAP, clampMenuPosition, flyoutPosition } from './SlotContextMenu'
+import { ANCHOR_GAP, clampMenuPosition } from '../ui/floatingPlacement'
+import SlotContextMenu, { flyoutPosition } from './SlotContextMenu'
 import { OVERLAY_SELECTOR } from './interruptKey'
 
 function item(id: string, over: Partial<ResolvedSlotMenuItem> = {}): ResolvedSlotMenuItem {
@@ -293,7 +294,7 @@ describe('SlotContextMenu — checked · enabled · role', () => {
   })
 })
 
-// ── ★Viewport clamp (Bug1)★: the pure helper clampMenuPosition is unit-tested broadly — jsdom's getBoundingClientRect returns 0, so the component path cannot overflow; the component only calls this helper (GUI measurement is separate). ──
+// ── ★Viewport clamp (Bug1)★: the pure helper clampMenuPosition is unit-tested broadly — jsdom's getBoundingClientRect returns 0, so the component path cannot overflow; the component places itself through FloatingLayer, whose rule (`placeFloating`) gives the same results as this helper for a point anchor (GUI measurement is separate). ──
 describe('clampMenuPosition — flips on overflow (the anchor stays at the gap outside the menu)', () => {
   const VW = 1000
   const VH = 800
@@ -426,6 +427,32 @@ describe('SlotContextMenu — viewport placement applied after mount (Bug1)', ()
     expect(topPx + 300).toBeLessThanOrEqual(vh)
     // The menu bottom is ANCHOR_GAP above the anchor (y) = no item under the cursor, and the second click of a double-click cannot reach it either.
     expect(topPx + 300).toBe(vh - 50 - ANCHOR_GAP)
+  })
+})
+
+// A window resize re-places the menu (FloatingLayer) but the flyout is fixed at its old point — it closes instead.
+describe('SlotContextMenu — window resize with a submenu open', () => {
+  it('closes the flyout; hovering the row opens it again', () => {
+    render(
+      <SlotContextMenu
+        x={10}
+        y={10}
+        items={[item('container:c', { title: 'c', children: [item('kid')] })]}
+        ctx={{ viewId: 'v1', slotId: 's1', agentId: null }}
+        onClose={vi.fn()}
+      />,
+    )
+    const container = document.querySelector('[data-slot-menu-container="container:c"]') as HTMLElement
+    const flyout = () => document.querySelector('[data-slot-menu-flyout="container:c"]')
+    fireEvent.mouseEnter(container)
+    expect(flyout()).not.toBeNull()
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(flyout()).toBeNull()
+    expect(screen.getByText('c').parentElement!.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.mouseEnter(container)
+    expect(flyout()).not.toBeNull()
   })
 })
 

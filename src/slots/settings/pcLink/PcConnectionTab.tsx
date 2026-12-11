@@ -15,7 +15,7 @@
 //   the answer buttons, and every control in its turn-on direction — the switch, a method switch, "Allow new PCs" (ADR-0463 d4,
 //   ADR-0466 d5: an agent may only request these). Turning off and "Stop allowing" are never held.
 // ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
-//   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
+//   confirm is the shared `ConfirmDialog` with Cancel the default and the hold on (`hold`). The tab opens the add and edit
 //   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Nothing turns exposure on while a typed value is unconfirmed★: the values edited in place (② name, ⑤ relay URL, port, lookup URL)
 //   are drafts held by the tab (`useNetworkDrafts`). While any differs from its saved value, every control that turns exposure on
@@ -45,13 +45,13 @@ import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bin
 import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateNetwork'
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingsPanelProps } from '../settingsTabs'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
-import { ConfirmDialog } from './ConfirmDialog'
 import {
   Btn,
   CopyButton,
@@ -965,12 +965,13 @@ function NewKeyRow({ busy, act, notice }: { busy: boolean; act: Act; notice: Not
         <ConfirmDialog
           testId="pc-new-key"
           title={t('pcLink.newKeyTitle')}
-          line={t('pcLink.newKeyLine')}
+          body={t('pcLink.newKeyLine')}
           confirmLabel={t('pcLink.newKeyConfirm')}
-          onCancel={close}
-          onConfirm={() => {
+          danger
+          hold
+          onAnswer={answer => {
             close()
-            void act('key', 'peers.regenerateKey')
+            if (answer === 'confirm') void act('key', 'peers.regenerateKey')
           }}
         />
       )}

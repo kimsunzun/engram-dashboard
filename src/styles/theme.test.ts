@@ -1,0 +1,41 @@
+// The S25 row-state and state-cue tokens (PRD R60 · SD23) exist in every theme with the same names — a token missing from one theme would
+// fall back to nothing there and its cue would vanish in that theme only.
+
+import { describe, expect, it } from 'vitest'
+
+// Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
+declare function require(id: string): { readFileSync(p: string, enc: string): string }
+declare const process: { cwd(): string }
+
+const THEMES = ['dark', 'light', 'e-ink'] as const
+const S25_TOKENS = [
+  '--row-selected-bg',
+  '--row-selected-inactive-bg',
+  '--row-hover-bg',
+  '--row-focus-outline',
+  '--row-selected-font-weight',
+  '--row-dimmed-opacity',
+  '--row-dimmed-font-style',
+  '--cue-warning',
+  '--cue-blocking',
+  '--cue-unsaved',
+]
+
+function declaredRowTokens(theme: string): string[] {
+  const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const blocks = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1])
+  return blocks.flatMap(body => [...body.matchAll(/(--(?:row|cue)-[\w-]+)\s*:/g)].map(m => m[1])).sort()
+}
+
+describe('S25 row-state tokens', () => {
+  it.each(THEMES)('the %s theme declares each row-state token exactly once', theme => {
+    expect(declaredRowTokens(theme)).toEqual([...S25_TOKENS].sort())
+  })
+
+  it('e-ink marks a selected row and a dimmed row by shape, not only by colour', () => {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const eink = [...css.matchAll(/:root\[data-theme='e-ink'\]\s*\{([^}]*)\}/g)].map(m => m[1]).join(';')
+    expect(eink).toMatch(/--row-selected-font-weight:\s*600/)
+    expect(eink).toMatch(/--row-dimmed-font-style:\s*italic/)
+  })
+})
