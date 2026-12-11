@@ -1,20 +1,20 @@
-# qa 바인딩 부록 — engram-dashboard
+# qa binding appendix — engram-dashboard
 
-`qa.md` 가 가리킬 때만 연다. 임시 폴더(`$QA_TMP`) · 분리 실행 · 판정 규칙은 `qa.md` 를 따른다.
+Open only when `qa.md` points here. The temp folder (`$QA_TMP`) · split runs · verdict rules follow `qa.md`.
 
-## 전체 회귀 — CI 세 잡 로컬 실행
+## Full regression — the three CI jobs run locally
 
-qa 의 전체 회귀다. `ci.yml` 의 세 잡을 로컬에서 돈다. 잡끼리는 순차로 돈다.
+This is qa's full regression. Run the three jobs of `ci.yml` locally. Run the jobs one after another.
 
-### backend 잡
+### backend job
 
-먼저 툴체인 단언을 래퍼 없이 워크트리 루트의 bash 에서 돈다 — CI 스텝 `Resolve and assert pinned toolchain` 의 로컬판이다. `PASS toolchain` 이 나와야 PASS 다:
+First run the toolchain assertion in bash at the worktree root, without the wrapper — it is the local version of CI step `Resolve and assert pinned toolchain`. It is PASS only if `PASS toolchain` appears:
 
 ```bash
 expected=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml); actual=$(rustc --version | awk '{print $2}'); [ -n "$expected" ] && [ "$actual" = "$expected" ] && echo "PASS toolchain $actual" || echo "FAIL toolchain active=$actual pinned=$expected"
 ```
 
-그다음 분리 실행으로 하나씩 돈다:
+Then run these one by one by split run:
 
 ```bash
 cargo build
@@ -28,40 +28,40 @@ cargo check -p engram-dashboard --features snap-overlay
 cargo test -p engram-dashboard-platform --features snap-overlay -- window::snap --test-threads=4
 ```
 
-- 그 밖에 `qa.md` 「모듈별 명령」의 crate 줄을 전부 돈다(셸 타깃 다섯 · transport 네 줄 포함). daemon 줄은 뺀다 — backend 잡에 따로 없고 워크스페이스 줄이 이미 돈다.
-- `--list` 다섯 줄은 줄마다 `: test` 로 끝나는 줄이 1개 이상이어야 PASS 다.
-- `window::snap` 줄은 `test window::snap::` … `ok` 줄이 1개 이상이어야 PASS 다.
-- 로컬 워크스페이스 회귀는 실 claude 시험을 빼지 않는다 — claude 가 없거나 미로그인이면 그 시험은 수단 없음 PARTIAL 이다(`qa.md` 「claude · codex 레인」과 같다).
-- 빠진 스텝이 없는지 backend 잡 스텝 이름과 대조하고, 이 절(툴체인 단언 · 위 블록 · `qa.md` 「모듈별 명령」의 crate 줄 · 아래 「생성물 동기」)에 대응하는 줄이 없는 스텝 이름을 보고에 싣는다(없으면 「빠진 스텝 없음」):
+- Besides these, run every crate line of `qa.md` "Per-module commands" (including the five shell targets · the four transport lines). Leave out the daemon line — the backend job has no separate one and the workspace line already runs it.
+- For the five `--list` lines, each must have at least one line ending in `: test` to be PASS.
+- For the `window::snap` line, at least one `test window::snap::` … `ok` line is needed for PASS.
+- The local workspace regression does not exclude real claude tests — if claude is absent or not logged in, those tests are no-means PARTIAL (same as `qa.md` "claude · codex lanes (costly — tokens · usage limits)").
+- Compare against the backend job's step names to check no step is missing, and put in the report the step names that have no corresponding line in this section (the toolchain assertion · the block above · the crate lines of `qa.md` "Per-module commands" · "Generated-file sync (ts-rs)" below) (if none, "no step missing"):
   ```bash
   PYTHONIOENCODING=utf-8 py -c "import yaml; w=yaml.safe_load(open('.github/workflows/ci.yml',encoding='utf-8')); [print(s['name']) for s in w['jobs']['backend']['steps'] if 'run' in s]"
   ```
 
-### 생성물 동기 (ts-rs)
+### Generated-file sync (ts-rs)
 
-backend 잡 스텝 `Gate: ts-rs bindings are in sync with the wire contract` 의 로컬판이다. backend 잡을 돌기 전에 뜬다:
+This is the local version of backend-job step `Gate: ts-rs bindings are in sync with the wire contract`. Take this snapshot before running the backend job:
 
 ```bash
 B="crates/engram-dashboard-protocol/bindings crates/engram-dashboard-agent/bindings src-tauri/bindings"
 git ls-files -co -- $B | while read -r f; do echo "$(git hash-object "$f") $f"; done > "$QA_TMP/bindings.before"
 ```
 
-- `--exclude-standard` 를 붙이지 않는다 — 무시된 생성물도 대조에 들어야 한다(CI 가 `git add -N -f` 를 쓰는 이유와 같다).
-- backend 잡을 돈 뒤 같은 명령을 `bindings.after` 로 다시 뜨고 `diff "$QA_TMP/bindings.before" "$QA_TMP/bindings.after"` 가 비면 PASS 다.
-- diff 가 있으면 FAIL 이다 — 재생성된 파일은 결과물이라 되돌리지 않고 목록을 보고한다.
-- `git add -N` 으로 재지 않는다 — 사용자 인덱스를 바꾼다.
+- Do not add `--exclude-standard` — ignored generated files must also enter the comparison (the same reason CI uses `git add -N -f`).
+- After running the backend job, take the snapshot again into `bindings.after` with the same command; PASS if `diff "$QA_TMP/bindings.before" "$QA_TMP/bindings.after"` is empty.
+- If there is a diff, it is FAIL — regenerated files are output, so do not revert them; report the list.
+- Do not measure with `git add -N` — it changes the user's index.
 
-### gates 잡
+### gates job
 
-라이선스 게이트가 `node_modules` 를 읽는다(CI 는 이 잡에서 `npm ci` 를 돈다 · 아래 `skip` 이 그 스텝을 뺀다). 먼저 `node_modules` 를 맞춘다:
+The license gate reads `node_modules` (CI runs `npm ci` in this job · `skip` below leaves that step out). First make `node_modules` match:
 
-- `npm ls --depth=0` 이 빠짐(`missing`) · 어긋남(`invalid`)을 찍을 때만 분리 실행으로 `npm ci` 를 돈다.
-- 이 워크트리의 vite 가 떠 있으면 `npm ci` 를 돌지 않는다 — vite 가 쥔 `esbuild.exe` 때문에 `EPERM` 으로 죽고 `node_modules` 가 반쯤 지워진다. 확인 = `qa.md` 「띄우기 전 점검」 넷째 줄(포트와 무관). 떠 있으면 끄지 않고 사용자에게 알린다.
-- 변경이 `package.json` · `package-lock.json` 을 건드리면(`git diff --name-only <기준점>`) 따로 만든 사본 `$QA_TMP/npm` 에서도 분리 실행으로 `npm ci` 를 돈다 — 설치된 패키지가 멀쩡하면 위 조건이 `npm ci` 를 건너뛰어 불일치가 안 드러난다. 사용자 트리에서는 이 이유로 `npm ci` 를 돌지 않는다.
-- 그 사본은 `qa.md` 「변이 확인」 › 「격리 사본」 세 줄의 `$QA_TMP/wt` 를 `$QA_TMP/npm` 으로 바꿔 만들고, `npm ci` 판정 직후 `git worktree remove --force "$QA_TMP/npm"` 으로 지운다 — `$QA_TMP/wt` 는 변이 확인 몫이라 쓰지 않는다.
-- `npm ci` 가 `EUSAGE`(`package.json` · `package-lock.json` 불일치)로 죽으면 사용자 트리든 사본이든 FAIL 이다 — CI 도 같은 데서 죽는 저장소 결함이다.
+- Run `npm ci` by split run only when `npm ls --depth=0` prints missing (`missing`) · mismatched (`invalid`).
+- If this worktree's vite is running, do not run `npm ci` — it dies with `EPERM` because of `esbuild.exe` held by vite, and `node_modules` is left half deleted. Check = `qa.md` "Pre-launch check" fourth line (regardless of port). If it is running, do not kill it; tell the user.
+- If the change touches `package.json` · `package-lock.json` (`git diff --name-only <baseline>`), also run `npm ci` by split run in a separately made copy `$QA_TMP/npm` — if the installed packages are intact, the condition above skips `npm ci` and the mismatch does not show. Do not run `npm ci` in the user's tree for this reason.
+- Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the three lines of `qa.md` "Mutation check" › "Isolated copy", and delete it right after the `npm ci` verdict with `git worktree remove --force "$QA_TMP/npm"` — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
+- If `npm ci` dies with `EUSAGE` (`package.json` · `package-lock.json` mismatch), it is FAIL whether in the user's tree or the copy — it is a repository defect where CI also dies at the same place.
 
-그 뒤 `ci.yml` 의 bash 스텝을 뽑아 현재 셸의 서브셸에서 그대로 돈다(하네스의 `rg` 는 셸 함수라 새 `bash` 에는 없다):
+Then extract the bash steps of `ci.yml` and run them as they are in a subshell of the current shell (the harness's `rg` is a shell function, so a fresh `bash` does not have it):
 
 ```bash
 PYTHONIOENCODING=utf-8 py -c "
@@ -79,80 +79,81 @@ for s in w['jobs']['gates']['steps']:
 for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done
 ```
 
-- 줄마다 `rc=0` 이어야 PASS 다. `rc≠0` 이면 `<스텝>.log` 를 읽어 게이트 위반인지 도구 부재인지 가른다.
-- 도구 부재 = PARTIAL — `rg` 의 PCRE2(`rg --pcre2-version`) · `cargo-about` 0.9.2 · 환경 탓 `npm ci` 실패(네트워크 · npm 없음 · 위 vite 가 떠 있어 못 돔).
-- 이 블록은 checkout 의 `ci.yml` 셸을 실행한다 — 믿는 로컬 checkout 에서만 돈다.
+- Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
+- Tool missing = PARTIAL — PCRE2 of `rg` (`rg --pcre2-version`) · `cargo-about` 0.9.2 · `npm ci` failure caused by the environment (network · no npm · cannot run because the vite above is running).
+- This block executes the `ci.yml` shell of the checkout — run it only in a local checkout you trust.
 
-### frontend 잡
+### frontend job
 
-- `npm ci` 는 「gates 잡」의 세 줄을 그대로 따른다 — 낡은 `node_modules` 는 tsc · vitest 거짓 FAIL 을 낸다.
-- 분리 실행으로 `npm test` · `npx tsc --noEmit`.
+- Follow the three lines of "gates job" for `npm ci` as they are — a stale `node_modules` gives false FAILs in tsc · vitest.
+- By split run, `npm test` · `npx tsc --noEmit`.
 
-## GUI 조리법
+## GUI recipes
 
 ### cdp.mjs
 
-- 하위 명령은 셋뿐이다 — `info`(창 목록) · `eval "<js>"`(결과 JSON · 식이 돌려준 Promise 는 기다린다) · `shot <png>`.
-- `eval` 은 맨 위 `await` 를 받지 않는다(SyntaxError) — `(async () => { … })()` 로 감싼다.
-- 환경변수 = `CDP_PORT`(기본 9223) · `CDP_MATCH`(창 url · title 정규식 — 팝아웃 창을 집는다 · 기본 = main 창).
-- 영역 캡처는 없다 — 위치 · 크기 · 색 · 보임은 `eval` + `getBoundingClientRect()` · `getComputedStyle()` 숫자로 잰다.
-- `shot` 경로는 `$QA_TMP/<이름>.png` 로 준다 — 파일명만 주면 저장소의 `_wip/shots/` 에 떨어진다.
-- 클릭 · 휠 · 키 · 끌기 같은 신뢰 입력은 CDP `Input.*` 로 넣는다 — `cdp.mjs` 에 없으니 드라이버를 `$QA_TMP` 에 짠다.
-- 페이지에 넣을 JS 는 Write 도구로 파일에 쓴다 — bash heredoc 은 역슬래시를 먹는다.
+- There are only three subcommands — `info` (window list) · `eval "<js>"` (result JSON · a Promise the expression returns is awaited) · `shot <png>`.
+- `eval` does not accept a top-level `await` (SyntaxError) — wrap it as `(async () => { … })()`.
+- Environment variables = `CDP_PORT` (default 9223) · `CDP_MATCH` (regex on window url · title — picks a popout window · default = main window).
+- There is no region capture — measure position · size · color · visibility with `eval` + `getBoundingClientRect()` · `getComputedStyle()` numbers.
+- Give the `shot` path as `$QA_TMP/<name>.png` — if you give only a file name, it lands in the repository's `_wip/shots/`.
+- Trusted input such as click · wheel · key · drag is injected with CDP `Input.*` — `cdp.mjs` does not have it, so write a driver in `$QA_TMP`.
+- Write the JS to put into the page to a file with the Write tool — a bash heredoc eats backslashes.
 
-### 프론트 명령 레지스트리 — `window.__engramCmd`
+### Frontend command registry — `window.__engramCmd`
 
-- 명령 목록은 앱에게 묻는다: `node scripts/cdp.mjs eval "window.__engramCmd.list().map(c=>c.id).sort()"`.
-- 실행 = `window.__engramCmd.run('<id>', { … })`.
-- 에이전트 띄우기 = `run('agent.spawnInto', { cwd: '<$QA_TMP 아래 폴더>', backend: 'claude' | 'codex' })` → 새 AgentId. 끄기 = `run('agent.kill', { agentId })`.
-- 칸에 에이전트 올리기 = `run('layout.setSlotContent', { viewId, slotId, content: { type: 'agent', agent_id } })` — `viewId` · `slotId` 는 DOM 의 `[data-view-id]` · `[data-slot-id]`.
-- 챗(JSON) 에이전트 출력은 칸에 올린 뒤 그 칸 DOM 에서 읽는다 — 칸 없는 view 로 구독하면 `buffering` 에 멈춘다.
-- 터미널 칸 글자 = `run('slot.domMode.enable', { slotId })` 뒤 그 칸 `innerText`(평문만 · 부른 창에서만). 되돌리기 = `slot.domMode.disable`.
-- 터미널 커서 · 글자 색은 이 경로로 못 잰다 — 못 쟀다고 보고한다.
-- cwd 같은 경로 인자는 슬래시로 쓴다.
+- Ask the app for the command list: `node scripts/cdp.mjs eval "window.__engramCmd.list().map(c=>c.id).sort()"`.
+- Run = `window.__engramCmd.run('<id>', { … })`.
+- Launch an agent = `run('agent.spawnInto', { cwd: '<folder under $QA_TMP>', backend: 'claude' | 'codex' })` → a new AgentId. Stop = `run('agent.kill', { agentId })`.
+- Put an agent in a slot = `run('layout.setSlotContent', { viewId, slotId, content: { type: 'agent', agent_id } })` — `viewId` · `slotId` are `[data-view-id]` · `[data-slot-id]` in the DOM.
+- Read chat (JSON) agent output from that slot's DOM after putting the agent in the slot — if you subscribe through a view with no slot, it stops at `buffering`.
+- Terminal slot text = after `run('slot.domMode.enable', { slotId })`, that slot's `innerText` (plain text only · only in the calling window). Revert = `slot.domMode.disable`.
+- Terminal cursor · text color cannot be measured by this path — report that it could not be measured.
+- Write path arguments such as cwd with slashes.
 
-### 클라이언트 탈출구 — `window.__ENGRAM_AGENT__`
+### Client escape hatch — `window.__ENGRAM_AGENT__`
 
-- 창마다 하나이고 릴리스 빌드에도 있다. 레지스트리에 없는 프로필 일을 여기서 한다.
-- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…같은 인자)` → 프로필. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
-- `env` 는 객체가 아니라 `[키, 값]` 쌍의 배열이다 — 없으면 `[]` 를 넘긴다.
-- `outputFormat` 을 빼면 `'Terminal'` 이다 — 레지스트리 경로의 기본(`'StreamJson'`)과 다르다.
-- `window.__engram`(store 스냅샷)은 DEV 빌드에만 있다.
-- view 캐시(`useViewStore`)는 `__engram` 에 없다 — `performance.getEntriesByType('resource')` 에서 페이지가 받은 `/src/store/viewStore.ts…` URL 을 찾아 그 URL 그대로 `import()` 한다(DEV). 쿼리를 뗀 URL 은 빈 새 스토어를 연다.
+- One per window, and it exists in release builds too. Do profile work that the registry lacks here.
+- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…same arguments)` → a profile. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `env` is an array of `[key, value]` pairs, not an object — pass `[]` if there is none.
+- If `outputFormat` is left out, it is `'Terminal'` — different from the registry path's default (`'StreamJson'`).
+- `window.__engram` (store snapshot) exists only in DEV builds.
+- The view cache (`useViewStore`) is not in `__engram` — find the `/src/store/viewStore.ts…` URL the page received in `performance.getEntriesByType('resource')` and `import()` exactly that URL (DEV). A URL with the query stripped opens an empty new store.
 
-### 셸 invoke — `window.__TAURI__.core.invoke`
+### Shell invoke — `window.__TAURI__.core.invoke`
 
-- 셸 command 를 바로 부른다 — `list_tabs` · `get_view` · `set_split_ratio`(칸 폭 · 비율 하한 0.1) · `assign_agent` · `move_slot_to_window` · `settings_set` · `restore_status`.
-- `list_tabs` 는 창 label 을 받는다 — `invoke('list_tabs', { window: 'main' })`. `{}` 면 던진다.
-- 데몬 버스 명령(토큰 없이 · main 창) = `invoke('forward_daemon_command', { cmd: { Command: { envelope: { name: '<명령>', request_id: crypto.randomUUID(), owner: '', proto_ver: 1, args: { … } } } } })`.
-- IPC 호출을 엿볼 때 `window.__TAURI_INTERNALS__.invoke` 를 바꿔 끼우지 않는다 — 대입이 조용히 무시된다. `window.fetch` 를 감싸 `http://ipc.localhost/<command>` 요청을 본다.
-- 어느 호출부가 쐈나 = 감싼 자리에서 `new Error().stack`. 줄번호는 vite 변환본 기준이다 — `fetch('/src/<경로>.tsx')` 로 변환본을 받아 맞춘다(DEV).
-- 챗 스타일 값은 인라인 값으로 잰다 — `document.documentElement.style.getPropertyValue('--chat-font-size')`. `getComputedStyle` 은 테마 fallback 때문에 적용 경로가 죽어도 통과한다.
+- Call shell commands directly — `list_tabs` · `get_view` · `set_split_ratio` (slot width · ratio lower bound 0.1) · `assign_agent` · `move_slot_to_window` · `settings_set` · `restore_status`.
+- `list_tabs` takes a window label — `invoke('list_tabs', { window: 'main' })`. With `{}` it throws.
+- Daemon bus command (no token · main window) = `invoke('forward_daemon_command', { cmd: { Command: { envelope: { name: '<command>', request_id: crypto.randomUUID(), owner: '', proto_ver: 1, args: { … } } } } })`.
+- To peek at IPC calls, do not swap in `window.__TAURI_INTERNALS__.invoke` — the assignment is silently ignored. Wrap `window.fetch` and watch requests to `http://ipc.localhost/<command>`.
+- Which call site fired it = `new Error().stack` at the wrapped place. Line numbers are for the vite-transformed version — fetch the transformed version with `fetch('/src/<path>.tsx')` and match (DEV).
+- Measure chat style values by their inline values — `document.documentElement.style.getPropertyValue('--chat-font-size')`. `getComputedStyle` passes even when the applied path is dead, because of the theme fallback.
 
-### 짧은 상태 · 실 에이전트
+### Short states · real agents
 
-- 1초 미만으로 사는 화면 상태는 폴링으로 못 잡는다 — 페이지에 `MutationObserver` 기록기를 먼저 걸고 동작을 일으킨다.
-- 그 상태를 세워 두고 재려면 칸에 올리기 전에 `window.__ENGRAM_AGENT__.subscribeOutput` 을 감싸 이력 청크를 붙잡았다가 순서대로 푼다.
-- 이 PC 의 WebView 는 `prefers-reduced-motion: reduce` 를 보고한다 — 움직임은 CDP `Emulation.setEmulatedMedia`(`prefers-reduced-motion` = `no-preference`)를 건 뒤 잰다.
-- 구독이 나갔나는 셸 · 데몬 로그에 안 남는다 — 그 이벤트(예: `usage-limits-updated`)를 `window.__TAURI__.event.listen` 으로 듣고 첫 스냅숏 도착으로 본다.
-- 새 패키지를 더한 뒤 첫 기동은 vite 가 의존성을 다시 최적화해 main 창이 `Invalid hook call` 로 빌 수 있다 — `location.reload()` 한 번.
-- codex 승인 거절 시험의 쓰기 대상은 `%TEMP%` 밖에 둔다 — `$QA_TMP` 도 `%TEMP%` 안이라 승인 요청이 서지 않는다. 그 폴더는 뒷정리 목록에 더한다.
+- A screen state that lives under 1 second cannot be caught by polling — first hook a `MutationObserver` recorder into the page, then trigger the action.
+- To hold that state still and measure it, before putting it in the slot, wrap `window.__ENGRAM_AGENT__.subscribeOutput`, hold the history chunks, and release them in order.
+- This PC's WebView reports `prefers-reduced-motion: reduce` — measure motion after setting CDP `Emulation.setEmulatedMedia` (`prefers-reduced-motion` = `no-preference`).
+- Whether a subscription went out is not left in the shell · daemon logs — listen to that event (e.g. `usage-limits-updated`) with `window.__TAURI__.event.listen` and take arrival of the first snapshot as the sign.
+- On the first launch after adding a new package, vite re-optimizes dependencies and the main window can go blank with `Invalid hook call` — `location.reload()` once.
+- Put the write target of the codex approval-rejection test outside `%TEMP%` — `$QA_TMP` is also inside `%TEMP%`, so no approval request is raised. Add that folder to the cleanup list.
 
-### 에이전트 입출력
+### Agent input · output
 
-- claude · codex 는 입력 전 출력 0건 · 뷰 `buffering` 이 정상이다 — 실측 단위는 스폰이 아니라 입력 → 응답이다.
-- 터미널 에이전트 입력 = `window.__ENGRAM_AGENT__.writeStdin(id, new TextEncoder().encode('<글>'))`. codex TUI 는 `'\r'` 을 따로 한 번 더 쓴다 — 함께 쓰면 입력창에 남는다.
-- 챗 칸 입력 = 그 칸 `textarea` 에 native setter(`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set`)로 값을 넣고 `input` 이벤트 뒤 Enter `keydown`(둘 다 `bubbles: true`). 빈 칸 표식 = `[data-rich-empty]`.
-- 에이전트가 실제로 친 명령은 칸 글자가 아니라 세션 기록에서 읽는다 — claude = `~/.claude/projects/<cwd 슬러그>/<세션>.jsonl` 의 tool_use · 결과, codex = `~/.codex/sessions/` rollout(읽기만).
-- 한글이 든 프로세스 명령줄은 콘솔로 읽지 않는다 — `Get-CimInstance Win32_Process … | Out-File -Encoding utf8 "$QA_TMP/<이름>.txt"` 로 떨궈 파일을 읽는다(콘솔 코드페이지가 깨뜨린다).
+- For claude · codex, 0 outputs before input · view `buffering` is normal — the live-run unit is input → response, not spawn.
+- Terminal agent input = `window.__ENGRAM_AGENT__.writeStdin(id, new TextEncoder().encode('<text>'))`. For the codex TUI, write `'\r'` separately, in one more call — if written together, it stays in the input box.
+- Chat slot input = set the value on that slot's `textarea` with the native setter (`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set`), then an `input` event, then an Enter `keydown` (both `bubbles: true`). Empty-slot marker = `[data-rich-empty]`.
+- Read the commands the agent actually typed from the session record, not the slot text — claude = tool_use · results in `~/.claude/projects/<cwd slug>/<session>.jsonl`, codex = `~/.codex/sessions/` rollout (read only).
+- Do not read process command lines containing Korean through the console — dump them with `Get-CimInstance Win32_Process … | Out-File -Encoding utf8 "$QA_TMP/<name>.txt"` and read the file (the console code page corrupts them).
 
-## 창 조작 · 세션
+## Window control · sessions
 
-- 창 · 포커스 · 화면 캡처 · 네이티브 입력을 재기 전에 세션이 잠기지 않았는지 본다 — `powershell -NoProfile -Command "\$s = (Get-Process -Id \$PID).SessionId; Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { \$_.SessionId -eq \$s }"` 가 무엇이든 찍으면 잠김이다(미검 판별). 다른 세션(콘솔 · 다른 RDP)의 LogonUI 는 잠김이 아니다. 잠겼으면 그 실측은 수단 없음 PARTIAL 로 일찍 멈춘다.
-- 창 옮기기 · 최대화 · 최소화 · 닫기 · 전경 판정은 웹뷰 JS 로 안 된다(capability 가 막는다).
-- 숨은 창 판정 = 그 창(`CDP_MATCH`)에서 `window.__TAURI__.window.getCurrentWindow().isVisible()`. `document.visibilityState` 는 숨긴 창에서도 `visible` 이다.
-- PowerShell `Add-Type` P/Invoke 는 훅이 막는다 — C# 헬퍼(user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `EnumWindows`)를 `$QA_TMP` 에 짓는다:
+- Before measuring window · focus · screen capture · native input, check that the session is not locked — if `powershell -NoProfile -Command "\$s = (Get-Process -Id \$PID).SessionId; Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { \$_.SessionId -eq \$s }"` prints anything, it is locked (this is the test for unverified). A LogonUI in another session (console · another RDP) is not a lock. If locked, that live run stops early as no-means PARTIAL.
+- Moving · maximizing · minimizing · closing a window and foreground verdicts cannot be done with webview JS (capability blocks it).
+- Hidden-window verdict = `window.__TAURI__.window.getCurrentWindow().isVisible()` in that window (`CDP_MATCH`). `document.visibilityState` is `visible` even in a hidden window.
+- The hook blocks PowerShell `Add-Type` P/Invoke — build a C# helper (user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `EnumWindows`) in `$QA_TMP`:
   ```bash
   MSYS_NO_PATHCONV=1 /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /out:"$(cygpath -w "$QA_TMP/win.exe")" "$(cygpath -w "$QA_TMP/win.cs")"
   ```
-- csc 에는 역슬래시 경로를 준다 — 슬래시 소스 경로는 `CS1504`(파일을 못 연다)로 죽는다.
+- Give csc backslash paths — a slash source path dies with `CS1504` (cannot open the file).
+Former section names (cited elsewhere): qa binding appendix — engram-dashboard = 「qa 바인딩 부록 — engram-dashboard」, Full regression — the three CI jobs run locally = 「전체 회귀 — CI 세 잡 로컬 실행」, backend job = 「backend 잡」, Generated-file sync (ts-rs) = 「생성물 동기 (ts-rs)」, gates job = 「gates 잡」, frontend job = 「frontend 잡」, GUI recipes = 「GUI 조리법」, Frontend command registry — `window.__engramCmd` = 「프론트 명령 레지스트리 — `window.__engramCmd`」, Client escape hatch — `window.__ENGRAM_AGENT__` = 「클라이언트 탈출구 — `window.__ENGRAM_AGENT__`」, Shell invoke — `window.__TAURI__.core.invoke` = 「셸 invoke — `window.__TAURI__.core.invoke`」, Short states · real agents = 「짧은 상태 · 실 에이전트」, Agent input · output = 「에이전트 입출력」, Window control · sessions = 「창 조작 · 세션」.
