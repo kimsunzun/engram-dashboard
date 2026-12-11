@@ -5,6 +5,7 @@
 
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
+import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
 import { handOverLaunch } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
@@ -60,6 +61,22 @@ register({
   },
 })
 
+// ADR-0428: "Library n" — the shell's `slot.openUnique` (the LLM's bus command too): shows the area already holding that number, or
+//   puts the number into the right-clicked area.
+const LIBRARY_NUMBERS = [1, 2, 3, 4] as const
+for (const number of LIBRARY_NUMBERS) {
+  const id = `slot.fill.library${number}`
+  register({
+    id,
+    title: () => t('slot.libraryTitle', { number: String(number) }),
+    category: 'slot',
+    run: async args => {
+      const { viewId, slotId } = requireCoords(args, id)
+      await runLibraryScreenCommand('slot.openUnique', { content: 'Library', number, view_id: viewId, slot_id: slotId })
+    },
+  })
+}
+
 register({
   id: 'slot.createAgentHere',
   title: () => t('agent.create'),
@@ -97,8 +114,9 @@ register({
 })
 
 // group='content' — rendered above the common slot-ops.
-// ★"New content ▶" one-level submenu (ADR-0065)★: folds the content-filling items (tree · usage · reference graph) into one container to
-//   tidy the empty slot menu ("what goes into this area" = separating the content plane). Child order = tree → usage → reference graph.
+// ★"New content ▶" one-level submenu (ADR-0065)★: folds the content-filling items (tree · usage · reference graph · Library 1–4) into one
+//   container to tidy the empty slot menu ("what goes into this area" = separating the content plane). Child order = tree → usage →
+//   reference graph → Library 1–4 (flat rows — the menu has one submenu level).
 //   The commands stay directly callable as the registry single source (§5 unchanged) — the submenu is presentation only.
 //   An extension spot where future backend types (codex/gemini) attach as children.
 // ADR-0067: `slot.createAgentHere` was removed from this menu — spawning lives in the tree (reserved profile double-click + agent_list menu `agentlist.createAgent`); the definition stays for direct calls · possible future reuse.
@@ -112,6 +130,7 @@ registerSlotMenu('empty', [
       { commandId: 'slot.fill.agentList', group: 'content', order: 10 },
       { commandId: 'slot.fill.usage', group: 'content', order: 30 },
       { commandId: 'slot.fill.referenceGraph', group: 'content', order: 40 },
+      ...LIBRARY_NUMBERS.map(number => ({ commandId: `slot.fill.library${number}`, group: 'content', order: 50 + number })),
     ],
   },
 ])

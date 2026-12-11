@@ -8,6 +8,11 @@ vi.mock('../api/clientFactory', () => ({
   getAgentClient: vi.fn(),
 }))
 
+const screenMock = vi.hoisted(() => ({ run: vi.fn(async (..._args: unknown[]) => ({ reused: false })) }))
+vi.mock('../api/libraryScreenCommand', () => ({
+  runLibraryScreenCommand: (...args: unknown[]) => screenMock.run(...args),
+}))
+
 import './slotContentCommands' // side-effect: register + registerSlotMenu
 import { getCommand, run } from './registry'
 import { buildSlotMenu } from './slotMenu'
@@ -80,11 +85,54 @@ describe('slot.fill.referenceGraph (ADR-0428)', () => {
 })
 
 describe('spawn cleanup — "Create" removal regression (ADR-0067)', () => {
-  it('the empty "New content" submenu has only tree · usage · reference graph (Create removed)', () => {
+  it('the empty "New content" submenu has only tree · usage · reference graph · Library 1–4 (Create removed)', () => {
     const container = buildSlotMenu('empty').find(i => i.id === 'container:slot.newContent')
     expect(container).toBeDefined()
     const childIds = container!.children!.map(c => c.id)
-    expect(childIds).toEqual(['slot.fill.agentList', 'slot.fill.usage', 'slot.fill.referenceGraph'])
+    expect(childIds).toEqual([
+      'slot.fill.agentList',
+      'slot.fill.usage',
+      'slot.fill.referenceGraph',
+      'slot.fill.library1',
+      'slot.fill.library2',
+      'slot.fill.library3',
+      'slot.fill.library4',
+    ])
     expect(childIds).not.toContain('slot.createAgentHere')
+  })
+})
+
+describe('slot.fill.library1–4 (ADR-0428)', () => {
+  beforeEach(() => {
+    screenMock.run.mockClear()
+  })
+
+  it('each is titled "Library <n>"', () => {
+    expect([1, 2, 3, 4].map(n => getCommand(`slot.fill.library${n}`)!.title())).toEqual([
+      'Library 1',
+      'Library 2',
+      'Library 3',
+      'Library 4',
+    ])
+  })
+
+  it("sends the shell's slot.openUnique for its number into the right-clicked area", async () => {
+    await run('slot.fill.library3', { viewId: 'view-1', slotId: 'slot-2' })
+    expect(screenMock.run).toHaveBeenCalledWith('slot.openUnique', {
+      content: 'Library',
+      number: 3,
+      view_id: 'view-1',
+      slot_id: 'slot-2',
+    })
+  })
+
+  it('a refusal reaches the caller', async () => {
+    screenMock.run.mockRejectedValueOnce(new Error('CONFLICT: no UI'))
+    await expect(run('slot.fill.library1', { viewId: 'v', slotId: 's' })).rejects.toThrow('CONFLICT: no UI')
+  })
+
+  it('without coordinates → throw, nothing sent', async () => {
+    await expect(run('slot.fill.library1', { slotId: 's' })).rejects.toThrow(/viewId required/)
+    expect(screenMock.run).not.toHaveBeenCalled()
   })
 })

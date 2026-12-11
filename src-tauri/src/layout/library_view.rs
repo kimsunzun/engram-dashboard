@@ -156,6 +156,18 @@ pub const ITEM_KINDS: [&str; 7] = [
 pub const FILTER_KINDS: [&str; 5] = ["instruction", "skill", "hook", "settings", "preset"];
 /// The list columns a sort may use (the references column does not sort — PRD R12).
 pub const SORT_COLUMNS: [&str; 3] = ["kind", "name", "location"];
+/// The shell table commands the library screen sends through its one invoke (`commands::library_view::library_screen_command`):
+/// its view-state writes and `slot.openUnique` (the empty-slot menu's "Library n"). The invoke runs the table's own handler, so a
+/// click and a relayed LLM call land on the same function (ADR-0081 decision 3); a name outside this list is refused there.
+pub const SCREEN_COMMANDS: [&str; 7] = [
+    "libraryView.navigate",
+    "libraryView.back",
+    "libraryView.forward",
+    "libraryView.select",
+    "libraryView.setLayout",
+    "libraryView.setCollapse",
+    "slot.openUnique",
+];
 
 /// Caps on what a write may carry — past them the write is refused, never cut. One list at its caps about fills
 /// [`MAX_SAVED_BYTES`], which is what bounds the whole.

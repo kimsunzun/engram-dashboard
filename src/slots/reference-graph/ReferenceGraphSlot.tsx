@@ -56,7 +56,7 @@ import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type L
 import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
 import { createTouchReporter, graphShowChannel, showSteps } from './showChannel'
-import { graphTriggers } from './triggers'
+import { libraryTriggers } from '../libraryTriggers'
 import { deriveVisuals, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
 
 const NODE_TYPES = { graphNode: GraphNodeView }
@@ -277,7 +277,7 @@ function GraphView({ slotId }: { slotId: string }) {
   useEffect(() => {
     const stop = startGraphSource({
       fetch: () => agentClient.busCommand('library.referenceGraph', {}),
-      triggers: graphTriggers(agentClient, rootRef.current!),
+      triggers: libraryTriggers(agentClient, rootRef.current!),
       onReply: reply => applyRef.current(reply),
       onError: err => setBanner({ kind: 'load', err: errorText(err) }),
     })

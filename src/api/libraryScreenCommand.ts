@@ -1,0 +1,51 @@
+// The library screen's one invoke onto the shell's command table (`library_screen_command`, `src-tauri/src/commands/library_view.rs`):
+//   it runs the very handler the bus command of the same name reaches, so a click and an LLM call are one path (ADR-0081 decision 3) —
+//   the LLM sends these names over the bus. The shell refuses any name outside its list (`SCREEN_COMMANDS` in
+//   `src-tauri/src/layout/library_view.rs`), and a refusal is the bus command's `{code, message, retry, args?}`.
+// ADR-0428
+
+import { invoke } from '@tauri-apps/api/core'
+
+import { BusCommandError } from './agentClient'
+
+/** A list column the library sorts by; `null` in a write = the default order (folders first, then name). */
+export type LibrarySortColumn = 'kind' | 'name' | 'location'
+
+/** The shell table commands the library screen sends, with the arguments it gives and the answer fields it reads. */
+export interface LibraryScreenCommands {
+  'libraryView.navigate': { args: { number: number; folder: string | null }; ok: unknown }
+  'libraryView.back': { args: { number: number }; ok: { moved: boolean } }
+  'libraryView.forward': { args: { number: number }; ok: { moved: boolean } }
+  'libraryView.select': { args: { number: number; paths: string[]; kinds: string[] }; ok: unknown }
+  'libraryView.setLayout': {
+    args: {
+      number: number
+      widths?: number[]
+      /** `'none'` clears the column — an absent or `null` field keeps it. */
+      sort_column?: LibrarySortColumn | 'none'
+      sort_descending?: boolean
+      filter?: string[]
+      expanded?: string[]
+      show_builtin?: boolean
+    }
+    ok: unknown
+  }
+  'libraryView.setCollapse': { args: { id: string; open: boolean }; ok: unknown }
+  'slot.openUnique': {
+    args: { content: 'Library'; number: number; view_id: string; slot_id: string }
+    ok: { reused: boolean }
+  }
+}
+
+/** Runs one of the library screen's shell commands. A shell refusal rejects as a `BusCommandError`; an invoke that never reached the table, as an `Error`. */
+export async function runLibraryScreenCommand<N extends keyof LibraryScreenCommands>(
+  name: N,
+  args: LibraryScreenCommands[N]['args'],
+): Promise<LibraryScreenCommands[N]['ok']> {
+  try {
+    return await invoke<LibraryScreenCommands[N]['ok']>('library_screen_command', { name, args })
+  } catch (e) {
+    if (e !== null && typeof e === 'object' && 'code' in e) throw new BusCommandError(e as Record<string, unknown>)
+    throw e instanceof Error ? e : new Error(`library_screen_command ${name}: ${String(e)}`)
+  }
+}

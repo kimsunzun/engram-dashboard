@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, Semaphore};
 
 use engram_dashboard_command::{
     blocking_handler, duplicate_command_names, lint_spec, spec_of, CommandEnvelope, CommandError,
-    CommandFuture, CommandHandler, CommandReply, CommandTable, ErrorCode, InboundCommands,
+    CommandFuture, CommandHandler, CommandReply, CommandTable, Effect, ErrorCode, InboundCommands,
     OwnerToken, ReplySink, RequestId, Roster, TableError,
 };
 use engram_dashboard_protocol::{AgentCommand, AgentEvent};
@@ -51,7 +51,8 @@ use engram_dashboard_lib::layout::commands::{
 };
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::library_view::{
-    AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibraryViewNotice, ViewStateEvents,
+    AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibraryViewNotice,
+    ViewStateEvents, SCREEN_COMMANDS,
 };
 use engram_dashboard_lib::layout::tab_name::effective_tab_name;
 use engram_dashboard_lib::layout::window_ctl::{
@@ -9459,6 +9460,71 @@ async fn library_view_commands_change_the_numbers_state_and_tell_the_window_that
     ] {
         let error = refused(&receiver, &queue, "libraryView.navigate", bad.clone()).await;
         assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+    }
+}
+
+// The library screen's invoke (`library_screen_command`) runs `run_here` — the handler an envelope reaches, with the same notices.
+#[tokio::test]
+async fn the_library_screen_runs_the_table_handler_without_an_envelope() {
+    let (world, queue, receiver) = queued();
+    let view = world.main_tabs().active;
+    let slot = world.empty_slot(view);
+    let opened = receiver
+        .run_here(
+            "slot.openUnique",
+            json!({
+                "content": "Library",
+                "number": 3,
+                "view_id": view.to_string(),
+                "slot_id": slot.to_string(),
+            }),
+        )
+        .expect("in the table")
+        .await
+        .expect("opened");
+    assert_eq!(opened["reused"], false);
+    assert_eq!(
+        world.content(view, slot),
+        Some(SlotContent::Library { number: 3 })
+    );
+    let navigated = receiver
+        .run_here(
+            "libraryView.navigate",
+            json!({ "number": 3, "folder": "team" }),
+        )
+        .expect("in the table")
+        .await
+        .expect("navigated");
+    assert_eq!(navigated["state"]["folder"], "team");
+    let told = world.view_events.views.lock().unwrap().clone();
+    assert!(
+        told.iter().any(
+            |(windows, notice)| windows == &vec![MAIN_WINDOW_LABEL.to_string()]
+                && notice.number == 3
+                && notice.state.folder.as_deref() == Some("team")
+        ),
+        "the window showing the number hears it: {told:?}"
+    );
+    let refused = receiver
+        .run_here("libraryView.navigate", json!({ "number": 9 }))
+        .expect("in the table")
+        .await
+        .expect_err("no such number");
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert!(receiver.run_here("no.such", json!({})).is_none());
+    assert!(
+        queue.drain().is_empty(),
+        "it runs on the caller's task, not the inbound queue"
+    );
+}
+
+#[test]
+fn every_library_screen_command_is_a_write_the_table_runs() {
+    let (_world, ports) = World::build();
+    let table = make_table(ports);
+    for name in SCREEN_COMMANDS {
+        assert!(table.contains(name), "{name}");
+        assert_eq!(spec_of(name).expect(name).effect, Effect::Write, "{name}");
     }
 }
 

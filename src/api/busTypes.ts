@@ -25,6 +25,7 @@ export type { LibraryEmptyTrashArgs } from '../../crates/engram-dashboard-agent/
 export type { LibraryEmptyTrashOk } from '../../crates/engram-dashboard-agent/bindings/LibraryEmptyTrashOk'
 export type { LibraryFoldersArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryFoldersArgs'
 export type { LibraryFoldersOk } from '../../crates/engram-dashboard-agent/bindings/LibraryFoldersOk'
+export type { LibraryKind } from '../../crates/engram-dashboard-agent/bindings/LibraryKind'
 export type { LibraryListArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryListArgs'
 export type { LibraryListOk } from '../../crates/engram-dashboard-agent/bindings/LibraryListOk'
 export type { LibraryListTrashArgs } from '../../crates/engram-dashboard-agent/bindings/LibraryListTrashArgs'

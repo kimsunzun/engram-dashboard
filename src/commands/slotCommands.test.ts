@@ -141,6 +141,10 @@ describe('core content (slotContentCommands) routing', () => {
       'slot.fill.agentList',
       'slot.fill.usage',
       'slot.fill.referenceGraph',
+      'slot.fill.library1',
+      'slot.fill.library2',
+      'slot.fill.library3',
+      'slot.fill.library4',
     ])
     expect(items[1].children?.map(c => c.id)).not.toContain('slot.createAgentHere')
     expect(items.map(i => i.id)).not.toContain('slot.empty')
@@ -182,7 +186,15 @@ describe('language switch — slot menu and list() titles', () => {
     expect(ids(after)).toEqual(ids(before))
     const container = before.find(i => i.id === 'container:slot.newContent')!
     expect(container.title).toBe('New content')
-    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph'])
+    expect(container.children!.map(c => c.title)).toEqual([
+      'Open agent tree',
+      'Open usage limits',
+      'Open reference graph',
+      'Library 1',
+      'Library 2',
+      'Library 3',
+      'Library 4',
+    ])
     expect(before.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
     expect(after.find(i => i.id === 'container:slot.newContent')!.title).toBe('새 콘텐츠') // hangul-ok
   })

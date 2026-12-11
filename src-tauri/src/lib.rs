@@ -625,6 +625,8 @@ pub fn run() {
             // ADR-0428: find-and-focus reports of Library · Agent Presets slots and the library screens' mount read.
             commands::slot_focus_report,
             commands::view_states,
+            // The library screen's view-state writes and its "Library n" open — the shell table's own handlers, not new verbs.
+            commands::library_screen_command,
             // ADR-0492: local OS requests (webview → shell) — screen only, not bus commands.
             commands::local_os::os_pick_folder,
             commands::local_os::os_open_path,

@@ -12,7 +12,8 @@ vi.mock('../../commands/dispatch', () => ({
 }))
 
 import { ANCHOR_GAP, clampMenuPosition } from '../ui/floatingPlacement'
-import SlotContextMenu, { flyoutPosition } from './SlotContextMenu'
+import { flyoutPosition } from '../ui/ContextMenu'
+import SlotContextMenu from './SlotContextMenu'
 import { OVERLAY_SELECTOR } from './interruptKey'
 
 function item(id: string, over: Partial<ResolvedSlotMenuItem> = {}): ResolvedSlotMenuItem {

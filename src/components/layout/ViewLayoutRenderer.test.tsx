@@ -109,6 +109,11 @@ vi.mock('../agent/AgentList', () => ({
   default: () => <div data-testid="agent-list" />,
 }))
 // ── ReferenceGraphSlot stub — only checks the reference_graph variant mounts (the viewer itself is ReferenceGraphSlot.test's job) ──
+vi.mock('../../slots/library/LibrarySlot', () => ({
+  default: ({ slotId, number }: { slotId: string; number: number }) => (
+    <div data-testid="library-slot" data-slot-id={slotId} data-number={number} />
+  ),
+}))
 vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
   default: () => <div data-testid="reference-graph-slot" />,
 }))
@@ -332,21 +337,31 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
-  // ADR-0428: until the screens are built, a stand-in names the slot — never the empty-slot "+", which invites replacing it.
-  it('content.type=library slot → the stand-in panel names it "Library <n>" and fills the slot (no +)', () => {
+  // ADR-0428
+  it('content.type=library slot → LibrarySlot mounts with its slot and number and fills the slot (no +)', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'library', number: 2 })} focusedSlotId={null} />)
+    const slot = screen.getByTestId('library-slot')
+    expect(slot.getAttribute('data-slot-id')).toBe('s1')
+    expect(slot.getAttribute('data-number')).toBe('2')
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  // ADR-0428: until the screen is built, a stand-in names the slot — never the empty-slot "+", which invites replacing it.
+  it('content.type=agent_presets slot → the stand-in panel names it and fills the slot (no +)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-1' })} focusedSlotId={null} />)
     const panel = frameOf('s1').querySelector('[data-slot-pending]')
-    expect(panel?.textContent).toContain('Library 2')
     expect(panel?.textContent).toContain('This screen is not built yet.')
     expect(emptyIcons()).toHaveLength(0)
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
   it('the stand-in panel is a region named by its title, described by its line, with a visible keyboard focus ring', () => {
-    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'library', number: 3 })} focusedSlotId={null} />)
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-1' })} focusedSlotId={null} />)
     const panel = frameOf('s1').querySelector<HTMLElement>('[data-slot-pending]')!
     expect(panel.getAttribute('role')).toBe('region')
-    expect(panel.getAttribute('aria-label')).toBe('Library 3')
+    expect(panel.getAttribute('aria-label')).toBe('Presets - Agent')
     const described = document.getElementById(panel.getAttribute('aria-describedby') ?? '')
     expect(described?.textContent).toBe('This screen is not built yet.')
     // Tailwind 4: outline-none would turn the focus-visible ring's outline style off (jsdom computes no Tailwind, so the classes are checked).

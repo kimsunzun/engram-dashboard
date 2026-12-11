@@ -18,8 +18,8 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use engram_dashboard_command::{
-    route, CommandDecl, CommandEnvelope, CommandError, CommandLink, CommandReply, CommandTable,
-    ErrorCode, InboundCommands, OwnerLookup, OwnerLookupSource, ReplySink,
+    route, CommandDecl, CommandEnvelope, CommandError, CommandFuture, CommandLink, CommandReply,
+    CommandTable, ErrorCode, InboundCommands, OwnerLookup, OwnerLookupSource, ReplySink,
 };
 use engram_dashboard_protocol::{AgentCommand, RequestId};
 
@@ -134,6 +134,13 @@ impl InboundReceiver {
 
     pub fn catalog_version(&self) -> u32 {
         self.catalog_version
+    }
+
+    /// Runs one name of the shell's own table here, with no envelope and no daemon hop — the webview's library screen invoke
+    /// (`crate::commands::library_view`) reaches the very handler a relayed bus call does (ADR-0081 decision 3). `None` = not in the
+    /// table. Unlike [`Self::accept`] it runs on the caller's task: the caller is not the connection loop.
+    pub fn run_here(&self, name: &str, mut args: serde_json::Value) -> Option<CommandFuture> {
+        self.hop.table.call(name, &mut args)
     }
 
     /// The single entry point the connection loop calls — receives the envelope and returns the reply through `deliver`. It does not take the correlation key as an argument: it takes `request_id` directly from the envelope and builds the reply slot, so the caller has no way to send another request's key (which would attach an answer to someone else's round trip). `deliver` is called exactly once — whether an answer was given (`send`) or the task vanished without one (the `Drop` of [`ReplySink`] emits an error reply), so the caller need not handle "the answer may not come". `deliver` runs on the apply task, not the driver's actor — it writes through a registry clone on the connection the request came on (`link::route::send_command_outcome`).

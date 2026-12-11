@@ -638,6 +638,27 @@ export const en = {
     stateUnavailable: 'The PC link is unavailable.',
     stateOther: 'PC link state: {word}',
   },
+  // ADR-0428: the library screen (step 13 ①). `library` = the slot's frame; each pane adds its keys only to its own block
+  //   (`libraryTree` · `libraryMount` · `libraryList` · `libraryDetail`).
+  library: {
+    back: 'Back',
+    forward: 'Forward',
+    location: 'Location',
+    treeRegion: 'Folders',
+    listRegion: 'Items',
+    detailRegion: 'Details',
+    resizeTree: 'Resize the folder pane',
+    resizeDetail: 'Resize the detail pane',
+    panePending: 'Not built yet.',
+    noSelection: 'Select an item to see details.',
+    mountMissing: '(missing)',
+    mountUnreadable: '(unreadable)',
+    viewReadFailed: 'The library view could not be read: {err}',
+  },
+  libraryTree: {},
+  libraryMount: {},
+  libraryList: {},
+  libraryDetail: {},
 } as const
 
 export type EnTable = typeof en

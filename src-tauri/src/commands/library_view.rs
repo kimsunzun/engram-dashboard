@@ -1,10 +1,15 @@
-//! The Tauri adapter of the library view-state notices and the find-and-focus report (`crate::layout::library_view` ·
-//! `crate::layout::find_focus` — the rules live there). What remains here: the layout lock, the calling window from Tauri, and
-//! the events — emitted after the lock is released (ADR-0006).
+//! The Tauri adapter of the library view-state notices, the find-and-focus report and the library screen's invoke onto the shell
+//! table (`crate::layout::library_view` · `crate::layout::find_focus` — the rules live there). What remains here: the layout lock,
+//! the calling window from Tauri, and the events — emitted after the lock is released (ADR-0006).
 // ADR-0428 · ADR-0493
 
+use std::sync::Arc;
+
+use engram_dashboard_command::CommandError;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
+
+use crate::daemon_client::DaemonClient;
 
 use crate::layout::library_view::{
     self, AgentPresetsCollapse, AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection,
@@ -127,4 +132,52 @@ pub fn view_states(state: State<'_, LayoutState>) -> Result<ViewStates, String> 
         agent_presets: mgr.agent_presets_collapse(),
         selection: mgr.library_selection(),
     })
+}
+
+/// The library screen's one invoke for the shell table commands it sends ([`library_view::SCREEN_COMMANDS`]) — it runs the
+/// table's own handler, so the answer and a refusal (`{code, message, retry, args?}`) are the bus command's. Not a bus command
+/// and not on the catalog: the LLM calls the same names over the bus.
+#[tauri::command]
+pub async fn library_screen_command(
+    client: State<'_, Arc<DaemonClient>>,
+    name: String,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
+    check_screen_command(&name)?;
+    client.run_own_command(&name, args)?.await
+}
+
+fn check_screen_command(name: &str) -> Result<(), CommandError> {
+    if library_view::SCREEN_COMMANDS.contains(&name) {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_argument(format!(
+            "not a library screen command: {name:?} — it sends {}",
+            library_view::SCREEN_COMMANDS.join(", ")
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engram_dashboard_command::ErrorCode;
+
+    #[test]
+    fn the_screen_invoke_refuses_every_other_shell_command() {
+        for name in library_view::SCREEN_COMMANDS {
+            assert!(check_screen_command(name).is_ok(), "{name}");
+        }
+        for name in [
+            "libraryView.open",
+            "libraryView.reveal",
+            "libraryView.get",
+            "window.close",
+            "settings.set",
+            "",
+        ] {
+            let refused = check_screen_command(name).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{name}");
+        }
+    }
 }

@@ -16,6 +16,7 @@ import UsageSlot from '../slot/UsageSlot'
 import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
 import SettingsSlot from '../../slots/settings/SettingsSlot'
 import PendingScreenSlot from '../../slots/PendingScreenSlot'
+import LibrarySlot from '../../slots/library/LibrarySlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
 import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
@@ -209,8 +210,10 @@ const SlotBody = memo(function SlotBody({
   const isUsage = node.content.type === 'usage'
   const isReferenceGraph = node.content.type === 'reference_graph'
   const isSettings = node.content.type === 'settings'
-  const isPendingScreen = node.content.type === 'library' || node.content.type === 'agent_presets'
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isPendingScreen
+  const isLibrary = node.content.type === 'library'
+  const isPendingScreen = node.content.type === 'agent_presets'
+  const hasContent =
+    agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isLibrary || isPendingScreen
   return (
     <div
       ref={borderRef}
@@ -281,8 +284,7 @@ const SlotBody = memo(function SlotBody({
           // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
           <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
         ) : node.content.type === 'library' ? (
-          // ADR-0428: a stand-in until the library screen is built.
-          <PendingScreenSlot slotId={node.id} title={t('slot.libraryTitle', { number: String(node.content.number) })} />
+          <LibrarySlot slotId={node.id} number={node.content.number} />
         ) : node.content.type === 'agent_presets' ? (
           <PendingScreenSlot
             slotId={node.id}

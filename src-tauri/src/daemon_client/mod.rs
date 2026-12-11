@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use engram_dashboard_base::sync;
+use engram_dashboard_command::{CommandError, CommandFuture, ErrorCode};
 use engram_dashboard_protocol::{AgentCommand, AgentEvent, AgentId, AgentInfo};
 use engram_dashboard_transport::ws::WsDialer;
 use engram_dashboard_transport::SystemClock;
@@ -492,6 +493,25 @@ impl DaemonClient {
                 catalog_version,
                 view,
             )));
+    }
+
+    /// Runs one of the shell table's commands in this process ([`inbound::InboundReceiver::run_here`]) — `INTERNAL` before
+    /// [`Self::install_command_table`], `UNKNOWN_COMMAND` for a name the table lacks.
+    pub fn run_own_command(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<CommandFuture, CommandError> {
+        let receiver = self
+            .inbound
+            .get()
+            .ok_or_else(|| CommandError::internal("the shell command table is not plugged in"))?;
+        receiver.run_here(name, args).ok_or_else(|| {
+            CommandError::of(
+                ErrorCode::UnknownCommand,
+                format!("not a shell command: {name:?}"),
+            )
+        })
     }
 
     pub fn state(&self) -> ConnectionState {

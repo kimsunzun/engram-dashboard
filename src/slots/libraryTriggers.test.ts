@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ConnectionState } from '../../api/agentClient'
-import { startGraphSource } from './graphSource'
-import { graphTriggers, type TriggerClient } from './triggers'
+import type { ConnectionState } from '../api/agentClient'
+import { libraryTriggers, type TriggerClient } from './libraryTriggers'
+import { startGraphSource } from './reference-graph/graphSource'
 
 type Cb = (...args: never[]) => void
 
@@ -55,7 +55,7 @@ const seen = (isIntersecting: boolean) => {
 
 const flush = () => new Promise(r => setTimeout(r, 0))
 
-describe('graphTriggers — every trigger re-fetches', () => {
+describe('libraryTriggers — every trigger re-fetches', () => {
   beforeEach(() => {
     ioCallbacks = []
     vi.stubGlobal('IntersectionObserver', FakeIO)
@@ -67,7 +67,7 @@ describe('graphTriggers — every trigger re-fetches', () => {
     const fetch = vi.fn(async () => ({ nodes: [], edges: [] }))
     const stop = startGraphSource({
       fetch,
-      triggers: graphTriggers(f.client, document.createElement('div')),
+      triggers: libraryTriggers(f.client, document.createElement('div')),
       onReply: () => {},
       onError: () => {},
     })

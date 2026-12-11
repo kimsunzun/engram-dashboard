@@ -1,4 +1,4 @@
-// ADR-0428: the stand-in for the Library and Agent Presets screens until they are built — the slot's name and one line saying so,
+// ADR-0428: the stand-in for the Agent Presets screen until it is built — the slot's name and one line saying so,
 //   so such a slot never falls through to the empty-slot "+" (which invites replacing it). It reports focus for find-and-focus.
 
 import { useId } from 'react'

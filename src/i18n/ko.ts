@@ -588,6 +588,25 @@ export const ko = {
     stateUnavailable: 'PC 연결을 쓸 수 없습니다.',
     stateOther: 'PC 연결 상태: {word}',
   },
+  library: {
+    back: '뒤로',
+    forward: '앞으로',
+    location: '위치',
+    treeRegion: '폴더',
+    listRegion: '항목',
+    detailRegion: '세부 정보',
+    resizeTree: '폴더 영역 크기 조절',
+    resizeDetail: '세부 정보 영역 크기 조절',
+    panePending: '아직 만들어지지 않았습니다.',
+    noSelection: '선택한 항목이 없습니다.',
+    mountMissing: '(찾을 수 없음)',
+    mountUnreadable: '(읽을 수 없음)',
+    viewReadFailed: '라이브러리 보기를 읽지 못했습니다: {err}',
+  },
+  libraryTree: {},
+  libraryMount: {},
+  libraryList: {},
+  libraryDetail: {},
 } as const
 
 ko satisfies Translation<typeof ko>
