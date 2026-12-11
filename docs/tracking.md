@@ -35,6 +35,9 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-173 | Cross-PC fan-out address `name@*` (send to every trusted PC's agent of that name) | Main | Deferred after S37 (Claude, user left the timing to Claude 2026-11-20) |
 | T-172 | Slots as plugins — the daemon does all behaviour, client slots only refine and present | Main | Not started — revisit with the UI structure work (user 2026-11-19) |
 | T-171 | Agent input layer — urgent vs deferred system inputs (deferred ones ride the next input, no extra turn) | Main | Not started — separate topic (user 2026-11-19) |
+| T-218 | `v0.5.0/chore/misc` is stale — 3 process/binding commits (last 2026-11-17), 1059 behind master; a master merge now conflicts in `CLAUDE.md`, `docs/handbook/documentation-system.md`, `scripts/git-hooks/pre-commit` and the implement · qa · qa-verify · review bindings | Minor feature · cleanup | Not started — decide whether to carry its rules onto master by hand or retire the branch (measured 2026-12-11) |
+| T-217 | `.claude/skill-bindings/qa.md` and `qa-verify.md` are still in Korean — S63 (bindings in English) left them out because `v0.5.0/feat/agent-harness-plugins` edits both | Minor feature · cleanup | Trigger wait (트리거 대기) — the master merge of `v0.5.0/feat/agent-harness-plugins` |
+| T-216 | Whole-repo doc cleanup (S64 "doc fold") — two unmerged branches from the Engram skill-factory session; redo as its own TRD topic with code context | Minor feature · cleanup | Not started — its own topic (user 2026-12-11 「데시보드 전체 문서정리를 요 안건에서 왜 꺼네는데 이건 trd 하나의 주제인데」 · 「코드 내용도 알아야되는거잖아 이건」) |
 | T-190 | Heavy local test runs from several sessions on one PC collide — a machine-wide wait for full regressions | Minor feature · cleanup | Idea — user 2026-12-08 「그런 시스템은 나중에 생각할거긴함」; not designed |
 | T-189 | Dev apps from several worktrees cannot run at the same time — one dev identifier and one vite port | Minor feature · cleanup | Idea — user 2026-12-08 「여러개 트는 방법 한번 강구해야겠다」; not designed |
 | T-144 | Agent list row glyph `aria-label` reads the raw status (`Running` / `Reserved`) in Korean mode — intended? | Minor feature · cleanup | Question (user) · found 2026-11-30 by the S44 coder |
@@ -876,6 +879,13 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** revisit one when a real case shows; otherwise none.
 
 ## Minor feature · cleanup
+
+### T-216. Whole-repo doc cleanup (S64 "doc fold") — branches left unmerged; redo as its own TRD topic
+- **Status:** not started — recorded 2026-12-11 at the user's request. The Engram skill-factory session started this cleanup from a skill feedback row; the user stopped it there: it is this repo's own TRD topic and needs the code context (quotes in the table row). Nothing of it is on master.
+- **Branches:** `origin/v0.5.0/docs/doc-fold` (ee8346bc, CI green run 48613632981) — "keep only what exploring the code cannot recover": `docs/handbook/documentation-system.md` §3 gets "Code + exploration first"; CLAUDE.md Modules cut to rules; crate `lib.rs` heads cut to purpose + invariants + gates; promises moved next to the code they guard; work-folder READMEs trimmed; pointer fixes. `origin/v0.5.0/docs/doc-fold-held` (09e37cf4, on top) — `tracking.md` / `tracking-archive.md` trims and the platform / asset-library `lib.rs` heads, held until the branches that edit those files merge. The two commit bodies list every change.
+- **Not trusted yet:** one light review (a single lead reviewer, sampled). Nobody checked that agents still find what they need after the cut. Read the branches as a draft, not a reviewed diff.
+- **Open choices left by the run (names only — not written up):** whether work-folder READMEs exist at all · stale HTML pages · gate reasons → `ci.yml` + ADR-0278 · transport "Known limits" · deleting tracking items · the tracking-number rule (T-159) — already on `v0.5.0/feat/agent-harness-plugins`.
+- **Leftover:** the worktree `engram-dashboard-wt-s64a` (beside this repo, on `v0.5.0/docs/doc-fold`) holds a stopped worker's uncommitted, half-done README deletions — discard them with the worktree.
 
 ### T-159. Tracking-number collisions across branches
 - **Status:** Decision pending (user) · recorded 2026-12-02 by the tracking audit (S50).
