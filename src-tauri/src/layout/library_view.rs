@@ -157,16 +157,22 @@ pub const FILTER_KINDS: [&str; 5] = ["instruction", "skill", "hook", "settings",
 /// The list columns a sort may use (the references column does not sort — PRD R12).
 pub const SORT_COLUMNS: [&str; 3] = ["kind", "name", "location"];
 /// The shell table commands the library screen sends through its one invoke (`commands::library_view::library_screen_command`):
-/// its view-state writes and `slot.openUnique` (the empty-slot menu's "Library n"). The invoke runs the table's own handler, so a
-/// click and a relayed LLM call land on the same function (ADR-0081 decision 3); a name outside this list is refused there.
-pub const SCREEN_COMMANDS: [&str; 7] = [
+/// its view-state writes, `libraryView.open` (the empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place)
+/// and `slot.focusLast` (a link to an agent's preset slot). The invoke runs the table's own handler, so a click and a relayed LLM
+/// call land on the same function (ADR-0081 decision 3 · ADR-0499); a name outside this list is refused there.
+/// ★`#[agent_ref]` fields must already be UUIDs here★ — the daemon's pre-relay steps (`resolve_agent_args`, ADR-0308) do not run on
+/// this path, so the invoke refuses `libraryView.open`'s `slot_of` (and every field the screen never sends) and checks
+/// `slot.focusLast`'s `agent` is a UUID at its boundary.
+pub const SCREEN_COMMANDS: [&str; 9] = [
     "libraryView.navigate",
     "libraryView.back",
     "libraryView.forward",
     "libraryView.select",
     "libraryView.setLayout",
     "libraryView.setCollapse",
-    "slot.openUnique",
+    "libraryView.open",
+    "libraryView.reveal",
+    "slot.focusLast",
 ];
 
 /// Caps on what a write may carry — past them the write is refused, never cut. One list at its caps about fills

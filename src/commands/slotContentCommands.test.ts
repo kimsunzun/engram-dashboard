@@ -116,10 +116,9 @@ describe('slot.fill.library1–4 (ADR-0428)', () => {
     ])
   })
 
-  it("sends the shell's slot.openUnique for its number into the right-clicked area", async () => {
+  it("sends the shell's libraryView.open for its number into the right-clicked area", async () => {
     await run('slot.fill.library3', { viewId: 'view-1', slotId: 'slot-2' })
-    expect(screenMock.run).toHaveBeenCalledWith('slot.openUnique', {
-      content: 'Library',
+    expect(screenMock.run).toHaveBeenCalledWith('libraryView.open', {
       number: 3,
       view_id: 'view-1',
       slot_id: 'slot-2',

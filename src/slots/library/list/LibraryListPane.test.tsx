@@ -1,0 +1,931 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { LibraryListOk, LibraryStatusOk } from '../../../api/busTypes'
+
+const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => ({ opened: true })) }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
+
+const daemon = vi.hoisted(() => ({ busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})) }))
+vi.mock('../../../api/clientFactory', () => ({
+  agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
+}))
+
+import { BusCommandError } from '../../../api/agentClient'
+import { LIBRARY_COMMANDS } from '../../../commands/keybindings'
+import { __resetRegistryForTest, getCommand } from '../../../commands/registry'
+import type { LibraryActions } from '../libraryActions'
+import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../libraryQueries'
+import type { LibraryViewState } from '../libraryViewStore'
+import type { LibraryPaneProps } from '../paneProps'
+import { installKeybindings } from '../../../commands/keybindings'
+import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
+
+type Row = LibraryListOk['rows'][number]
+
+// The virtual window draws the rows that fit the scroll box's height; jsdom lays nothing out.
+const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
+})
+afterAll(() => {
+  if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight)
+})
+
+function row(path: string, kind: Row['kind'], extra: Partial<Row> = {}): Row {
+  return { path, kind, name: path.split('/').pop()!, references: 0, description: '', ...extra }
+}
+
+const slotMenu = vi.fn()
+
+let listAnswer: (args: { folder?: string | null; query?: string | null; kinds?: string[] | null }) => Promise<LibraryListOk>
+
+function answer(rows: Row[], folders: LibraryListOk['folders'] = [], unavailable: LibraryListOk['unavailable'] = []): LibraryListOk {
+  return { rows, folders, unavailable }
+}
+
+const STATUS: LibraryStatusOk = {
+  daemon_id: 'd',
+  config: '',
+  suggested_new: '',
+  root_generation: 1n,
+  mounts: [
+    { name: 'm', path: 'C:/m', default: true, builtin: false, writable: true, state: 'ok' },
+    { name: 'built-in', path: 'C:/b', default: false, builtin: true, writable: false, state: 'ok' },
+  ],
+}
+
+function viewState(over: Partial<LibraryViewState> = {}): LibraryViewState {
+  return {
+    folder: 'm',
+    selection: [],
+    selection_kinds: [],
+    expanded: [],
+    show_builtin: true,
+    widths: [],
+    sort_column: null,
+    sort_descending: false,
+    filter: [],
+    ...over,
+  }
+}
+
+function makeActions() {
+  return {
+    navigate: vi.fn(async (_folder: string | null) => {}),
+    back: vi.fn(async () => true),
+    forward: vi.fn(async () => true),
+    select: vi.fn(async (_paths: string[], _kinds: string[]) => {}),
+    setLayout: vi.fn(async (_change: unknown) => {}),
+    reveal: vi.fn(async (_path: string) => {}),
+    setCollapse: vi.fn(async () => {}),
+  } satisfies LibraryActions
+}
+
+function renderPane(over: Partial<LibraryViewState> = {}) {
+  const actions = makeActions()
+  const props = (v: Partial<LibraryViewState>): LibraryPaneProps => ({
+    number: 2,
+    view: viewState(v),
+    status: { data: STATUS, error: null, isPending: false, isFetching: false },
+    actions,
+  })
+  // Inside a library slot's root, which (like `LayoutLeaf`) has its own context menu.
+  const ui = (v: Partial<LibraryViewState>) => (
+    <LibraryQueryProvider>
+      <div data-library-slot="2" onContextMenu={slotMenu}>
+        <LibraryListPane {...props(v)} />
+      </div>
+    </LibraryQueryProvider>
+  )
+  const result = render(ui(over))
+  return { actions, rerender: (v: Partial<LibraryViewState>) => result.rerender(ui(v)) }
+}
+
+const rowPaths = () => [...document.querySelectorAll('[data-library-list-row]')].map(r => r.getAttribute('data-library-list-row'))
+const rowOf = (path: string) =>
+  [...document.querySelectorAll<HTMLElement>('[data-library-list-row]')].find(r => r.getAttribute('data-library-list-row') === path)!
+const listCalls = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.list').map(([, a]) => a)
+const menuItem = (id: string) => document.querySelector(`[data-library-list-menu-item="${id}"]`) as HTMLElement
+const body = () => document.querySelector('[data-library-list-body]') as HTMLElement
+
+beforeEach(() => {
+  __resetRegistryForTest()
+  slotMenu.mockClear()
+  shell.invoke.mockClear()
+  daemon.busCommand.mockReset()
+  daemon.busCommand.mockImplementation(async (name, args) => {
+    if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+    if (name === 'library.refresh') return { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] }
+    return {}
+  })
+  listAnswer = async () =>
+    answer(
+      [
+        row('m/b.md', 'Instruction', { references: 3, description: 'Rules for b' }),
+        row('m/a.yaml', 'Preset'),
+        row('m/skill', 'Skill', { description: 'A skill' }),
+      ],
+      [{ path: 'm/sub', name: 'sub' }],
+    )
+})
+
+afterEach(() => {
+  cleanup()
+  clearLibraryQueriesForTest()
+  vi.useRealTimers()
+})
+
+describe('LibraryListPane — the folder list (PRD R12)', () => {
+  it("draws the folder's items: folders first, the kind word, references, the description or a dimmed 'No description'", async () => {
+    renderPane()
+    await waitFor(() => expect(rowPaths()).toEqual(['m/skill', 'm/sub', 'm/a.yaml', 'm/b.md']))
+    expect(listCalls()).toEqual([{ folder: 'm', query: null, kinds: null }])
+    const b = rowOf('m/b.md')
+    expect(b.textContent).toContain('Instruction')
+    expect(b.textContent).toContain('Rules for b')
+    expect(b.querySelectorAll('[role="gridcell"]')[2].textContent).toBe('3')
+    const a = rowOf('m/a.yaml')
+    expect(a.querySelector('.library-list-dimmed')?.textContent).toBe('No description')
+    expect(rowOf('m/sub').textContent).not.toContain('No description')
+  })
+
+  it('at the top a mount shows its state cue with the reason as tooltip; the built-in goes last; Show built-in off hides it', async () => {
+    listAnswer = async () =>
+      answer([], [
+        { path: 'built-in', name: 'built-in', state: 'ok' },
+        { path: 'team', name: 'team', state: 'unreadable', state_why: 'access denied' },
+        { path: 'alpha', name: 'alpha', state: 'ok' },
+      ])
+    const { rerender } = renderPane({ folder: null })
+    await waitFor(() => expect(rowPaths()).toEqual(['alpha', 'team', 'built-in']))
+    const cue = screen.getByTitle('access denied')
+    expect(cue.textContent).toBe('(unreadable)')
+    rerender({ folder: null, show_builtin: false })
+    expect(rowPaths()).toEqual(['alpha', 'team'])
+  })
+
+  it('a broken row shows its reason code in place of the description', async () => {
+    listAnswer = async () => answer([row('m/x.yaml', null, { state: { code: 'yaml-syntax', args: {} } })])
+    renderPane()
+    await waitFor(() => expect(rowOf('m/x.yaml')).toBeTruthy())
+    expect(rowOf('m/x.yaml').textContent).toContain('Cannot be read: yaml-syntax')
+    expect(rowOf('m/x.yaml').textContent).toContain('Unknown')
+  })
+
+  it('an empty folder shows its one line; with a filter on, the filter line', async () => {
+    listAnswer = async () => answer([])
+    const { rerender } = renderPane()
+    expect(await screen.findByText('This folder is empty.')).toBeTruthy()
+    rerender({ filter: ['preset'] })
+    expect(await screen.findByText('Nothing here matches the filter.')).toBeTruthy()
+  })
+
+  it('a refused read shows its reason', async () => {
+    listAnswer = async () => {
+      throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
+    }
+    renderPane()
+    expect(await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')).toBeTruthy()
+  })
+})
+
+describe('LibraryListPane — selection and opening', () => {
+  it('a click selects one item with its kind; Ctrl adds to the selection; Shift takes the range from the last click', async () => {
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/sub'))
+    expect(actions.select).toHaveBeenLastCalledWith(['m/sub'], ['folder'])
+    fireEvent.click(rowOf('m/b.md'), { shiftKey: true })
+    expect(actions.select).toHaveBeenLastCalledWith(['m/sub', 'm/a.yaml', 'm/b.md'], ['folder', 'preset', 'instruction'])
+    // The writes settle, then the shell's notice brings its selection.
+    await act(async () => {})
+    rerender({ selection: ['m/sub'] })
+    fireEvent.click(rowOf('m/skill'), { ctrlKey: true })
+    expect(actions.select).toHaveBeenLastCalledWith(['m/sub', 'm/skill'], ['folder', 'skill'])
+    rerender({ selection: ['m/sub', 'm/skill'] })
+    fireEvent.click(rowOf('m/sub'), { ctrlKey: true })
+    expect(actions.select).toHaveBeenLastCalledWith(['m/skill'], ['skill'])
+  })
+
+  it("draws the shell's selection and the one focused row", async () => {
+    renderPane({ selection: ['m/a.yaml', 'm/b.md'] })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    expect(rowOf('m/a.yaml').getAttribute('aria-selected')).toBe('true')
+    expect(rowOf('m/sub').getAttribute('aria-selected')).toBe('false')
+    fireEvent.click(rowOf('m/b.md'), { ctrlKey: true })
+    expect(rowOf('m/b.md').hasAttribute('data-focused')).toBe(true)
+    expect(rowOf('m/a.yaml').hasAttribute('data-focused')).toBe(false)
+  })
+
+  it('a click on empty space clears the selection', async () => {
+    const { actions } = renderPane({ selection: ['m/b.md'] })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(body())
+    expect(actions.select).toHaveBeenLastCalledWith([], [])
+  })
+
+  it('a double-click enters a folder or a skill folder, opens a file in the OS default app, and leaves a preset to its selection', async () => {
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.doubleClick(rowOf('m/sub'))
+    fireEvent.doubleClick(rowOf('m/skill'))
+    expect(actions.navigate.mock.calls).toEqual([['m/sub'], ['m/skill']])
+    fireEvent.doubleClick(rowOf('m/b.md'))
+    fireEvent.doubleClick(rowOf('m/a.yaml'))
+    expect(shell.invoke.mock.calls).toEqual([['os_open_path', { file: { path: 'm/b.md', skill_folder: null } }]])
+  })
+
+  it('a refused view write shows its reason in a line that can be dismissed', async () => {
+    const { actions } = renderPane()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    actions.select.mockRejectedValueOnce(new Error('layout lock poisoned'))
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/b.md'))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('The library view could not be changed: layout lock poisoned')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('LibraryListPane — sort and filter (PRD R12 · R13)', () => {
+  it('a header press sorts by that column, again reverses; the arrow is on the sorted column only; References does not sort', async () => {
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Kind' }))
+    expect(actions.setLayout).toHaveBeenLastCalledWith({ sort_column: 'kind', sort_descending: false })
+    rerender({ sort_column: 'kind', sort_descending: false })
+    expect(screen.getByRole('columnheader', { name: /Kind/ }).getAttribute('aria-sort')).toBe('ascending')
+    expect(screen.getByRole('columnheader', { name: /Name/ }).getAttribute('aria-sort')).toBe('none')
+    expect(rowPaths()).toEqual(['m/skill', 'm/sub', 'm/b.md', 'm/a.yaml'])
+    fireEvent.click(screen.getByRole('button', { name: /Kind/ }))
+    expect(actions.setLayout).toHaveBeenLastCalledWith({ sort_column: 'kind', sort_descending: true })
+    expect(screen.queryByRole('button', { name: 'References' })).toBeNull()
+  })
+
+  it('the list asks only the checked kinds — a skill with its SKILL.md kind', async () => {
+    renderPane({ filter: ['skill', 'preset'] })
+    await waitFor(() => expect(listCalls()).toEqual([{ folder: 'm', query: null, kinds: ['Skill', 'SkillFile', 'Preset'] }]))
+  })
+
+  it('Filter ▾ holds a check per kind and "Remove all filters"; a check writes the filter in its fixed order', async () => {
+    const { actions } = renderPane({ filter: ['preset'] })
+    fireEvent.click(screen.getByRole('button', { name: /Filter/ }))
+    expect(menuItem('preset').getAttribute('aria-checked')).toBe('true')
+    expect(menuItem('hook').getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(menuItem('instruction'))
+    expect(actions.setLayout).toHaveBeenLastCalledWith({ filter: ['instruction', 'preset'] })
+    fireEvent.click(screen.getByRole('button', { name: /Filter/ }))
+    fireEvent.click(menuItem('remove-all'))
+    expect(actions.setLayout).toHaveBeenLastCalledWith({ filter: [] })
+  })
+})
+
+describe('LibraryListPane — search (PRD R12 · SD6)', () => {
+  beforeEach(() => {
+    listAnswer = async args =>
+      args.query
+        ? answer([row('m/sub/Abc.md', 'Instruction'), row('m/abx.yaml', 'Preset')])
+        : answer([row('m/b.md', 'Instruction')], [{ path: 'm/sub', name: 'sub' }])
+  })
+
+  it('typing lists the hits over the folder: no folder lines, a Location column, matched characters marked', async () => {
+    renderPane()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'ab' } })
+    await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md', 'm/abx.yaml']))
+    expect(listCalls()).toContainEqual({ folder: 'm', query: 'ab', kinds: null })
+    expect(screen.getByRole('columnheader', { name: /Location/ })).toBeTruthy()
+    expect([...rowOf('m/sub/Abc.md').querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Ab'])
+  })
+
+  it('pressing a location goes to that folder', async () => {
+    const { actions } = renderPane()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'ab' } })
+    await waitFor(() => expect(rowOf('m/sub/Abc.md')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'm/sub' }))
+    expect(actions.navigate).toHaveBeenCalledWith('m/sub')
+  })
+
+  it('Esc or the ✕ clears the search and the folder comes back; a folder change clears it too', async () => {
+    const { rerender } = renderPane()
+    const box = screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement
+    fireEvent.change(box, { target: { value: 'ab' } })
+    await waitFor(() => expect(rowOf('m/abx.yaml')).toBeTruthy())
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(box.value).toBe('')
+    await waitFor(() => expect(rowPaths()).toEqual(['m/sub', 'm/b.md']))
+    fireEvent.change(box, { target: { value: 'ab' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(box.value).toBe('')
+    fireEvent.change(box, { target: { value: 'ab' } })
+    rerender({ folder: 'm/sub' })
+    expect(box.value).toBe('')
+  })
+
+  it('no hits = one line naming the term and the folder', async () => {
+    listAnswer = async args => answer(args.query ? [] : [row('m/b.md', 'Instruction')])
+    renderPane()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'zz' } })
+    expect(await screen.findByText('No results for "zz" in m')).toBeTruthy()
+  })
+
+  it('a search from the top names the mounts it could not search', async () => {
+    listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }])
+    renderPane({ folder: null })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    const line = await screen.findByText('team was not searched (missing)')
+    expect(line.getAttribute('title')).toBe('C:/gone')
+    expect(await screen.findByText('No results for "x" in Library 2')).toBeTruthy()
+  })
+})
+
+describe('LibraryListPane — New and Refresh (PRD R17)', () => {
+  function openNewMenu(): void {
+    fireEvent.contextMenu(body())
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+  }
+
+  it('New ▸ Markdown makes the next free English name, selects it, and Enter in its name field renames it', async () => {
+    let made = false
+    listAnswer = async () =>
+      answer([row('m/New markdown.md', 'Instruction'), ...(made ? [row('m/New markdown (2).md', 'Instruction')] : [])])
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.newFile') {
+        made = true
+        return { path: 'm/New markdown (2).md' }
+      }
+      return {}
+    })
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/New markdown.md')).toBeTruthy())
+    openNewMenu()
+    fireEvent.click(menuItem('markdown'))
+    await waitFor(() => expect(actions.select).toHaveBeenCalledWith(['m/New markdown (2).md'], ['instruction']))
+    expect(daemon.busCommand).toHaveBeenCalledWith('library.newFile', { folder: 'm', name: 'New markdown (2).md', kind: 'Markdown', root_generation: 1n })
+    const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'New markdown (2)'.length])
+    fireEvent.change(field, { target: { value: 'notes.md' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(actions.select).toHaveBeenLastCalledWith(['m/notes.md'], ['instruction']))
+    expect(daemon.busCommand).toHaveBeenCalledWith('library.rename', { path: 'm/New markdown (2).md', name: 'notes.md', root_generation: 1n })
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  })
+
+  it('Esc in the name field keeps the default name — no rename', async () => {
+    let made = false
+    listAnswer = async () => answer([], made ? [{ path: 'm/New folder', name: 'New folder' }] : [])
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.newFolder') {
+        made = true
+        return { path: 'm/New folder' }
+      }
+      return {}
+    })
+    renderPane()
+    await screen.findByText('This folder is empty.')
+    openNewMenu()
+    fireEvent.click(menuItem('folder'))
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    expect(daemon.busCommand.mock.calls.filter(([n]) => n === 'library.rename')).toEqual([])
+  })
+
+  it('a name the list did not show (name-exists) moves on to the next number', async () => {
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.newFolder' && (args as { name: string }).name === 'New folder') {
+        throw new BusCommandError({ code: 'CONFLICT', message: 'taken', args: { code: 'name-exists', args: {} } })
+      }
+      if (name === 'library.newFolder') return { path: `m/${(args as { name: string }).name}` }
+      return {}
+    })
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    openNewMenu()
+    fireEvent.click(menuItem('folder'))
+    await waitFor(() => expect(actions.select).toHaveBeenCalledWith(['m/New folder (2)'], ['folder']))
+  })
+
+  it('a refused New shows its reason', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      throw new BusCommandError({ code: 'CONFLICT', message: 'no write', args: { code: 'library-write-failed' } })
+    })
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    openNewMenu()
+    fireEvent.click(menuItem('preset'))
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not create New preset.yaml: CONFLICT: no write')
+  })
+
+  it('"hooks.json" is last, left out at a mount\'s top, and makes no name field', async () => {
+    const { rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    openNewMenu()
+    const ids = () => [...document.querySelectorAll('[data-library-list-menu-flyout] [data-library-list-menu-item]')].map(e => e.getAttribute('data-library-list-menu-item'))
+    expect(ids()).toEqual(['folder', 'markdown', 'settings', 'preset'])
+    fireEvent.mouseDown(document.body)
+    rerender({ folder: 'm/sub' })
+    await waitFor(() => expect(listCalls()).toContainEqual({ folder: 'm/sub', query: null, kinds: null }))
+    let made = false
+    listAnswer = async () => answer(made ? [row('m/sub/hooks.json', 'HookFile')] : [row('m/sub/a.md', 'Instruction')])
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.newFile') {
+        made = true
+        return { path: 'm/sub/hooks.json' }
+      }
+      return {}
+    })
+    openNewMenu()
+    expect(ids()).toEqual(['folder', 'markdown', 'settings', 'preset', 'hooks'])
+    fireEvent.click(menuItem('hooks'))
+    await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.newFile', { folder: 'm/sub', name: 'hooks.json', kind: 'Hook', root_generation: 1n }))
+    // The made row is drawn — and it has no name field.
+    await waitFor(() => expect(rowOf('m/sub/hooks.json')).toBeTruthy())
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  })
+
+  it('New is disabled at the top and in the built-in mount; while searching the menu holds only Refresh', async () => {
+    const { rerender } = renderPane({ folder: null })
+    const newRow = () => document.querySelector('[data-library-list-menu-container="new"] [role="menuitem"]')!
+    fireEvent.contextMenu(body())
+    expect(newRow().getAttribute('aria-disabled')).toBe('true')
+    fireEvent.mouseDown(document.body)
+    rerender({ folder: 'built-in' })
+    fireEvent.contextMenu(body())
+    expect(newRow().getAttribute('aria-disabled')).toBe('true')
+    fireEvent.mouseDown(document.body)
+    rerender({ folder: 'm' })
+    fireEvent.contextMenu(body())
+    expect(newRow().getAttribute('aria-disabled')).toBeNull()
+    fireEvent.mouseDown(document.body)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    await waitFor(() => expect(listCalls()).toContainEqual({ folder: 'm', query: 'x', kinds: null }))
+    fireEvent.contextMenu(body())
+    expect(document.querySelector('[data-library-list-menu-container="new"]')).toBeNull()
+    expect(menuItem('refresh')).toBeTruthy()
+  })
+
+  it('Refresh re-reads the folder from disk (library.refresh) and then the list', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.contextMenu(body())
+    fireEvent.click(menuItem('refresh'))
+    await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.refresh', { folder: 'm' }))
+    await waitFor(() => expect(listCalls()).toHaveLength(2))
+  })
+
+  it("a row's menu opens it and refreshes; it selects the row first", async () => {
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('m/sub'))
+    expect(actions.select).toHaveBeenLastCalledWith(['m/sub'], ['folder'])
+    fireEvent.click(menuItem('open'))
+    expect(actions.navigate).toHaveBeenCalledWith('m/sub')
+  })
+})
+
+describe('LibraryListPane — the indexing cue and the history keys', () => {
+  it('"Indexing…" shows only once a read has been pending for the delay, and goes with the answer', async () => {
+    vi.useFakeTimers()
+    let answerRead: (ok: LibraryListOk) => void = () => {}
+    listAnswer = () => new Promise(resolve => (answerRead = resolve))
+    renderPane()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(listCalls()).toHaveLength(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INDEXING_CUE_DELAY_MS - 1)
+    })
+    expect(screen.queryByText('Indexing…')).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(screen.getByText('Indexing…')).toBeTruthy()
+    await act(async () => {
+      answerRead(answer([row('m/b.md', 'Instruction')]))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByText('Indexing…')).toBeNull()
+    expect(rowPaths()).toEqual(['m/b.md'])
+  })
+
+  it('registers the back / forward commands the Alt+← → rows run', async () => {
+    expect(getCommand(LIBRARY_COMMANDS.back)).toBeUndefined()
+    renderPane()
+    expect(getCommand(LIBRARY_COMMANDS.back)).toBeDefined()
+    expect(getCommand(LIBRARY_COMMANDS.forward)).toBeDefined()
+  })
+})
+
+describe('LibraryListPane — review round 1', () => {
+  const madeListing = (made: () => Row[]) => {
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.newFile') return { path: `${(args as { folder: string }).folder}/${(args as { name: string }).name}` }
+      if (name === 'library.newFolder') return { path: `${(args as { parent: string }).parent}/${(args as { name: string }).name}` }
+      return {}
+    })
+    return made
+  }
+
+  it("a right-click on the list's empty space opens only the list's menu, not the slot's", async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.contextMenu(body())
+    expect(menuItem('refresh')).toBeTruthy()
+    expect(slotMenu).not.toHaveBeenCalled()
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(rowOf('m/b.md'))
+    expect(slotMenu).not.toHaveBeenCalled()
+  })
+
+  it('a folder row\'s New makes the item inside that folder and goes there; a file row\'s makes it here; a mount row has none', async () => {
+    madeListing(() => [])
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('m/b.md'))
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    fireEvent.click(menuItem('settings'))
+    await waitFor(() =>
+      expect(daemon.busCommand).toHaveBeenCalledWith('library.newFile', { folder: 'm', name: 'New settings.yaml', kind: 'Settings', root_generation: 1n }),
+    )
+    fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Name' }), { key: 'Escape' })
+    fireEvent.contextMenu(rowOf('m/sub'))
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    fireEvent.click(menuItem('markdown'))
+    await waitFor(() => expect(actions.navigate).toHaveBeenCalledWith('m/sub'))
+    expect(daemon.busCommand).toHaveBeenCalledWith('library.newFile', { folder: 'm/sub', name: 'New markdown.md', kind: 'Markdown', root_generation: 1n })
+    await waitFor(() => expect(actions.select).toHaveBeenLastCalledWith(['m/sub/New markdown.md'], ['instruction']))
+    // The shell's notice brings the folder: the made item is drawn there with its name field, before the list answers with it.
+    listAnswer = async () => answer([])
+    rerender({ folder: 'm/sub' })
+    expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy()
+    expect(rowOf('m/sub/New markdown.md')).toBeTruthy()
+
+    listAnswer = async () => answer([], [{ path: 'm', name: 'm', state: 'ok' }])
+    rerender({ folder: null })
+    await waitFor(() => expect(rowOf('m')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('m'))
+    expect(document.querySelector('[data-library-list-menu-container="new"]')).toBeNull()
+    expect(menuItem('open')).toBeTruthy()
+  })
+
+  it("a skill folder row's New has hooks.json disabled (refused beside SKILL.md)", async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/skill')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('m/skill'))
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    expect(menuItem('hooks').getAttribute('aria-disabled')).toBe('true')
+    expect(menuItem('markdown').getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('an item the filter leaves out stays drawn with its name field until the edit ends, then the filter applies', async () => {
+    madeListing(() => [])
+    listAnswer = async () => answer([row('m/a.yaml', 'Preset')])
+    renderPane({ filter: ['preset'] })
+    await waitFor(() => expect(rowOf('m/a.yaml')).toBeTruthy())
+    fireEvent.contextMenu(body())
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    fireEvent.click(menuItem('markdown'))
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    expect(rowOf('m/New markdown.md')).toBeTruthy()
+    fireEvent.change(field, { target: { value: 'rules.md' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.rename', { path: 'm/New markdown.md', name: 'rules.md', root_generation: 1n }))
+    expect(rowOf('m/New markdown.md')).toBeUndefined()
+    expect(rowPaths()).toEqual(['m/a.yaml'])
+  })
+
+  it('an item made past the drawn window is scrolled to, so its name field shows', async () => {
+    const scrollTo = vi.fn(function (this: HTMLElement, options: ScrollToOptions) {
+      Object.defineProperty(this, 'scrollTop', { configurable: true, value: options.top ?? 0 })
+      this.dispatchEvent(new Event('scroll'))
+    })
+    const had = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo')
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: scrollTo })
+    // The virtual window clamps a scroll to the content's height, which jsdom reports as 0.
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 100_000 })
+    try {
+      madeListing(() => [])
+      const many = Array.from({ length: 80 }, (_, i) => row(`m/a${String(i).padStart(2, '0')}.md`, 'Instruction'))
+      listAnswer = async () => answer(many)
+      renderPane()
+      await waitFor(() => expect(rowOf('m/a00.md')).toBeTruthy())
+      expect(rowOf('m/a79.md')).toBeUndefined()
+      fireEvent.contextMenu(body())
+      fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+      fireEvent.click(menuItem('markdown'))
+      expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy()
+      expect(scrollTo).toHaveBeenCalled()
+      expect(rowOf('m/New markdown.md')).toBeTruthy()
+    } finally {
+      if (had) Object.defineProperty(HTMLElement.prototype, 'scrollTo', had)
+      else delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo
+      delete (HTMLElement.prototype as { scrollHeight?: unknown }).scrollHeight
+    }
+  })
+
+  it('two quick Ctrl-clicks before any notice both count', async () => {
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/a.yaml'), { ctrlKey: true })
+    fireEvent.click(rowOf('m/b.md'), { ctrlKey: true })
+    expect(actions.select).toHaveBeenLastCalledWith(['m/a.yaml', 'm/b.md'], ['preset', 'instruction'])
+  })
+
+  it("the selection's kinds cover rows no longer drawn — a search hit, and a selection from before (the shell's kinds)", async () => {
+    listAnswer = async args =>
+      args.query ? answer([row('m/sub/x.yaml', 'Preset')]) : answer([row('m/b.md', 'Instruction')], [{ path: 'm/sub', name: 'sub' }])
+    const { actions } = renderPane({ selection: ['old/s'], selection_kinds: ['skill'] })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    await waitFor(() => expect(rowOf('m/sub/x.yaml')).toBeTruthy())
+    fireEvent.click(rowOf('m/sub/x.yaml'))
+    expect(actions.select).toHaveBeenLastCalledWith(['m/sub/x.yaml'], ['preset'])
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search' }), { key: 'Escape' })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/b.md'), { ctrlKey: true })
+    expect(actions.select).toHaveBeenLastCalledWith(['m/sub/x.yaml', 'm/b.md'], ['preset', 'instruction'])
+  })
+
+  it("a path never drawn here brings the shell's selection kinds", async () => {
+    const { actions } = renderPane({ selection: ['old/s'], selection_kinds: ['skill'] })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/b.md'), { ctrlKey: true })
+    expect(actions.select).toHaveBeenLastCalledWith(['old/s', 'm/b.md'], ['instruction', 'skill'])
+  })
+
+  it('a hit matched only by its description has the match marked there', async () => {
+    listAnswer = async args => answer(args.query ? [row('m/z.md', 'Instruction', { description: 'Deploy rules' })] : [])
+    renderPane()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'deploy' } })
+    await waitFor(() => expect(rowOf('m/z.md')).toBeTruthy())
+    expect([...rowOf('m/z.md').querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Deploy'])
+  })
+
+  describe('keys', () => {
+    let dispose: (() => void) | null = null
+    afterEach(() => {
+      dispose?.()
+      dispose = null
+    })
+
+    it('↓ ↑ move the focused row and select it; Shift extends; Home / End; Ctrl+A selects all', async () => {
+      const { actions } = renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      body().focus()
+      fireEvent.keyDown(body(), { key: 'ArrowDown' })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/skill'], ['skill'])
+      fireEvent.keyDown(body(), { key: 'ArrowDown' })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/sub'], ['folder'])
+      expect(rowOf('m/sub').hasAttribute('data-focused')).toBe(true)
+      fireEvent.keyDown(body(), { key: 'ArrowDown', shiftKey: true })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/sub', 'm/a.yaml'], ['folder', 'preset'])
+      fireEvent.keyDown(body(), { key: 'ArrowUp' })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/sub'], ['folder'])
+      fireEvent.keyDown(body(), { key: 'End' })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/b.md'], ['instruction'])
+      fireEvent.keyDown(body(), { key: 'Home' })
+      expect(actions.select).toHaveBeenLastCalledWith(['m/skill'], ['skill'])
+      expect(fireEvent.keyDown(body(), { key: 'a', ctrlKey: true })).toBe(false)
+      expect(actions.select).toHaveBeenLastCalledWith(['m/skill', 'm/sub', 'm/a.yaml', 'm/b.md'], ['skill', 'folder', 'preset', 'instruction'])
+    })
+
+    it('Enter opens the focused row; Backspace and Alt+↑ go to the parent folder, not above the top', async () => {
+      const { actions, rerender } = renderPane({ folder: 'm/sub' })
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      fireEvent.keyDown(body(), { key: 'ArrowDown' })
+      fireEvent.keyDown(body(), { key: 'Enter' })
+      expect(actions.navigate).toHaveBeenLastCalledWith('m/skill')
+      fireEvent.keyDown(body(), { key: 'Backspace' })
+      expect(actions.navigate).toHaveBeenLastCalledWith('m')
+      rerender({ folder: 'm' })
+      fireEvent.keyDown(body(), { key: 'ArrowUp', altKey: true })
+      expect(actions.navigate).toHaveBeenLastCalledWith(null)
+      rerender({ folder: null })
+      const calls = actions.navigate.mock.calls.length
+      fireEvent.keyDown(body(), { key: 'Backspace' })
+      expect(actions.navigate.mock.calls.length).toBe(calls)
+    })
+
+    it('keys typed in the name field stay there', async () => {
+      madeListing(() => [])
+      const { actions } = renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      fireEvent.contextMenu(body())
+      fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+      fireEvent.click(menuItem('folder'))
+      const field = await screen.findByRole('textbox', { name: 'Name' })
+      const before = actions.navigate.mock.calls.length
+      expect(fireEvent.keyDown(field, { key: 'Backspace' })).toBe(true)
+      expect(fireEvent.keyDown(field, { key: 'Home' })).toBe(true)
+      expect(actions.navigate.mock.calls.length).toBe(before)
+    })
+
+    it('F5 anywhere in the slot refreshes the folder; Ctrl+F focuses the search box — both keep the webview from acting', async () => {
+      dispose = installKeybindings(undefined, false)
+      renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      body().focus()
+      expect(fireEvent.keyDown(body(), { key: 'F5' })).toBe(false)
+      await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.refresh', { folder: 'm' }))
+      expect(fireEvent.keyDown(body(), { key: 'f', ctrlKey: true })).toBe(false)
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Search' }))
+    })
+  })
+
+  it('the cue also follows the folders read — a pending catalog read past the delay shows it', async () => {
+    vi.useFakeTimers()
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.folders') return new Promise(() => {})
+      return {}
+    })
+    renderPane()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(rowPaths().length).toBeGreaterThan(0)
+    expect(daemon.busCommand.mock.calls.some(([n]) => n === 'library.folders')).toBe(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INDEXING_CUE_DELAY_MS)
+    })
+    expect(screen.getByText('Indexing…')).toBeTruthy()
+  })
+
+  it('typing sends one search once it settles, and the folder stays drawn while the hits load', async () => {
+    vi.useFakeTimers()
+    let answerSearch: (ok: LibraryListOk) => void = () => {}
+    listAnswer = args =>
+      args.query ? new Promise(resolve => (answerSearch = resolve)) : Promise.resolve(answer([row('m/b.md', 'Instruction')]))
+    renderPane()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    const box = screen.getByRole('textbox', { name: 'Search' })
+    fireEvent.change(box, { target: { value: 'a' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS - 1)
+    })
+    fireEvent.change(box, { target: { value: 'ab' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS)
+    })
+    expect(listCalls().filter(a => (a as { query: string | null }).query !== null)).toEqual([{ folder: 'm', query: 'ab', kinds: null }])
+    expect(rowPaths()).toEqual(['m/b.md'])
+    await act(async () => {
+      answerSearch(answer([row('m/abc.md', 'Instruction')]))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(rowPaths()).toEqual(['m/abc.md'])
+  })
+})
+
+describe('LibraryListPane — review round 2', () => {
+  const answering = (extra: (name: string, args: Record<string, unknown>) => unknown) => {
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      const a = args as Record<string, unknown>
+      const answer = extra(name, a)
+      if (answer !== undefined) return answer
+      if (name === 'library.newFile') return { path: `${a.folder}/${a.name}` }
+      if (name === 'library.newFolder') return { path: `${a.parent}/${a.name}` }
+      return {}
+    })
+  }
+  const newFrom = (target: HTMLElement, id: string) => {
+    fireEvent.contextMenu(target)
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    fireEvent.click(menuItem(id))
+  }
+
+  describe('F5 and Ctrl+F in a text field of the list', () => {
+    let dispose: (() => void) | null = null
+    afterEach(() => {
+      dispose?.()
+      dispose = null
+    })
+
+    it('F5 in the search box refreshes (no webview reload); Ctrl+F in the name field goes to the search box', async () => {
+      answering(() => undefined)
+      dispose = installKeybindings(undefined, false)
+      renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      const box = screen.getByRole('textbox', { name: 'Search' })
+      box.focus()
+      expect(fireEvent.keyDown(box, { key: 'F5' })).toBe(false)
+      await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.refresh', { folder: 'm' }))
+      newFrom(body(), 'folder')
+      const field = await screen.findByRole('textbox', { name: 'Name' })
+      field.focus()
+      expect(fireEvent.keyDown(field, { key: 'F5' })).toBe(false)
+      expect(fireEvent.keyDown(field, { key: 'f', ctrlKey: true })).toBe(false)
+      expect(document.activeElement).toBe(box)
+    })
+  })
+
+  it('Enter on a Location button is the button\'s own — the list does not open its focused row', async () => {
+    listAnswer = async args => answer(args.query ? [row('m/sub/x.md', 'Instruction')] : [row('m/b.md', 'Instruction')])
+    const { actions } = renderPane()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    await waitFor(() => expect(rowOf('m/sub/x.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/sub/x.md'))
+    const location = screen.getByRole('button', { name: 'm/sub' })
+    location.focus()
+    expect(fireEvent.keyDown(location, { key: 'Enter' })).toBe(true)
+    expect(shell.invoke).not.toHaveBeenCalled()
+    expect(actions.navigate).not.toHaveBeenCalled()
+  })
+
+  it('a New answered after the list moved elsewhere only leaves the item — no move back, no name field', async () => {
+    let finish: (ok: { path: string }) => void = () => {}
+    answering(name => (name === 'library.newFile' ? new Promise(resolve => (finish = resolve)) : undefined))
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    newFrom(rowOf('m/sub'), 'markdown')
+    await waitFor(() => expect(daemon.busCommand.mock.calls.some(([n]) => n === 'library.newFile')).toBe(true))
+    rerender({ folder: 'elsewhere' })
+    await act(async () => {
+      finish({ path: 'm/sub/New markdown.md' })
+    })
+    expect(actions.navigate).not.toHaveBeenCalled()
+    expect(actions.select.mock.calls.some(([paths]) => paths.includes('m/sub/New markdown.md'))).toBe(false)
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  })
+
+  it('the rename after New carries the generation the item was made under; a refusal shows in the field with what was typed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answering(name => {
+      if (name === 'library.rename') {
+        throw new BusCommandError({ code: 'CONFLICT', message: 'mounts changed', args: { code: 'root-generation-stale' } })
+      }
+      return undefined
+    })
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'preset')
+    await waitFor(() =>
+      expect(daemon.busCommand).toHaveBeenCalledWith('library.newFile', { folder: 'm', name: 'New preset.yaml', kind: 'Preset', root_generation: 1n }),
+    )
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    fireEvent.change(field, { target: { value: 'team.yaml' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() =>
+      expect(daemon.busCommand).toHaveBeenCalledWith('library.rename', { path: 'm/New preset.yaml', name: 'team.yaml', root_generation: 1n }),
+    )
+    const again = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+    expect(again.value).toBe('team.yaml')
+    expect(again.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByRole('alert').textContent).toBe('Could not rename New preset.yaml: CONFLICT: mounts changed')
+    fireEvent.keyDown(again, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  })
+
+  it('a refused read after New keeps the new row and its field drawn, the reason above', async () => {
+    let made = false
+    listAnswer = async () => {
+      if (made) throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
+      return answer([row('m/b.md', 'Instruction')])
+    }
+    answering(name => {
+      if (name === 'library.newFolder') made = true
+      return undefined
+    })
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'folder')
+    expect(await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')).toBeTruthy()
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBeTruthy()
+    expect(rowPaths()).toEqual(['m/New folder'])
+  })
+
+  it('while the next search loads, no "No results" names the new term and no folder line stands in', async () => {
+    let answerNext: (ok: LibraryListOk) => void = () => {}
+    listAnswer = args => {
+      if (args.query === 'zz') return Promise.resolve(answer([]))
+      if (args.query) return new Promise(resolve => (answerNext = resolve))
+      return Promise.resolve(answer([row('m/b.md', 'Instruction')], [{ path: 'm/sub', name: 'sub' }]))
+    }
+    renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    const box = screen.getByRole('textbox', { name: 'Search' })
+    fireEvent.change(box, { target: { value: 'q' } })
+    await waitFor(() => expect(listCalls()).toContainEqual({ folder: 'm', query: 'q', kinds: null }))
+    expect(rowOf('m/sub')).toBeUndefined()
+    await act(async () => answerNext(answer([])))
+    fireEvent.change(box, { target: { value: 'zz' } })
+    expect(await screen.findByText('No results for "zz" in m')).toBeTruthy()
+    fireEvent.change(box, { target: { value: 'zzz' } })
+    await waitFor(() => expect(listCalls()).toContainEqual({ folder: 'm', query: 'zzz', kinds: null }))
+    expect(screen.queryByText(/No results for/)).toBeNull()
+    await act(async () => answerNext(answer([])))
+    expect(await screen.findByText('No results for "zzz" in m')).toBeTruthy()
+  })
+})

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { FOCUS_SCOPE_ATTR, focusWithin } from './focusScope'
+import { FOCUS_SCOPE_ATTR, focusedLibraryNumber, focusWithin, LIBRARY_SLOT_ATTR } from './focusScope'
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -60,5 +60,27 @@ describe('focusWithin', () => {
     expect(focusWithin('ed')).toBe(false)
     expect(focusWithin('inner')).toBe(true)
     expect(focusWithin('outer')).toBe(true)
+  })
+})
+
+describe('focusedLibraryNumber', () => {
+  function librarySlot(number: string): HTMLElement {
+    const root = document.createElement('div')
+    root.setAttribute(LIBRARY_SLOT_ATTR, number)
+    document.body.appendChild(root)
+    return root
+  }
+
+  it('the focus inside a library slot → its number', () => {
+    librarySlot('1')
+    focusable(librarySlot('3'))
+    expect(focusedLibraryNumber()).toBe(3)
+  })
+
+  it('the focus outside every library slot, or on <body> → null', () => {
+    librarySlot('2')
+    expect(focusedLibraryNumber()).toBeNull()
+    focusable(document.body)
+    expect(focusedLibraryNumber()).toBeNull()
   })
 })

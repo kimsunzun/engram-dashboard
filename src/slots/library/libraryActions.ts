@@ -9,7 +9,7 @@ export type { LibrarySortColumn }
 
 /** A layout write — each field omitted keeps its value. `sort_column: null` = the default order (folders first, then name). */
 export interface LibraryLayoutChange {
-  /** The screen's pane sizes — what each entry means is `LibrarySlot`'s (`PANE_WIDTHS` there). */
+  /** The screen's pane sizes — what each entry means is `LibrarySlot`'s (`DEFAULT_PANE_WIDTHS` there). */
   widths?: number[]
   sort_column?: LibrarySortColumn | null
   sort_descending?: boolean
@@ -33,6 +33,11 @@ export interface LibraryActions {
   /** `kinds` = the kinds present in the selection: folder · instruction · skill · hook · settings · preset · file. */
   select(paths: string[], kinds: string[]): Promise<void>
   setLayout(change: LibraryLayoutChange): Promise<void>
+  /**
+   * Goes to an item's place in this number: opens the folders above `path` in the tree, shows its folder (back records it), selects
+   * it and shows this number's slot.
+   */
+  reveal(path: string): Promise<void>
   /** Opens or collapses one header the four numbers share (`library` · `detail.presets` · `detail.agents` · `detail.files` …). */
   setCollapse(id: string, open: boolean): Promise<void>
 }
@@ -57,6 +62,9 @@ export function libraryActions(number: number): LibraryActions {
         ...rest,
         ...(sort_column === undefined ? {} : { sort_column: sort_column ?? 'none' }),
       })
+    },
+    async reveal(path) {
+      await runLibraryScreenCommand('libraryView.reveal', { number, path })
     },
     async setCollapse(id, open) {
       await runLibraryScreenCommand('libraryView.setCollapse', { id, open })

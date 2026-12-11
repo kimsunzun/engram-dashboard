@@ -9471,9 +9471,8 @@ async fn the_library_screen_runs_the_table_handler_without_an_envelope() {
     let slot = world.empty_slot(view);
     let opened = receiver
         .run_here(
-            "slot.openUnique",
+            "libraryView.open",
             json!({
-                "content": "Library",
                 "number": 3,
                 "view_id": view.to_string(),
                 "slot_id": slot.to_string(),
@@ -9519,7 +9518,7 @@ async fn the_library_screen_runs_the_table_handler_without_an_envelope() {
 }
 
 #[test]
-fn every_library_screen_command_is_a_write_the_table_runs() {
+fn every_library_screen_command_is_in_the_table_as_a_write() {
     let (_world, ports) = World::build();
     let table = make_table(ports);
     for name in SCREEN_COMMANDS {

@@ -2,13 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { __resetRegistryForTest, register } from './registry'
-import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from './focusScope'
+import { FOCUS_SCOPE_ATTR, LIBRARY_SLOT_ATTR, PRESET_EDITOR_SCOPE } from './focusScope'
 import {
   comboOf,
   installKeybindings,
   isEditableTarget,
   isMacPlatform,
   type KeyBinding,
+  LIBRARY_COMMANDS,
   pauseKeybindings,
   PRESET_EDITOR_COMMANDS,
 } from './keybindings'
@@ -436,6 +437,27 @@ describe('installKeybindings (several rows per combination)', () => {
     expect(second).toHaveBeenCalledTimes(1)
   })
 
+  it('in a text field only a row marked beforeEditableGuard is taken; the unmarked row of the same key is passed over', () => {
+    const marked = vi.fn()
+    const plain = vi.fn()
+    register({ id: 'first.cmd', title: () => 'first', run: plain })
+    register({ id: 'second.cmd', title: () => 'second', run: marked })
+    dispose = installKeybindings(
+      [
+        { win: 'f5', mac: 'f5', command: 'first.cmd' },
+        { win: 'f5', mac: 'f5', command: 'second.cmd', beforeEditableGuard: true },
+      ],
+      false,
+    )
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    expect(press(input, { key: 'F5' }).defaultPrevented).toBe(true)
+    expect(marked).toHaveBeenCalledTimes(1)
+    expect(plain).not.toHaveBeenCalled()
+    press(document.body, { key: 'F5' })
+    expect(plain).toHaveBeenCalledTimes(1)
+  })
+
   it('no row taking the key → nothing runs and no preventDefault (the key falls through)', () => {
     const first = vi.fn()
     register({ id: 'first.cmd', title: () => 'first', run: first })
@@ -642,5 +664,111 @@ describe('installKeybindings (S25 preset editor rows of the real table)', () => 
   it('ctrl+tab with tab.next unregistered falls through', () => {
     dispose = installKeybindings(undefined, false)
     expect(press(document.body, { key: 'Tab', ctrlKey: true }).defaultPrevented).toBe(false)
+  })
+})
+
+describe('installKeybindings (S25 library rows of the real table)', () => {
+  let dispose: (() => void) | null = null
+  const spies: Record<string, Mock<() => void>> = {}
+
+  beforeEach(() => {
+    __resetRegistryForTest()
+    for (const id of Object.values(LIBRARY_COMMANDS)) {
+      spies[id] = vi.fn()
+      register({ id, title: () => id, run: spies[id] })
+    }
+  })
+
+  afterEach(() => {
+    dispose?.()
+    dispose = null
+    document.body.innerHTML = ''
+  })
+
+  function focusedButtonInLibrary(): HTMLButtonElement {
+    const root = document.createElement('div')
+    root.setAttribute(LIBRARY_SLOT_ATTR, '2')
+    const button = document.createElement('button')
+    root.appendChild(button)
+    document.body.appendChild(root)
+    button.focus()
+    return button
+  }
+
+  it('Alt+← / Alt+→ with the focus in a library slot run back / forward and stop the webview history (preventDefault)', () => {
+    const button = focusedButtonInLibrary()
+    dispose = installKeybindings(undefined, false)
+    expect(press(button, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(true)
+    expect(press(button, { key: 'ArrowRight', altKey: true }).defaultPrevented).toBe(true)
+    expect(spies[LIBRARY_COMMANDS.back]).toHaveBeenCalledTimes(1)
+    expect(spies[LIBRARY_COMMANDS.forward]).toHaveBeenCalledTimes(1)
+  })
+
+  it('Alt+← with the focus outside every library slot falls through', () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+    dispose = installKeybindings(undefined, false)
+    expect(press(outside, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(spies[LIBRARY_COMMANDS.back]).not.toHaveBeenCalled()
+  })
+
+  it('Alt+← in the search field of a library slot falls through to the field (focus guard)', () => {
+    const input = document.createElement('input')
+    focusedButtonInLibrary().parentElement!.appendChild(input)
+    input.focus()
+    dispose = installKeybindings(undefined, false)
+    expect(press(input, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(spies[LIBRARY_COMMANDS.back]).not.toHaveBeenCalled()
+  })
+
+  it('F5 / Ctrl+F with the focus in a library slot run refresh / find and stop the webview reload and find', () => {
+    const button = focusedButtonInLibrary()
+    dispose = installKeybindings(undefined, false)
+    expect(press(button, { key: 'F5' }).defaultPrevented).toBe(true)
+    expect(press(button, { key: 'f', ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(spies[LIBRARY_COMMANDS.refresh]).toHaveBeenCalledTimes(1)
+    expect(spies[LIBRARY_COMMANDS.find]).toHaveBeenCalledTimes(1)
+  })
+
+  it('F5 / Ctrl+F in a text field of a library slot are still taken (beforeEditableGuard); Alt+← there is not', () => {
+    const input = document.createElement('input')
+    focusedButtonInLibrary().parentElement!.appendChild(input)
+    input.focus()
+    dispose = installKeybindings(undefined, false)
+    expect(press(input, { key: 'F5' }).defaultPrevented).toBe(true)
+    expect(press(input, { key: 'f', ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(press(input, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(spies[LIBRARY_COMMANDS.refresh]).toHaveBeenCalledTimes(1)
+    expect(spies[LIBRARY_COMMANDS.find]).toHaveBeenCalledTimes(1)
+    expect(spies[LIBRARY_COMMANDS.back]).not.toHaveBeenCalled()
+  })
+
+  it('F5 outside every library slot falls through (the webview reloads as before)', () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+    dispose = installKeybindings(undefined, false)
+    expect(press(outside, { key: 'F5' }).defaultPrevented).toBe(false)
+    expect(spies[LIBRARY_COMMANDS.refresh]).not.toHaveBeenCalled()
+  })
+
+  it('Mac: Cmd+R / Cmd+F run refresh / find', () => {
+    const button = focusedButtonInLibrary()
+    dispose = installKeybindings(undefined, true)
+    press(button, { key: 'r', metaKey: true })
+    press(button, { key: 'f', metaKey: true })
+    expect(spies[LIBRARY_COMMANDS.refresh]).toHaveBeenCalledTimes(1)
+    expect(spies[LIBRARY_COMMANDS.find]).toHaveBeenCalledTimes(1)
+  })
+
+  it('Mac: Cmd+[ / Cmd+] run back / forward; Alt+← does not', () => {
+    const button = focusedButtonInLibrary()
+    dispose = installKeybindings(undefined, true)
+    press(button, { key: '[', metaKey: true })
+    press(button, { key: ']', metaKey: true })
+    expect(press(button, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(spies[LIBRARY_COMMANDS.back]).toHaveBeenCalledTimes(1)
+    expect(spies[LIBRARY_COMMANDS.forward]).toHaveBeenCalledTimes(1)
   })
 })

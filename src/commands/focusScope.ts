@@ -7,6 +7,21 @@ export const FOCUS_SCOPE_ATTR = 'data-focus-scope'
 /** The preset editor's edit area and its detail card (PRD SD15). */
 export const PRESET_EDITOR_SCOPE = 'preset-editor'
 
+/** The attribute a library slot's root carries with its number (`LibrarySlot`). */
+export const LIBRARY_SLOT_ATTR = 'data-library-slot'
+
+/** The root of the library slot holding the keyboard focus; `null` when the focus is in none. */
+export function focusedLibrarySlot(): Element | null {
+  return document.activeElement?.closest(`[${LIBRARY_SLOT_ATTR}]`) ?? null
+}
+
+/** The number (1–4) of the library slot holding the keyboard focus; `null` when the focus is in none. */
+export function focusedLibraryNumber(): number | null {
+  const slot = focusedLibrarySlot()
+  const number = Number(slot?.getAttribute(LIBRARY_SLOT_ATTR))
+  return slot && Number.isInteger(number) ? number : null
+}
+
 /** True while the focused element is the marked element of `scope` or inside it. */
 export function focusWithin(scope: string): boolean {
   const el = document.activeElement

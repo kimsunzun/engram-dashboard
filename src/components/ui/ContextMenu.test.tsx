@@ -74,6 +74,48 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('a disabled submenu row opens neither on hover nor on focus', () => {
+    render(
+      <ContextMenu
+        x={0}
+        y={0}
+        items={[{ id: 'new', label: 'New', disabled: true, children: [{ id: 'folder', label: 'Folder', onSelect: () => {} }] }]}
+        onClose={() => {}}
+      />,
+    )
+    const container = document.querySelector('[data-context-menu-container="new"]') as HTMLElement
+    fireEvent.mouseEnter(container)
+    const row = container.querySelector('[role="menuitem"]') as HTMLElement
+    fireEvent.focus(row)
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    expect(row.hasAttribute('data-context-menu-disabled')).toBe(true)
+  })
+
+  it('a submenu disabled while open closes, and enabling it again does not reopen it', () => {
+    const menu = (disabled: boolean) => (
+      <ContextMenu
+        x={0}
+        y={0}
+        items={[{ id: 'new', label: 'New', disabled, children: [{ id: 'folder', label: 'Folder', onSelect: () => {} }] }]}
+        onClose={() => {}}
+      />
+    )
+    const { rerender } = render(menu(false))
+    const container = document.querySelector('[data-context-menu-container="new"]') as HTMLElement
+    const parent = () => container.querySelector('[role="menuitem"]') as HTMLElement
+    const flyout = () => document.querySelector('[data-context-menu-flyout="new"]')
+    fireEvent.mouseEnter(container)
+    expect(parent().getAttribute('aria-expanded')).toBe('true')
+    expect(flyout()).not.toBeNull()
+    rerender(menu(true))
+    expect(parent().getAttribute('aria-expanded')).toBe('false')
+    expect(flyout()).toBeNull()
+    rerender(menu(false))
+    expect(parent().getAttribute('aria-expanded')).toBe('false')
+    expect(flyout()).toBeNull()
+  })
+
   it('a press outside closes it; a press inside does not', () => {
     const onClose = vi.fn()
     render(<ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={onClose} />)

@@ -9,13 +9,14 @@ use engram_dashboard_command::CommandError;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
+use crate::commands::popout::is_popup_label;
 use crate::daemon_client::DaemonClient;
 
 use crate::layout::library_view::{
     self, AgentPresetsCollapse, AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection,
     LibraryViewNotice, ViewStateEvents,
 };
-use crate::layout::manager::WindowLabel;
+use crate::layout::manager::{WindowLabel, MAIN_WINDOW_LABEL};
 use crate::layout::LayoutState;
 
 /// Shell → the windows showing one library number: that number's view state (`emit_to` each such window's label).
@@ -137,24 +138,104 @@ pub fn view_states(state: State<'_, LayoutState>) -> Result<ViewStates, String> 
 /// The library screen's one invoke for the shell table commands it sends ([`library_view::SCREEN_COMMANDS`]) — it runs the
 /// table's own handler, so the answer and a refusal (`{code, message, retry, args?}`) are the bus command's. Not a bus command
 /// and not on the catalog: the LLM calls the same names over the bus.
+/// Why not `forward_daemon_command` (the bus round trip): view state is the shell's own, so a screen gesture must work with the
+/// daemon down and needs no daemon hop.
 #[tauri::command]
 pub async fn library_screen_command(
+    window: Window,
     client: State<'_, Arc<DaemonClient>>,
     name: String,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, CommandError> {
-    check_screen_command(&name)?;
-    client.run_own_command(&name, args)?.await
+    run_screen_command(window.label(), &name, args, |name, args| {
+        client.run_own_command(name, args)
+    })
+    .await
 }
 
-fn check_screen_command(name: &str) -> Result<(), CommandError> {
-    if library_view::SCREEN_COMMANDS.contains(&name) {
+/// The invoke apart from Tauri: the window and argument checks, then `run` (the shell table's own handler) only when both pass.
+async fn run_screen_command<F>(
+    label: &str,
+    name: &str,
+    args: serde_json::Value,
+    run: impl FnOnce(&str, serde_json::Value) -> Result<F, CommandError>,
+) -> Result<serde_json::Value, CommandError>
+where
+    F: std::future::Future<Output = Result<serde_json::Value, CommandError>>,
+{
+    check_screen_window(label)?;
+    check_screen_command(name, &args)?;
+    run(name, args)?.await
+}
+
+/// Only the main window and slot pop-outs show a library screen. Launch-blocked windows (`launch-blocked-*`) are refused for now;
+/// step 13 ④ (the block window's editor reveal) widens this with only the names it needs.
+fn check_screen_window(label: &str) -> Result<(), CommandError> {
+    if label == MAIN_WINDOW_LABEL || is_popup_label(label) {
         Ok(())
     } else {
         Err(CommandError::invalid_argument(format!(
+            "the library screen command is not open to window {label:?}"
+        )))
+    }
+}
+
+/// The arguments the screen sends per command; every other field is refused here (`SCREEN_COMMANDS` doc — an agent field passes only as
+/// an id).
+fn screen_args(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "libraryView.navigate" => &["number", "folder"],
+        "libraryView.back" | "libraryView.forward" => &["number"],
+        "libraryView.select" => &["number", "paths", "kinds"],
+        "libraryView.setLayout" => &[
+            "number",
+            "widths",
+            "sort_column",
+            "sort_descending",
+            "filter",
+            "expanded",
+            "show_builtin",
+        ],
+        "libraryView.setCollapse" => &["id", "open"],
+        "libraryView.open" => &["number", "view_id", "slot_id"],
+        "libraryView.reveal" => &["number", "path"],
+        "slot.focusLast" => &["kind", "number", "agent", "exclude"],
+        _ => return None,
+    })
+}
+
+fn check_screen_command(name: &str, args: &serde_json::Value) -> Result<(), CommandError> {
+    let (true, Some(allowed)) = (
+        library_view::SCREEN_COMMANDS.contains(&name),
+        screen_args(name),
+    ) else {
+        return Err(CommandError::invalid_argument(format!(
             "not a library screen command: {name:?} — it sends {}",
             library_view::SCREEN_COMMANDS.join(", ")
-        )))
+        )));
+    };
+    let serde_json::Value::Object(given) = args else {
+        return Err(CommandError::invalid_argument(format!(
+            "arguments of {name} must be an object"
+        )));
+    };
+    let foreign: Vec<&String> = given
+        .keys()
+        .filter(|key| !allowed.contains(&key.as_str()))
+        .collect();
+    if !foreign.is_empty() {
+        return Err(CommandError::invalid_argument(format!(
+            "not an argument the library screen sends to {name}: {foreign:?} — it sends {}",
+            allowed.join(", ")
+        )));
+    }
+    // `SCREEN_COMMANDS` doc: an agent field reaches the handler with no daemon resolution, so only an id passes.
+    match given.get("agent") {
+        Some(serde_json::Value::String(id)) if Uuid::parse_str(id).is_ok() => Ok(()),
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(other) => Err(CommandError::invalid_argument(format!(
+            "agent of {name} must be an agent id (UUID) on the library screen path, not {other}"
+        ))),
     }
 }
 
@@ -163,21 +244,154 @@ mod tests {
     use super::*;
     use engram_dashboard_command::ErrorCode;
 
+    // Pinned apart from the production list: growing `SCREEN_COMMANDS` must be a decision that edits this test too.
+    const INTENDED: [&str; 9] = [
+        "libraryView.back",
+        "libraryView.forward",
+        "libraryView.navigate",
+        "libraryView.open",
+        "libraryView.reveal",
+        "libraryView.select",
+        "libraryView.setCollapse",
+        "libraryView.setLayout",
+        "slot.focusLast",
+    ];
+
+    #[test]
+    fn the_screen_sends_exactly_the_intended_commands() {
+        let mut listed = library_view::SCREEN_COMMANDS;
+        listed.sort_unstable();
+        assert_eq!(listed, INTENDED);
+        for name in INTENDED {
+            assert!(screen_args(name).is_some(), "{name} has an argument list");
+        }
+    }
+
     #[test]
     fn the_screen_invoke_refuses_every_other_shell_command() {
-        for name in library_view::SCREEN_COMMANDS {
-            assert!(check_screen_command(name).is_ok(), "{name}");
+        for name in INTENDED {
+            assert!(
+                check_screen_command(name, &serde_json::json!({})).is_ok(),
+                "{name}"
+            );
         }
         for name in [
-            "libraryView.open",
-            "libraryView.reveal",
+            "slot.openUnique",
             "libraryView.get",
             "window.close",
             "settings.set",
             "",
         ] {
-            let refused = check_screen_command(name).unwrap_err();
+            let refused = check_screen_command(name, &serde_json::json!({})).unwrap_err();
             assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_screen_invoke_refuses_a_field_the_screen_never_sends() {
+        let ok = serde_json::json!({ "number": 2, "view_id": "v", "slot_id": "s" });
+        assert!(check_screen_command("libraryView.open", &ok).is_ok());
+        for args in [
+            serde_json::json!({ "number": 2, "slot_of": "agent-name" }),
+            serde_json::json!({ "number": 2, "at": "left" }),
+            serde_json::json!({ "number": 2, "window": "main" }),
+            serde_json::json!([2]),
+        ] {
+            let refused = check_screen_command("libraryView.open", &args).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
+        }
+        let refused = check_screen_command(
+            "libraryView.navigate",
+            &serde_json::json!({ "number": 1, "folder": "m", "x": 1 }),
+        )
+        .unwrap_err();
+        assert!(refused.message().contains("\"x\""), "{}", refused.message());
+    }
+
+    #[test]
+    fn slot_focus_last_from_the_screen_takes_only_an_agent_id() {
+        let id = "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f";
+        assert!(check_screen_command(
+            "slot.focusLast",
+            &serde_json::json!({ "kind": "AgentPresets", "agent": id })
+        )
+        .is_ok());
+        for agent in [serde_json::json!("reviewer"), serde_json::json!(7)] {
+            let refused = check_screen_command(
+                "slot.focusLast",
+                &serde_json::json!({ "kind": "AgentPresets", "agent": agent }),
+            )
+            .unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{agent}");
+        }
+        let refused = check_screen_command(
+            "libraryView.reveal",
+            &serde_json::json!({ "path": "team/a.md", "window": "main" }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn the_invoke_runs_the_table_only_past_both_checks() {
+        let ran = std::cell::RefCell::new(Vec::new());
+        let invoke = |label, name, args| {
+            run_screen_command(label, name, args, |name, args| {
+                ran.borrow_mut().push((name.to_owned(), args));
+                Ok(std::future::ready(Ok(serde_json::json!({ "moved": true }))))
+            })
+        };
+        let refused = [
+            (
+                "launch-blocked-1",
+                "libraryView.back",
+                serde_json::json!({ "number": 1 }),
+            ),
+            (MAIN_WINDOW_LABEL, "window.close", serde_json::json!({})),
+            (
+                MAIN_WINDOW_LABEL,
+                "libraryView.back",
+                serde_json::json!({ "number": 1, "window": "main" }),
+            ),
+            (
+                "slot-popup-3",
+                "slot.focusLast",
+                serde_json::json!({ "kind": "AgentPresets", "agent": "reviewer" }),
+            ),
+        ];
+        for (label, name, args) in refused {
+            let err = invoke(label, name, args).await.unwrap_err();
+            assert_eq!(err.code(), ErrorCode::InvalidArgument, "{label} {name}");
+        }
+        assert!(
+            ran.borrow().is_empty(),
+            "a refused invoke ran {:?}",
+            ran.borrow()
+        );
+        let answer = invoke(
+            "slot-popup-3",
+            "libraryView.back",
+            serde_json::json!({ "number": 1 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer, serde_json::json!({ "moved": true }));
+        assert_eq!(
+            *ran.borrow(),
+            [(
+                "libraryView.back".to_owned(),
+                serde_json::json!({ "number": 1 })
+            )]
+        );
+    }
+
+    #[test]
+    fn only_the_main_window_and_slot_popouts_may_send_it() {
+        assert!(check_screen_window(MAIN_WINDOW_LABEL).is_ok());
+        assert!(check_screen_window("slot-popup-3").is_ok());
+        for label in ["launch-blocked-1", "spare", "x-slot-popup-1", ""] {
+            let refused = check_screen_window(label).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{label}");
         }
     }
 }

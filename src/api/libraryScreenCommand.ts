@@ -31,10 +31,18 @@ export interface LibraryScreenCommands {
     ok: unknown
   }
   'libraryView.setCollapse': { args: { id: string; open: boolean }; ok: unknown }
-  'slot.openUnique': {
-    args: { content: 'Library'; number: number; view_id: string; slot_id: string }
-    ok: { reused: boolean }
-  }
+  'libraryView.open': { args: { number: number; view_id: string; slot_id: string }; ok: { reused: boolean } }
+  'libraryView.reveal': { args: { number: number; path: string }; ok: unknown }
+  /** `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). */
+  'slot.focusLast': { args: { kind: 'AgentPresets'; agent: string }; ok: { found: boolean } }
+}
+
+/**
+ * Shows the agent preset slot of `agentId` (an agent id, not a name) focused or touched last, in any window — the agent links of
+ * the library screens. Resolves whether one was open (`false` = none; nothing changed).
+ */
+export async function focusLast(agentId: string): Promise<boolean> {
+  return (await runLibraryScreenCommand('slot.focusLast', { kind: 'AgentPresets', agent: agentId })).found
 }
 
 /** Runs one of the library screen's shell commands. A shell refusal rejects as a `BusCommandError`; an invoke that never reached the table, as an `Error`. */

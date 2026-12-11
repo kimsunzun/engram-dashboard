@@ -1,0 +1,33 @@
+/* The library list's row states (PRD R60 · SD11 · SD23): the shared row variables of `src/styles/theme.css`, so every theme — e-ink
+   included — draws selection, focus and hover its own way. The selection fill is the inactive one until the list holds the focus. */
+
+.library-list-row:hover {
+  background: var(--row-hover-bg);
+}
+
+.library-list-row[aria-selected='true'] {
+  background: var(--row-selected-inactive-bg);
+  font-weight: var(--row-selected-font-weight);
+}
+
+.library-list-body:focus-within .library-list-row[aria-selected='true'] {
+  background: var(--row-selected-bg);
+}
+
+/* One focused row, also inside a multi-selection (Win32 LVIS_FOCUSED) — shown only while the list holds the focus. */
+.library-list-body:focus-within .library-list-row[data-focused] {
+  outline: var(--row-focus-outline);
+  outline-offset: -1px;
+}
+
+.library-list-dimmed {
+  opacity: var(--row-dimmed-opacity);
+  font-style: var(--row-dimmed-font-style);
+}
+
+/* Underlined too, so e-ink (no colour) still shows the hit. */
+.library-list-hit {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: inherit;
+  text-decoration: underline;
+}

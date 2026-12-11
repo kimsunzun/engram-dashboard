@@ -3,7 +3,7 @@
 //   whose scan then raises the changed signal); it never calls a write command.
 // ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
 //   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
-// Wiring: graphSource.ts re-fetches on the triggers of triggers.ts and hands every reply to `applyReply` below.
+// Wiring: graphSource.ts re-fetches on the triggers of `../libraryTriggers.ts` and hands every reply to `applyReply` below.
 // LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its slot, reports pointer-down and
 //   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
 //   registering, so a viewer still mounting gets it too. A request taken before the first graph, or naming a node the graph does

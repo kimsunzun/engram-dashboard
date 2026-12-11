@@ -2,12 +2,15 @@
 //   draggable boundaries whose sizes are part of the number's view state (`widths`, below). The shell owns that state: every
 //   gesture here is a `libraryView.*` write (`libraryActions`, the LLM's bus commands) and the drawing follows the shell's notice
 //   (`libraryViewStore`). The panes are their own folders and meet this frame only through `LibraryPaneProps`.
-// It reports focus for find-and-focus (`focusReport.ts`) and wires the library re-fetch triggers once (`useLibraryTriggers`).
+// It reports focus for find-and-focus (`focusReport.ts`) and joins the library re-fetch triggers (`useLibraryTriggers`).
+// The whole screen is keyed by its number: putting Library 2 where Library 1 was mounts it afresh, so it re-reads the view state.
 // ADR-0428
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 
+import { LIBRARY_SLOT_ATTR } from '../../commands/focusScope'
+import { lockBody, unlockBody } from '../../components/ui/dragBodyLock'
 import { t } from '../../i18n'
 import { useViewStore } from '../../store/viewStore'
 import { reportSlotFocus } from '../focusReport'
@@ -30,6 +33,8 @@ import { useLibraryTriggers } from './useLibraryTriggers'
 export const DEFAULT_PANE_WIDTHS: readonly [number, number] = [240, 320]
 const MIN_PANE_WIDTH = 120
 const MIN_LIST_WIDTH = 160
+/** The drawn width of one boundary (`w-1`). */
+const BOUNDARY_WIDTH = 4
 
 /** The saved widths, each entry falling back to its default when absent or unusable. */
 export function paneWidths(saved: readonly number[]): [number, number] {
@@ -38,6 +43,27 @@ export function paneWidths(saved: readonly number[]): [number, number] {
     return typeof w === 'number' && Number.isFinite(w) && w >= MIN_PANE_WIDTH ? w : DEFAULT_PANE_WIDTHS[i]
   }
   return [pick(0), pick(1)]
+}
+
+/**
+ * The widths to draw in a row `rowWidth` px wide: as given when the list keeps its minimum beside them, else both panes shrink in
+ * proportion to their room above their own minimum. When even the two minimums leave the list short, the list keeps its minimum and
+ * the two panes share what is left equally, below their minimums and down to 0. Only the drawing — the saved widths are not
+ * changed. `rowWidth` 0 (not measured) draws them as given.
+ */
+export function fitPaneWidths([tree, detail]: readonly [number, number], rowWidth: number): [number, number] {
+  if (!(rowWidth > 0)) return [tree, detail]
+  const over = tree + detail - (rowWidth - 2 * BOUNDARY_WIDTH - MIN_LIST_WIDTH)
+  if (over <= 0) return [tree, detail]
+  const treeRoom = tree - MIN_PANE_WIDTH
+  const detailRoom = detail - MIN_PANE_WIDTH
+  if (treeRoom + detailRoom <= over) {
+    const each = Math.floor(Math.max(0, rowWidth - 2 * BOUNDARY_WIDTH - MIN_LIST_WIDTH) / 2)
+    return [each, each]
+  }
+  const cut = over / (treeRoom + detailRoom)
+  // Down, so the two rounded widths never take more than the room.
+  return [Math.floor(tree - treeRoom * cut), Math.floor(detail - detailRoom * cut)]
 }
 
 /** The path's pressable parts: `team/skills` → `team` (folder `team`), `skills` (folder `team/skills`). */
@@ -54,6 +80,10 @@ function logFailure(what: string, done: Promise<unknown>): void {
 }
 
 export default function LibrarySlot({ slotId, number }: { slotId: string; number: number }) {
+  return <LibraryScreen key={number} slotId={slotId} number={number} />
+}
+
+function LibraryScreen({ slotId, number }: { slotId: string; number: number }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const generation = useViewStore(s => s.slotGenerations[slotId] ?? 0)
   const report = () => reportSlotFocus(slotId, generation)
@@ -68,7 +98,7 @@ export default function LibrarySlot({ slotId, number }: { slotId: string; number
     <LibraryQueryProvider>
       <div
         ref={rootRef}
-        data-library-slot={number}
+        {...{ [LIBRARY_SLOT_ATTR]: number }}
         data-focus-report={slotId}
         role="region"
         aria-label={title}
@@ -158,9 +188,36 @@ function TopBar({ title, view, actions }: { title: string; view: LibraryView; ac
   )
 }
 
+/** The row's width now, kept current as the slot or the window resizes. */
+function useRowWidth(rowRef: RefObject<HTMLDivElement | null>): number {
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const row = rowRef.current
+    if (!row) return
+    const measure = () => setWidth(row.getBoundingClientRect().width)
+    measure()
+    // jsdom has no ResizeObserver — same handling as `FloatingLayer`; the window resize still re-measures.
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    ro?.observe(row)
+    window.addEventListener('resize', measure)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [rowRef])
+  return width
+}
+
+interface Press {
+  cancel: () => void
+}
+
 /**
- * The three panes and their two boundaries. A drag shows its widths at once and writes them on release (`setLayout {widths}`); the
- * local widths give way to the saved ones when the shell's notice brings a change (or the write fails).
+ * The three panes and their two boundaries. A drag starts from the drawn widths, shows its widths at once and writes only on release
+ * (`setLayout {widths}`): the dragged pane's new width beside the untouched pane's saved one — not its drawn one, which a narrow
+ * slot may have shrunk — and nothing when the dragged pane ends where it started. The local widths give way to the saved ones when the shell's notice brings a change, when the write fails, or when the drag is
+ * cancelled. The drag follows `Splitter.tsx`: primary button only, window-level listeners (a lost capture does not end it), the body
+ * text-selection lock, and a cancel — nothing written — on pointercancel, window blur or a move with the button up.
  */
 function Panes({
   saved,
@@ -172,46 +229,102 @@ function Panes({
   paneProps: LibraryPaneProps
 }) {
   const rowRef = useRef<HTMLDivElement>(null)
+  const rowWidth = useRowWidth(rowRef)
   const [dragged, setDragged] = useState<[number, number] | null>(null)
   const savedKey = saved.join(',')
   useEffect(() => setDragged(null), [savedKey])
-  const [tree, detail] = dragged ?? paneWidths(saved)
+  const latestSaved = useRef(saved)
+  latestSaved.current = saved
+  const press = useRef<Press | null>(null)
+  useEffect(() => () => press.current?.cancel(), [])
+  const [tree, detail] = dragged ?? fitPaneWidths(paneWidths(saved), rowWidth)
 
   const startDrag = (which: 0 | 1) => (down: ReactPointerEvent<HTMLDivElement>) => {
+    if (down.button !== 0 || press.current !== null) return
     const handle = down.currentTarget
+    const pointerId = down.pointerId
     const startX = down.clientX
     const start: [number, number] = [tree, detail]
-    const rowWidth = rowRef.current?.getBoundingClientRect().width ?? 0
     let latest = start
-    handle.setPointerCapture?.(down.pointerId)
+    let moved = false
+    const owner = {}
     const widthAt = (x: number): [number, number] => {
+      // Drawn below its minimum, the pane is in a slot too narrow for the three minimums: no room to give it, and a width under
+      // the minimum is not one to save.
+      if (start[which] < MIN_PANE_WIDTH) return start
       const delta = x - startX
       const other = start[which === 0 ? 1 : 0]
-      const max = rowWidth > 0 ? Math.max(MIN_PANE_WIDTH, rowWidth - other - MIN_LIST_WIDTH) : Number.POSITIVE_INFINITY
+      const room = rowWidth - 2 * BOUNDARY_WIDTH - other - MIN_LIST_WIDTH
+      const max = rowWidth > 0 ? Math.max(MIN_PANE_WIDTH, room) : Number.POSITIVE_INFINITY
       const raw = which === 0 ? start[0] + delta : start[1] - delta
       const w = Math.round(Math.min(max, Math.max(MIN_PANE_WIDTH, raw)))
       return which === 0 ? [w, start[1]] : [start[0], w]
     }
-    const onMove = (move: PointerEvent) => {
-      latest = widthAt(move.clientX)
+    const end = () => {
+      press.current = null
+      window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onPointerCancel, true)
+      window.removeEventListener('blur', cancel)
+      unlockBody(owner)
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId)
+      } catch {
+        // Already released — nothing to do.
+      }
+    }
+    function cancel() {
+      end()
+      setDragged(null)
+    }
+    function onPointerCancel(e: PointerEvent) {
+      if (e.pointerId === pointerId) cancel()
+    }
+    function onMove(e: PointerEvent) {
+      if (e.pointerId !== pointerId) return
+      // A move without the primary button means the release was missed — no basis to save, so it is a cancel.
+      if ((e.buttons & 1) === 0) {
+        cancel()
+        return
+      }
+      e.preventDefault()
+      if (!moved) {
+        if (e.clientX === startX) return
+        moved = true
+        lockBody(owner, 'col-resize')
+      }
+      latest = widthAt(e.clientX)
       setDragged(latest)
     }
-    const onUp = () => {
-      handle.removeEventListener('pointermove', onMove)
-      handle.removeEventListener('pointerup', onUp)
-      handle.removeEventListener('pointercancel', onUp)
-      if (latest === start) return
-      const write = actions.setLayout({ widths: [...latest] })
+    function onUp(e: PointerEvent) {
+      if (e.pointerId !== pointerId) return
+      end()
+      if (!moved) return
+      const [savedTree, savedDetail] = paneWidths(latestSaved.current)
+      const widths: [number, number] = which === 0 ? [latest[0], savedDetail] : [savedTree, latest[1]]
+      if (latest[which] === start[which] || (widths[0] === savedTree && widths[1] === savedDetail)) {
+        setDragged(null)
+        return
+      }
+      const write = actions.setLayout({ widths })
       logFailure('libraryView.setLayout', write)
       write.catch(() => setDragged(null))
     }
-    handle.addEventListener('pointermove', onMove)
-    handle.addEventListener('pointerup', onUp)
-    handle.addEventListener('pointercancel', onUp)
+    press.current = { cancel }
+    try {
+      handle.setPointerCapture?.(pointerId)
+    } catch {
+      // A capture failure is not fatal — the window-level listeners carry the drag.
+    }
+    window.addEventListener('pointermove', onMove, true)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onPointerCancel, true)
+    // Not in the capture phase — that would also hear the blur of elements inside the window.
+    window.addEventListener('blur', cancel)
   }
 
   return (
-    <div ref={rowRef} className="flex min-h-0 flex-1">
+    <div ref={rowRef} data-library-panes="" className="flex min-h-0 flex-1">
       <section aria-label={t('library.treeRegion')} data-library-pane="tree" className="min-w-0 shrink-0 overflow-auto p-2" style={{ width: tree }}>
         <LibraryTreePane {...paneProps} />
       </section>
@@ -245,7 +358,7 @@ function Boundary({
       aria-valuenow={value}
       data-library-boundary=""
       className="w-1 shrink-0 cursor-col-resize"
-      style={{ background: 'var(--border)', touchAction: 'none' }}
+      style={{ background: 'var(--border)', touchAction: 'none', userSelect: 'none' }}
       onPointerDown={onPointerDown}
     />
   )

@@ -14,6 +14,8 @@ import {
   useLibraryFolders,
   useLibraryList,
   useLibraryRead,
+  useLibrarySkillMember,
+  useLibrarySkillMembers,
   useLibraryStatus,
   type LibraryQuery,
 } from './libraryQueries'
@@ -84,6 +86,44 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
     expect(screen.getByTestId('read').getAttribute('data-pending')).toBe('true')
   })
 
+  it('skill members are walked to the last page and joined; one member reads with its folder and path', async () => {
+    busMock.busCommand.mockImplementation(async (name, args) => {
+      const { cursor } = (args ?? {}) as { cursor?: string | null }
+      if (name === 'library.skillMembers') {
+        return cursor == null
+          ? { folder: 'team/review', rows: [{ path: 'team/review/a.md' }], cursor: 'p2', partial: false, unlisted: [] }
+          : { folder: 'team/review', rows: [{ path: 'team/review/b.md' }], cursor: null, partial: true, unlisted: ['team/review/x'] }
+      }
+      return { answered: name }
+    })
+    function Skill() {
+      return (
+        <>
+          <Show name="members" q={useLibrarySkillMembers('team/review')} />
+          <Show name="member" q={useLibrarySkillMember('team/review', 'team/review/b.md')} />
+          <Show name="none" q={useLibrarySkillMember(null, 'team/review/b.md')} />
+        </>
+      )
+    }
+    render(
+      <LibraryQueryProvider>
+        <Skill />
+      </LibraryQueryProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId('members').textContent).not.toBe('none'))
+    expect(JSON.parse(screen.getByTestId('members').textContent!)).toEqual({
+      rows: [{ path: 'team/review/a.md' }, { path: 'team/review/b.md' }],
+      partial: true,
+      unlisted: ['team/review/x'],
+    })
+    expect(calls('library.skillMembers')).toEqual([
+      ['library.skillMembers', { folder: 'team/review', cursor: null }],
+      ['library.skillMembers', { folder: 'team/review', cursor: 'p2' }],
+    ])
+    await waitFor(() => expect(screen.getByTestId('member').textContent).toBe('{"answered":"library.skillMember"}'))
+    expect(calls('library.skillMember')).toEqual([['library.skillMember', { folder: 'team/review', path: 'team/review/b.md' }]])
+  })
+
   it('a refusal is the hook error after one call — no retry', async () => {
     busMock.busCommand.mockRejectedValue(new Error('library-unavailable: the library root cannot be read'))
     render(
@@ -119,6 +159,28 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
         window.dispatchEvent(new Event('online'))
       })
     }
+  })
+
+  it('a change signal during the first read queues one more read after it, whose answer is shown', async () => {
+    let answerFirst: (v: unknown) => void = () => {}
+    busMock.busCommand.mockImplementationOnce(() => new Promise(resolve => (answerFirst = resolve)))
+    busMock.busCommand.mockImplementation(async () => ({ read: 'after the change' }))
+    render(
+      <LibraryQueryProvider>
+        <Status />
+      </LibraryQueryProvider>,
+    )
+    await waitFor(() => expect(calls('library.status')).toHaveLength(1))
+    await act(async () => {
+      void invalidateLibrary()
+      void invalidateLibrary()
+    })
+    expect(calls('library.status')).toHaveLength(1)
+    await act(async () => {
+      answerFirst({ read: 'before the change' })
+    })
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('{"read":"after the change"}'))
+    expect(calls('library.status')).toHaveLength(2)
   })
 
   it('a window focus does not re-fetch; invalidateLibrary re-fetches what is shown, once', async () => {

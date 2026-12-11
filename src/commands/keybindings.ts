@@ -1,7 +1,7 @@
 // ADR-0055: minimal skeleton — saving a custom keymap (localStorage) is follow-up.
 
 import { fireAndForget } from './dispatch'
-import { focusWithin, PRESET_EDITOR_SCOPE } from './focusScope'
+import { focusedLibraryNumber, focusWithin, PRESET_EDITOR_SCOPE } from './focusScope'
 import { getCommand } from './registry'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -56,6 +56,11 @@ export interface KeyBinding {
   command: string
   /** This row's context gate (e.g. `focusWithin(scope)`); false or a throw passes the row over. */
   when?: () => boolean
+  /**
+   * Taken even in a text field (the focus guard below passes every other row over there) — only for a key the field has no use for
+   * and the webview would otherwise act on (F5 reload, Ctrl+F find). Default false.
+   */
+  beforeEditableGuard?: boolean
 }
 
 /** Command ids the preset editor registers (S25 step ③); bound below before they exist, so until then their keys fall through. */
@@ -67,6 +72,16 @@ export const PRESET_EDITOR_COMMANDS = {
 } as const
 
 const inPresetEditor = (): boolean => focusWithin(PRESET_EDITOR_SCOPE)
+
+/** Command ids the library screen registers (`src/slots/library/list/listCommands.ts`) — for the library slot holding the focus. */
+export const LIBRARY_COMMANDS = {
+  back: 'libraryScreen.back',
+  forward: 'libraryScreen.forward',
+  refresh: 'libraryScreen.refresh',
+  find: 'libraryScreen.find',
+} as const
+
+const inLibrary = (): boolean => focusedLibraryNumber() !== null
 
 // Several rows may share a combination: the first, in table order, whose own `when` holds and whose command is registered with a
 //   holding `when` takes the key. A key no row takes is not touched — the webview, a text field's own undo, or another listener gets it.
@@ -83,6 +98,13 @@ const KEY_TABLE: readonly KeyBinding[] = [
   { win: 'ctrl+shift+z', mac: 'meta+shift+z', command: PRESET_EDITOR_COMMANDS.redo, when: inPresetEditor },
   { win: 'ctrl+y', mac: null, command: PRESET_EDITOR_COMMANDS.redo, when: inPresetEditor },
   { win: 'ctrl+s', mac: 'meta+s', command: PRESET_EDITOR_COMMANDS.save, when: inPresetEditor },
+  // PRD R14 · R50: the library's history while the focus is in a library slot — Alt+← → as Explorer, Cmd+[ ] as Finder. Taking the
+  //   key also stops the webview's own history navigation.
+  { win: 'alt+arrowleft', mac: 'meta+[', command: LIBRARY_COMMANDS.back, when: inLibrary },
+  { win: 'alt+arrowright', mac: 'meta+]', command: LIBRARY_COMMANDS.forward, when: inLibrary },
+  // R50: Refresh and the search box anywhere in a library slot; taking the key stops the webview's reload and find.
+  { win: 'f5', mac: 'meta+r', command: LIBRARY_COMMANDS.refresh, when: inLibrary, beforeEditableGuard: true },
+  { win: 'ctrl+f', mac: 'meta+f', command: LIBRARY_COMMANDS.find, when: inLibrary, beforeEditableGuard: true },
 ]
 
 /** The one OS decision of the key table. */
@@ -153,14 +175,15 @@ export function installKeybindings(
   const byCombo = rowsByCombo(table, mac)
   const onKeyDown = (e: KeyboardEvent): void => {
     if (pauses.size > 0) return
-    // ★Focus guard first★ (the invariant above).
-    if (isEditableTarget(e.target)) return
+    // ★Focus guard first★ (the invariant above): in a text field only the rows marked `beforeEditableGuard` are considered.
+    const editable = isEditableTarget(e.target)
 
     // ★The command's when gate lives only here (the keybinding consumer)★ (FIX-5, VS Code semantics): when is a "UI context gate", not
     //   the command's own executability condition. A *context-triggered* consumer like keys/palette passes over the command as if it did not see it
     //   when when is false, letting the key flow through. In contrast, an explicit run('id') · __engramCmd · cdp
     //   call runs unconditionally (the caller has already decided) → registry.run() does not read when.
     const row = byCombo.get(comboOf(e))?.find(r => {
+      if (editable && !r.beforeEditableGuard) return false
       if (!holds(r.when)) return false
       const cmd = getCommand(r.command)
       return cmd !== undefined && holds(cmd.when)

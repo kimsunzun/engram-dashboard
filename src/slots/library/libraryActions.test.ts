@@ -6,6 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 
 import { BusCommandError } from '../../api/agentClient'
+import { focusLast } from '../../api/libraryScreenCommand'
 import { libraryActions } from './libraryActions'
 
 const sent = () => invokeMock.mock.calls.map(([cmd, args]) => ({ cmd, args }))
@@ -30,6 +31,16 @@ describe('libraryActions — each write is the shell command of its name, throug
         args: { name: 'libraryView.select', args: { number: 2, paths: ['team/a.md', 'team/b'], kinds: ['instruction', 'folder'] } },
       },
       { cmd: 'library_screen_command', args: { name: 'libraryView.setCollapse', args: { id: 'detail.presets', open: true } } },
+    ])
+  })
+
+  it("reveal sends libraryView.reveal for this number; focusLast sends slot.focusLast for the agent's preset slot and answers found", async () => {
+    await libraryActions(3).reveal('team/skills/review/SKILL.md')
+    invokeMock.mockResolvedValueOnce({ found: false })
+    await expect(focusLast('6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f')).resolves.toBe(false)
+    expect(sent().map(s => s.args)).toEqual([
+      { name: 'libraryView.reveal', args: { number: 3, path: 'team/skills/review/SKILL.md' } },
+      { name: 'slot.focusLast', args: { kind: 'AgentPresets', agent: '6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f' } },
     ])
   })
 

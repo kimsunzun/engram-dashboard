@@ -23,7 +23,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 // ── The daemon side: the bus reads and the re-fetch signals ──
 const daemon = vi.hoisted(() => ({
   busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
-  libraryChanged: new Set<() => void>(),
+  libraryChanged: new Set<{ cb: () => void }>(),
 }))
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
@@ -32,12 +32,23 @@ vi.mock('../../api/clientFactory', () => ({
     onConnectionStateChange: () => () => {},
     onAgentListUpdated: () => () => {},
     onProfileListUpdated: () => () => {},
+    // One entry per subscription, even of the same function — the count is what a test reads.
     onLibraryChanged: (cb: () => void) => {
-      daemon.libraryChanged.add(cb)
-      return () => daemon.libraryChanged.delete(cb)
+      const entry = { cb }
+      daemon.libraryChanged.add(entry)
+      return () => daemon.libraryChanged.delete(entry)
     },
   },
 }))
+
+// The panes are P1–P3's; this file measures the frame and the props it hands them.
+vi.mock('./tree/LibraryTreePane', () => ({
+  default: ({ number, view }: { number: number; view: { folder: string | null } }) => (
+    <p data-testid="tree-pane" data-number={number} data-folder={view.folder ?? ''} />
+  ),
+}))
+vi.mock('./list/LibraryListPane', () => ({ default: () => <p data-testid="list-pane" /> }))
+vi.mock('./detail/LibraryDetailPane', () => ({ default: () => <p data-testid="detail-pane" /> }))
 
 globalThis.IntersectionObserver = class {
   observe() {}
@@ -83,10 +94,19 @@ function viewStates(two: LibraryViewNotice): ViewStates {
 const screenCalls = () =>
   shell.invoke.mock.calls.filter(([cmd]) => cmd === 'library_screen_command').map(([, args]) => args)
 
+/** Makes the panes' row measure `width()` px wide; the returned spy restores it. */
+function rowMeasuring(width: () => number) {
+  return vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const w = this.hasAttribute('data-library-panes') ? width() : 0
+    return { width: w, height: 0, top: 0, left: 0, right: w, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+  })
+}
+
 async function mount(two: LibraryViewNotice) {
   shell.viewStates = async () => viewStates(two)
-  render(<LibrarySlot slotId="slot-7" number={2} />)
+  const rendered = render(<LibrarySlot slotId="slot-7" number={2} />)
   await screen.findByRole('region', { name: 'Details' })
+  return rendered
 }
 
 beforeEach(() => {
@@ -109,12 +129,14 @@ afterEach(() => {
 })
 
 describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
-  it("is a region named after its number, with the three panes as named regions and the detail's empty line", async () => {
-    await mount(notice(3, null))
+  it('is a region named after its number, with the three panes in named regions, each handed the number and its view', async () => {
+    await mount(notice(3, 'team'))
     expect(screen.getByRole('region', { name: 'Library 2' })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Folders' })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Items' })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Details' }).textContent).toBe('Select an item to see details.')
+    const tree = screen.getByRole('region', { name: 'Folders' }).querySelector('[data-testid="tree-pane"]')!
+    expect(tree.getAttribute('data-number')).toBe('2')
+    expect(tree.getAttribute('data-folder')).toBe('team')
+    expect(screen.getByRole('region', { name: 'Items' }).querySelector('[data-testid="list-pane"]')).not.toBeNull()
+    expect(screen.getByRole('region', { name: 'Details' }).querySelector('[data-testid="detail-pane"]')).not.toBeNull()
   })
 
   it("← and → follow the shell's history and send libraryView.back / forward for the number", async () => {
@@ -160,9 +182,11 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     expect(detail.style.width).toBe('200px')
     const boundary = screen.getByRole('separator', { name: 'Resize the folder pane' })
     fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
-    fireEvent.pointerMove(boundary, { clientX: 150, pointerId: 1 })
+    fireEvent.pointerMove(boundary, { clientX: 150, pointerId: 1, buttons: 1 })
     expect(tree.style.width).toBe('350px')
+    expect(document.body.style.userSelect).toBe('none')
     fireEvent.pointerUp(boundary, { clientX: 150, pointerId: 1 })
+    expect(document.body.style.userSelect).toBe('')
     await waitFor(() =>
       expect(screenCalls()).toEqual([{ name: 'libraryView.setLayout', args: { number: 2, widths: [350, 200] } }]),
     )
@@ -175,10 +199,145 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     const detail = screen.getByRole('region', { name: 'Details' })
     const boundary = screen.getByRole('separator', { name: 'Resize the detail pane' })
     fireEvent.pointerDown(boundary, { clientX: 500, pointerId: 1 })
-    fireEvent.pointerMove(boundary, { clientX: 450, pointerId: 1 })
+    fireEvent.pointerMove(boundary, { clientX: 450, pointerId: 1, buttons: 1 })
     expect(detail.style.width).toBe('250px')
-    fireEvent.pointerMove(boundary, { clientX: 900, pointerId: 1 })
+    fireEvent.pointerMove(boundary, { clientX: 900, pointerId: 1, buttons: 1 })
     expect(detail.style.width).toBe('120px')
+  })
+
+  it.each([
+    ['pointercancel', (b: HTMLElement) => fireEvent.pointerCancel(b, { pointerId: 1 })],
+    ['window blur', () => fireEvent.blur(window)],
+    ['a move with the button up', (b: HTMLElement) => fireEvent.pointerMove(b, { clientX: 180, pointerId: 1, buttons: 0 })],
+  ])('a drag ended by %s goes back to the saved widths and writes nothing', async (_what, end) => {
+    await mount(notice(3, null, {}, [300, 200]))
+    const tree = screen.getByRole('region', { name: 'Folders' })
+    const boundary = screen.getByRole('separator', { name: 'Resize the folder pane' })
+    fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
+    fireEvent.pointerMove(boundary, { clientX: 160, pointerId: 1, buttons: 1 })
+    expect(tree.style.width).toBe('360px')
+    act(() => end(boundary))
+    expect(tree.style.width).toBe('300px')
+    expect(document.body.style.userSelect).toBe('')
+    fireEvent.pointerUp(boundary, { clientX: 160, pointerId: 1 })
+    expect(screenCalls()).toEqual([])
+  })
+
+  it('a release where the widths came back to the saved ones writes nothing; another button does not start a drag', async () => {
+    await mount(notice(3, null, {}, [300, 200]))
+    const tree = screen.getByRole('region', { name: 'Folders' })
+    const boundary = screen.getByRole('separator', { name: 'Resize the folder pane' })
+    fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1, button: 2 })
+    fireEvent.pointerMove(boundary, { clientX: 150, pointerId: 1, buttons: 2 })
+    expect(tree.style.width).toBe('300px')
+    fireEvent.pointerUp(boundary, { clientX: 150, pointerId: 1, button: 2 })
+    fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
+    fireEvent.pointerMove(boundary, { clientX: 150, pointerId: 1, buttons: 1 })
+    fireEvent.pointerMove(boundary, { clientX: 100, pointerId: 1, buttons: 1 })
+    fireEvent.pointerUp(boundary, { clientX: 100, pointerId: 1 })
+    expect(tree.style.width).toBe('300px')
+    expect(screenCalls()).toEqual([])
+  })
+
+  it('in a narrow slot the panes shrink to leave the list its minimum, without writing; a wider slot draws the saved widths again', async () => {
+    let rowWidth = 500
+    const rect = rowMeasuring(() => rowWidth)
+    try {
+      await mount(notice(3, null))
+      const tree = screen.getByRole('region', { name: 'Folders' })
+      const detail = screen.getByRole('region', { name: 'Details' })
+      const shown = () => [parseInt(tree.style.width, 10), parseInt(detail.style.width, 10)]
+      const [t500, d500] = shown()
+      expect(500 - 8 - t500 - d500).toBeGreaterThanOrEqual(160)
+      expect(t500).toBeLessThan(240)
+      expect(d500).toBeLessThan(320)
+      rowWidth = 1200
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(shown()).toEqual([240, 320])
+      expect(screenCalls()).toEqual([])
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
+  // Saved [240, 320] in a 500 px row draw as [154, 177].
+  it('in a narrow slot a drag that comes back to where it started writes nothing', async () => {
+    const rect = rowMeasuring(() => 500)
+    try {
+      await mount(notice(3, null, {}, [240, 320]))
+      const tree = screen.getByRole('region', { name: 'Folders' })
+      expect(tree.style.width).toBe('154px')
+      const boundary = screen.getByRole('separator', { name: 'Resize the folder pane' })
+      fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
+      fireEvent.pointerMove(boundary, { clientX: 80, pointerId: 1, buttons: 1 })
+      expect(tree.style.width).toBe('134px')
+      fireEvent.pointerMove(boundary, { clientX: 100, pointerId: 1, buttons: 1 })
+      fireEvent.pointerUp(boundary, { clientX: 100, pointerId: 1 })
+      expect(tree.style.width).toBe('154px')
+      expect(screenCalls()).toEqual([])
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
+  it.each([
+    ['folder', 'Resize the folder pane', 80, [134, 320]],
+    ['detail', 'Resize the detail pane', 120, [240, 157]],
+  ] as const)(
+    "in a narrow slot a drag of the %s pane writes its new width beside the other pane's saved one, not its drawn one",
+    async (_pane, name, toX, widths) => {
+      const rect = rowMeasuring(() => 500)
+      try {
+        await mount(notice(3, null, {}, [240, 320]))
+        const boundary = screen.getByRole('separator', { name })
+        fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
+        fireEvent.pointerMove(boundary, { clientX: toX, pointerId: 1, buttons: 1 })
+        fireEvent.pointerUp(boundary, { clientX: toX, pointerId: 1 })
+        await waitFor(() =>
+          expect(screenCalls()).toEqual([{ name: 'libraryView.setLayout', args: { number: 2, widths: [...widths] } }]),
+        )
+      } finally {
+        rect.mockRestore()
+      }
+    },
+  )
+
+  it.each([
+    [350, 91],
+    [200, 16],
+  ])(
+    'in a %i px slot, too narrow for the three minimums, the list keeps its minimum and the side panes share the rest (%i px each)',
+    async (rowWidth, each) => {
+      const rect = rowMeasuring(() => rowWidth)
+      try {
+        await mount(notice(3, null, {}, [240, 320]))
+        const tree = screen.getByRole('region', { name: 'Folders' })
+        const detail = screen.getByRole('region', { name: 'Details' })
+        expect([tree.style.width, detail.style.width]).toEqual([`${each}px`, `${each}px`])
+        expect(rowWidth - 8 - 2 * each).toBeGreaterThanOrEqual(160)
+        // No room to give a pane drawn below its minimum: a drag moves nothing and writes nothing.
+        const boundary = screen.getByRole('separator', { name: 'Resize the folder pane' })
+        fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
+        fireEvent.pointerMove(boundary, { clientX: 160, pointerId: 1, buttons: 1 })
+        expect(tree.style.width).toBe(`${each}px`)
+        fireEvent.pointerUp(boundary, { clientX: 160, pointerId: 1 })
+        expect(screenCalls()).toEqual([])
+      } finally {
+        rect.mockRestore()
+      }
+    },
+  )
+
+  it('a slot whose number changes in place reads the view state again and shows the new number', async () => {
+    const { rerender } = await mount(notice(3, 'team'))
+    const reads = () => shell.invoke.mock.calls.filter(([cmd]) => cmd === 'view_states').length
+    expect(reads()).toBe(1)
+    rerender(<LibrarySlot slotId="slot-7" number={3} />)
+    await screen.findByRole('region', { name: 'Library 3' })
+    await waitFor(() => expect(reads()).toBe(2))
+    expect(screen.queryByRole('button', { name: 'team' })).toBeNull()
   })
 
   it('a pointer-down inside reports the slot focus for find-and-focus', async () => {
@@ -187,11 +346,48 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     expect(shell.invoke).toHaveBeenCalledWith('slot_focus_report', expect.objectContaining({ slotId: 'slot-7' }))
   })
 
+  it('two library slots in a window: one library change or one window focus with its focus entry reads each query once', async () => {
+    shell.viewStates = async () => viewStates(notice(3, null))
+    render(
+      <>
+        <LibrarySlot slotId="slot-1" number={1} />
+        <LibrarySlot slotId="slot-7" number={2} />
+      </>,
+    )
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Details' })).toHaveLength(2))
+    const statusReads = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.status').length
+    await waitFor(() => expect(statusReads()).toBe(1))
+    expect(daemon.libraryChanged.size).toBe(1)
+    act(() => {
+      for (const { cb } of daemon.libraryChanged) cb()
+    })
+    await waitFor(() => expect(statusReads()).toBe(2))
+    // Each step ends one macrotask turn later — the end of the task the focus change ran in — with every read settled.
+    const settle = async () => {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+    }
+    act(() => {
+      fireEvent.focus(window)
+    })
+    await waitFor(() => expect(statusReads()).toBe(3))
+    await settle()
+    act(() => {
+      fireEvent.focus(window)
+      screen.getByRole('button', { name: 'Library 2' }).focus()
+    })
+    await waitFor(() => expect(statusReads()).toBe(4))
+    await settle()
+    await settle()
+    expect(statusReads()).toBe(4)
+  })
+
   it('reads library.status for the panes and reads it again when the library changes', async () => {
     await mount(notice(3, null))
     await waitFor(() => expect(daemon.busCommand.mock.calls.filter(([n]) => n === 'library.status')).toHaveLength(1))
     act(() => {
-      for (const cb of daemon.libraryChanged) cb()
+      for (const { cb } of daemon.libraryChanged) cb()
     })
     await waitFor(() => expect(daemon.busCommand.mock.calls.filter(([n]) => n === 'library.status')).toHaveLength(2))
   })

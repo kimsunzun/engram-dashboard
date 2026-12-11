@@ -13,7 +13,8 @@ export type TriggerClient = Pick<
   'connectionState' | 'onConnectionStateChange' | 'onLibraryChanged' | 'onAgentListUpdated' | 'onProfileListUpdated'
 >
 
-export function libraryTriggers(client: TriggerClient, element: Element): Trigger[] {
+/** The causes one window hears once, whatever it shows: the library, agent list or profile list changed; the link came back. */
+export function changeTriggers(client: TriggerClient): Trigger[] {
   return [
     fire => client.onLibraryChanged(fire),
     fire => client.onAgentListUpdated(() => fire()),
@@ -25,22 +26,33 @@ export function libraryTriggers(client: TriggerClient, element: Element): Trigge
         prev = state
       })
     },
-    fire => {
-      // The first report only records the starting state — the mount itself already fetches.
-      let wasVisible: boolean | null = null
-      const io = new IntersectionObserver(entries => {
-        for (const entry of entries) {
-          const visible = entry.isIntersecting
-          if (visible && wasVisible === false) fire()
-          wasVisible = visible
-        }
-      })
-      io.observe(element)
-      return () => io.disconnect()
-    },
-    fire => {
-      window.addEventListener('focus', fire)
-      return () => window.removeEventListener('focus', fire)
-    },
   ]
+}
+
+/** The slot became visible (its tab shown, its window restored). */
+export function slotVisibleTrigger(element: Element): Trigger {
+  return fire => {
+    // The first report only records the starting state — the mount itself already fetches.
+    let wasVisible: boolean | null = null
+    const io = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const visible = entry.isIntersecting
+        if (visible && wasVisible === false) fire()
+        wasVisible = visible
+      }
+    })
+    io.observe(element)
+    return () => io.disconnect()
+  }
+}
+
+/** The window got focus. */
+export const windowFocusTrigger: Trigger = fire => {
+  window.addEventListener('focus', fire)
+  return () => window.removeEventListener('focus', fire)
+}
+
+/** Every cause for one viewer — the reference graph wires them per slot; the library screens hold the window ones once per window. */
+export function libraryTriggers(client: TriggerClient, element: Element): Trigger[] {
+  return [...changeTriggers(client), slotVisibleTrigger(element), windowFocusTrigger]
 }

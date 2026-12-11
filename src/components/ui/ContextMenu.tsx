@@ -12,7 +12,7 @@ import { useLanguage } from '../../i18n/react'
 import FloatingLayer from './FloatingLayer'
 import { FLOATING_MARGIN } from './floatingPlacement'
 
-/** One row — an action (`onSelect`) or a submenu (`children`, one level only: a child's own `children` are ignored). */
+/** One row — an action (`onSelect`) or a submenu (`children`, one level only: a child's own `children` are ignored). A disabled submenu row does not open. */
 export interface ContextMenuItem {
   /** Unique among its siblings; carried in the row's marker attribute for tests and automation. */
   id: string
@@ -21,7 +21,7 @@ export interface ContextMenuItem {
   separatorBefore?: boolean
   /** Defined = a check row (`menuitemcheckbox`) drawn on or off. */
   checked?: boolean
-  /** Drawn dimmed; pressing it neither runs nor closes. */
+  /** Drawn dimmed; pressing it neither runs nor closes, and a submenu row does not open. */
   disabled?: boolean
   onSelect?: () => void
   children?: ContextMenuItem[]
@@ -150,6 +150,12 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number } | null>(null)
   // ADR-0373: the flyout's size follows its labels' language — measure again on a switch.
   const lang = useLanguage()
+  const enabled = !item.disabled
+  // Disabled while open: close, so the row is not left expanded and does not reopen from the old state when enabled again.
+  if (open && !enabled) {
+    setOpen(false)
+    setFlyoutPos(null)
+  }
 
   useLayoutEffect(() => {
     if (!isContainer || !open || !rowRef.current || !flyoutRef.current) return
@@ -179,7 +185,7 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
       {...{ [`data-${prefix}-container`]: item.id }}
       role="none"
       style={{ position: 'relative' }}
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={enabled ? () => setOpen(true) : undefined}
       onMouseLeave={() => {
         setOpen(false)
         setFlyoutPos(null)
@@ -189,11 +195,18 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
         role="menuitem"
         aria-haspopup="menu"
         aria-expanded={open}
-        style={{ ...ROW_STYLE, display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'center' }}
-        tabIndex={0}
-        onFocus={() => setOpen(true)}
-        onMouseEnter={highlightOn}
-        onMouseLeave={highlightOff}
+        {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
+        style={{
+          ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE),
+          display: 'flex',
+          justifyContent: 'space-between',
+          gap: '12px',
+          alignItems: 'center',
+        }}
+        tabIndex={enabled ? 0 : -1}
+        onFocus={enabled ? () => setOpen(true) : undefined}
+        onMouseEnter={enabled ? highlightOn : undefined}
+        onMouseLeave={enabled ? highlightOff : undefined}
       >
         <span>{item.label}</span>
         <span style={{ opacity: 0.6 }}>▶</span>

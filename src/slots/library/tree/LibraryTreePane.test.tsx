@@ -1,0 +1,458 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { LibraryStatusOk } from '../../../api/busTypes'
+import { BusCommandError } from '../../../api/agentClient'
+
+// ── The shell: the folder picker ──
+const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null) }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
+
+// ── The daemon: library.folders and the mount commands ──
+const daemon = vi.hoisted(() => ({
+  busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
+  folders: [] as unknown[],
+}))
+vi.mock('../../../api/clientFactory', () => ({
+  agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
+}))
+vi.mock('../../../api/confirmHidden', () => ({ isConfirmHidden: () => false, hideConfirm: vi.fn() }))
+
+import { clearLibraryQueriesForTest, LibraryQueryProvider, type LibraryQuery } from '../libraryQueries'
+import type { LibraryActions } from '../libraryActions'
+import { refreshLibraryViewStates, resetLibraryViewStoreForTest, type LibraryViewState } from '../libraryViewStore'
+import LibraryTreePane from './LibraryTreePane'
+import type { MountStatusRow } from './treeModel'
+
+function mount(name: string, extra: Partial<MountStatusRow> = {}): MountStatusRow {
+  return { name, path: `C:/lib/${name}`, default: false, builtin: false, writable: true, state: 'ok', ...extra }
+}
+const builtin = mount('built-in', { builtin: true, writable: false, path: 'C:/app/built-in' })
+
+function statusOf(mounts: MountStatusRow[]): LibraryQuery<LibraryStatusOk> {
+  return {
+    data: { daemon_id: 'd', mounts, config: 'ok', suggested_new: '', root_generation: 1n },
+    error: null,
+    isPending: false,
+    isFetching: false,
+  }
+}
+
+function viewOf(extra: Partial<LibraryViewState> = {}): LibraryViewState {
+  return {
+    folder: null,
+    selection: [],
+    selection_kinds: [],
+    expanded: [],
+    show_builtin: true,
+    widths: [],
+    sort_column: null,
+    sort_descending: false,
+    filter: [],
+    ...extra,
+  }
+}
+
+function fakeActions(): LibraryActions & { [K in keyof LibraryActions]: ReturnType<typeof vi.fn> } {
+  return {
+    navigate: vi.fn(async () => {}),
+    back: vi.fn(async () => true),
+    forward: vi.fn(async () => true),
+    select: vi.fn(async () => {}),
+    setLayout: vi.fn(async () => {}),
+    reveal: vi.fn(async () => {}),
+    setCollapse: vi.fn(async () => {}),
+  }
+}
+
+let actions = fakeActions()
+
+function pane(view: LibraryViewState, mounts: MountStatusRow[]) {
+  return (
+    <LibraryQueryProvider>
+      <LibraryTreePane number={2} view={view} status={statusOf(mounts)} actions={actions} />
+    </LibraryQueryProvider>
+  )
+}
+
+const rowIds = () => [...document.querySelectorAll('[data-library-tree-row]')].map(r => r.getAttribute('data-library-tree-row'))
+const row = (id: string) => document.querySelector(`[data-library-tree-row="${id}"]`) as HTMLElement
+const menuItem = (id: string) => document.querySelector(`[data-library-tree-menu-item="${id}"]`) as HTMLElement | null
+const menuIds = () => [...document.querySelectorAll('[data-library-tree-menu-item]')].map(r => r.getAttribute('data-library-tree-menu-item'))
+async function toggle(id: string) {
+  const handle = await waitFor(() => {
+    const el = row(id).querySelector('[data-library-tree-toggle]')
+    expect(el).toBeTruthy()
+    return el as HTMLElement
+  })
+  fireEvent.click(handle)
+}
+const busCalls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name).map(([, args]) => args)
+
+async function shown(view: LibraryViewState, mounts: MountStatusRow[], first: string) {
+  const out = render(pane(view, mounts))
+  await waitFor(() => expect(row(first)).toBeTruthy())
+  return out
+}
+
+beforeEach(() => {
+  resetLibraryViewStoreForTest()
+  actions = fakeActions()
+  daemon.folders = []
+  daemon.busCommand.mockReset()
+  daemon.busCommand.mockImplementation(async name => {
+    if (name === 'library.folders') return { folders: daemon.folders, unavailable: [] }
+    if (name === 'library.refresh') return { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] }
+    return {}
+  })
+  shell.invoke.mockReset()
+  shell.invoke.mockResolvedValue(null)
+})
+
+afterEach(() => {
+  cleanup()
+  clearLibraryQueriesForTest()
+})
+
+describe('LibraryTreePane — mounts and their states (PRD R8 · R43)', () => {
+  it('lists the user mounts, then the built-in last with its own row, whatever order the daemon answers', async () => {
+    await shown(viewOf(), [builtin, mount('team'), mount('mine')], 'team')
+    expect(rowIds()).toEqual(['team', 'mine', 'built-in'])
+    expect(document.querySelector('[data-library-tree] [role="separator"]')).toBeNull()
+  })
+
+  it('a mount that cannot be used stays, with ⚠, its short label and the reason as tooltip', async () => {
+    await shown(viewOf(), [mount('gone', { state: 'missing', state_why: 'C:/lib/gone: not found' }), mount('far', { state: 'unreadable' })], 'gone')
+    expect(row('gone').textContent).toContain('⚠ (missing)')
+    expect(row('gone').title).toBe('C:/lib/gone: not found')
+    expect(row('gone').style.color).toBe('var(--cue-warning)')
+    expect(row('far').textContent).toContain('⚠ (unreadable)')
+    expect(row('far').title).toBe('')
+  })
+
+  it('a healthy mount shows no cue and its folder as tooltip', async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    expect(row('team').querySelector('[data-library-mount-cue]')).toBeNull()
+    expect(row('team').title).toBe('C:/lib/team')
+  })
+
+  it('with no user mount: "No folders added." and Add folder…, the built-in still listed', async () => {
+    await shown(viewOf(), [builtin], 'built-in')
+    expect(screen.getByText('No folders added.')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Add folder…' })).toHaveLength(2)
+  })
+
+  it('a number that hides the built-in does not list it', async () => {
+    await shown(viewOf({ show_builtin: false }), [builtin, mount('team')], 'team')
+    expect(rowIds()).toEqual(['team'])
+  })
+})
+
+describe('LibraryTreePane — folders, navigation and expansion', () => {
+  it('pressing a row shows that folder — the shell is told, the highlight waits for its notice', async () => {
+    daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
+    const view = viewOf({ expanded: ['team'] })
+    const { rerender } = await shown(view, [mount('team')], 'team/rules')
+    fireEvent.click(row('team/rules'))
+    expect(actions.navigate).toHaveBeenCalledWith('team/rules')
+    expect(row('team/rules').getAttribute('data-selected')).toBe('false')
+    rerender(pane({ ...view, folder: 'team/rules' }, [mount('team')]))
+    expect(row('team/rules').getAttribute('data-selected')).toBe('true')
+  })
+
+  it("opening a folder writes the number's expanded set, and the tree then follows the shell's notice", async () => {
+    daemon.folders = [
+      { path: 'team/skills', name: 'skills', skill: false, hook: false },
+      { path: 'team/skills/s1', name: 's1', skill: true, hook: false },
+    ]
+    const view = viewOf()
+    const { rerender } = await shown(view, [mount('team')], 'team')
+    await toggle('team')
+    expect(actions.setLayout).toHaveBeenCalledWith({ expanded: ['team'] })
+    expect(rowIds()).toEqual(['team', 'team/skills'])
+    // The shell's notice brings both open (an LLM opened skills too): the tree follows it, writing nothing more.
+    rerender(pane({ ...view, expanded: ['team', 'team/skills'] }, [mount('team')]))
+    await waitFor(() => expect(rowIds()).toEqual(['team', 'team/skills', 'team/skills/s1']))
+    expect(actions.setLayout).toHaveBeenCalledTimes(1)
+    // And closes what the notice closes.
+    rerender(pane({ ...view, expanded: [] }, [mount('team')]))
+    await waitFor(() => expect(rowIds()).toEqual(['team']))
+    expect(actions.setLayout).toHaveBeenCalledTimes(1)
+  })
+
+  it('toggles before the notice all go out: each write carries every folder opened so far, and a notice behind them closes none', async () => {
+    daemon.folders = [
+      { path: 'team/skills', name: 'skills', skill: false, hook: false },
+      { path: 'team/skills/s1', name: 's1', skill: true, hook: false },
+    ]
+    const writes: Array<() => void> = []
+    actions.setLayout.mockImplementation(() => new Promise<void>(resolve => writes.push(resolve)))
+    const view = viewOf()
+    const { rerender } = await shown(view, [mount('team')], 'team')
+    await toggle('team')
+    await toggle('team/skills')
+    expect(actions.setLayout.mock.calls).toEqual([[{ expanded: ['team'] }], [{ expanded: ['team', 'team/skills'] }]])
+    // The first write's notice arrives while the second is on its way.
+    await act(async () => writes[0]())
+    rerender(pane({ ...view, expanded: ['team'] }, [mount('team')]))
+    expect(rowIds()).toEqual(['team', 'team/skills', 'team/skills/s1'])
+    await act(async () => writes[1]())
+    rerender(pane({ ...view, expanded: ['team', 'team/skills'] }, [mount('team')]))
+    expect(rowIds()).toEqual(['team', 'team/skills', 'team/skills/s1'])
+    expect(actions.setLayout).toHaveBeenCalledTimes(2)
+  })
+
+  it('one notice opening nested folders while all are closed opens every level', async () => {
+    daemon.folders = [
+      { path: 'team/skills', name: 'skills', skill: false, hook: false },
+      { path: 'team/skills/s1', name: 's1', skill: false, hook: false },
+      { path: 'team/skills/s1/deep', name: 'deep', skill: false, hook: false },
+    ]
+    const view = viewOf()
+    const { rerender } = await shown(view, [mount('team')], 'team')
+    await waitFor(() => expect(row('team').querySelector('[data-library-tree-toggle]')).toBeTruthy())
+    rerender(pane({ ...view, expanded: ['team', 'team/skills', 'team/skills/s1'] }, [mount('team')]))
+    await waitFor(() => expect(rowIds()).toEqual(['team', 'team/skills', 'team/skills/s1', 'team/skills/s1/deep']))
+    expect(actions.setLayout).not.toHaveBeenCalled()
+  })
+
+  it('a refused expansion write puts the tree back to the set the shell has', async () => {
+    daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
+    let refuse: (e: Error) => void = () => {}
+    actions.setLayout.mockImplementationOnce(() => new Promise<void>((_, reject) => (refuse = reject)))
+    await shown(viewOf(), [mount('team')], 'team')
+    await toggle('team')
+    expect(rowIds()).toEqual(['team', 'team/rules'])
+    act(() => refuse(new BusCommandError({ code: 'CONFLICT', message: 'too big' })))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('CONFLICT: too big'))
+    await waitFor(() => expect(rowIds()).toEqual(['team']))
+  })
+})
+
+describe('LibraryTreePane — the head (PRD R11 · SD40)', () => {
+  it('Refresh refreshes the whole library; its unread places show in the line', async () => {
+    daemon.busCommand.mockImplementation(async name => {
+      if (name === 'library.folders') return { folders: [], unavailable: [] }
+      if (name === 'library.refresh') return { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [{ path: 'far', why: 'no answer' }] }
+      return {}
+    })
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Refresh could not read 1 places.'))
+    expect(screen.getByRole('alert').title).toBe('far: no answer')
+    expect(busCalls('library.refresh')).toEqual([{ folder: null }])
+  })
+
+  it('「…」 holds only ☑ Show built-in, which writes show_builtin', async () => {
+    await shown(viewOf(), [mount('team'), builtin], 'team')
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(menuIds()).toEqual(['show-builtin'])
+    expect(menuItem('show-builtin')!.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(menuItem('show-builtin')!)
+    expect(actions.setLayout).toHaveBeenCalledWith({ show_builtin: false })
+  })
+
+  it('pressing the head collapses the tree through the shared id; a collapsed head hides the rows', async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.click(screen.getByRole('button', { name: 'Library 2 folders' }))
+    expect(actions.setCollapse).toHaveBeenCalledWith('library', false)
+    await act(() =>
+      refreshLibraryViewStates({
+        listen: async () => () => {},
+        invoke: async <T,>() => ({ revision: 1, libraries: [], library_collapse: { library: false }, agent_presets: {}, selection: {} }) as T,
+      }),
+    )
+    expect(rowIds()).toEqual([])
+    expect(screen.getByRole('button', { name: 'Library 2 folders' }).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('right-clicking the head offers Refresh of everything', async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Library 2 folders' }))
+    expect(menuIds()).toEqual(['refresh'])
+    fireEvent.click(menuItem('refresh')!)
+    await waitFor(() => expect(busCalls('library.refresh')).toEqual([{ folder: null }]))
+  })
+})
+
+describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
+  it('a healthy mount offers Change folder… · Remove | Rename… | Refresh; a ⚠ mount only the first two; the built-in only Hide built-in', async () => {
+    await shown(viewOf(), [mount('team'), mount('gone', { state: 'missing' }), builtin], 'team')
+    fireEvent.contextMenu(row('team'))
+    expect(menuIds()).toEqual(['change-folder', 'remove', 'rename', 'refresh'])
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(row('gone'))
+    expect(menuIds()).toEqual(['change-folder', 'remove'])
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(row('built-in'))
+    expect(menuIds()).toEqual(['hide-builtin'])
+    fireEvent.click(menuItem('hide-builtin')!)
+    expect(actions.setLayout).toHaveBeenCalledWith({ show_builtin: false })
+  })
+
+  it("a folder row's Refresh refreshes that folder", async () => {
+    daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/rules')
+    fireEvent.contextMenu(row('team/rules'))
+    expect(menuIds()).toEqual(['refresh'])
+    fireEvent.click(menuItem('refresh')!)
+    await waitFor(() => expect(busCalls('library.refresh')).toEqual([{ folder: 'team/rules' }]))
+  })
+
+  it('Remove from library asks first for a healthy mount — Cancel removes nothing, Remove removes', async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.contextMenu(row('team'))
+    fireEvent.click(menuItem('remove')!)
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText("Remove 'team' from the library?")).toBeTruthy()
+    expect(within(dialog).getByText('No files will be deleted.')).toBeTruthy()
+    expect(screen.getByTestId('library-mount-remove-hide')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('library-mount-remove-cancel'))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(busCalls('library.removeMount')).toEqual([])
+    fireEvent.contextMenu(row('team'))
+    fireEvent.click(menuItem('remove')!)
+    fireEvent.click(await screen.findByTestId('library-mount-remove-confirm'))
+    await waitFor(() => expect(busCalls('library.removeMount')).toEqual([{ mount: 'team' }]))
+  })
+
+  it('a ⚠ mount is removed at once', async () => {
+    await shown(viewOf(), [mount('gone', { state: 'missing' })], 'gone')
+    fireEvent.contextMenu(row('gone'))
+    fireEvent.click(menuItem('remove')!)
+    await waitFor(() => expect(busCalls('library.removeMount')).toEqual([{ mount: 'gone' }]))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('Add folder… picks a folder, asks its name, and a refusal stays in the prompt', async () => {
+    shell.invoke.mockImplementation(async cmd => (cmd === 'os_pick_folder' ? 'D:/rules' : null))
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.folders') return { folders: [], unavailable: [] }
+      if (name === 'library.addMount' && (args as { name: string }).name === 'team') {
+        throw new BusCommandError({ code: 'CONFLICT', message: 'taken', args: { code: 'mount-name-taken', args: { name: 'team' } } })
+      }
+      return {}
+    })
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder…' }))
+    const name = await screen.findByTestId('library-mount-add-name')
+    expect(shell.invoke).toHaveBeenCalledWith('os_pick_folder', { title: 'Choose a folder to add to the library' })
+    expect(screen.getByTestId('library-mount-add-folder').textContent).toBe('D:/rules')
+    expect((screen.getByTestId('library-mount-add-confirm') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(name, { target: { value: ' team ' } })
+    fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
+    expect((await screen.findByTestId('library-mount-add-failed')).textContent).toBe('The name team is already used.')
+    fireEvent.change(name, { target: { value: 'rules' } })
+    fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
+    await waitFor(() => expect(screen.queryByTestId('library-mount-add-overlay')).toBeNull())
+    expect(busCalls('library.addMount')).toEqual([
+      { name: 'team', path: 'D:/rules' },
+      { name: 'rules', path: 'D:/rules' },
+    ])
+  })
+
+  it('a cancelled picker opens no prompt', async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder…' }))
+    await waitFor(() => expect(shell.invoke).toHaveBeenCalledWith('os_pick_folder', expect.anything()))
+    expect(screen.queryByTestId('library-mount-add-overlay')).toBeNull()
+  })
+
+  it('Change folder… points the mount at the picked folder', async () => {
+    shell.invoke.mockImplementation(async cmd => (cmd === 'os_pick_folder' ? 'E:/moved' : null))
+    await shown(viewOf(), [mount('gone', { state: 'missing' })], 'gone')
+    fireEvent.contextMenu(row('gone'))
+    fireEvent.click(menuItem('change-folder')!)
+    await waitFor(() => expect(busCalls('library.relocateMount')).toEqual([{ mount: 'gone', path: 'E:/moved' }]))
+  })
+
+  it('Rename… shows the plan the daemon asks to confirm, and confirming sends its tokens', async () => {
+    const plan = {
+      mount: 'team',
+      to: 'crew',
+      files: [{ mount: 'team', git: true, paths: ['team/p.yaml'] }],
+      unread: [],
+      agents: [{ id: '1', name: 'alice' }],
+      whole_files: true,
+      already_pointing: { presets: 0, agents: 0 },
+    }
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.folders') return { folders: [], unavailable: [] }
+      if (name === 'library.renameMount' && !(args as { yes?: boolean }).yes) {
+        throw new BusCommandError({
+          code: 'CONFLICT',
+          message: 'unconfirmed',
+          args: { code: 'mount-rename-unconfirmed', args: { plan, root_generation: 4, plan_digest: 'dg' } },
+        })
+      }
+      return { stopped: null }
+    })
+    await shown(viewOf(), [mount('team')], 'team')
+    fireEvent.contextMenu(row('team'))
+    fireEvent.click(menuItem('rename')!)
+    const name = await screen.findByTestId('library-mount-rename-name-name')
+    expect((name as HTMLInputElement).value).toBe('team')
+    fireEvent.change(name, { target: { value: 'crew' } })
+    fireEvent.click(screen.getByTestId('library-mount-rename-name-confirm'))
+    const planBody = await screen.findByTestId('library-mount-rename-plan')
+    expect(planBody.textContent).toContain('team/p.yaml')
+    expect(planBody.textContent).toContain('(in a git working tree)')
+    expect(planBody.textContent).toContain('Agents re-pointed: alice')
+    expect(screen.getByText("Rename 'team' to 'crew'?")).toBeTruthy()
+    fireEvent.click(screen.getByTestId('library-mount-rename-confirm'))
+    await waitFor(() => expect(screen.queryByTestId('library-mount-rename-name-overlay')).toBeNull())
+    expect(busCalls('library.renameMount')).toEqual([
+      { mount: 'team', to: 'crew' },
+      { mount: 'team', to: 'crew', yes: true, root_generation: 4, plan_digest: 'dg' },
+    ])
+  })
+
+  it('renaming the mount being shown moves the view and its open folders to the new name', async () => {
+    daemon.busCommand.mockImplementation(async name => {
+      if (name === 'library.folders') return { folders: [], unavailable: [] }
+      if (name === 'library.renameMount') return { stopped: null }
+      return {}
+    })
+    await shown(viewOf({ folder: 'team/rules', expanded: ['team', 'team/rules', 'mine'] }), [mount('team'), mount('mine')], 'team')
+    fireEvent.contextMenu(row('team'))
+    fireEvent.click(menuItem('rename')!)
+    fireEvent.change(await screen.findByTestId('library-mount-rename-name-name'), { target: { value: 'crew' } })
+    fireEvent.click(screen.getByTestId('library-mount-rename-name-confirm'))
+    await waitFor(() => expect(actions.navigate).toHaveBeenCalledWith('crew/rules'))
+    expect(actions.setLayout).toHaveBeenCalledWith({ expanded: ['crew', 'crew/rules', 'mine'] })
+  })
+
+  it('renaming another mount leaves the view where it is', async () => {
+    daemon.busCommand.mockImplementation(async name => {
+      if (name === 'library.folders') return { folders: [], unavailable: [] }
+      if (name === 'library.renameMount') return { stopped: null }
+      return {}
+    })
+    await shown(viewOf({ folder: 'mine', expanded: ['mine'] }), [mount('team'), mount('mine')], 'team')
+    fireEvent.contextMenu(row('team'))
+    fireEvent.click(menuItem('rename')!)
+    fireEvent.change(await screen.findByTestId('library-mount-rename-name-name'), { target: { value: 'crew' } })
+    fireEvent.click(screen.getByTestId('library-mount-rename-name-confirm'))
+    await waitFor(() => expect(screen.queryByTestId('library-mount-rename-name-overlay')).toBeNull())
+    expect(actions.navigate).not.toHaveBeenCalled()
+    expect(actions.setLayout).not.toHaveBeenCalled()
+  })
+
+  it('removing the mount being shown goes to the library top; removing another does not move the view', async () => {
+    await shown(viewOf({ folder: 'gone/rules' }), [mount('gone', { state: 'missing' }), mount('far', { state: 'missing' })], 'gone')
+    fireEvent.contextMenu(row('far'))
+    fireEvent.click(menuItem('remove')!)
+    await waitFor(() => expect(busCalls('library.removeMount')).toEqual([{ mount: 'far' }]))
+    expect(actions.navigate).not.toHaveBeenCalled()
+    fireEvent.contextMenu(row('gone'))
+    fireEvent.click(menuItem('remove')!)
+    await waitFor(() => expect(actions.navigate).toHaveBeenCalledWith(null))
+  })
+
+  it("the tree's Refresh marks the library reads stale, so the folders are read again", async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    await waitFor(() => expect(busCalls('library.folders')).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(busCalls('library.folders')).toHaveLength(2))
+  })
+})

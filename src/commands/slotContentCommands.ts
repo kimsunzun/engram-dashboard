@@ -61,7 +61,7 @@ register({
   },
 })
 
-// ADR-0428: "Library n" — the shell's `slot.openUnique` (the LLM's bus command too): shows the area already holding that number, or
+// ADR-0428: "Library n" — the shell's `libraryView.open` (the LLM's bus command too): shows the area already holding that number, or
 //   puts the number into the right-clicked area.
 const LIBRARY_NUMBERS = [1, 2, 3, 4] as const
 for (const number of LIBRARY_NUMBERS) {
@@ -72,7 +72,7 @@ for (const number of LIBRARY_NUMBERS) {
     category: 'slot',
     run: async args => {
       const { viewId, slotId } = requireCoords(args, id)
-      await runLibraryScreenCommand('slot.openUnique', { content: 'Library', number, view_id: viewId, slot_id: slotId })
+      await runLibraryScreenCommand('libraryView.open', { number, view_id: viewId, slot_id: slotId })
     },
   })
 }

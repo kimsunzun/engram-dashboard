@@ -2,6 +2,8 @@
 //   through the hooks and `invalidateLibrary` below, which carry no TanStack type. Each read is one typed bus command
 //   (`agentClient.busCommand`). Defaults: a local bus read needs no network, so `networkMode: 'always'`; no retry (a refusal is
 //   an answer); no refetch on window focus or browser reconnect — re-fetching is explicit (`useLibraryTriggers`, R19 · ADR-0426).
+// A change signal never cancels a read in flight (`cancelRefetch: false`); it queues one follow-up read after it instead — TanStack
+//   would otherwise join a first read already running, and that read's pre-change answer would clear the staleness.
 // ADR-0426
 
 import type { ReactNode } from 'react'
@@ -14,7 +16,10 @@ import type {
   LibraryKind,
   LibraryListOk,
   LibraryReadOk,
+  LibrarySkillMemberOk,
+  LibrarySkillMembersOk,
   LibraryStatusOk,
+  SkillMemberRow,
 } from '../../api/busTypes'
 
 const libraryQueryClient = new QueryClient({
@@ -71,8 +76,18 @@ export function useLibraryList(
   folder: string | null,
   query: string | null,
   kinds: readonly LibraryKind[] | null,
-): LibraryQuery<LibraryListOk> {
-  return useBus(['list', folder, query, kinds], 'library.list', { folder, query, kinds: kinds ? [...kinds] : null })
+): LibraryQuery<LibraryListOk> & {
+  /** `data` is the last answer of another search or filter in this folder, kept while this one loads. */
+  isPlaceholderData: boolean
+} {
+  const q = useQuery({
+    queryKey: [ROOT, 'list', folder, query, kinds],
+    queryFn: () => agentClient.busCommand('library.list', { folder, query, kinds: kinds ? [...kinds] : null }),
+    // A new search term or filter in the same folder keeps the last answer drawn until its own lands (no blank list per key);
+    //   another folder starts empty rather than showing the folder left.
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[2] === folder ? previous : undefined),
+  })
+  return { ...view(q), isPlaceholderData: q.isPlaceholderData }
 }
 
 /** `library.read {path, text: true}` — one item with its references and its file text; `null` = nothing to read (no fetch). */
@@ -80,12 +95,73 @@ export function useLibraryRead(path: string | null): LibraryQuery<LibraryReadOk>
   return useBus(['read', path], 'library.read', { path: path ?? '', text: true }, path !== null)
 }
 
-/** Marks every library read stale and re-fetches the ones a screen shows. */
+/** Reads in flight when a change signal came — each gets one more read once it settles. */
+const followUps = new Set<string>()
+
+libraryQueryClient.getQueryCache().subscribe(event => {
+  const hash = event.query.queryHash
+  if (event.type === 'removed') {
+    followUps.delete(hash)
+    return
+  }
+  if (event.type !== 'updated' || event.query.state.fetchStatus !== 'idle' || !followUps.delete(hash)) return
+  void libraryQueryClient.invalidateQueries({ queryKey: event.query.queryKey, exact: true }, { cancelRefetch: false })
+})
+
+/** A skill folder's whole member list — every page of `library.skillMembers` joined (pages promise no order; the screen sorts). */
+export interface SkillMembers {
+  rows: SkillMemberRow[]
+  /** Some page said it is partial. */
+  partial: boolean
+  /** The folders below the skill that could not be listed, from every page. */
+  unlisted: string[]
+}
+
+/** `library.skillMembers` walked to its last page; `null` = no skill (no fetch). */
+export function useLibrarySkillMembers(skillFolder: string | null): LibraryQuery<SkillMembers> {
+  return view(
+    useQuery({
+      queryKey: [ROOT, 'skillMembers', skillFolder],
+      queryFn: async () => {
+        const all: SkillMembers = { rows: [], partial: false, unlisted: [] }
+        let cursor: string | null = null
+        do {
+          const page: LibrarySkillMembersOk = await agentClient.busCommand('library.skillMembers', {
+            folder: skillFolder ?? '',
+            cursor,
+          })
+          all.rows.push(...page.rows)
+          all.partial ||= page.partial
+          all.unlisted.push(...page.unlisted)
+          cursor = page.cursor ?? null
+        } while (cursor !== null)
+        return all
+      },
+      enabled: skillFolder !== null,
+    }),
+  )
+}
+
+/** `library.skillMember {folder, path}` — one member's text; either `null` = nothing to read (no fetch). */
+export function useLibrarySkillMember(skillFolder: string | null, path: string | null): LibraryQuery<LibrarySkillMemberOk> {
+  return useBus(
+    ['skillMember', skillFolder, path],
+    'library.skillMember',
+    { folder: skillFolder ?? '', path: path ?? '' },
+    skillFolder !== null && path !== null,
+  )
+}
+
+/** Marks every library read stale and re-fetches the ones a screen shows; a read already in flight gets one more read after it. */
 export function invalidateLibrary(): Promise<void> {
-  return libraryQueryClient.invalidateQueries({ queryKey: [ROOT] })
+  for (const query of libraryQueryClient.getQueryCache().findAll({ queryKey: [ROOT] })) {
+    if (query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
+  }
+  return libraryQueryClient.invalidateQueries({ queryKey: [ROOT] }, { cancelRefetch: false })
 }
 
 /** Tests only: drop every cached read. */
 export function clearLibraryQueriesForTest(): void {
+  followUps.clear()
   libraryQueryClient.clear()
 }
