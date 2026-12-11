@@ -11,12 +11,15 @@ import {
   clearLibraryQueriesForTest,
   invalidateLibrary,
   LibraryQueryProvider,
+  putPresetView,
   useLibraryFolders,
   useLibraryList,
   useLibraryRead,
   useLibrarySkillMember,
   useLibrarySkillMembers,
   useLibraryStatus,
+  usePresetCheck,
+  usePresetGet,
   type LibraryQuery,
 } from './libraryQueries'
 
@@ -122,6 +125,58 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
     ])
     await waitFor(() => expect(screen.getByTestId('member').textContent).toBe('{"answered":"library.skillMember"}'))
     expect(calls('library.skillMember')).toEqual([['library.skillMember', { folder: 'team/review', path: 'team/review/b.md' }]])
+  })
+
+  it('preset.get reads one preset; preset.check judges the lists given and sends nothing for null', async () => {
+    const draft = { path: 'team/p.yaml', presets: [], instructions: [{ path: 'team/a.md', backend: null }], skills: [], hooks: [], settings: [], folders: [] }
+    function Preset() {
+      return (
+        <>
+          <Show name="get" q={usePresetGet('team/p.yaml')} />
+          <Show name="check" q={usePresetCheck(draft)} />
+          <Show name="none" q={usePresetCheck(null)} />
+        </>
+      )
+    }
+    render(
+      <LibraryQueryProvider>
+        <Preset />
+      </LibraryQueryProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId('check').textContent).toBe('{"answered":"preset.check"}'))
+    expect(screen.getByTestId('get').textContent).toBe('{"answered":"preset.get"}')
+    expect(calls('preset.get')).toEqual([['preset.get', { path: 'team/p.yaml' }]])
+    expect(calls('preset.check')).toEqual([['preset.check', draft]])
+    expect(screen.getByTestId('none').getAttribute('data-pending')).toBe('true')
+  })
+
+  it('putPresetView puts a preset edit answer where preset.get reads it, without a fetch', async () => {
+    function Get() {
+      return <Show name="get" q={usePresetGet('team/p.yaml')} />
+    }
+    render(
+      <LibraryQueryProvider>
+        <Get />
+      </LibraryQueryProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId('get').textContent).toBe('{"answered":"preset.get"}'))
+    const committed = {
+      path: 'team/p.yaml',
+      rev: 'r2',
+      presets: [],
+      instructions: [],
+      skills: [],
+      hooks: [],
+      settings: [],
+      folders: [],
+      conflicts: [],
+      problems: [],
+      notices: [],
+      agents: 1,
+    }
+    act(() => putPresetView(committed))
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('get').textContent!)).toEqual(committed))
+    expect(calls('preset.get')).toHaveLength(1)
   })
 
   it('a refusal is the hook error after one call — no retry', async () => {

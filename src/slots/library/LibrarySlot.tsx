@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 
 import { LIBRARY_SLOT_ATTR } from '../../commands/focusScope'
+import PresetEditor from '../../components/preset/PresetEditor'
 import { lockBody, unlockBody } from '../../components/ui/dragBodyLock'
 import { t } from '../../i18n'
 import { useViewStore } from '../../store/viewStore'
@@ -364,10 +365,19 @@ function Boundary({
   )
 }
 
+/** The built-in mount — its presets open read-only (the daemon refuses an edit or a check there, ADR-0400 decision 20). */
+const BUILT_IN_PREFIX = 'built-in/'
+
 /**
- * The right pane's one swap point: step 13 ③ renders its preset editor here when the selection is one preset
- * (`selection_kinds` = `['preset']`, one path); until then the detail pane shows every selection.
+ * The right pane's one swap point: the preset editor when the selection is one preset (`selection_kinds` = `['preset']`, one
+ * path), else the detail pane. A reveal leaves the kinds empty, so a revealed preset shows its detail until it is selected. The
+ * editor is keyed by its path: selecting another preset drops the unsaved edits of the one left (hold 23 — no draft file yet).
  */
 function RightPane(props: LibraryPaneProps) {
+  const { selection, selection_kinds: kinds } = props.view
+  if (selection.length === 1 && kinds.length === 1 && kinds[0] === 'preset') {
+    const path = selection[0]
+    return <PresetEditor key={path} path={path} readOnly={path.startsWith(BUILT_IN_PREFIX)} />
+  }
   return <LibraryDetailPane {...props} />
 }

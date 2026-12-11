@@ -49,6 +49,11 @@ vi.mock('./tree/LibraryTreePane', () => ({
 }))
 vi.mock('./list/LibraryListPane', () => ({ default: () => <p data-testid="list-pane" /> }))
 vi.mock('./detail/LibraryDetailPane', () => ({ default: () => <p data-testid="detail-pane" /> }))
+vi.mock('../../components/preset/PresetEditor', () => ({
+  default: ({ path, readOnly }: { path: string; readOnly?: boolean }) => (
+    <p data-testid="preset-editor" data-path={path} data-read-only={String(readOnly === true)} />
+  ),
+}))
 
 globalThis.IntersectionObserver = class {
   observe() {}
@@ -390,6 +395,29 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
       for (const { cb } of daemon.libraryChanged) cb()
     })
     await waitFor(() => expect(daemon.busCommand.mock.calls.filter(([n]) => n === 'library.status')).toHaveLength(2))
+  })
+
+  it.each([
+    ['one preset', ['team/p.yaml'], ['preset'], 'team/p.yaml', 'false'],
+    ['the built-in preset (read-only)', ['built-in/default'], ['preset'], 'built-in/default', 'true'],
+  ])('the right pane is the preset editor when the selection is %s', async (_what, selection, kinds, path, readOnly) => {
+    await mount(notice(3, 'team', { state: { ...notice(3, 'team').state, selection, selection_kinds: kinds } }))
+    const pane = screen.getByRole('region', { name: 'Details' })
+    const editor = pane.querySelector('[data-testid="preset-editor"]')!
+    expect(editor.getAttribute('data-path')).toBe(path)
+    expect(editor.getAttribute('data-read-only')).toBe(readOnly)
+    expect(pane.querySelector('[data-testid="detail-pane"]')).toBeNull()
+  })
+
+  it.each([
+    ['two presets', ['team/p.yaml', 'team/q.yaml'], ['preset']],
+    ['a revealed preset (kinds not reported)', ['team/p.yaml'], []],
+    ['one instruction', ['team/a.md'], ['instruction']],
+  ])('the right pane stays the detail pane for %s', async (_what, selection, kinds) => {
+    await mount(notice(3, 'team', { state: { ...notice(3, 'team').state, selection, selection_kinds: kinds } }))
+    const pane = screen.getByRole('region', { name: 'Details' })
+    expect(pane.querySelector('[data-testid="detail-pane"]')).not.toBeNull()
+    expect(pane.querySelector('[data-testid="preset-editor"]')).toBeNull()
   })
 
   it('a failed view state read shows its reason instead of the panes', async () => {

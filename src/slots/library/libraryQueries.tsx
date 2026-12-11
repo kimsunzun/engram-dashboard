@@ -19,6 +19,10 @@ import type {
   LibrarySkillMemberOk,
   LibrarySkillMembersOk,
   LibraryStatusOk,
+  PresetCheckArgs,
+  PresetCheckOk,
+  PresetGetOk,
+  PresetSaveOk,
   SkillMemberRow,
 } from '../../api/busTypes'
 
@@ -93,6 +97,32 @@ export function useLibraryList(
 /** `library.read {path, text: true}` — one item with its references and its file text; `null` = nothing to read (no fetch). */
 export function useLibraryRead(path: string | null): LibraryQuery<LibraryReadOk> {
   return useBus(['read', path], 'library.read', { path: path ?? '', text: true }, path !== null)
+}
+
+/** `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch. */
+export function usePresetGet(path: string | null): LibraryQuery<PresetGetOk> {
+  return useBus(['preset', path], 'preset.get', { path: path ?? '' }, path !== null)
+}
+
+/**
+ * `preset.check` of a draft — the problems and conflicts a save of it would meet; `null` = no fetch. While a new draft's check
+ * runs, the last answer for the same preset stays drawn.
+ */
+export function usePresetCheck(args: PresetCheckArgs | null): LibraryQuery<PresetCheckOk> {
+  return view(
+    useQuery({
+      queryKey: [ROOT, 'presetCheck', args],
+      queryFn: () => agentClient.busCommand('preset.check', args as PresetCheckArgs),
+      enabled: args !== null,
+      placeholderData: (previous, previousQuery) =>
+        (previousQuery?.queryKey[2] as PresetCheckArgs | null | undefined)?.path === args?.path ? previous : undefined,
+    }),
+  )
+}
+
+/** Puts a preset edit's answer (the preset as committed) where `usePresetGet` reads it, without a fetch. */
+export function putPresetView(answer: PresetSaveOk): void {
+  libraryQueryClient.setQueryData<PresetGetOk>([ROOT, 'preset', answer.path], answer)
 }
 
 /** Reads in flight when a change signal came — each gets one more read once it settles. */
