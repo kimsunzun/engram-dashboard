@@ -309,7 +309,7 @@ fn probe_verdict(end: ProbeEnd) -> ProbeVerdict {
 
 /// Runs `program args` through the console wrapping a launch uses, as the root of a process tree (ADR-0275 — the
 /// usage probes do the same), and waits up to `deadline` for it to exit. On a timeout the whole tree is cut — never by
-/// walking parent pids (`kill_tree`'s `/T`), which reaches unrelated trees through stale parent pids (ADR-0291).
+/// walking parent pids (`taskkill /T`), which reaches unrelated trees through stale parent pids (ADR-0291).
 // ADR-0275
 // ADR-0291
 fn probe(program: &str, args: Vec<String>, deadline: Duration) -> ProbeEnd {

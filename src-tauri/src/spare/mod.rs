@@ -452,8 +452,9 @@ impl SpareState {
         done.unwrap_or(false)
     }
 
-    /// The window vanished (`Destroyed` — all windows): if it is the field's window, empties the field (withdrawing the placement in the same pool lock if handed over) and gives `true` (rebuild) unless shutting down · off; an adopted window awaiting show counts as a rebuild completion; otherwise `false`.
-    pub fn on_destroyed(&self, label: &str) -> bool {
+    /// The window vanished (`Destroyed` — all windows): if it is the field's window, empties the field (withdrawing the placement in the same pool lock if handed over) and gives `true` (rebuild) unless shutting down · off · `ui_present` is false; an adopted window awaiting show counts as a rebuild completion (no build either without a UI); otherwise `false`.
+    // ADR-0447: with no UI the build worker refuses anyway, so the decision says no rebuild instead of a WARN about one.
+    pub fn on_destroyed(&self, label: &str, ui_present: bool) -> bool {
         let gone = {
             let mut pool = self.pool();
             let gone = pool.destroyed(label, Instant::now());
@@ -474,15 +475,22 @@ impl SpareState {
                     tracing::debug!(
                         module = "spare",
                         label,
-                        rebuild,
+                        rebuild = rebuild && ui_present,
                         "the prewarmed window that the confirmation decided to close was closed and removed from the pool"
                     );
-                } else if rebuild {
+                } else if rebuild && ui_present {
                     tracing::warn!(
                         module = "spare",
                         label,
                         claimed,
                         "the prewarmed window vanished and was removed from the pool — rebuilding"
+                    );
+                } else if rebuild {
+                    tracing::debug!(
+                        module = "spare",
+                        label,
+                        claimed,
+                        "the prewarmed window vanished and was removed from the pool — UI not present, not rebuilding"
                     );
                 } else {
                     tracing::debug!(
@@ -492,7 +500,7 @@ impl SpareState {
                         "the prewarmed window vanished and was removed from the pool — shutting down or disabled, so not rebuilding"
                     );
                 }
-                rebuild
+                rebuild && ui_present
             }
             Gone::RevealDone { build } => {
                 tracing::debug!(
@@ -500,9 +508,10 @@ impl SpareState {
                     label,
                     cause = "destroyed",
                     build,
+                    ui_present,
                     "the adopted window's wait to be shown ended"
                 );
-                build
+                build && ui_present
             }
         }
     }

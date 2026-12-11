@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use engram_dashboard_platform::shell::text_is_cli_safe;
+use engram_dashboard_platform::shell::{text_is_cli_safe, CMD_UNSAFE_CHARS};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -133,8 +133,8 @@ pub(super) fn priming_value(text: &str) -> Result<String, PrimingRefusal> {
 /// Whether the terminal `--cd` value reaches codex as the folder it names — `false` when it is not UTF-8 (the line is
 /// text), holds two or more `%` (cmd expands `%NAME%` even inside quotes), holds a `"` (it would end portable-pty's
 /// quotes early; Win32 forbids it in a name, so no real folder is lost), holds a control character (an LF cuts the
-/// line), or holds one of `& ^ | < >` with no space (U+0020). The one rule of both the launch translation and the
-/// port's `working_folder_blocks`.
+/// line), or holds another of platform `CMD_UNSAFE_CHARS` (`& ^ | < >`) with no space (U+0020). The one rule of both the
+/// launch translation and the port's `working_folder_blocks`.
 ///
 /// ★A single `%` passes★ — cmd keeps a lone `%`, the shim's `%*` is not expanded again, and nothing else on the line
 ///   holds a `%` to pair with it (the preset lines and the priming refuse it); only `extra_args` could.
@@ -149,7 +149,9 @@ pub(super) fn cwd_reaches_codex_unchanged(cwd: &Path) -> bool {
     let quoted_on_the_line = text.contains(' ');
     text.matches('%').count() < 2
         && !text.chars().any(|c| c == '"' || c.is_control())
-        && (quoted_on_the_line || !text.contains(['&', '^', '|', '<', '>']))
+        // `%` keeps the count rule above.
+        && (quoted_on_the_line
+            || !text.contains(|c: char| c != '%' && CMD_UNSAFE_CHARS.contains(&c)))
 }
 
 /// [`fits_with`] of `line` as it is — every raw line counted, no hook line: the line before the hook assembly.

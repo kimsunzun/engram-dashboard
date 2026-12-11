@@ -2816,6 +2816,85 @@ mod tests {
         );
     }
 
+    // T-107: a folder entry of a nested preset carries its instruction file right after that nested preset's own
+    //   instruction lines — before the lines of the preset that lists it —, and the outer preset's own folder after
+    //   the outer preset's lines.
+    #[test]
+    fn a_nested_presets_folder_instructions_go_right_after_its_own_lines() {
+        let w = World::new();
+        let inner = w.folder("inner", &[("AGENTS.md", "inner rules")]);
+        let outer = w.folder("outer", &[("AGENTS.md", "outer rules")]);
+        w.put("lib/rules/n.md", "N");
+        w.put("lib/rules/p.md", "P");
+        w.put(
+            "lib/N.yaml",
+            &preset(&["library/rules/n.md"], &[], &[], &[&inner]),
+        );
+        w.put(
+            "lib/P.yaml",
+            &format!(
+                "{}presets:\n  - library/N.yaml\n",
+                preset(&["library/rules/p.md"], &[], &[], &[&outer])
+            ),
+        );
+
+        let plan = w
+            .svc
+            .check(&agent(codex(JSON), &["library/P.yaml"], &w.at("work")))
+            .unwrap();
+
+        let (inner_item, outer_item) = (folder_item(&inner), folder_item(&outer));
+        let sources: Vec<&str> = plan.instructions.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            sources,
+            [
+                "library/rules/n.md",
+                inner_item.as_str(),
+                "library/rules/p.md",
+                outer_item.as_str()
+            ]
+        );
+    }
+
+    // T-107: a folder listed by two attached presets carries its instruction file once, at its first place — right
+    //   after the first preset's own lines, not after the second's.
+    #[test]
+    fn a_folder_listed_by_two_presets_carries_its_instructions_once_at_its_first_place() {
+        let w = World::new();
+        let shared = w.folder("shared", &[("AGENTS.md", "shared rules")]);
+        w.put("lib/rules/p.md", "P");
+        w.put("lib/rules/q.md", "Q");
+        w.put(
+            "lib/P.yaml",
+            &preset(&["library/rules/p.md"], &[], &[], &[&shared]),
+        );
+        w.put(
+            "lib/Q.yaml",
+            &preset(&["library/rules/q.md"], &[], &[], &[&shared]),
+        );
+
+        let plan = w
+            .svc
+            .check(&agent(
+                codex(JSON),
+                &["library/P.yaml", "library/Q.yaml"],
+                &w.at("work"),
+            ))
+            .unwrap();
+
+        let shared_item = folder_item(&shared);
+        let sources: Vec<&str> = plan.instructions.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            sources,
+            [
+                "library/rules/p.md",
+                shared_item.as_str(),
+                "library/rules/q.md"
+            ]
+        );
+        assert_eq!(plan.folders, [shared.clone()]);
+    }
+
     /// A missing item beside broken and conflicting ones: the refusal holds only the blocking rows, in kind order
     /// (ADR-0387).
     #[test]

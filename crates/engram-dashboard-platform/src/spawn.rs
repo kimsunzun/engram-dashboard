@@ -1471,7 +1471,7 @@ mod tests {
 
     /// The root of the test below (this test binary re-executed) — a no-op unless [`SLOW_EXIT_READY`] is set. It launches
     ///   [`slow_exit_helper`] as its own child, so the helper is a grandchild without a shell in between: `cmd /c` would split a test
-    ///   binary path that contains spaces.
+    ///   binary path that contains spaces. The helper shares this root's stderr and runs `--nocapture`, so its panic reaches it.
     #[cfg(windows)]
     #[test]
     #[ignore = "root of members_gone_waits_for_a_slow_exiting_member — it runs this in a child process"]
@@ -1486,10 +1486,10 @@ mod tests {
                 "--exact",
                 "--ignored",
                 "--test-threads=1",
+                "--nocapture",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .spawn()
             .expect("launch the slow-exiting helper");
         std::thread::sleep(Duration::from_secs(60));
@@ -1514,31 +1514,45 @@ mod tests {
         std::thread::sleep(Duration::from_secs(60));
     }
 
+    /// Removes the folder it names when dropped — on a panic too.
+    #[cfg(windows)]
+    struct RemoveOnDrop(std::path::PathBuf);
+
+    #[cfg(windows)]
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// ADR-0454: `members_gone` turns true only after a slow-to-exit member's own handle has signalled. The pass direction is
-    ///   deterministic; the count-only check failed this with high probability (10/10 measured), not with certainty.
+    ///   deterministic; the count-only check failed this with high probability (10/10 measured), not with certainty. The root and
+    ///   the helper write to this test's stderr (`--nocapture`), so a failed launch shows its cause beside the ready timeout.
     #[cfg(windows)]
     #[test]
     fn members_gone_waits_for_a_slow_exiting_member() {
         use crate::testing::wait_until;
 
-        let dir = std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "engram-platform-slow-exit-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir(&dir).expect("test folder");
-        let ready = dir.join("ready");
+        std::fs::create_dir(&path).expect("test folder");
+        // Armed only once this test made the folder, and declared before the tree and the child, so it is dropped after them.
+        let dir = RemoveOnDrop(path);
+        let ready = dir.0.join("ready");
         let mut cmd = Command::new(std::env::current_exe().expect("this test binary"));
         cmd.args([
             "spawn::tests::slow_exit_parent",
             "--exact",
             "--ignored",
             "--test-threads=1",
+            "--nocapture",
         ])
         .env(SLOW_EXIT_READY, &ready)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::null());
         prepare_tree_root(&mut cmd);
         let mut child = cmd.spawn().expect("launch");
         let tree = match TreeRoot::attach(&child) {
@@ -1571,7 +1585,6 @@ mod tests {
         let exited = held.exited().expect("wait query on the helper");
         let _ = child.wait();
         drop(tree);
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(exited, "members_gone said true while the helper was alive");
     }
 }

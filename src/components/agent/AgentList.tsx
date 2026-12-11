@@ -9,7 +9,7 @@
 //! with stopPropagation to show the item-targeted menu (activate/open/kill/rename/delete). Actions flow only through agentClient / viewStore (backend-authoritative invoke→emit) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
 
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Tree, type NodeRendererProps } from 'react-arborist'
 
 import { agentClient } from '../../api/clientFactory'
@@ -58,6 +58,218 @@ function rowErrorText(error: RowError): string {
 /** react-arborist row height and indent (px). */
 const ROW_HEIGHT = 28
 const INDENT = 12
+
+// Display name = display_name override ?? cwd basename (ADR-0061). Starting a rename seeds the draft and `draftStart` with it.
+const displayNameOf = (node: AgentTreeNode): string => node.displayName ?? basename(node.cwd)
+
+/** What NodeRenderer reads from the AgentList render it belongs to — selection, in-flight set, row errors, edit target and draft, handlers. */
+type AgentRowContextValue = {
+  selectedAgentId: string | null
+  busyIds: Set<string>
+  errorById: Record<string, RowError>
+  activationRejectedIds: Set<string>
+  editingId: string | null
+  draft: string
+  setDraft: (draft: string) => void
+  inputRef: React.RefObject<HTMLInputElement | null>
+  setSelectedAgent: (id: string | null) => void
+  activateReserved: (agentId: string) => void
+  commitEdit: (node: AgentTreeNode) => void
+  cancelEdit: () => void
+  setRowMenu: (menu: RowMenu) => void
+}
+
+const AgentRowContext = createContext<AgentRowContextValue | null>(null)
+
+function useAgentRowContext(): AgentRowContextValue {
+  const value = useContext(AgentRowContext)
+  if (value === null) throw new Error('NodeRenderer rendered outside AgentRowContext')
+  return value
+}
+
+// Module level on purpose: react-arborist renders `renderNode` as a component type, so a renderer created inside AgentList would get a new identity — and remount every row — on every AgentList render (each rename keystroke, each store update).
+function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNode>) {
+  const {
+    selectedAgentId,
+    busyIds,
+    errorById,
+    activationRejectedIds,
+    editingId,
+    draft,
+    setDraft,
+    inputRef,
+    setSelectedAgent,
+    activateReserved,
+    commitEdit,
+    cancelEdit,
+    setRowMenu,
+  } = useAgentRowContext()
+  const data = node.data
+  const isReserved = data.kind === 'reserved'
+  const isBusy = busyIds.has(data.id)
+  const rowError = errorById[data.id]
+  const err = rowError === undefined ? undefined : rowErrorText(rowError)
+  const hasChildren = data.children.length > 0
+  // ADR-0173: wording comes only from the kind table (not hard-coded in the component).
+  const failureTitle = isFailureBlocked(data.status, data.lastFailure)
+    ? failureLine(data.lastFailure)
+    : null
+  // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
+  //   without waiting for the record or the observed process death. ★Keep a single in-flight channel★: `isBusy` is the existing marker for every request on this row (activate, kill, open, rename, move) — a second ledger could diverge from opacity/cursor.
+  const phase = rowPhase(isBusy, activationRejectedIds.has(data.id))
+  const glyph = rowGlyphIcon(phase, data.status, data.lastFailure)
+  // Hover follows the same phase — an old failure text appearing while waiting would make glyph and words disagree.
+  //   Right after a refusal `err` (inline activation failure) is already first, so the reason shows as is.
+  const rowTitle =
+    phase === 'pending'
+      ? t('agent.glyphPending')
+      : (err ?? failureTitle ?? (isReserved ? t('agent.doubleClickToActivate') : data.cwd))
+  return (
+    <div
+      ref={dragHandle}
+      data-agent-row={data.id}
+      // ★Machine-readable channel for selection state★: background color alone is unreadable to CDP/LLM selectors (the "tree selection state" gap of `docs/tracking.md` T-77) and tests miss a color-only regression.
+      //   ★Do not put `aria-selected` here★: this div has no role so it is invalid ARIA, and react-arborist already sets `role="treeitem" + aria-selected` on the parent row — if the two differ AT reads the outer value and the wrong state.
+      data-selected={selectedAgentId === data.id ? 'true' : 'false'}
+      style={{
+        ...style, // react-arborist virtualization position/height (top/height). Indent is reflected by paddingLeft below per level.
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        // Fix the toggle width so a leaf without a toggle still aligns its glyph with its parent.
+        paddingLeft: `${12 + node.level * INDENT}px`,
+        paddingRight: '12px',
+        cursor: isBusy ? 'wait' : 'pointer',
+        // ★Do not use `--surface-elevated`★: in light (#ffffff) and e-ink (#f0f0f0) it equals this panel background (`--bg-secondary`), so the selection mark vanishes (only dark differs, so a visual check misses it).
+        //   Mixing in `--text` works because that token contrasts with the background by definition, so a difference remains in all three themes.
+        background:
+          selectedAgentId === data.id
+            ? 'color-mix(in srgb, var(--text) 12%, var(--bg-secondary))'
+            : 'transparent',
+        fontFamily: 'var(--font-ui)',
+        fontSize: '12px',
+        color: isReserved ? 'var(--text-muted)' : 'var(--text)',
+        fontStyle: isReserved ? 'italic' : 'normal',
+        opacity: isBusy ? 0.6 : 1,
+        userSelect: 'none',
+      }}
+      onClick={() => setSelectedAgent(data.id)}
+      // Running row → no-op (keeps AgentTree behavior).
+      onDoubleClick={() => {
+        if (data.kind === 'reserved') activateReserved(data.id)
+      }}
+      // ★Inline-edit keys (Enter commit / Escape cancel) are handled on this row div, not the input★: inside react-window virtualization a conditionally mounted <input>'s onKeyDown does not fire synthetic events — React 19 event delegation fails to attach a keydown
+      //   listener to the re-mounted root from the 2nd time on (a react-window+jsdom interaction; click/blur/change are fine). This always-rendered row div registers keydown from the initial mount; input keys bubble here. Only while editing does stopPropagation
+      //   stop react-arborist key navigation and global keybindings from leaking (same as the TabBar bubble block).
+      onKeyDown={e => {
+        if (editingId !== data.id) return
+        e.stopPropagation()
+        if (e.key === 'Enter') commitEdit(data)
+        else if (e.key === 'Escape') cancelEdit()
+      }}
+      // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason is one line on mouse-over)★: same verdict as the glyph (`isFailureBlocked`) so they cannot disagree; the inline action-failure message (err) is the just-pressed control's result and takes precedence.
+      title={rowTitle}
+      onContextMenu={e => {
+        e.preventDefault()
+        e.stopPropagation() // ★the row menu wins (ADR-0064)★: stop here so the parent unified slot menu does not appear.
+        setSelectedAgent(data.id)
+        setRowMenu({ x: e.clientX, y: e.clientY, agentId: data.id, kind: data.kind })
+      }}
+    >
+      <span
+        data-agent-toggle={hasChildren ? '1' : undefined}
+        onClick={e => {
+          if (!hasChildren) return
+          e.stopPropagation()
+          node.toggle()
+        }}
+        style={{
+          width: '10px',
+          flexShrink: 0,
+          textAlign: 'center',
+          fontSize: '9px',
+          color: 'var(--text-muted)',
+          cursor: hasChildren ? 'pointer' : 'default',
+        }}
+      >
+        {hasChildren ? (node.isOpen ? '▾' : '▸') : ''}
+      </span>
+      {/* State = icon shape (primary signal). ADR-0062: active (Running) gets *supplementary* green (--status-running theme var), others muted; the e-ink block neutralizes the variable → only the shape remains. No color literals in the component, variables only (ADR-0062 §44).
+          ★Color is owned by the span's CSS color★: the icon's stroke and fill are both currentColor so they follow it — lucide's `color` prop sets only stroke, so a filled circle's fill would not follow.
+          data-agent-glyph-shape = DOM observation surface: keeps the state readout textContent carried in the text-glyph days (an svg leaves no text).
+          ★ADR-0173: two axes ride this spot★ — a row with a last failure that is not up gets the forbidden marker (shape=`blocked`) **swapped in** instead of the state shape, and color/hover follow the same verdict. Not placing
+          two glyphs side by side is the point of that decision, so do not add a second <span> here. */}
+      {/* ★role+aria-label are needed for the state to be heard★: without accessibility props lucide adds aria-hidden to the svg (node_modules/lucide-react) and the icon vanishes from the accessibility tree — without this a Running row and an Exited row
+          would have the same readable name. */}
+      <span
+        data-agent-glyph="1"
+        data-agent-glyph-shape={glyph.shape}
+        // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting.
+        className={phase === 'pending' ? 'engram-glyph-spin' : undefined}
+        role="img"
+        // ★The heard name stays the state vocabulary as is★: the last failure's reason is carried on one line by the row `title` (hover), whose sole wording source is the kind table (failureKinds); repeating it here could diverge across two surfaces.
+        //   Machine reading (tests, CDP, LLM) is carried by `data-agent-glyph-shape` above as `blocked`. ★Exception while waiting★: `status` is then an optimistic value (`Running` right after the double-click), and reading it as is would revive by sound a lie already removed from the screen.
+        aria-label={phase === 'pending' ? t('agent.glyphPending') : data.status}
+        aria-busy={phase === 'pending' ? true : undefined}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          // ADR-0173: with a last failure and not up, glyph and color switch together to the forbidden marker — same verdict as `glyph` above.
+          color: rowGlyphColor(phase, data.status, data.lastFailure),
+          flexShrink: 0,
+        }}
+      >
+        <glyph.Icon size={12} fill={glyph.fill} />
+      </span>
+      {/* cwd is not shown (title only). */}
+      {editingId === data.id ? (
+        <input
+          data-agent-rename-input={data.id}
+          value={draft}
+          autoFocus
+          ref={inputRef}
+          onChange={e => setDraft(e.target.value)}
+          // ★Enter/Escape routing is owned by the row div onKeyDown★ (comment above — avoids react-window+React19 keydown delegation); keys bubble up there. Only blur commit is owned by the input.
+          onBlur={() => commitEdit(data)}
+          onClick={e => e.stopPropagation()}
+          onDoubleClick={e => e.stopPropagation()}
+          style={{
+            flex: 1,
+            minWidth: '3ch',
+            maxWidth: '180px',
+            font: 'inherit',
+            color: 'var(--text)',
+            background: 'var(--bg)',
+            border: '1px solid var(--accent)',
+            borderRadius: '2px',
+            padding: '0 2px',
+            outline: 'none',
+          }}
+        />
+      ) : (
+        <span
+          data-agent-name="1"
+          // flex:1+minWidth:0 = fill the row width so ellipsis applies properly. paddingRight 2px = room for italic overhang.
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            paddingRight: '2px',
+          }}
+        >
+          {displayNameOf(data)}
+        </span>
+      )}
+      {err && (
+        <span style={{ marginLeft: 'auto', color: 'var(--text-muted)', fontSize: '10px', flexShrink: 0 }}>
+          {t('agent.rowFailedBadge')}
+        </span>
+      )}
+    </div>
+  )
+}
 
 export default function AgentList() {
   const rowMenuRef = useRef<HTMLDivElement>(null)
@@ -265,9 +477,6 @@ export default function AgentList() {
       .finally(() => endInFlight(childId))
   }
 
-  // Display name = display_name override ?? cwd basename (ADR-0061). Starting a rename seeds the draft and `draftStart` with it.
-  const displayNameOf = (node: AgentTreeNode): string => node.displayName ?? basename(node.cwd)
-
   // The row menu is closed by the caller.
   const beginEdit = (node: AgentTreeNode) => {
     const name = displayNameOf(node)
@@ -340,173 +549,20 @@ export default function AgentList() {
           { id: 'restart', label: t('agent.rowRestart'), disabled: true, action: () => {} },
         ]
 
-  // NodeRenderer — kept inside the component so the select/busy/error/edit handlers are reached by closure.
-  const NodeRenderer = ({ node, style, dragHandle }: NodeRendererProps<AgentTreeNode>) => {
-    const data = node.data
-    const isReserved = data.kind === 'reserved'
-    const isBusy = busyIds.has(data.id)
-    const rowError = errorById[data.id]
-    const err = rowError === undefined ? undefined : rowErrorText(rowError)
-    const hasChildren = data.children.length > 0
-    // ADR-0173: wording comes only from the kind table (not hard-coded in the component).
-    const failureTitle = isFailureBlocked(data.status, data.lastFailure)
-      ? failureLine(data.lastFailure)
-      : null
-    // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
-    //   without waiting for the record or the observed process death. ★Keep a single in-flight channel★: `isBusy` is the existing marker for every request on this row (activate, kill, open, rename, move) — a second ledger could diverge from opacity/cursor.
-    const phase = rowPhase(isBusy, activationRejectedIds.has(data.id))
-    const glyph = rowGlyphIcon(phase, data.status, data.lastFailure)
-    // Hover follows the same phase — an old failure text appearing while waiting would make glyph and words disagree.
-    //   Right after a refusal `err` (inline activation failure) is already first, so the reason shows as is.
-    const rowTitle =
-      phase === 'pending'
-        ? t('agent.glyphPending')
-        : (err ?? failureTitle ?? (isReserved ? t('agent.doubleClickToActivate') : data.cwd))
-    return (
-      <div
-        ref={dragHandle}
-        data-agent-row={data.id}
-        // ★Machine-readable channel for selection state★: background color alone is unreadable to CDP/LLM selectors (the "tree selection state" gap of `docs/tracking.md` T-77) and tests miss a color-only regression.
-        //   ★Do not put `aria-selected` here★: this div has no role so it is invalid ARIA, and react-arborist already sets `role="treeitem" + aria-selected` on the parent row — if the two differ AT reads the outer value and the wrong state.
-        data-selected={selectedAgentId === data.id ? 'true' : 'false'}
-        style={{
-          ...style, // react-arborist virtualization position/height (top/height). Indent is reflected by paddingLeft below per level.
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          // Fix the toggle width so a leaf without a toggle still aligns its glyph with its parent.
-          paddingLeft: `${12 + node.level * INDENT}px`,
-          paddingRight: '12px',
-          cursor: isBusy ? 'wait' : 'pointer',
-          // ★Do not use `--surface-elevated`★: in light (#ffffff) and e-ink (#f0f0f0) it equals this panel background (`--bg-secondary`), so the selection mark vanishes (only dark differs, so a visual check misses it).
-          //   Mixing in `--text` works because that token contrasts with the background by definition, so a difference remains in all three themes.
-          background:
-            selectedAgentId === data.id
-              ? 'color-mix(in srgb, var(--text) 12%, var(--bg-secondary))'
-              : 'transparent',
-          fontFamily: 'var(--font-ui)',
-          fontSize: '12px',
-          color: isReserved ? 'var(--text-muted)' : 'var(--text)',
-          fontStyle: isReserved ? 'italic' : 'normal',
-          opacity: isBusy ? 0.6 : 1,
-          userSelect: 'none',
-        }}
-        onClick={() => setSelectedAgent(data.id)}
-        // Running row → no-op (keeps AgentTree behavior).
-        onDoubleClick={() => {
-          if (data.kind === 'reserved') activateReserved(data.id)
-        }}
-        // ★Inline-edit keys (Enter commit / Escape cancel) are handled on this row div, not the input★: inside react-window virtualization a conditionally mounted <input>'s onKeyDown does not fire synthetic events — React 19 event delegation fails to attach a keydown
-        //   listener to the re-mounted root from the 2nd time on (a react-window+jsdom interaction; click/blur/change are fine). This always-rendered row div registers keydown from the initial mount; input keys bubble here. Only while editing does stopPropagation
-        //   stop react-arborist key navigation and global keybindings from leaking (same as the TabBar bubble block).
-        onKeyDown={e => {
-          if (editingId !== data.id) return
-          e.stopPropagation()
-          if (e.key === 'Enter') commitEdit(data)
-          else if (e.key === 'Escape') cancelEdit()
-        }}
-        // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason is one line on mouse-over)★: same verdict as the glyph (`isFailureBlocked`) so they cannot disagree; the inline action-failure message (err) is the just-pressed control's result and takes precedence.
-        title={rowTitle}
-        onContextMenu={e => {
-          e.preventDefault()
-          e.stopPropagation() // ★the row menu wins (ADR-0064)★: stop here so the parent unified slot menu does not appear.
-          setSelectedAgent(data.id)
-          setRowMenu({ x: e.clientX, y: e.clientY, agentId: data.id, kind: data.kind })
-        }}
-      >
-        <span
-          data-agent-toggle={hasChildren ? '1' : undefined}
-          onClick={e => {
-            if (!hasChildren) return
-            e.stopPropagation()
-            node.toggle()
-          }}
-          style={{
-            width: '10px',
-            flexShrink: 0,
-            textAlign: 'center',
-            fontSize: '9px',
-            color: 'var(--text-muted)',
-            cursor: hasChildren ? 'pointer' : 'default',
-          }}
-        >
-          {hasChildren ? (node.isOpen ? '▾' : '▸') : ''}
-        </span>
-        {/* State = icon shape (primary signal). ADR-0062: active (Running) gets *supplementary* green (--status-running theme var), others muted; the e-ink block neutralizes the variable → only the shape remains. No color literals in the component, variables only (ADR-0062 §44).
-            ★Color is owned by the span's CSS color★: the icon's stroke and fill are both currentColor so they follow it — lucide's `color` prop sets only stroke, so a filled circle's fill would not follow.
-            data-agent-glyph-shape = DOM observation surface: keeps the state readout textContent carried in the text-glyph days (an svg leaves no text).
-            ★ADR-0173: two axes ride this spot★ — a row with a last failure that is not up gets the forbidden marker (shape=`blocked`) **swapped in** instead of the state shape, and color/hover follow the same verdict. Not placing
-            two glyphs side by side is the point of that decision, so do not add a second <span> here. */}
-        {/* ★role+aria-label are needed for the state to be heard★: without accessibility props lucide adds aria-hidden to the svg (node_modules/lucide-react) and the icon vanishes from the accessibility tree — without this a Running row and an Exited row
-            would have the same readable name. */}
-        <span
-          data-agent-glyph="1"
-          data-agent-glyph-shape={glyph.shape}
-          // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting.
-          className={phase === 'pending' ? 'engram-glyph-spin' : undefined}
-          role="img"
-          // ★The heard name stays the state vocabulary as is★: the last failure's reason is carried on one line by the row `title` (hover), whose sole wording source is the kind table (failureKinds); repeating it here could diverge across two surfaces.
-          //   Machine reading (tests, CDP, LLM) is carried by `data-agent-glyph-shape` above as `blocked`. ★Exception while waiting★: `status` is then an optimistic value (`Running` right after the double-click), and reading it as is would revive by sound a lie already removed from the screen.
-          aria-label={phase === 'pending' ? t('agent.glyphPending') : data.status}
-          aria-busy={phase === 'pending' ? true : undefined}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            // ADR-0173: with a last failure and not up, glyph and color switch together to the forbidden marker — same verdict as `glyph` above.
-            color: rowGlyphColor(phase, data.status, data.lastFailure),
-            flexShrink: 0,
-          }}
-        >
-          <glyph.Icon size={12} fill={glyph.fill} />
-        </span>
-        {/* cwd is not shown (title only). */}
-        {editingId === data.id ? (
-          <input
-            data-agent-rename-input={data.id}
-            value={draft}
-            autoFocus
-            ref={inputRef}
-            onChange={e => setDraft(e.target.value)}
-            // ★Enter/Escape routing is owned by the row div onKeyDown★ (comment above — avoids react-window+React19 keydown delegation); keys bubble up there. Only blur commit is owned by the input.
-            onBlur={() => commitEdit(data)}
-            onClick={e => e.stopPropagation()}
-            onDoubleClick={e => e.stopPropagation()}
-            style={{
-              flex: 1,
-              minWidth: '3ch',
-              maxWidth: '180px',
-              font: 'inherit',
-              color: 'var(--text)',
-              background: 'var(--bg)',
-              border: '1px solid var(--accent)',
-              borderRadius: '2px',
-              padding: '0 2px',
-              outline: 'none',
-            }}
-          />
-        ) : (
-          <span
-            data-agent-name="1"
-            // flex:1+minWidth:0 = fill the row width so ellipsis applies properly. paddingRight 2px = room for italic overhang.
-            style={{
-              flex: 1,
-              minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              paddingRight: '2px',
-            }}
-          >
-            {displayNameOf(data)}
-          </span>
-        )}
-        {err && (
-          <span style={{ marginLeft: 'auto', color: 'var(--text-muted)', fontSize: '10px', flexShrink: 0 }}>
-            {t('agent.rowFailedBadge')}
-          </span>
-        )}
-      </div>
-    )
+  const rowContext: AgentRowContextValue = {
+    selectedAgentId,
+    busyIds,
+    errorById,
+    activationRejectedIds,
+    editingId,
+    draft,
+    setDraft,
+    inputRef,
+    setSelectedAgent,
+    activateReserved,
+    commitEdit,
+    cancelEdit,
+    setRowMenu,
   }
 
   return (
@@ -561,47 +617,49 @@ export default function AgentList() {
           </div>
         ) : (
           <div data-testid="agent-tree">
-            <Tree<AgentTreeNode>
-              data={forest}
-              idAccessor="id"
-              childrenAccessor="children"
-              width={dimensions.width}
-              height={dimensions.height}
-              rowHeight={ROW_HEIGHT}
-              indent={INDENT}
-              openByDefault
-              // ★rename is our own right-click→inline input★: our draft state replaces react-arborist's built-in edit (onRename), so the built-in is off (no duplicate edit UI); multi-select is not needed → single select kept.
-              disableEdit
-              disableMultiSelection
-              // ★Not draggable = a node without a profile (ADR-0072 drop guard)★: ad-hoc (SpawnByCwd) has no profile to reparent and the backend rejects no-profile with Error — block the drag up front (reserved and running-with-profile are draggable).
-              disableDrag={(data: AgentTreeNode) => !data.hasProfile}
-              // ★One-level cap + has-profile + parent-invariant UI guard (ADR-0072)★ — three things blocked in the UI:
-              //   ① a drop onto a non-root parent (= under a child), or dropping a node that already has children under another node (both make two levels). A leaf also has children:[], so react-arborist sees it as isInternal and the center drop applies.
-              //   ② a drop with a profile-less node (ad-hoc) as parent — nothing can attach there.
-              //   ③ a drop onto the same parent as now (including root↔root reorder) — backend ordering is created_at based, so reorder is unsupported; react-arborist shows same-parent reorder as a valid drop but nothing happens, so disable it (onMove is already a no-op).
-              //   ★Root-drop normalization★: on a root drop canDrop gives parentNode as the internal root pseudo-node (isRoot, level=-1, data={id:ROOT_ID}), not null; so ② and ③ apply only to a real parent (not isRoot), and root-target comparison is judged by dropParentId (root=null).
-              disableDrop={({ parentNode, dragNodes }) => {
-                const isRootDrop = parentNode == null || parentNode.isRoot
-                const dropParentId = isRootDrop ? null : parentNode.id
-                const dragParent = dragNodes[0]?.parent
-                const currentParentId = dragParent && !dragParent.isRoot ? dragParent.id : null
-                return (
-                  (!isRootDrop && parentNode.level > 0) ||
-                  (!isRootDrop && !parentNode.data.hasProfile) ||
-                  dragNodes.some(n => Array.isArray(n.data.children) && n.data.children.length > 0) ||
-                  currentParentId === dropParentId
-                )
-              }}
-              // ★Drag reparent = onMove (§5)★. Fires reparentProfile with dropParentId (null=root) (no optimistic update).
-              onMove={({ dragIds, parentId }) => {
-                // single drag assumed via disableMultiSelection — only [0] handled (revisit this line if multi-select is re-enabled).
-                if (dragIds.length !== 1) return
-                const childId = dragIds[0]
-                if (childId) reparent(childId, parentId)
-              }}
-            >
-              {NodeRenderer}
-            </Tree>
+            <AgentRowContext.Provider value={rowContext}>
+              <Tree<AgentTreeNode>
+                data={forest}
+                idAccessor="id"
+                childrenAccessor="children"
+                width={dimensions.width}
+                height={dimensions.height}
+                rowHeight={ROW_HEIGHT}
+                indent={INDENT}
+                openByDefault
+                // ★rename is our own right-click→inline input★: our draft state replaces react-arborist's built-in edit (onRename), so the built-in is off (no duplicate edit UI); multi-select is not needed → single select kept.
+                disableEdit
+                disableMultiSelection
+                // ★Not draggable = a node without a profile (ADR-0072 drop guard)★: ad-hoc (SpawnByCwd) has no profile to reparent and the backend rejects no-profile with Error — block the drag up front (reserved and running-with-profile are draggable).
+                disableDrag={(data: AgentTreeNode) => !data.hasProfile}
+                // ★One-level cap + has-profile + parent-invariant UI guard (ADR-0072)★ — three things blocked in the UI:
+                //   ① a drop onto a non-root parent (= under a child), or dropping a node that already has children under another node (both make two levels). A leaf also has children:[], so react-arborist sees it as isInternal and the center drop applies.
+                //   ② a drop with a profile-less node (ad-hoc) as parent — nothing can attach there.
+                //   ③ a drop onto the same parent as now (including root↔root reorder) — backend ordering is created_at based, so reorder is unsupported; react-arborist shows same-parent reorder as a valid drop but nothing happens, so disable it (onMove is already a no-op).
+                //   ★Root-drop normalization★: on a root drop canDrop gives parentNode as the internal root pseudo-node (isRoot, level=-1, data={id:ROOT_ID}), not null; so ② and ③ apply only to a real parent (not isRoot), and root-target comparison is judged by dropParentId (root=null).
+                disableDrop={({ parentNode, dragNodes }) => {
+                  const isRootDrop = parentNode == null || parentNode.isRoot
+                  const dropParentId = isRootDrop ? null : parentNode.id
+                  const dragParent = dragNodes[0]?.parent
+                  const currentParentId = dragParent && !dragParent.isRoot ? dragParent.id : null
+                  return (
+                    (!isRootDrop && parentNode.level > 0) ||
+                    (!isRootDrop && !parentNode.data.hasProfile) ||
+                    dragNodes.some(n => Array.isArray(n.data.children) && n.data.children.length > 0) ||
+                    currentParentId === dropParentId
+                  )
+                }}
+                // ★Drag reparent = onMove (§5)★. Fires reparentProfile with dropParentId (null=root) (no optimistic update).
+                onMove={({ dragIds, parentId }) => {
+                  // single drag assumed via disableMultiSelection — only [0] handled (revisit this line if multi-select is re-enabled).
+                  if (dragIds.length !== 1) return
+                  const childId = dragIds[0]
+                  if (childId) reparent(childId, parentId)
+                }}
+              >
+                {NodeRenderer}
+              </Tree>
+            </AgentRowContext.Provider>
           </div>
         )}
       </div>

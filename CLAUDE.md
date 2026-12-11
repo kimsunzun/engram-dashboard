@@ -46,7 +46,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 - **Core isolation** — The agent runtime (agent crate) knows neither Tauri nor the transport mechanism. Output · state flow only through contracts the core defines. (ADR-0003)
 - **Backend extension** — Knowledge specific to an agent backend (claude's `--session-id` · `--resume`, etc.) lives only in the agent crate's `backend`. The manager calls only dispatch, and transport does not know backends. (ADR-0004)
 - **Platform neutrality** — Keep OS branches in production code only inside the `platform` crate, and do not scatter `cfg!(windows)` across callers (ADR-0266). Do not gate a whole test file with `#![cfg(windows)]` (ADR-0230 decision 2).
-- **Block only the minimum** — Leave what a backend (claude · codex) handles itself to its own rules, and block only what breaks execution or opens a security hole.
+- **Block only the minimum** — Block only what breaks execution or opens a security hole.
 - **LLM-first control** — Every feature must be controllable by an LLM. (ADR-0055 · 0307)
   - Build on the existing surfaces (daemon bus · frontend `__engramCmd`) and do not create a second surface.
   - Build the LLM path together with any new UI, and follow `docs/reference/llm-command-conventions.md` for its shape.

@@ -9283,6 +9283,33 @@ mod tests {
         assert_eq!(pairs(&answer), [("library/src/d/y.md", "library/t/d/y.md")]);
     }
 
+    // T-126 · ADR-0409 M7: a merged source folder whose empty-only removal fails keeps what the catalog still holds in it
+    //   — only a removed folder's leftover range leaves the catalog.
+    #[test]
+    fn a_merged_folder_that_cannot_be_removed_keeps_its_leftover_catalog_range() {
+        let world = World::new();
+        world.put("lib/src/d/y.md", "y");
+        world.put("lib/src/d/z.md", "z");
+        world.put("lib/t/d/x.md", "x");
+        world.scan();
+        // Gone outside Engram after the scan: the merge does not list it, the catalog still holds it.
+        fs::remove_file(world.at("lib/src/d/z.md")).unwrap();
+        lock(&world.disk.fail_remove).push(world.at("lib/src/d"));
+
+        let answer = world.mv(&["library/src/d"], "library/t", Some(OnConflict::Skip));
+
+        let moved = done(&answer.items[0].outcome);
+        assert_eq!(moved.left.len(), 1, "{:?}", moved.left);
+        assert_eq!(moved.left[0].0, "library/src/d");
+        assert!(world.there("lib/src/d"));
+        assert_eq!(
+            world.kind("library/src/d/z.md"),
+            Some(ItemKind::Instruction),
+            "the leftover range stays until the next scan"
+        );
+        assert_eq!(world.kind("library/t/d/y.md"), Some(ItemKind::Instruction));
+    }
+
     // ADR-0409 decision 4: the git working tree of each rewritten file is judged from its own folder — a repository
     //   nested in a mount is its own tree.
     #[test]
@@ -10935,6 +10962,45 @@ mod tests {
         assert!(world.temps("lib2").is_empty());
     }
 
+    // T-129 · ADR-0409 decision 5: the destination mount's trash broken between the copy and the hold fails a staged
+    //   item that is no overwrite before any rename — nothing placed, the original where it was, the staging kept where
+    //   it was made and named.
+    #[test]
+    fn a_destination_trash_broken_before_the_hold_fails_a_staged_item_that_is_no_overwrite() {
+        let world = World::new();
+        world.put("lib/a.md", "a");
+        world.scan();
+        world.cross();
+        let trash = world.at("lib2/.trash");
+        BEFORE_HOLD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::write(trash, "a file").unwrap()));
+        });
+
+        let answer = world.mv(&["library/a.md"], "team", None);
+
+        let why = failure(&answer.items[0].outcome);
+        assert_eq!(why.code, TRASH_UNUSABLE);
+        assert_eq!(why.args["mount"], "team", "{}", why.args);
+        assert!(why.args["staging_kept"].is_object(), "{}", why.args);
+        assert!(
+            why.args["staging"]
+                .as_str()
+                .is_some_and(|at| at.starts_with("team/")),
+            "{}",
+            why.args
+        );
+        let staging = why.args["staging_disk"]
+            .as_str()
+            .expect("the staging's disk path");
+        assert!(
+            Path::new(staging).starts_with(world.at("lib2")) && Path::new(staging).exists(),
+            "kept where it was made: {staging}"
+        );
+        assert!(!world.there("lib2/a.md"), "nothing placed");
+        assert_eq!(world.text("lib/a.md"), "a");
+        assert!(!world.there("lib/.trash"), "the original was not trashed");
+    }
+
     // ADR-0409: a staged item whose source an earlier item of the call displaced fails not-found, its staging into the
     //   trash as a staging row; the earlier item stands.
     #[test]
@@ -11079,6 +11145,23 @@ mod tests {
         assert_eq!(world.disk.copies.load(Ordering::SeqCst), 0);
         assert!(world.temps("lib/d").is_empty() && world.temps("lib/d/e").is_empty());
         assert!(!world.there("lib/d/d") && !world.there("lib/d/e/d"));
+    }
+
+    // T-130 · ADR-0409: the spelling check alone refuses a copy into its own descendant where the canonical probe does
+    //   not ask — a folder the catalog does not hold yet (made after the scan).
+    #[test]
+    fn a_copy_into_a_descendant_of_a_folder_the_catalog_lacks_is_refused_by_its_spelling() {
+        let world = World::new();
+        world.put("lib/keep.md", "k");
+        world.scan();
+        world.put("lib/d/e/x.md", "x");
+
+        let answer = world.cp(&["library/d"], "library/d/e", None);
+
+        assert_eq!(failed_code(&answer.items[0].outcome), INTO_ITSELF);
+        assert_eq!(world.disk.copies.load(Ordering::SeqCst), 0);
+        assert!(world.temps("lib/d/e").is_empty());
+        assert!(!world.there("lib/d/e/d"));
     }
 
     // ADR-0409 decision 10: a copy never replaces a taken name unless told to overwrite — a taken name answers before
@@ -12193,6 +12276,50 @@ mod tests {
             .collect();
         assert_eq!(gone, [true, true], "{answer:?}");
         assert_eq!(answer.bundles[0].outcome, BundleOutcome::Gone);
+    }
+
+    // T-132 · ADR-0409 decision 8: an empty folder of a bundle without a record is a row of its own that restores — an
+    //   empty folder back at its path, its missing parent made, the bundle's other row left.
+    #[test]
+    fn an_empty_folder_row_of_a_recordless_bundle_restores_as_an_empty_folder() {
+        let world = World::new();
+        world.put("lib/d/y.md", "y");
+        fs::create_dir_all(world.at("lib/d/e")).unwrap();
+        world.scan();
+        world.disk.fail_record.store(true, Ordering::SeqCst);
+        let deleted = world.delete(&["library/d"]);
+        world.disk.fail_record.store(false, Ordering::SeqCst);
+        let bundle = done(&deleted.items[0].outcome).bundle;
+        let row = TrashAddress {
+            mount: "library".to_owned(),
+            bundle: bundle.clone(),
+            path: "d/e".to_owned(),
+        };
+
+        let answer = world.svc.restore(&[row], false, None).unwrap();
+
+        assert_eq!(done(&answer.items[0].outcome), "library/d/e");
+        assert!(
+            fs::read_dir(world.at("lib/d/e")).unwrap().next().is_none(),
+            "an empty folder"
+        );
+        assert!(!world.there("lib/d/y.md"));
+        assert_eq!(
+            world.text(&format!("lib/.trash/{bundle}/d/y.md")),
+            "y",
+            "the other row stays"
+        );
+        let folders: Vec<String> = world.svc.with_read(|state| {
+            state
+                .catalog
+                .folders()
+                .map(|folder| folder.as_str().to_owned())
+                .collect()
+        });
+        assert!(
+            folders.iter().any(|folder| folder == "library/d/e"),
+            "{folders:?}"
+        );
     }
 
     // T-131 · ADR-0409 decision 11: a read-only empty-folder row of a bundle without a record is removed — a refused

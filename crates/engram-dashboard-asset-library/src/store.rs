@@ -11,9 +11,9 @@
 //!   the folder).
 //! - **Names**: [`admits`] is the name rule every way into the catalog shares — no name starting with `.` (so a mount's
 //!   `.trash` is never walked) and no base temp name. Nothing here deletes or rewrites a leftover temp file (ADR-0335);
-//!   the only temp files touched are base `write_atomic`'s own, whose base naming could truncate a leftover only in the
-//!   rare case of the same pid and counter (base behaviour, not this module's — T-124), the bundle record's temps in
-//!   `.trash`, which `trash.rs` makes, publishes and prunes through this store, and a move's own volume probe and
+//!   the only temp files touched are base `write_atomic`'s own (made create-new, a taken name never opened — ADR-0486),
+//!   the bundle record's temps in `.trash`, which `trash.rs` makes, publishes and prunes through this store, and a
+//!   move's own volume probe and
 //!   staging folders (`ops.rs` — made create-new, removed or trashed only by the call that made them).
 //! - **Per-folder listing sequence**: a scan draws `seq()` before every step of the walk; the number drawn
 //!   before the step that yields folder D precedes every read of D's entries and is `listed_at[D]` (ADR-0324 decision
@@ -2819,7 +2819,7 @@ mod tests {
     // ── the per-folder listing sequence on the real walk (premise 47) ─────────────────────────────────────
 
     #[test]
-    fn listed_at_is_the_draw_before_the_step_that_yields_the_folder() {
+    fn listed_at_numbers_each_folder_and_its_entries_are_read_after_that_draw() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let x = write(&root, "D/x.md", "x");

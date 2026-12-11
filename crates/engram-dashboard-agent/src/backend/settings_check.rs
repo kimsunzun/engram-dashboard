@@ -4,8 +4,11 @@
 //! the backend's own skill folders), in one trait. The
 //! registry is [`super::settings_checks`] / [`super::settings_check_for`].
 //!
-//! ★No schema check★: a settings value is handed to the CLI as it is and the CLI judges it by its own rules — the
-//!   port answers only what Engram's own assembly of the launch materials needs.
+//! ★No schema check — block only the minimum★: whatever the backend CLI handles itself (a settings value, an option,
+//!   a file it loads) is handed over as it is and the CLI judges it by its own rules. A guard here refuses only what
+//!   would break the launch or open a security hole (CLAUDE.md design principle "block only the minimum", user
+//!   2026-11-10); any other refusal is added only once its absence has caused real trouble. The port answers only
+//!   what Engram's own assembly of the launch materials needs.
 //!
 //! ★Pure — an implementation never touches the disk, the network or a process★: a folder's file text and its YAML
 //!   front matter reach the port only through the reader closure and the [`FrontMatterParser`] the caller passes

@@ -13,12 +13,19 @@
 //! - ★A load-time refusal (newer edition · unreadable) means nothing is saved for the whole run★ — the in-memory registry did not come
 //!   from that file, so even if the file later becomes readable, writing an empty registry over it would lose the whole registry.
 //!
+//! - ★The list is read entry by entry★: an entry whose `command.kind` is a string this build does not read is kept as read — the
+//!   registry never sees it, and every save writes it back unchanged after the registry's entries. Any other unreadable entry still
+//!   makes the whole file damaged. Kept entries come only from the first load the registry came from; a refused load keeps none.
+//!   The registry gets their stored links through `ProfileStore::kept_agents` (ADR-0485).
+//!
 //! ★Serializing saves is the caller's job★ — the registry saves while holding its own map lock (ADR-0071) and is the only production caller.
 //! This module holds one leaf lock (the store-state field) and does no IO, logging or outside calls under it — lock order =
 //! `latch → expected field → profiles → store-state field`.
 // ADR-0291
 // ADR-0314
+// ADR-0485
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -31,10 +38,14 @@ use engram_dashboard_base::sync;
 use engram_dashboard_platform::fs::{retry_busy, sync_dir, Retry};
 use engram_dashboard_platform::process::pid_alive;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::profile::{AgentProfile, ProfileStore, Refusal, StoreError, StoreStatus};
+use crate::profile::{
+    AgentCommand, AgentProfile, KeptAgent, ProfileStore, Refusal, StoreError, StoreStatus,
+};
+use crate::types::AgentId;
 
 /// File name of the profile store — the text that tells the caller of a save refusal or failure names this file.
 /// ★Change the same-named line in `.gitignore` with it★ — profiles carry plaintext `env` (ADR-0264 decision 7).
@@ -43,6 +54,7 @@ pub const PROFILES_FILE: &str = "agent-profiles.json";
 const PROFILES: FileKind = FileKind {
     name: PROFILES_FILE,
     list_key: "profiles",
+    unknown_entry: unknown_profile_kind,
     spec: file::Spec {
         version_key: "schema_version",
         current: 1,
@@ -56,7 +68,27 @@ const PROFILES: FileKind = FileKind {
 #[derive(Serialize)]
 struct ProfilesFile<'a> {
     schema_version: u64,
-    profiles: &'a [AgentProfile],
+    profiles: ProfileList<'a>,
+}
+
+/// The registry's entries, then the kept ones as read.
+// ADR-0485
+struct ProfileList<'a> {
+    known: &'a [AgentProfile],
+    kept: &'a [Value],
+}
+
+impl Serialize for ProfileList<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.known.len() + self.kept.len()))?;
+        for profile in self.known {
+            seq.serialize_element(profile)?;
+        }
+        for entry in self.kept {
+            seq.serialize_element(entry)?;
+        }
+        seq.end()
+    }
 }
 
 pub struct FileProfileStore {
@@ -74,17 +106,39 @@ impl FileProfileStore {
 impl ProfileStore for FileProfileStore {
     fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
         warn_if_secret(profiles);
+        let kept = self.inner.kept();
         self.inner.save(
-            profiles.len(),
+            profiles.len() + kept.len(),
             &ProfilesFile {
                 schema_version: PROFILES.spec.current,
-                profiles,
+                profiles: ProfileList {
+                    known: profiles,
+                    kept: &kept,
+                },
             },
         )
     }
 
     fn load(&self) -> Vec<AgentProfile> {
         self.inner.load()
+    }
+
+    /// An entry whose `id` does not read takes part in no hierarchy rule (nothing can name it); it is still written back. An unreadable
+    ///   `parent_id` reads as none.
+    // ADR-0485
+    fn kept_agents(&self) -> Vec<KeptAgent> {
+        self.inner
+            .kept()
+            .iter()
+            .filter_map(|entry| {
+                let id = AgentId::deserialize(entry.get("id")?).ok()?;
+                let parent_id = entry
+                    .get("parent_id")
+                    .and_then(|v| Option::<AgentId>::deserialize(v).ok())
+                    .flatten();
+                Some(KeptAgent { id, parent_id })
+            })
+            .collect()
     }
 
     fn status(&self) -> StoreStatus {
@@ -94,6 +148,14 @@ impl ProfileStore for FileProfileStore {
 
 fn profiles_shape(version: u64, doc: &Map<String, Value>) -> Result<(), String> {
     list_shape::<AgentProfile>(&PROFILES, version, doc)
+}
+
+/// `Some(kind)` when a profile entry's `command.kind` is a string this build does not read — that entry is kept as read. No
+///   `command`, or a kind that is not a string, is `None`: the entry is read as usual and fails as damage.
+// ADR-0485
+fn unknown_profile_kind(entry: &Value) -> Option<String> {
+    let kind = entry.get("command")?.get("kind")?.as_str()?;
+    (!AgentCommand::KINDS.contains(&kind)).then(|| kind.to_string())
 }
 
 /// Warns if env has keys that look like credentials (security). Does not block persisting; the log tells about the plaintext storage risk.
@@ -161,6 +223,9 @@ struct FileKind {
     name: &'static str,
     /// The top-level field carrying the list.
     list_key: &'static str,
+    /// `Some(tag)` for an entry this build keeps as read instead of reading it ([`read_list`]).
+    // ADR-0485
+    unknown_entry: fn(&Value) -> Option<String>,
     spec: file::Spec,
 }
 
@@ -181,6 +246,9 @@ struct StoreState {
     last_refusal: Option<Refusal>,
     /// `NotYet` before the first load, or if the load found nothing or damage and nothing has been written yet (D14).
     claim: Claim,
+    /// The entries the first load kept as read, in file order — set only when the registry came from that file (with `claim`).
+    // ADR-0485
+    kept: Vec<Value>,
 }
 
 /// What the first load leaves in the state field.
@@ -202,6 +270,7 @@ impl FileStore {
                 load_refusal: None,
                 last_refusal: None,
                 claim: Claim::NotYet,
+                kept: Vec::new(),
             }),
         }
     }
@@ -223,6 +292,7 @@ impl FileStore {
             self.sweep_temps();
         }
         let name = self.kind.name;
+        let mut kept = Vec::new();
         let (items, verdict) = match file::load(&self.path(), &self.kind.spec, LOAD_HOOKS) {
             Loaded::Missing => {
                 tracing::debug!(
@@ -231,9 +301,11 @@ impl FileStore {
                 );
                 (Vec::new(), LoadVerdict::NotAdopted)
             }
-            Loaded::Parsed(Parsed::Usable { doc, .. }) => match read_list(&doc, self.kind.list_key)
-            {
-                Ok(items) => (items, LoadVerdict::Adopted),
+            Loaded::Parsed(Parsed::Usable { doc, .. }) => match read_list(&doc, &self.kind) {
+                Ok(list) => {
+                    kept = list.kept;
+                    (list.items, LoadVerdict::Adopted)
+                }
                 // The shape check already passed the same function — getting here means the two disagree, so the file is not claimed as ours
                 //   (copied aside before the first save overwrites it).
                 Err(reason) => {
@@ -289,9 +361,30 @@ impl FileStore {
             }
         };
         if first {
+            if !kept.is_empty() {
+                let kinds: BTreeSet<String> =
+                    kept.iter().filter_map(self.kind.unknown_entry).collect();
+                // The tags come from the file: at most WARN_KINDS of them, each cut to WARN_KIND_CHARS; Debug formatting escapes
+                //   control characters.
+                let shown: Vec<String> = kinds
+                    .iter()
+                    .take(WARN_KINDS)
+                    .map(|kind| kind.chars().take(WARN_KIND_CHARS).collect())
+                    .collect();
+                tracing::warn!(
+                    file = name,
+                    count = kept.len(),
+                    distinct_kinds = kinds.len(),
+                    kinds = ?shown,
+                    "entries of kinds this build does not know are kept as read and written back unchanged — they are not shown"
+                );
+            }
             let mut state = sync::lock(&self.state);
             match verdict {
-                LoadVerdict::Adopted => state.claim = Claim::Adopted,
+                LoadVerdict::Adopted => {
+                    state.claim = Claim::Adopted;
+                    state.kept = kept;
+                }
                 LoadVerdict::NotAdopted => {}
                 LoadVerdict::Refused(refusal) => state.load_refusal = Some(refusal),
             }
@@ -362,6 +455,12 @@ impl FileStore {
         sync::lock(&self.state).claim = Claim::Adopted;
         tracing::debug!(file = name, count, "saved");
         Ok(())
+    }
+
+    /// The entries the first load kept as read (empty when the registry did not come from the file).
+    // ADR-0485
+    fn kept(&self) -> Vec<Value> {
+        sync::lock(&self.state).kept.clone()
     }
 
     /// The re-decision accepted — erases the earlier re-decision refusal, and if there was one, records once that it cleared (R15).
@@ -455,31 +554,55 @@ fn list_shape<T: DeserializeOwned>(
             kind.spec.version_key, kind.spec.current
         ));
     }
-    read_list::<T>(doc, kind.list_key).map(drop)
+    read_list::<T>(doc, kind).map(drop)
 }
 
-/// Reads the list field (`key`). The version key is not required — `file::parse` has already looked at the edition (no key = edition 1).
-fn read_list<T: DeserializeOwned>(doc: &Map<String, Value>, key: &str) -> Result<Vec<T>, String> {
+/// How many distinct unknown kind tags the load WARN names, and how many characters of each.
+// ADR-0485
+const WARN_KINDS: usize = 8;
+const WARN_KIND_CHARS: usize = 64;
+
+/// What [`read_list`] read: the entries this build reads, and the ones it keeps as read (in file order).
+struct ListRead<T> {
+    items: Vec<T>,
+    kept: Vec<Value>,
+}
+
+/// Reads the list field (`kind.list_key`) entry by entry — an entry `kind.unknown_entry` names is kept as read; any other entry that
+///   does not read fails the whole list. The version key is not required — `file::parse` has already looked at the edition (no key =
+///   edition 1).
+// ADR-0485
+fn read_list<T: DeserializeOwned>(
+    doc: &Map<String, Value>,
+    kind: &FileKind,
+) -> Result<ListRead<T>, String> {
+    let key = kind.list_key;
     let Some(list) = doc.get(key) else {
         return Err(format!("the `{key}` field is missing"));
     };
-    let Some(items) = list.as_array() else {
+    let Some(entries) = list.as_array() else {
         return Err(format!("the `{key}` field is not an array"));
     };
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            T::deserialize(item).map_err(|e| {
-                // The serde_json error text is not carried — it copies field values (「invalid type: string "…"」), so logging it would leak
-                //   values like the profile env. Line and column are always 0 (read from the value tree), so the item number is carried instead.
-                format!(
-                    "could not read item {index} of `{key}` (category {:?})",
-                    e.classify()
-                )
-            })
-        })
-        .collect()
+    let mut read = ListRead {
+        items: Vec::with_capacity(entries.len()),
+        kept: Vec::new(),
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        if (kind.unknown_entry)(entry).is_some() {
+            read.kept.push(entry.clone());
+            continue;
+        }
+        let item = T::deserialize(entry).map_err(|e| {
+            // The serde_json error text is not carried — it copies field values (「invalid type: string "…"」), so logging it would leak
+            //   values like the profile env. Line and column are always 0 (read from the value tree), so the item number is carried instead.
+            format!(
+                "could not read item {index} of `{key}` (category {:?})",
+                e.classify()
+            )
+        })?;
+        read.items.push(item);
+    }
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -727,7 +850,10 @@ mod tests {
     fn file_text(profiles: &[AgentProfile]) -> String {
         serde_json::to_string_pretty(&ProfilesFile {
             schema_version: 1,
-            profiles,
+            profiles: ProfileList {
+                known: profiles,
+                kept: &[],
+            },
         })
         .unwrap()
     }
@@ -787,11 +913,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A known kind with a field that does not read — not a kind this build skips, so the whole file is damaged (ADR-0485 decision 1).
     #[test]
     fn a_file_with_one_unreadable_item_is_corrupt_and_copied_aside_before_the_first_save() {
-        let dir = temp_dir("bad-kind");
+        let dir = temp_dir("bad-field");
         let mut doc: Value = serde_json::from_str(&file_text(&[sample(), sample()])).unwrap();
-        doc["profiles"][1]["command"]["kind"] = Value::from("NoSuchBackend");
+        doc["profiles"][1]["command"]["program"] = Value::from(5);
         let text = doc.to_string();
         put(&dir, PROFILES.name, &text);
 
@@ -802,6 +929,156 @@ mod tests {
         );
         store.save(&[sample()]).unwrap();
         assert_eq!(read(&dir, &aside_name()), text);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── Entries of kinds this build does not read (ADR-0485) ──
+
+    const FUTURE_ID: &str = "00000000-0000-0000-0000-0000000000c1";
+
+    /// An entry of a kind this build does not read, carrying fields no build here knows.
+    fn future_entry(parent: Option<AgentId>) -> Value {
+        serde_json::json!({
+            "id": FUTURE_ID,
+            "name": "future",
+            "parent_id": parent,
+            "command": { "kind": "NoSuchBackend", "model": "m1", "flags": [1, 2] },
+            "cwd": "C:\\future",
+            "env": [["K", "V"]],
+            "a_field_from_the_future": { "nested": true }
+        })
+    }
+
+    /// A profile file holding `known`, then `extra` raw entries.
+    fn file_with(known: &[AgentProfile], extra: &[Value]) -> String {
+        let mut doc: Value = serde_json::from_str(&file_text(known)).unwrap();
+        let list = doc["profiles"].as_array_mut().unwrap();
+        list.extend(extra.iter().cloned());
+        doc.to_string()
+    }
+
+    fn file_entry(dir: &std::path::Path, id: &str) -> Value {
+        let doc: Value = serde_json::from_str(&read(dir, PROFILES.name)).unwrap();
+        doc["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is not in the file: {doc}"))
+    }
+
+    /// AC1: the known entry loads, the unknown one is kept — after a profile change the file still holds it, equal as a JSON value, and
+    ///   no `.corrupt` copy is made.
+    // ADR-0485
+    #[test]
+    fn an_entry_of_an_unknown_kind_is_kept_and_written_back_without_a_corrupt_copy() {
+        let dir = temp_dir("unknown-kind");
+        let known = sample();
+        put(
+            &dir,
+            PROFILES.name,
+            &file_with(std::slice::from_ref(&known), &[future_entry(None)]),
+        );
+
+        let store = FileProfileStore::new(dir.clone());
+        let loaded = store.load();
+        assert_eq!(
+            loaded.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![known.id]
+        );
+        assert_eq!(store.status(), StoreStatus::Writable);
+        assert_eq!(
+            store.kept_agents(),
+            vec![KeptAgent {
+                id: FUTURE_ID.parse().unwrap(),
+                parent_id: None
+            }]
+        );
+
+        store.save(&[known.clone(), sample()]).unwrap();
+        assert_eq!(file_entry(&dir, FUTURE_ID), future_entry(None));
+        assert!(
+            !dir.join(aside_name()).exists(),
+            "an unknown kind is not damage"
+        );
+        let doc: Value = serde_json::from_str(&read(&dir, PROFILES.name)).unwrap();
+        assert_eq!(
+            doc["profiles"].as_array().unwrap().last(),
+            Some(&future_entry(None)),
+            "kept entries follow the registry's"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An entry with no string kind is not skipped — it is damage, as before (ADR-0485 decision 1).
+    #[test]
+    fn an_entry_whose_kind_is_not_a_string_still_makes_the_file_damaged() {
+        let dir = temp_dir("kind-not-string");
+        let mut entry = future_entry(None);
+        entry["command"]["kind"] = Value::from(5);
+        let text = file_with(&[sample()], &[entry]);
+        put(&dir, PROFILES.name, &text);
+
+        let store = FileProfileStore::new(dir.clone());
+        assert!(store.load().is_empty());
+        assert!(store.kept_agents().is_empty());
+        store.save(&[sample()]).unwrap();
+        assert_eq!(read(&dir, &aside_name()), text);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// AC2 at the file: a known child of a kept root keeps its `parent_id` across a save through the registry; a kept agent keeps its
+    ///   own link when its known parent is deleted.
+    // ADR-0485
+    #[test]
+    fn the_registry_keeps_links_to_and_of_kept_agents_in_the_file() {
+        let dir = temp_dir("kept-links");
+        let future: AgentId = FUTURE_ID.parse().unwrap();
+        let mut child = sample();
+        child.parent_id = Some(future);
+        let lead = sample();
+        let mut text: Value =
+            serde_json::from_str(&file_with(&[child.clone(), lead.clone()], &[])).unwrap();
+        text["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(future_entry(Some(lead.id)));
+        // child → kept → lead is two levels as stored: child's link is cleared, the kept agent's stays.
+        put(&dir, PROFILES.name, &text.to_string());
+        let reg = crate::profile::ProfileRegistry::new(std::sync::Arc::new(FileProfileStore::new(
+            dir.clone(),
+        )));
+        reg.try_upsert(sample()).unwrap();
+        assert_eq!(
+            file_entry(&dir, &child.id.to_string())["parent_id"],
+            Value::Null
+        );
+        assert_eq!(file_entry(&dir, FUTURE_ID), future_entry(Some(lead.id)));
+
+        reg.try_remove(lead.id).unwrap();
+        assert_eq!(
+            file_entry(&dir, FUTURE_ID),
+            future_entry(Some(lead.id)),
+            "a kept agent's own link is left alone when its known parent is deleted"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("kept-root");
+        put(
+            &dir,
+            PROFILES.name,
+            &file_with(std::slice::from_ref(&child), &[future_entry(None)]),
+        );
+        let reg = crate::profile::ProfileRegistry::new(std::sync::Arc::new(FileProfileStore::new(
+            dir.clone(),
+        )));
+        reg.try_upsert(sample()).unwrap();
+        assert_eq!(
+            file_entry(&dir, &child.id.to_string())["parent_id"],
+            Value::from(FUTURE_ID),
+            "a valid one-level link to a kept root is kept"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
