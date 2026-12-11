@@ -6,18 +6,21 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 ## Development order
 
-- New feature: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
+- Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
 - Make code changes with `/engram-implement`.
 - Record significant decisions as an ADR (`/engram-adr`) the moment they are made.
 
-## User-facing behavior — check conventions first
+## Conventions first
 
-- Before settling or offering as options any behavior · policy · default the user will experience, check industry and open-source conventions first. Scope = UI behavior · defaults such as timeouts and retry counts · flows such as close and reconnect.
-  - Check order = `docs/reference/` rules → `docs/research/` research reports → open-source primary sources (source code · official docs). Follow what the `docs/reference/` rules settle without asking. Run the research skill only when conventions diverge or the decision is significant.
-  - The same applies when raising hold or decision items from a review to the user — do not offer options before checking.
-  - Where a convention settles the matter, present the convention as the default proposal and ask.
-  - When citing a convention, name the apps · projects you consulted in the same sentence.
-  - Use "convention unverified" only when you looked and found none, and list the apps · projects you looked at. Re-examine a worker's "convention unverified" by the same standard.
+- Base every PRD · TRD decision — frontend and backend — on researched industry and open-source conventions, not on your own guess.
+  - Research once per PRD · TRD, before showing it to the user: give one research worker every decision and user-facing element in it, and have it research them thoroughly.
+  - Collect questions that come up later into one more batch — not one research per question.
+  - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
+  - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
+  - Save the result as a `docs/research/` report and cite it per decision in the PRD · TRD.
+- Before asking the user anything (options · review holds · defaults), give the convention with its apps · projects and source, and offer it as the default proposal.
+  - Check order = `docs/reference/` rules → `docs/research/` reports → open-source primary sources. Follow what the `docs/reference/` rules settle without asking.
+  - Write "convention unverified" only after looking and finding none, with where you looked. Re-check a worker's "convention unverified" the same way.
 - Do not offer a policy that works around a bug as an option. Raise the root-cause fix as a separate item.
 
 ## Branches and commits

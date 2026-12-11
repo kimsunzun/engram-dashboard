@@ -17,7 +17,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { runAsHuman } from '../../../commands/registry'
 import { t } from '../../../i18n'
-import { ConfirmDialog, DialogField, PcModal, PlainButton } from './PcModal'
+import { Modal } from '../../../components/ui/Modal'
+import { ConfirmDialog, DialogField, PlainButton } from './ConfirmDialog'
 import { Btn, groupId, input, muted, NoticeLine, Outside, Sentence, type Notice } from './peerUi'
 
 /** What a person typed in a field, and the saved value it was typed over. */
@@ -130,7 +131,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
 
   return (
     <>
-      <PcModal
+      <Modal
         testId="pc-edit-overlay"
         labelledBy={titleId}
         maxWidth={460}
@@ -214,7 +215,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
             )}
           </div>
         </div>
-      </PcModal>
+      </Modal>
       {confirming && !ended && (
         <ConfirmDialog
           testId="pc-remove"
