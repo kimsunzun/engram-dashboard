@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Engram 단축키 구조</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap">
+<style>
+/* Layout: one reading column; figures span the column and scroll sideways only inside their own box. */
+:root {
+  --bg: #12151b; --surface: #1a1e26; --surface2: #232935; --line: #333b4a; --line-strong: #4d5669;
+  --fg: #e7e9ee; --muted: #9aa3b4; --accent: #f0b54a; --accent-soft: rgba(240,181,74,.13); --pending: #8fa7cb;
+  --font-body: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", Consolas, "D2Coding", monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.7 var(--font-body); }
+.wrap { max-width: 1000px; margin: 0 auto; padding-block: 40px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header { display: grid; gap: 10px; margin-bottom: 36px; }
+.status { justify-self: start; font-size: 12px; letter-spacing: .04em; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
+h1 { font-size: 30px; font-weight: 600; margin: 0; line-height: 1.3; text-wrap: balance; }
+h2 { font-size: 20px; font-weight: 600; margin: 0 0 6px; text-wrap: balance; }
+.lead { font-size: 17px; margin: 0; max-width: 68ch; }
+.why { margin: 4px 0 0; padding-left: 1.1em; color: var(--muted); max-width: 68ch; }
+.why li + li { margin-top: 4px; }
+section { margin-top: 48px; display: grid; gap: 14px; }
+section > p { margin: 0; max-width: 68ch; }
+.claim { color: var(--muted); margin: 0; max-width: 68ch; }
+figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 18px 12px; }
+.scroll { overflow-x: auto; }
+figure svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: var(--font-body); }
+figcaption { margin-top: 10px; font-size: 13px; color: var(--muted); }
+kbd { font-family: var(--font-mono); font-size: .85em; background: var(--surface2); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 .4em; white-space: nowrap; }
+code { font-family: var(--font-mono); font-size: .88em; color: var(--fg); background: var(--surface2); border-radius: 4px; padding: 0 .3em; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 13px; }
+.tbl { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 4px 8px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.col { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; min-width: 0; }
+.col h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.col ul { margin: 0; padding-left: 1.1em; }
+.col li { margin: 6px 0; }
+.col li .src { color: var(--muted); font-size: 13px; }
+.pend h3 { color: var(--pending); }
+.tag { font-size: 11px; color: var(--pending); border: 1px dashed var(--pending); border-radius: 4px; padding: 0 5px; margin-left: 4px; white-space: nowrap; }
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 18px; }
+summary { cursor: pointer; color: var(--muted); }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+details ul { margin: 10px 0 4px; padding-left: 1.1em; font-size: 14px; }
+details li { margin: 5px 0; }
+.box { fill: var(--surface2); stroke: var(--line-strong); stroke-width: 1.2; }
+.box.acc { stroke: var(--accent); }
+.box.pend { stroke: var(--pending); stroke-dasharray: 5 4; }
+.grp { fill: none; stroke: var(--line-strong); stroke-width: 1; }
+.bound { fill: none; stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; }
+.t { fill: var(--fg); font-size: 14px; font-weight: 500; }
+.s { fill: var(--muted); font-size: 12px; }
+.glbl { fill: var(--muted); font-size: 12.5px; letter-spacing: .02em; }
+.lbl { fill: var(--fg); font-size: 12px; }
+.lbl.acc { fill: var(--accent); }
+.ptag { fill: var(--pending); font-size: 11px; }
+.arr { stroke: var(--line-strong); stroke-width: 1.6; fill: none; }
+.arr.acc { stroke: var(--accent); }
+.arr.dash { stroke-dasharray: 5 4; }
+.ah { fill: var(--line-strong); }
+.ah.acc { fill: var(--accent); }
+.k { font-family: var(--font-mono); font-size: 12.5px; fill: var(--fg); }
+.chip { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; }
+.chipt { fill: var(--muted); font-size: 11.5px; }
+.cmd { fill: var(--fg); font-size: 13px; }
+.cmd.acc { fill: var(--accent); }
+.gone { fill: var(--muted); font-size: 12px; }
+.strike { stroke: var(--muted); stroke-width: 1.2; }
+.op { fill: var(--muted); font-size: 24px; }
+.focus { fill: var(--accent); }
+.nest { fill: none; stroke: var(--line-strong); stroke-width: 1.2; }
+.nest.inner { fill: var(--accent-soft); stroke: var(--accent); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <span class="status">논의 중 · PRD 전 · 아직 만들지 않은 설계 · 2026-12-09 기준</span>
+  <h1>Engram 단축키 구조</h1>
+  <p class="lead">키는 <strong>각 창의 프론트</strong>가 받습니다. 포커스가 있는 영역부터 바깥쪽으로 키 표를 찾아, 처음 걸린 명령 하나를 실행합니다. 사용자가 바꾼 키는 <strong>셸(러스트)</strong>이 저장하고 모든 창에 알립니다.</p>
+  <ul class="why">
+    <li>판정을 프론트에서 하는 이유: 키는 화면(웹뷰)에서 눌리고, 포커스가 터미널인지 채팅인지도 화면에서만 알 수 있습니다.</li>
+    <li>저장과 알림을 셸이 하는 이유: 지금 테마·언어 설정이 도는 길과 같습니다. 데몬은 단축키를 모르고 LLM 요청을 배달만 합니다.</li>
+    <li>우선순위, 겹칠 때, 되돌리기는 Zed·VS Code 관례를 그대로 따릅니다.</li>
+  </ul>
+</header>
+
+<section aria-labelledby="s1">
+  <h2 id="s1">전체 구조</h2>
+  <p class="claim">사람이 누른 키는 프론트 안에서 끝나고, LLM이 키를 바꾸는 요청만 데몬과 셸을 거칩니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 510" role="img" aria-label="사용자가 누른 키는 프론트가 받아 키 표에서 찾고 명령을 실행한다. LLM의 단축키 요청은 데몬을 거쳐 셸이 단축키 파일에 기록하고, 셸이 모든 창의 키 표를 갱신한다.">
+      <defs>
+        <marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+        <marker id="f1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah acc"/></marker>
+      </defs>
+      <rect x="190" y="20" width="740" height="362" rx="10" class="bound"/>
+      <text x="206" y="40" class="glbl">앱</text>
+      <rect x="210" y="52" width="700" height="135" rx="8" class="grp"/>
+      <text x="226" y="74" class="glbl">프론트 · 창마다 (메인 · 팝아웃)</text>
+      <rect x="235" y="95" width="170" height="62" rx="6" class="box acc"/>
+      <text x="320" y="121" class="t" text-anchor="middle">키 받기 · 판정</text>
+      <text x="320" y="142" class="s" text-anchor="middle">포커스 영역부터 찾음</text>
+      <rect x="465" y="95" width="190" height="62" rx="6" class="box acc"/>
+      <text x="560" y="121" class="t" text-anchor="middle">키 표</text>
+      <text x="560" y="142" class="s" text-anchor="middle">기본 + 사용자 변경</text>
+      <rect x="715" y="95" width="170" height="62" rx="6" class="box acc"/>
+      <text x="800" y="121" class="t" text-anchor="middle">명령 실행</text>
+      <text x="800" y="142" class="s" text-anchor="middle">포커스 슬롯이 대상</text>
+      <rect x="210" y="227" width="700" height="135" rx="8" class="grp"/>
+      <text x="226" y="249" class="glbl">셸 · 러스트 (src-tauri)</text>
+      <rect x="235" y="272" width="170" height="62" rx="6" class="box pend"/>
+      <text x="397" y="286" class="ptag" text-anchor="end">미정</text>
+      <text x="320" y="298" class="t" text-anchor="middle">단축키 명령</text>
+      <text x="320" y="319" class="s" text-anchor="middle">조회 · 설정 · 되돌리기</text>
+      <rect x="465" y="272" width="190" height="62" rx="6" class="box pend"/>
+      <text x="647" y="286" class="ptag" text-anchor="end">미정</text>
+      <text x="560" y="298" class="t" text-anchor="middle">단축키 파일</text>
+      <text x="560" y="319" class="s" text-anchor="middle">사용자가 바꾼 것만</text>
+      <rect x="715" y="272" width="170" height="62" rx="6" class="box"/>
+      <text x="800" y="298" class="t" text-anchor="middle">모든 창에 알림</text>
+      <text x="800" y="319" class="s" text-anchor="middle">지금 설정과 같은 길</text>
+      <rect x="30" y="98" width="130" height="56" rx="6" class="box"/>
+      <text x="95" y="122" class="t" text-anchor="middle">사용자</text>
+      <text x="95" y="142" class="s" text-anchor="middle">키보드</text>
+      <rect x="30" y="432" width="130" height="56" rx="6" class="box"/>
+      <text x="95" y="456" class="t" text-anchor="middle">LLM 에이전트</text>
+      <text x="95" y="476" class="s" text-anchor="middle">engram CLI</text>
+      <rect x="235" y="432" width="170" height="56" rx="6" class="box"/>
+      <text x="320" y="456" class="t" text-anchor="middle">데몬</text>
+      <text x="320" y="476" class="s" text-anchor="middle">명령 배달만</text>
+      <line x1="160" y1="126" x2="233" y2="126" class="arr acc" marker-end="url(#f1b)"/>
+      <text x="197" y="116" class="lbl acc" text-anchor="middle">키 누름</text>
+      <line x1="405" y1="126" x2="463" y2="126" class="arr acc" marker-end="url(#f1b)"/>
+      <text x="434" y="116" class="lbl acc" text-anchor="middle">찾기</text>
+      <line x1="655" y1="126" x2="713" y2="126" class="arr acc" marker-end="url(#f1b)"/>
+      <text x="684" y="116" class="lbl acc" text-anchor="middle">실행</text>
+      <line x1="160" y1="460" x2="233" y2="460" class="arr" marker-end="url(#f1a)"/>
+      <text x="197" y="450" class="lbl" text-anchor="middle">요청</text>
+      <line x1="320" y1="432" x2="320" y2="336" class="arr" marker-end="url(#f1a)"/>
+      <text x="330" y="404" class="lbl">배달</text>
+      <line x1="405" y1="303" x2="463" y2="303" class="arr" marker-end="url(#f1a)"/>
+      <text x="434" y="293" class="lbl" text-anchor="middle">기록</text>
+      <line x1="655" y1="303" x2="713" y2="303" class="arr" marker-end="url(#f1a)"/>
+      <text x="684" y="293" class="lbl" text-anchor="middle">바뀜</text>
+      <path d="M800,272 V207 H560 V159" class="arr" marker-end="url(#f1a)"/>
+      <text x="680" y="201" class="lbl" text-anchor="middle">읽어서 전달 · 바뀌면 다시</text>
+    </svg>
+    </div>
+    <figcaption>노란 선이 사람이 키를 누를 때의 길입니다. 점선 상자는 아직 정하지 않은 부분입니다(사용자 변경을 단축키 전용 파일에 둘지, 지금 설정 파일에 둘지).</figcaption>
+  </figure>
+</section>
+
+<section aria-labelledby="s2">
+  <h2 id="s2">키 표가 만들어지는 법</h2>
+  <p class="claim">기본 키 표 위에 사용자 변경을 덧붙여 씁니다. 같은 영역·같은 키면 사용자 것 하나만 실행됩니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 262" role="img" aria-label="기본 키 표에 사용자 변경을 덧붙이면 실제로 쓰는 표가 된다. 전역 Ctrl+Tab은 사용자가 건 새 에이전트가 기본값 탭 전환을 가린다.">
+      <rect x="20" y="20" width="280" height="230" rx="8" class="grp"/>
+      <text x="36" y="46" class="t">기본 키 표</text>
+      <text x="36" y="66" class="s">앱의 각 부분이 시작할 때 등록</text>
+      <rect x="36" y="81" width="48" height="22" rx="4" class="chip"/><text x="60" y="96" class="chipt" text-anchor="middle">전역</text>
+      <text x="96" y="96" class="k">Ctrl+Tab</text><text x="185" y="96" class="cmd">탭 전환</text>
+      <rect x="36" y="115" width="48" height="22" rx="4" class="chip"/><text x="60" y="130" class="chipt" text-anchor="middle">채팅</text>
+      <text x="96" y="130" class="k">Esc</text><text x="185" y="130" class="cmd">중단</text>
+      <rect x="36" y="149" width="48" height="22" rx="4" class="chip"/><text x="60" y="164" class="chipt" text-anchor="middle">팝업</text>
+      <text x="96" y="164" class="k">Esc</text><text x="185" y="164" class="cmd">닫기</text>
+      <rect x="36" y="183" width="48" height="22" rx="4" class="chip"/><text x="60" y="198" class="chipt" text-anchor="middle">터미널</text>
+      <text x="96" y="198" class="k">Ctrl+R</text><text x="185" y="198" class="cmd">터미널로 보내기*</text>
+      <text x="36" y="236" class="s">* 예시 — 기본 키 목록은 나중에 정합니다</text>
+      <text x="320" y="143" class="op" text-anchor="middle">+</text>
+      <rect x="340" y="20" width="260" height="230" rx="8" class="grp"/>
+      <text x="356" y="46" class="t">사용자 변경</text>
+      <text x="356" y="66" class="s">LLM이 요청하면 셸이 기록</text>
+      <rect x="356" y="81" width="48" height="22" rx="4" class="chip"/><text x="380" y="96" class="chipt" text-anchor="middle">전역</text>
+      <text x="416" y="96" class="k">Ctrl+Tab</text><text x="505" y="96" class="cmd acc">새 에이전트</text>
+      <rect x="356" y="115" width="48" height="22" rx="4" class="chip"/><text x="380" y="130" class="chipt" text-anchor="middle">전역</text>
+      <text x="416" y="130" class="k">Ctrl+R</text><text x="505" y="130" class="cmd acc">이름 바꾸기</text>
+      <text x="620" y="143" class="op" text-anchor="middle">=</text>
+      <rect x="640" y="20" width="300" height="230" rx="8" class="grp"/>
+      <text x="656" y="46" class="t">실제로 쓰는 표</text>
+      <text x="656" y="66" class="s">같은 영역 · 같은 키면 사용자 것 하나만</text>
+      <rect x="656" y="81" width="48" height="22" rx="4" class="chip"/><text x="680" y="96" class="chipt" text-anchor="middle">전역</text>
+      <text x="716" y="96" class="k">Ctrl+Tab</text><text x="800" y="96" class="cmd acc">새 에이전트</text>
+      <text x="874" y="96" class="gone">탭 전환</text><line x1="872" y1="92" x2="918" y2="92" class="strike"/>
+      <rect x="656" y="115" width="48" height="22" rx="4" class="chip"/><text x="680" y="130" class="chipt" text-anchor="middle">전역</text>
+      <text x="716" y="130" class="k">Ctrl+R</text><text x="800" y="130" class="cmd acc">이름 바꾸기</text>
+      <rect x="656" y="149" width="48" height="22" rx="4" class="chip"/><text x="680" y="164" class="chipt" text-anchor="middle">채팅</text>
+      <text x="716" y="164" class="k">Esc</text><text x="800" y="164" class="cmd">중단</text>
+      <rect x="656" y="183" width="48" height="22" rx="4" class="chip"/><text x="680" y="198" class="chipt" text-anchor="middle">팝업</text>
+      <text x="716" y="198" class="k">Esc</text><text x="800" y="198" class="cmd">닫기</text>
+      <rect x="656" y="217" width="48" height="22" rx="4" class="chip"/><text x="680" y="232" class="chipt" text-anchor="middle">터미널</text>
+      <text x="716" y="232" class="k">Ctrl+R</text><text x="800" y="232" class="cmd">터미널로 보내기</text>
+    </svg>
+    </div>
+    <figcaption>되돌리기는 사용자 줄을 지우는 것입니다. 전역 <kbd>Ctrl+Tab</kbd> 줄을 지우면 가려져 있던 「탭 전환」이 다시 쓰입니다.</figcaption>
+  </figure>
+  <p>기본 키는 <strong>열린 슬롯 하나하나가 아니라 슬롯 종류(터미널·채팅 등)와 앱의 각 부분(탭 바 등)</strong>이 앱이 뜰 때 한 번 등록합니다. 키는 명령에 붙고, 명령은 누른 순간 포커스가 있는 슬롯을 대상으로 동작합니다. 그래서 터미널 슬롯이 다섯 개 열려 있어도 줄은 하나이고, 슬롯이 하나도 없어도 표는 같습니다(VS Code의 확장 기본 키 선언과 같은 방식).</p>
+</section>
+
+<section aria-labelledby="s3">
+  <h2 id="s3">키 하나가 처리되는 길</h2>
+  <p class="claim">포커스가 있는 곳에서 가장 깊은 영역부터 찾아, 처음 걸린 명령 하나만 실행합니다. 아무 데도 없으면 키는 원래 받을 곳으로 갑니다.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 960 370" role="img" aria-label="포커스가 터미널에 있으면 터미널, 슬롯, 전역 순서로 키 표를 찾는다. 한글 조합 중이면 단축키를 보지 않는다. 찾으면 명령 하나를 실행하고, 없으면 포커스 있는 곳에 그냥 입력된다.">
+      <defs>
+        <marker id="f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+        <marker id="f2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah acc"/></marker>
+      </defs>
+      <rect x="20" y="30" width="410" height="320" rx="10" class="nest"/>
+      <text x="418" y="54" class="glbl" text-anchor="end">③ 창 · 전역</text>
+      <rect x="50" y="70" width="350" height="250" rx="8" class="nest"/>
+      <text x="388" y="94" class="glbl" text-anchor="end">② 슬롯</text>
+      <rect x="80" y="110" width="290" height="180" rx="6" class="nest inner"/>
+      <text x="358" y="134" class="glbl" text-anchor="end">① 터미널 (claude)</text>
+      <circle cx="225" cy="215" r="7" class="focus"/>
+      <text x="240" y="220" class="lbl acc">포커스</text>
+      <line x1="219" y1="208" x2="40" y2="40" class="arr acc dash" marker-end="url(#f2b)"/>
+      <text x="165" y="168" class="lbl acc" text-anchor="end">안에서 바깥으로</text>
+      <rect x="480" y="30" width="180" height="44" rx="6" class="box"/>
+      <text x="570" y="57" class="t" text-anchor="middle">키 누름</text>
+      <rect x="480" y="110" width="180" height="44" rx="6" class="box"/>
+      <text x="570" y="137" class="t" text-anchor="middle">한글 조합 중?</text>
+      <rect x="730" y="110" width="210" height="44" rx="6" class="box"/>
+      <text x="835" y="129" class="t" text-anchor="middle">조합 먼저</text>
+      <text x="835" y="146" class="s" text-anchor="middle">단축키는 안 봄</text>
+      <rect x="480" y="190" width="180" height="44" rx="6" class="box acc"/>
+      <text x="570" y="209" class="t" text-anchor="middle">키 표에서 찾기</text>
+      <text x="570" y="226" class="s" text-anchor="middle">깊은 영역부터</text>
+      <rect x="480" y="290" width="180" height="56" rx="6" class="box acc"/>
+      <text x="570" y="314" class="t" text-anchor="middle">명령 하나 실행</text>
+      <text x="570" y="334" class="s" text-anchor="middle">키는 여기서 끝</text>
+      <rect x="730" y="290" width="210" height="56" rx="6" class="box"/>
+      <text x="835" y="314" class="t" text-anchor="middle">포커스 있는 곳에 입력</text>
+      <text x="835" y="334" class="s" text-anchor="middle">터미널이면 claude로</text>
+      <line x1="570" y1="74" x2="570" y2="108" class="arr" marker-end="url(#f2a)"/>
+      <line x1="660" y1="132" x2="728" y2="132" class="arr" marker-end="url(#f2a)"/>
+      <text x="694" y="124" class="lbl" text-anchor="middle">예</text>
+      <line x1="570" y1="154" x2="570" y2="188" class="arr acc" marker-end="url(#f2b)"/>
+      <text x="580" y="176" class="lbl acc">아니요</text>
+      <line x1="570" y1="234" x2="570" y2="288" class="arr acc" marker-end="url(#f2b)"/>
+      <text x="580" y="266" class="lbl acc">있음</text>
+      <path d="M660,212 H835 V288" class="arr" marker-end="url(#f2a)"/>
+      <text x="748" y="204" class="lbl" text-anchor="middle">없음</text>
+    </svg>
+    </div>
+    <figcaption>왼쪽은 포커스가 터미널에 있을 때 찾는 순서입니다. 같은 키가 여러 영역에 걸려 있으면 더 깊은 영역이 이깁니다(Zed 규칙). 키는 한/영 상태와 상관없이 같은 자리의 키면 같게 판정합니다.</figcaption>
+  </figure>
+  <div class="tbl">
+  <table>
+    <caption style="caption-side: top; text-align: left; color: var(--muted); font-size: 13px; padding: 8px 2px;">위 「실제로 쓰는 표」로 키를 누르면 (설계대로 만들었을 때의 동작 — 지금 앱에는 아직 없음)</caption>
+    <thead><tr><th>포커스가 있는 곳</th><th>누른 키</th><th>찾는 순서</th><th>실행되는 것</th></tr></thead>
+    <tbody>
+      <tr><td>터미널</td><td><kbd>Ctrl+R</kbd></td><td>터미널에서 바로 찾음</td><td>claude 이력 검색 (키가 claude로 감)</td></tr>
+      <tr><td>에이전트 트리</td><td><kbd>Ctrl+R</kbd></td><td>트리 → 전역</td><td>이름 바꾸기</td></tr>
+      <tr><td>터미널</td><td><kbd>Ctrl+Tab</kbd></td><td>터미널 → 슬롯 → 전역</td><td>새 에이전트</td></tr>
+      <tr><td>채팅 (팝업이 열림)</td><td><kbd>Esc</kbd></td><td>팝업에서 바로 찾음</td><td>팝업 닫기</td></tr>
+      <tr><td>채팅</td><td><kbd>Esc</kbd></td><td>채팅에서 바로 찾음</td><td>턴 중단</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section aria-labelledby="s4">
+  <h2 id="s4">정한 것과 남은 것</h2>
+  <div class="cols">
+    <div class="col">
+      <h3>정한 것</h3>
+      <ul>
+        <li>바꾸는 방법: 지금은 LLM에게 말로. 단축키 화면과 색인은 옵션 패널이 생긴 뒤</li>
+        <li>단축키 하나 = 키 + 명령 + 영역 (필요하면 명령에 넘길 값)</li>
+        <li>우선순위: 깊은 영역이 이기고, 같은 영역이면 나중에 건 것 <span class="src">— Zed</span> <span class="tag">잠정</span></li>
+        <li>이미 쓰는 키를 걸면 덮어쓰고 알려 줌. 못 바꾸게 막는 키 없음 <span class="src">— VS Code · Zed</span></li>
+        <li>되돌리기: 명령 하나 또는 전체. 프리셋 없음</li>
+        <li>한/영 상관없이 동작, 조합 중엔 조합 먼저, 표기는 영문</li>
+        <li>우클릭 메뉴와 툴팁에 걸린 키 표시 <span class="src">— VS Code</span></li>
+        <li>이어서 누르는 키(Ctrl+K 다음 S)는 넣지 않음 <span class="src">— 앱 19곳 중 다수</span></li>
+        <li>키는 프론트가 받음. 셸은 저장·알림, 데몬은 모름</li>
+        <li>기본 키 표는 명령과 따로 둠 <span class="src">— 확인한 곳 전부</span></li>
+      </ul>
+    </div>
+    <div class="col pend">
+      <h3>아직 정하지 않은 것</h3>
+      <ul>
+        <li>사용자 변경을 어디에 저장하나: 단축키 전용 파일 + 전용 명령 셋(관례 9곳 중 6곳) 또는 지금 설정 파일 <span class="tag">지금 질문</span></li>
+        <li>포커스 영역을 어떻게 알아내나 (셸이 기억하는 포커스 슬롯과 키가 실제로 들어가는 곳이 다를 수 있음)</li>
+        <li>키를 어디서 받나 (창 전체, 그리고 터미널이 키를 받기 전)</li>
+        <li>지금 영역마다 따로 붙은 키(채팅 Enter·Esc, 이름 바꾸기, 피커)를 표로 옮기나</li>
+        <li>LLM 명령의 모양 (조회 · 설정 · 되돌리기, 겹칠 때 경고)</li>
+        <li>여러 창에 바로 반영하는 방법</li>
+        <li>나중에 플러그인이 키를 더할 자리</li>
+        <li>기본 키 목록 (시스템을 정한 뒤)</li>
+      </ul>
+    </div>
+  </div>
+  <details>
+    <summary>지금 코드에서 관련된 곳 · 관례 출처</summary>
+    <ul>
+      <li>지금의 전역 키 표와 입력 가드: <code>src/commands/keybindings.ts</code> (<code>BINDINGS</code>에 <kbd>Ctrl+Tab</kbd> 하나, <code>comboOf</code>가 입력 글자로 판정)</li>
+      <li>명령 레지스트리와 표시용 <code>keybinding</code> 칸: <code>src/commands/registry.ts</code> · 등록 모음: <code>src/commands/contributions.ts</code></li>
+      <li>채팅 Esc 중단: <code>src/components/slot/interruptKey.ts</code> · <code>RichSlot.tsx</code></li>
+      <li>지금 설정 표(키 하나에 문자열 하나): <code>src-tauri/src/settings/registry.rs</code> · 레이아웃 권위: <code>src-tauri/src/layout/</code></li>
+      <li>Zed 우선순위: zed <code>docs/src/key-bindings.md</code> 「Precedence」</li>
+      <li>VS Code 규칙 평가 순서와 <code>keybindings.json</code> 덧붙임: vscode-docs <code>docs/configure/keybindings.md</code> · 기본 키 선언: <code>api/references/contribution-points.md</code> 「contributes.keybindings」</li>
+      <li>터미널 포커스 조사 보고서: <code>docs/research/terminal-focus-shortcuts-2026-12-06.md</code> (커밋 전, 교차 검증 대기)</li>
+    </ul>
+  </details>
+</section>
+
+</div>
+</body>
+</html>
