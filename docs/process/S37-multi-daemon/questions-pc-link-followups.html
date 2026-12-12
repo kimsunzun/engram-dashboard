@@ -316,7 +316,7 @@ td.nw{white-space:nowrap}
       <div class="bar"><span class="btn">Discard</span><span class="btn ok">Save</span></div>
     </div>
     <ul class="tight"><li>바꾼 값은 그대로 남고 [Save]를 다시 누를 수 있습니다.</li><li>실제로 저장됐으면 다음 상태 갱신 때 화면이 맞춰집니다.</li><li>같은 10초가 대화상자의 [Add]에도 걸립니다 → 카드 D.</li></ul>
-    <div class="basis"><div>근거 — 제한 시간을 두는 것은 관례: gRPC deadlines guide ("always explicitly set a realistic deadline", <a href="https://grpc.io/docs/guides/deadlines/">grpc.io</a>), AbortSignal.timeout (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static">MDN</a>). 숫자 10은 관례가 아니라 프로젝트 규칙 — 데몬이 명령을 7초까지 처리하고 직접 실패를 답하므로, 화면은 7초 + 여유 3초 = 10초 기다림 (<code>docs/reference/llm-command-conventions.md</code> 7 s / 10 s, ADR-0369 결정 4 outer ≥ inner + margin).</div><div>사용자 결정 2026-12-12: 「10초는 유지하되 안내하는 쪽으로」.</div></div>
+    <div class="basis"><div>근거 — 제한 시간을 두는 것은 관례: gRPC deadlines guide ("always explicitly set a realistic deadline", <a href="https://grpc.io/docs/guides/deadlines/">grpc.io</a>), AbortSignal.timeout (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static">MDN</a>). 숫자 10은 관례가 아니라 화면 쪽 선택 — 데몬은 앱 명령을 7초 자리에 앉히고 넘으면 명령은 계속 돌리면서 TIMEOUT으로 답합니다. CLI는 같은 자리를 10초(7초 + 정리 주기 1초 + 호출 여유 2초) 기다리고, 화면도 같은 10초를 씁니다 (<code>command_delivery.rs</code> <code>DEFAULT_DEADLINE</code>, 에이전트 <code>types.rs</code> <code>CLI_CONTROL_READ_TIMEOUT_SECS</code>).</div><div>사용자 결정 2026-12-12: 「10초는 유지하되 안내하는 쪽으로」.</div></div>
   </div>
 
   <div class="asp">
