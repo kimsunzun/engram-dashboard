@@ -1,6 +1,8 @@
 // Reference graph slot (ADR-0428) — draws the asset library's reference graph and keeps it current.
-// ★Read-only★: the only commands it sends are `library.referenceGraph` (the graph) and `library.refresh` (the Refresh button,
-//   whose scan then raises the changed signal); it never calls a write command.
+// ★Read-only★: the only daemon commands it sends are `library.referenceGraph` (the graph) and `library.refresh` (the Refresh
+//   button, whose scan then raises the changed signal); it never calls a write command. A node's right-click "Go to location" moves
+//   another screen only — the shell's `libraryView.reveal` or the agent-link rule (`nodeMenu.ts`); what it could not do shows in
+//   the note line under the toolbar.
 // ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
 //   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
 // Wiring: graphSource.ts re-fetches on the triggers of `../libraryTriggers.ts` and hands every reply to `applyReply` below.
@@ -13,6 +15,7 @@ import '@xyflow/react/dist/base.css'
 import './referenceGraph.css'
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useReducer,
@@ -36,8 +39,12 @@ import {
 import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { GraphShowRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
+import { showAgentLink } from '../../commands/agentLinks'
+import ContextMenu from '../../components/ui/ContextMenu'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
+import { escapeControls } from '../../lib/launchText'
+import { failureWhy } from '../library/detail/detailWords'
 import { fitTargetIds, fitViewport, MAX_ZOOM, MIN_ZOOM, planViewport, sameViewport, survivor, type Size } from './anchor'
 import { diffGraph } from './diff'
 import GraphNodeView, { kindColour, type GraphFlowNode } from './GraphNode'
@@ -53,6 +60,7 @@ import {
 } from './graphModel'
 import { startGraphSource } from './graphSource'
 import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type Layout } from './layout'
+import { nodeLocation, revealInLibrary, type NodeLocation } from './nodeMenu'
 import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
 import { createTouchReporter, graphShowChannel, showSteps } from './showChannel'
@@ -122,6 +130,24 @@ interface Banner {
   err: string
 }
 
+/** An open node menu: where it opens, and the node's name and location. */
+interface NodeMenu {
+  x: number
+  y: number
+  name: string
+  location: NodeLocation
+}
+
+/** A key that opens a focused node's menu, as the right-click does: the Menu key or Shift+F10. */
+export function isMenuKey(key: string, shift: boolean): boolean {
+  return key === 'ContextMenu' || (key === 'F10' && shift)
+}
+
+function stopContextMenu(e: ReactMouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+}
+
 export default function ReferenceGraphSlot({ slotId }: { slotId: string }) {
   return (
     <ReactFlowProvider>
@@ -147,6 +173,11 @@ function GraphView({ slotId }: { slotId: string }) {
   const [banner, setBanner] = useState<Banner | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<NodeMenu | null>(null)
+  /** The node element the menu came from — the focus goes back there when the menu leaves it nowhere. */
+  const menuFrom = useRef<HTMLElement | null>(null)
+  /** What the last "Go to location" could not do. */
+  const [note, setNote] = useState<string | null>(null)
   const animRef = useRef<number | null>(null)
   /** A fit was due while the canvas had no size (a hidden tab) — done when it gets one. */
   const pendingFitRef = useRef(false)
@@ -499,6 +530,17 @@ function GraphView({ slotId }: { slotId: string }) {
 
   /** Keyboard on a focused node: Enter = click, Space or Shift+Enter = double-click (focus mode). React Flow's own selection stays off. */
   const onCanvasKeyDown = (event: ReactKeyboardEvent) => {
+    if (isMenuKey(event.key, event.shiftKey)) {
+      const el = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
+      const id = el?.dataset.id
+      if (el == null || id === undefined) return
+      const box = el.getBoundingClientRect()
+      if (openNodeMenu(id, box.left, box.bottom, el)) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
     const action = nodeKeyAction(event.key, event.shiftKey)
     if (action === null) return
     const id = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')?.dataset.id
@@ -506,6 +548,45 @@ function GraphView({ slotId }: { slotId: string }) {
     event.preventDefault()
     if (action === 'click') dispatch({ type: 'click', id })
     else onFocus(id)
+  }
+
+  /**
+   * Opens node `id`'s menu at (x, y) when it has a location; `false` = it has none (a Missing or Unknown node, a folder entry),
+   * so the right-click goes on to the slot's own menu. The node takes the focus first, so closing the menu puts it back there.
+   */
+  const openNodeMenu = (id: string, x: number, y: number, from: HTMLElement | null): boolean => {
+    const row = graphRef.current?.nodes.get(id)
+    const location = row === undefined ? null : nodeLocation(row)
+    if (row === undefined || location === null) return false
+    from?.focus()
+    menuFrom.current = from
+    setHover(null)
+    setMenu({ x, y, name: row.name, location })
+    return true
+  }
+
+  const closeMenu = useCallback(() => {
+    setMenu(null)
+    // This runs while the focus is still in the menu (a row press, Esc): the menu's own cleanup puts it back on its opener, the
+    //   node. A graph update that removed the node leaves no opener — the canvas takes the focus then, never <body>. A press outside
+    //   moved the focus where it landed, so it is left alone.
+    const active = document.activeElement
+    const inMenu = active === null || active === document.body || active.closest('[role="menu"]') !== null
+    if (inMenu && !menuFrom.current?.isConnected) canvasRef.current?.focus()
+    menuFrom.current = null
+  }, [])
+
+  const goTo = ({ name, location }: NodeMenu) => {
+    setNote(null)
+    const why = (e: unknown) => escapeControls(failureWhy(e))
+    if (location.kind === 'library') {
+      revealInLibrary(location.path).catch((e: unknown) => setNote(t('graphLinks.revealFailed', { name, why: why(e) })))
+      return
+    }
+    showAgentLink(location.agentId).then(
+      outcome => setNote(outcome === 'none' ? t('libraryDetail.noPresetSlot') : null),
+      (e: unknown) => setNote(t('graphLinks.agentFailed', { name, why: why(e) })),
+    )
   }
 
   const onRefresh = () => {
@@ -584,7 +665,15 @@ function GraphView({ slotId }: { slotId: string }) {
             : t('referenceGraph.refreshFailed', { err: banner.err })}
         </div>
       )}
-      <div ref={canvasRef} className="rg-canvas" onKeyDown={onCanvasKeyDown}>
+      {note !== null && (
+        <div className="rg-note" role="status">
+          <span className="rg-note-text">{note}</span>
+          <button type="button" className="rg-button" aria-label={t('graphLinks.dismiss')} onClick={() => setNote(null)}>
+            ×
+          </button>
+        </div>
+      )}
+      <div ref={canvasRef} className="rg-canvas" tabIndex={-1} onKeyDown={onCanvasKeyDown}>
         <ReactFlow<GraphFlowNode, RoutedFlowEdge>
           nodes={nodes}
           edges={edges}
@@ -592,6 +681,13 @@ function GraphView({ slotId }: { slotId: string }) {
           edgeTypes={EDGE_TYPES}
           onNodeClick={(_, node) => dispatch({ type: 'click', id: node.id })}
           onNodeDoubleClick={(_, node) => onFocus(node.id)}
+          onNodeContextMenu={(event, node) => {
+            const from = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
+            if (!openNodeMenu(node.id, event.clientX, event.clientY, from)) return
+            event.preventDefault()
+            // The node menu replaces the slot's own (`LayoutLeaf`) here.
+            event.stopPropagation()
+          }}
           onPaneClick={() => dispatch({ type: 'paneClick' })}
           onMoveEnd={(_, viewport) => {
             // A minimap pan carries no input event, so the end point decides: anywhere but where we asked = the user moved it.
@@ -635,6 +731,19 @@ function GraphView({ slotId }: { slotId: string }) {
         <Popup x={hover.x} y={hover.y} role="tooltip">
           <NodeTip g={graph} id={hover.id} />
         </Popup>
+      )}
+      {menu !== null && (
+        // The menu renders through a portal, but its events still bubble up the React tree: a right-click in it must not reach
+        //   the slot's own menu.
+        <div style={{ display: 'contents' }} onContextMenu={stopContextMenu}>
+          <ContextMenu
+            x={menu.x}
+            y={menu.y}
+            markerPrefix="graph-node-menu"
+            onClose={closeMenu}
+            items={[{ id: 'go-to-location', label: t('graphLinks.goToLocation'), onSelect: () => goTo(menu) }]}
+          />
+        </div>
       )}
     </div>
   )

@@ -20,7 +20,8 @@ fn parse_uuid(s: &str, what: &str) -> Result<Uuid, String> {
 
 type CmdResult = Result<AgentEvent, String>;
 
-// Reply kind: the daemon `connection_core.rs` `Spawn{profile_id}` dispatch answers with Ack (only SpawnByCwd/SpawnProfile answer Spawned with AgentInfo).
+// Reply kind: the daemon answers `Spawn{profile_id}` with `Spawned` (ADR-0491). Nothing on the screen calls this invoke, so its
+//   notices and acknowledgement token are dropped and the set shows again on the next screen launch.
 #[tauri::command]
 pub async fn agent_spawn(
     client: State<'_, Arc<DaemonClient>>,

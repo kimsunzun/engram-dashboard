@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LibraryStatusOk } from '../../../api/busTypes'
 import { BusCommandError } from '../../../api/agentClient'
+import { CommandFailure } from '../../../commands/registry'
 
 // ── The shell: the folder picker ──
 const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null) }))
@@ -17,6 +18,11 @@ vi.mock('../../../api/clientFactory', () => ({
   agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
 }))
 vi.mock('../../../api/confirmHidden', () => ({ isConfirmHidden: () => false, hideConfirm: vi.fn() }))
+const graph = vi.hoisted(() => ({ show: vi.fn(async (_target: unknown): Promise<void> => {}) }))
+vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../commands/referenceGraphCommands')>()),
+  showInReferenceGraph: (target: unknown) => graph.show(target),
+}))
 
 import { clearLibraryQueriesForTest, LibraryQueryProvider, type LibraryQuery } from '../libraryQueries'
 import type { LibraryActions } from '../libraryActions'
@@ -454,5 +460,50 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await waitFor(() => expect(busCalls('library.folders')).toHaveLength(1))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(busCalls('library.folders')).toHaveLength(2))
+  })
+})
+
+describe('LibraryTreePane — "Show in reference graph" (OD6 · Q10 · Q11)', () => {
+  const separatorBefore = (id: string) => menuItem(id)!.parentElement!.querySelector(':scope > [role="separator"]') !== null
+
+  beforeEach(() => {
+    graph.show.mockReset()
+    graph.show.mockImplementation(async () => {})
+  })
+
+  it('a skill or hook folder has it in its own group before Refresh; a plain folder and a mount have none', async () => {
+    daemon.folders = [
+      { path: 'team/rules', name: 'rules', skill: false, hook: false },
+      { path: 'team/review', name: 'review', skill: true, hook: false },
+      { path: 'team/guard', name: 'guard', skill: false, hook: true },
+    ]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/review')
+    fireEvent.contextMenu(row('team/review'))
+    expect(menuIds()).toEqual(['show-in-graph', 'refresh'])
+    expect(menuItem('show-in-graph')!.textContent).toBe('Show in reference graph')
+    expect(separatorBefore('refresh')).toBe(true)
+    fireEvent.click(menuItem('show-in-graph')!)
+    expect(graph.show).toHaveBeenCalledWith({ item: 'team/review' })
+    fireEvent.contextMenu(row('team/guard'))
+    expect(menuIds()).toEqual(['show-in-graph', 'refresh'])
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(row('team/rules'))
+    expect(menuIds()).toEqual(['refresh'])
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(row('team'))
+    expect(menuIds()).not.toContain('show-in-graph')
+  })
+
+  it('a failure shows in the line under the head', async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    graph.show.mockRejectedValue(new Error('no UI is open'))
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/review')
+    fireEvent.contextMenu(row('team/review'))
+    fireEvent.click(menuItem('show-in-graph')!)
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('review could not be shown in the reference graph: no UI is open'))
+    graph.show.mockRejectedValue(new CommandFailure('NOT_FOUND', 'item not in graph'))
+    fireEvent.contextMenu(row('team/review'))
+    fireEvent.click(menuItem('show-in-graph')!)
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Not in the reference graph'))
   })
 })

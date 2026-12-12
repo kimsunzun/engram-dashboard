@@ -7,6 +7,8 @@
 //   react-arborist's own open set to it). Renaming or removing the mount being shown moves the view with it.
 // Mount actions are the daemon's mount commands (`mountActions.ts`). Remove asks first through the shared confirmation (hide id
 //   `mount-remove`) — a ⚠ mount goes at once (SD2); the built-in mount has none of them. A failure shows in the line under the head.
+// A skill or hook folder's row menu adds "Show in reference graph" (`referenceGraph.show {item}`) in its own group before Refresh;
+//   a plain folder and a mount are no graph node, so theirs has none (PRD OD6, main's default Q10).
 // ADR-0428
 
 import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
@@ -14,6 +16,7 @@ import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, FolderRoot, PackageOpe
 import { Tree, type NodeApi, type NodeRendererProps, type TreeApi } from 'react-arborist'
 
 import { pickFolder } from '../../../api/localOs'
+import { graphFailureText, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
 import ContextMenu, { type ContextMenuItem } from '../../../components/ui/ContextMenu'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import { t } from '../../../i18n'
@@ -160,7 +163,14 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
 
   const rowMenu = (row: TreeRow): ContextMenuItem[] => {
     const mount = row.mount
-    if (mount === null) return [{ id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(row.id) }]
+    if (mount === null) {
+      const refreshRow: ContextMenuItem = { id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(row.id) }
+      if (!row.skill && !row.hook) return [refreshRow]
+      return [
+        { id: 'show-in-graph', label: t('graphLinks.showInGraph'), onSelect: () => showInGraph(row) },
+        { ...refreshRow, separatorBefore: true },
+      ]
+    }
     if (mount.builtin) {
       return [{ id: 'hide-builtin', label: t('libraryTree.hideBuiltin'), onSelect: () => shown(actions.setLayout({ show_builtin: false })) }]
     }
@@ -175,6 +185,14 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       { id: 'rename', label: t('libraryMount.rename'), separatorBefore: true, onSelect: () => setPrompt({ kind: 'rename', mount: mount.name }) },
       { id: 'refresh', label: t('libraryTree.refresh'), separatorBefore: true, onSelect: () => refresh(mount.name) },
     ]
+  }
+
+  const showInGraph = (row: TreeRow) => {
+    setAlert(null)
+    const target = { item: row.id }
+    showInReferenceGraph(target).catch((e: unknown) =>
+      setAlert({ text: graphFailureText(target, row.name, e, err => (err instanceof Error ? err.message : String(err))) }),
+    )
   }
 
   const openRowMenu = (e: ReactMouseEvent, row: TreeRow) => {

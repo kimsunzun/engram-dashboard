@@ -89,6 +89,8 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       Every agent at once, as a start would resolve its presets: severity blocked (a start would be refused — reasons, the rows of agent.spawn's args.reasons — or its last start from the screen was — last_refusal) · warning (only rows a start skips — skipped — or what its backend and mode leave out — omissions, e.g. the instruction files a codex terminal agent cannot load) · none, with backend, mode and takes_presets (false = its backend takes no preset). It does not run the working-folder and command-line checks — agent.launchBlocks does; last_refusal carries the rows of those two checks the last start from the screen was refused with (kept until a start opens the agent's process or the daemon restarts; a start through agent.spawn or the CLI never writes it; the shell's agent.spawnInto counts as a screen start).
   {tool} agent.launchBlocks --target <name|id>
       The whole launch check without starting anything: reasons = the rows a start would be refused with now, the working folder and the command line included; empty = the check found no block. It reads folders on the short read budget, so a slow share can answer a timeout row where a real start, with its longer wait, might pass.
+  {tool} agent.noticesShown --target <name|id> --token <token>
+      The screen's acknowledgement that a person saw a start's notices (token = the notice_token of that start's reply from the screen); the set then counts as shown. You do not need it: the notices in an agent.spawn or agent.spawnInto reply already count as shown. recorded false = nothing changed (a repeat, or a token a later start replaced).
 
   The presets attached to an agent (agent.presets · agent.attachPreset · agent.detachPreset · agent.reorderPresets) are in {tool} help library.
 
@@ -248,7 +250,7 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The three below are run by the dashboard window itself (slot.empty's argument names are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The four below are run by the dashboard window itself (slot.empty's argument names are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
@@ -256,6 +258,8 @@ Arguments are accepted only in the --flag value form; --flag=value is refused. T
       Makes the next tab the active tab. Does nothing if there is only one tab
   {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
       Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
+  {tool} agentTree.select --agent <agent id>
+      Selects that agent's row in the agent tree of the dashboard window the call reaches and scrolls it into view; the keyboard focus does not move. Reply = {selected}: false when that window shows no agent tree or its tree has no row for the agent (nothing changed). Takes the agent id (a UUID) only — a name is refused
 
 The limits that the usage area (content Usage) draws can be read directly with the two below. These two do not need a dashboard window.
 

@@ -490,7 +490,7 @@ describe('wired into PresetEditor', () => {
     })
     render(
       <LibraryQueryProvider>
-        <PresetEditor path={ROOT} />
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
     await advance()
@@ -512,7 +512,7 @@ describe('wired into PresetEditor', () => {
     try {
       render(
         <LibraryQueryProvider>
-          <PresetEditor path={ROOT} />
+          <PresetEditor target={{ kind: 'preset', path: ROOT }} />
         </LibraryQueryProvider>,
       )
       await advance()

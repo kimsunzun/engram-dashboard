@@ -40,8 +40,8 @@ pub const BLOCK_WINDOW_URL: &str = "index.html#/launch-blocked";
 /// The event a reused block window receives with its new [`BlockView`] (`LaunchBlockedPage.tsx` listens to it).
 pub const EVT_BLOCK_VIEW: &str = "launch-blocked:updated";
 
-/// The logical size of a block window.
-pub const BLOCK_WINDOW_SIZE: (f64, f64) = (380.0, 280.0);
+/// The logical size of a block window — room for the agent's preset editor (problem list, working folder, presets).
+pub const BLOCK_WINDOW_SIZE: (f64, f64) = (420.0, 520.0);
 
 /// The CSS px between the anchoring row and the window.
 const ANCHOR_GAP: f64 = 4.0;
@@ -81,7 +81,8 @@ pub fn launch_seen(
         Ok(AgentEvent::Spawned { agent, .. }) => Some(LaunchSeen::Cleared {
             agent: agent.id.to_string(),
         }),
-        // `Spawn` answers `Ack` once its agent started.
+        // A daemon before ADR-0491 answered `Spawn` with `Ack` once its agent started; the version check refuses such a
+        //   daemon now, so the arm only keeps an `Ack` read as a start.
         Ok(AgentEvent::Ack { .. }) => asked.map(|agent| LaunchSeen::Cleared { agent }),
         Ok(_) => None,
         Err(CommandFailure::Daemon {
@@ -798,6 +799,20 @@ mod tests {
             ),
             Some(LaunchSeen::Cleared { agent: id.clone() })
         );
+        // ADR-0491: `Spawn` answers `Spawned` — a start too.
+        assert_eq!(
+            launch_seen(
+                &spawn,
+                &Ok(AgentEvent::Spawned {
+                    request_id: RequestId::new(),
+                    agent: crate::daemon_client::test_support::wire_agent(agent, "a"),
+                    notices: None,
+                    notice_token: Some("t-1".into()),
+                    notices_changed: true,
+                })
+            ),
+            Some(LaunchSeen::Cleared { agent: id.clone() })
+        );
         // A refusal for another cause: the last launch has no block reasons.
         assert_eq!(
             launch_seen(&spawn_profile(agent), &refused(None, None)),
@@ -823,7 +838,7 @@ mod tests {
             cwd: "C:/p".into(),
             backend: None,
             request_id: RequestId::new(),
-            deliver_notices: false,
+            delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
         };
         assert_eq!(
             launch_seen(&by_cwd, &refused(Some(vec![row("x")]), None)),
@@ -1348,7 +1363,7 @@ mod tests {
         h: 800,
         scale: 1.0,
     };
-    const SIZE: (f64, f64) = (380.0, 280.0);
+    const SIZE: (f64, f64) = BLOCK_WINDOW_SIZE;
 
     fn screen() -> MonitorArea {
         monitor(0, 0, 1920, 1080, 1.0)
@@ -1384,7 +1399,7 @@ mod tests {
             None,
             SIZE,
         );
-        assert_eq!(at, Some((1000 + 500 - 4 - 380, 50)));
+        assert_eq!(at, Some((1000 + 500 - 4 - 420, 50)));
     }
 
     // A row ending at the monitor's right edge: the monitor is the row's own, so the window flips left and stays on screen.
@@ -1404,13 +1419,13 @@ mod tests {
             None,
             SIZE,
         );
-        assert_eq!(at, Some((1700 - 4 - 380, 300)));
+        assert_eq!(at, Some((1700 - 4 - 420, 300)));
     }
 
     #[test]
     fn without_an_anchor_the_window_is_centred_on_the_frame() {
         let at = place_block_window(None, Some(FRAME), &[screen()], None, SIZE);
-        assert_eq!(at, Some((100 + 600 - 190, 50 + 400 - 140)));
+        assert_eq!(at, Some((100 + 600 - 210, 50 + 400 - 260)));
     }
 
     // DPI: the anchor is unfolded with the frame's scale, the window is sized with the scale of the monitor it lands on.
@@ -1445,7 +1460,7 @@ mod tests {
             SIZE,
         )
         .unwrap();
-        assert_eq!(y, 2160 - 560);
+        assert_eq!(y, 2160 - 1040);
     }
 
     // A minimized main reads about (-32000, -32000) and 0×0: treated as no frame — centred on the primary monitor, on screen.
@@ -1453,7 +1468,7 @@ mod tests {
     fn a_minimized_or_unheld_frame_centres_the_window_on_the_primary_monitor() {
         let primary = monitor(1920, 0, 2560, 1440, 1.0);
         let monitors = [screen(), primary];
-        let centred = Some((1920 + (2560 - 380) / 2, (1440 - 280) / 2));
+        let centred = Some((1920 + (2560 - 420) / 2, (1440 - 520) / 2));
         let minimized = ClientFrame {
             x: -32000,
             y: -32000,
@@ -1482,7 +1497,7 @@ mod tests {
         // No primary known: the first usable monitor.
         assert_eq!(
             place_block_window(None, None, &monitors, None, SIZE),
-            Some(((1920 - 380) / 2, (1080 - 280) / 2))
+            Some(((1920 - 420) / 2, (1080 - 520) / 2))
         );
         assert_eq!(place_block_window(None, None, &[], None, SIZE), None);
     }
@@ -1496,7 +1511,7 @@ mod tests {
             None,
             SIZE,
         );
-        assert_eq!(at, Some((1920 - 380, 1080 - 280)));
+        assert_eq!(at, Some((1920 - 420, 1080 - 520)));
         let frame = ClientFrame {
             x: 0,
             y: 10,

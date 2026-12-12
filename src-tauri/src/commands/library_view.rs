@@ -1,7 +1,7 @@
 //! The Tauri adapter of the library view-state notices, the find-and-focus report and the library screen's invoke onto the shell
 //! table (`crate::layout::library_view` · `crate::layout::find_focus` — the rules live there). What remains here: the layout lock,
 //! the calling window from Tauri, and the events — emitted after the lock is released (ADR-0006).
-// ADR-0428 · ADR-0493
+// ADR-0428 · ADR-0493 · ADR-0499
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::commands::popout::is_popup_label;
 use crate::daemon_client::DaemonClient;
+use crate::launch_block::is_block_label;
 
 use crate::layout::library_view::{
     self, AgentPresetsCollapse, AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection,
@@ -25,7 +26,7 @@ pub const EVT_LIBRARY_VIEW: &str = "library-view:updated";
 pub const EVT_LIBRARY_SELECTION: &str = "library-views:selection";
 /// Shell → the windows showing a library slot: the detail toggles shared by Library 1–4.
 pub const EVT_LIBRARY_COLLAPSE: &str = "library-views:collapse";
-/// Shell → the windows showing an agent preset slot: the shared area headers.
+/// Shell → the windows showing an agent preset slot, and every launch-block window: the shared area headers.
 pub const EVT_AGENT_PRESETS_COLLAPSE: &str = "agent-presets:collapse";
 
 pub(crate) struct TauriViewEvents {
@@ -67,8 +68,25 @@ impl ViewStateEvents for TauriViewEvents {
     }
 
     fn agent_presets_collapse(&self, windows: &[WindowLabel], notice: &AgentPresetsNotice) {
-        self.emit_to(windows, EVT_AGENT_PRESETS_COLLAPSE, notice);
+        let open: Vec<String> = self.app.webview_windows().into_keys().collect();
+        self.emit_to(
+            &with_block_windows(windows, &open),
+            EVT_AGENT_PRESETS_COLLAPSE,
+            notice,
+        );
     }
+}
+
+/// `windows` and every open launch-block window not among them — a block window shows one agent's preset editor but holds no
+/// slot, so the layout never names it, and its area heads would otherwise stay as they were after its own fold write.
+fn with_block_windows(windows: &[WindowLabel], open: &[String]) -> Vec<WindowLabel> {
+    let mut targets = windows.to_vec();
+    targets.extend(
+        open.iter()
+            .filter(|label| is_block_label(label) && !windows.contains(label))
+            .cloned(),
+    );
+    targets
 }
 
 /// The layout notice adapter's step after a model change's notices: the selection summary, when the change moved it
@@ -163,19 +181,32 @@ async fn run_screen_command<F>(
 where
     F: std::future::Future<Output = Result<serde_json::Value, CommandError>>,
 {
-    check_screen_window(label)?;
+    check_screen_window(label, name)?;
     check_screen_command(name, &args)?;
     run(name, args)?.await
 }
 
-/// Only the main window and slot pop-outs show a library screen. Launch-blocked windows (`launch-blocked-*`) are refused for now;
-/// step 13 ④ (the block window's editor reveal) widens this with only the names it needs.
-fn check_screen_window(label: &str) -> Result<(), CommandError> {
-    if label == MAIN_WINDOW_LABEL || is_popup_label(label) {
+/// What a launch-block window's agent preset editor sends (ADR-0499): a row's double-click (`libraryView.reveal`, find-and-focus),
+/// the graph brought forward after "Show in reference graph" (`slot.focusLast`) and an area fold (`agentPresets.setCollapse`).
+const BLOCK_WINDOW_COMMANDS: [&str; 3] = [
+    "libraryView.reveal",
+    "slot.focusLast",
+    "agentPresets.setCollapse",
+];
+
+/// The main window and slot pop-outs show the library screens and send every screen command; a launch-block window
+/// (`launch-blocked-*`) sends only [`BLOCK_WINDOW_COMMANDS`]; any other window none.
+fn check_screen_window(label: &str, name: &str) -> Result<(), CommandError> {
+    let open = if label == MAIN_WINDOW_LABEL || is_popup_label(label) {
+        true
+    } else {
+        is_block_label(label) && BLOCK_WINDOW_COMMANDS.contains(&name)
+    };
+    if open {
         Ok(())
     } else {
         Err(CommandError::invalid_argument(format!(
-            "the library screen command is not open to window {label:?}"
+            "the library screen command {name:?} is not open to window {label:?}"
         )))
     }
 }
@@ -200,6 +231,8 @@ fn screen_args(name: &str) -> Option<&'static [&'static str]> {
         "libraryView.open" => &["number", "view_id", "slot_id"],
         "libraryView.reveal" => &["number", "path"],
         "slot.focusLast" => &["kind", "number", "agent", "exclude"],
+        "agentPresets.open" => &["agent"],
+        "agentPresets.setCollapse" => &["area", "collapsed"],
         _ => return None,
     })
 }
@@ -245,7 +278,9 @@ mod tests {
     use engram_dashboard_command::ErrorCode;
 
     // Pinned apart from the production list: growing `SCREEN_COMMANDS` must be a decision that edits this test too.
-    const INTENDED: [&str; 9] = [
+    const INTENDED: [&str; 11] = [
+        "agentPresets.open",
+        "agentPresets.setCollapse",
         "libraryView.back",
         "libraryView.forward",
         "libraryView.navigate",
@@ -306,6 +341,37 @@ mod tests {
         )
         .unwrap_err();
         assert!(refused.message().contains("\"x\""), "{}", refused.message());
+    }
+
+    #[test]
+    fn agent_presets_open_from_the_screen_takes_only_an_agent_id() {
+        let id = "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f";
+        assert!(
+            check_screen_command("agentPresets.open", &serde_json::json!({ "agent": id })).is_ok()
+        );
+        for args in [
+            serde_json::json!({ "agent": "reviewer" }),
+            serde_json::json!({ "agent": id, "slot_of": id }),
+            serde_json::json!({ "agent": id, "at": "left" }),
+        ] {
+            let refused = check_screen_command("agentPresets.open", &args).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
+        }
+    }
+
+    #[test]
+    fn agent_presets_set_collapse_from_the_screen_takes_its_area_and_state() {
+        assert!(check_screen_command(
+            "agentPresets.setCollapse",
+            &serde_json::json!({ "area": "Presets", "collapsed": true })
+        )
+        .is_ok());
+        let refused = check_screen_command(
+            "agentPresets.setCollapse",
+            &serde_json::json!({ "area": "Presets", "collapsed": true, "window": "main" }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument);
     }
 
     #[test]
@@ -376,22 +442,92 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(answer, serde_json::json!({ "moved": true }));
+        invoke(
+            "launch-blocked-1",
+            "libraryView.reveal",
+            serde_json::json!({ "path": "team/a.md" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             *ran.borrow(),
-            [(
-                "libraryView.back".to_owned(),
-                serde_json::json!({ "number": 1 })
-            )]
+            [
+                (
+                    "libraryView.back".to_owned(),
+                    serde_json::json!({ "number": 1 })
+                ),
+                (
+                    "libraryView.reveal".to_owned(),
+                    serde_json::json!({ "path": "team/a.md" })
+                )
+            ]
         );
     }
 
     #[test]
-    fn only_the_main_window_and_slot_popouts_may_send_it() {
-        assert!(check_screen_window(MAIN_WINDOW_LABEL).is_ok());
-        assert!(check_screen_window("slot-popup-3").is_ok());
-        for label in ["launch-blocked-1", "spare", "x-slot-popup-1", ""] {
-            let refused = check_screen_window(label).unwrap_err();
-            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{label}");
+    fn the_main_window_and_slot_popouts_may_send_every_screen_command() {
+        for name in INTENDED {
+            assert!(
+                check_screen_window(MAIN_WINDOW_LABEL, name).is_ok(),
+                "{name}"
+            );
+            assert!(check_screen_window("slot-popup-3", name).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_block_window_may_send_only_what_its_agent_editor_sends() {
+        let mut sent: Vec<&str> = INTENDED
+            .into_iter()
+            .filter(|name| check_screen_window("launch-blocked-1", name).is_ok())
+            .collect();
+        sent.sort_unstable();
+        assert_eq!(
+            sent,
+            [
+                "agentPresets.setCollapse",
+                "libraryView.reveal",
+                "slot.focusLast"
+            ]
+        );
+        let refused = check_screen_window("launch-blocked-1", "agentPresets.open").unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+        assert!(
+            refused.message().contains("agentPresets.open"),
+            "{}",
+            refused.message()
+        );
+    }
+
+    #[test]
+    fn any_other_window_may_send_none() {
+        for label in ["spare", "x-slot-popup-1", "x-launch-blocked-1", ""] {
+            for name in INTENDED {
+                let refused = check_screen_window(label, name).unwrap_err();
+                assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{label} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_fold_notice_also_reaches_every_open_block_window_once() {
+        let open = [
+            "main".to_owned(),
+            "slot-popup-2".to_owned(),
+            "launch-blocked-1".to_owned(),
+            "launch-blocked-4".to_owned(),
+        ];
+        assert_eq!(
+            with_block_windows(
+                &["slot-popup-2".to_owned(), "launch-blocked-4".to_owned()],
+                &open
+            ),
+            ["slot-popup-2", "launch-blocked-4", "launch-blocked-1"]
+        );
+        assert_eq!(
+            with_block_windows(&[], &open),
+            ["launch-blocked-1", "launch-blocked-4"]
+        );
+        assert!(with_block_windows(&[], &open[..2]).is_empty());
     }
 }

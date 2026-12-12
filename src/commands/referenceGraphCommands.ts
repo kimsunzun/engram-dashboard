@@ -13,10 +13,11 @@ import { invoke } from '@tauri-apps/api/core'
 
 import { BusCommandError } from '../api/agentClient'
 import { agentClient } from '../api/clientFactory'
+import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import type { GraphShowRequest, GraphViewerOpened, LayoutNode, ViewSnapshot } from '../api/layoutTypes'
 import { t } from '../i18n'
 import type { WindowTabsPayload } from '../store/viewStore'
-import { CommandFailure, register, type CommandArgs, type RunContext } from './registry'
+import { CommandFailure, register, runAsHuman, type CommandArgs, type RunContext } from './registry'
 
 const ID = 'referenceGraph.show'
 
@@ -168,7 +169,8 @@ export interface ShowReply {
   node: string | null
 }
 
-export async function showInReferenceGraph(args: CommandArgs | undefined, context: RunContext | undefined): Promise<ShowReply> {
+/** The registered command's body (`referenceGraph.show`) — the screens go through `showInReferenceGraph` below. */
+export async function runShowCommand(args: CommandArgs | undefined, context: RunContext | undefined): Promise<ShowReply> {
   const parsed = parseShowArgs(args)
   const node = parsed.target === null ? null : await resolveNode(parsed.target)
   const requestId = context?.requestId ?? null
@@ -215,5 +217,46 @@ register({
       fit: { type: 'boolean', description: 'true = fit the visible graph to the view.' },
     },
   },
-  run: (args, context) => showInReferenceGraph(args, context),
+  run: (args, context) => runShowCommand(args, context),
 })
+
+/**
+ * Every screen's "Show in reference graph" (PRD OD6): the library detail pane's Graph button, the library list and tree menus, the
+ * agent preset slot's Graph button and the agent tree row menu. Two steps:
+ * (1) the command the LLM calls (`referenceGraph.show {agent}` / `{item}`) on the human path (`runAsHuman`) — it only chooses a
+ *     viewer (touched last, else the first open, none open = a new graph slot) and queues the request there; (2) the find-and-focus
+ *     brings that viewer forward (`slot.focusLast {kind: ReferenceGraph}` — its tab made visible, the focus on it, its window
+ *     brought forward; ADR-0493), which a person pressing "Show" expects (PRD R59②).
+ * ★Step 2 is the human path's only★ — the LLM path (the registry's `run`) never moves the user's focus (ADR-0302).
+ * Rejects with the failing step's error (`CONFLICT` / `NOT_FOUND` as `CommandFailure`); the caller words it with `graphFailureText`.
+ */
+export async function showInReferenceGraph(target: ShowTargetWord): Promise<void> {
+  const reply = (await runAsHuman(ID, 'agent' in target ? { agent: target.agent } : { item: target.item })) as Partial<ShowReply> | undefined
+  // The shell picks by the same recency the chooser read (`reference_graph_last_touched`) — a viewer focused but never touched
+  //   since can rank first there; the request still sits in the chosen viewer, so a mismatch is only logged.
+  const shown = await runLibraryScreenCommand('slot.focusLast', { kind: 'ReferenceGraph' })
+  if (!shown.found || (reply?.slot !== undefined && shown.slot_id != null && shown.slot_id !== reply.slot)) {
+    console.warn(`[${ID}] the viewer brought forward (${String(shown.slot_id)}) is not the one sent to (${String(reply?.slot)})`)
+  }
+}
+
+/**
+ * The line a screen shows when `showInReferenceGraph` rejected for `name`: an item the daemon finds no node for (`NOT_FOUND`) says
+ * only that it is not in the graph — nothing more is known (nothing may refer to it, or its file may be gone); anything else is the
+ * failure with its reason.
+ */
+export function graphFailureText(target: ShowTargetWord, name: string, error: unknown, why: (e: unknown) => string): string {
+  if ('item' in target && error instanceof CommandFailure && error.code === 'NOT_FOUND') return t('graphLinks.notInGraph')
+  return t('graphLinks.graphFailed', { name, why: why(error) })
+}
+
+/**
+ * Whether a library item of `kind` (a `library.list` row kind) is a node of the graph — the rows that carry "Show in reference
+ * graph" (PRD OD6, main's default Q10). A skill's or a hook's own file stands for its folder's node; a plain folder, a mount and a
+ * file of no kind are no node.
+ */
+export function isGraphItemKind(kind: string | null | undefined): boolean {
+  return kind != null && GRAPH_ITEM_KINDS.has(kind)
+}
+
+const GRAPH_ITEM_KINDS: ReadonlySet<string> = new Set(['Instruction', 'Skill', 'SkillFile', 'Hook', 'HookFile', 'Settings', 'Preset'])

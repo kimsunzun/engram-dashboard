@@ -41,7 +41,8 @@ if (import.meta.env.DEV) {
   };
 }
 
-// A launch-block window renders only its own page — none of the tab windows' boot in `App` (`pages/LaunchBlockedPage.tsx`).
+// A launch-block window renders only its own page, which boots just what its agent editor reads through — none of the tab windows'
+// boot in `App` (`pages/LaunchBlockedPage.tsx`).
 const isLaunchBlocked = window.location.hash.startsWith(LAUNCH_BLOCKED_ROUTE);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

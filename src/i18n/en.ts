@@ -52,7 +52,6 @@ export const en = {
     libraryTitle: 'Library {number}',
     presetsTitle: 'Presets - {agent}',
     presetsAgentUnknown: 'Agent',
-    screenPending: 'This screen is not built yet.',
   },
   window: {
     create: 'New window',
@@ -108,7 +107,6 @@ export const en = {
     rowRename: 'Rename', // Running/reserved row (ADR-0061).
     rowRestart: 'Restart (coming soon)', // Disabled — no backend command yet.
     doubleClickToActivate: 'Double-click to activate (spawn).', // Reserved-row title hint.
-    rowFailedBadge: 'Failed',
     // Row glyph (spinning) while waiting for the answer — hover text and accessible name. Reading the optimistic `Running`
     //   aloud would bring back by sound the lie removed from the screen, so this span replaces the status word.
     glyphPending: 'In progress…',
@@ -571,7 +569,6 @@ export const en = {
     title: 'Launch blocked',
     close: 'Close',
     readFailed: 'Could not read why the launch was blocked.',
-    none: 'Nothing blocks this launch now.',
   },
   // ADR-0394: the PC link's words (the PC connection tab, its dialogs and main's approval popup). Names, IDs and other text that come from
   //   the daemon or an agent are placed into these as values only.
@@ -943,6 +940,83 @@ export const en = {
     tagCommon: 'Common',
     tagLabel: 'Backend tag of {name}: {tag}',
     tagsFailed: 'The backend tags could not be read: {why}',
+  },
+  graphLinks: {
+    graph: 'Graph', // The Graph button's label at the right end of the library detail pane header (icon + label).
+    showInGraph: 'Show in reference graph', // The Graph button's tooltip and the library list / tree menu entry.
+    graphFailed: '{name} could not be shown in the reference graph: {why}',
+    notInGraph: 'Not in the reference graph',
+    goToLocation: 'Go to location', // A reference graph node's right-click entry.
+    revealFailed: '{name} could not be shown in the library: {why}',
+    agentFailed: 'The agent {name} could not be shown: {why}',
+    dismiss: 'Dismiss',
+  },
+  agentPresets: {
+    editorLabel: 'Presets of {name}',
+    areaWorkingFolder: 'Working folder',
+    areaPresets: 'Presets',
+    noPresets: 'No presets attached.',
+    takesNoPresets: 'This backend takes no presets.', // An agent whose backend has no settings check (agent.presets takes_presets: false).
+    readFailed: "The agent's presets could not be read: {why}",
+    blocksFailed: 'The launch check could not be read: {why}',
+    collapseFailed: 'The area could not be folded: {why}',
+    dimOtherBackend: '{backend} only — not loaded for this agent ({agent})', // Tooltip of a dimmed row tagged for another backend (SD24).
+    folderPath: 'Working folder path',
+    apply: 'Apply',
+    browse: 'Browse…',
+    pickTitle: 'Select the working folder',
+    pickFailed: 'The folder picker did not open: {why}',
+    lockRunning: 'Running — stop it to change',
+    lockConversed: 'Agent has a conversation — create a new agent',
+    lockPreparing: 'Starting — wait for it to finish',
+    lockChanging: 'Changing the folder…',
+    lockOther: 'Cannot be changed now ({reason})',
+    folderTimedOut: 'Folder did not answer in time — {path}',
+    folderNotFound: 'Folder not found — {path} ({why})',
+    setFailed: 'Not changed: {why}',
+    defaultDescription: 'Engram guide, Engram messages · control channel, claude auto-update off', // built-in/default's line in an agent slot (PRD R32).
+    whyNotAbsolute: 'not an absolute path',
+    whyMissing: 'missing',
+    whyNotAFolder: 'not a folder',
+    whyShareNotReachable: 'its network share is not reachable',
+  },
+  agentPresetsEdit: {
+    detachDefaultTitle: 'Detach built-in/default?', // ADR-0498 d2: × on built-in/default asks first (PRD R32).
+    detachDefaultBody: 'The agent loses the Engram guide, Engram messages and the control channel.',
+    detach: 'Detach',
+    attachFailed: 'Not attached: {why}',
+    detachFailed: 'Not detached: {why}',
+    reorderFailed: 'Not moved: {why}',
+    reorderStale: 'Not moved — the presets changed since they were read; they are shown as they are now.',
+    detachStale: 'Not detached — the presets changed since they were read; they are shown as they are now.',
+    skipped: '{n} not attached — {items}', // agent.attachPreset applied the rest; {items} = skippedItem lines joined by '; '.
+    skippedItem: '{item} ({why})',
+    whyNotFound: 'not found in the library',
+    whyAgentGone: 'the agent no longer exists',
+    whyWrongKind: 'not a preset',
+    whyAlreadyPresent: 'already attached',
+    whyItemPathInvalid: 'not a library path',
+    whyLibraryUnavailable: 'the library cannot be read',
+    whyMountUnavailable: 'the library folder {mount} cannot be read',
+    whyStale: 'the library folders changed since they were read — they are read again, try again',
+    whyRevMismatch: 'the presets changed since they were read',
+    whyOrderMismatch: 'the order does not match the attached presets',
+    whyDefaultDetach: 'built-in/default is detached only after a confirmation',
+    whyOther: 'refused ({code})',
+  },
+  agentTree: {
+    presets: 'Presets…', // Agent tree row menu — opens the agent's preset slot (agentPresets.open).
+    showInGraph: 'Show in reference graph', // Agent tree row menu (PRD OD6).
+    duplicate: 'Duplicate', // Agent tree row menu — the copy is named by the daemon '<name>(1)' (ADR-0386 d8).
+    // The launch cue after about 0.3 s (PRD OD8) — the words on the row beside ⟳, its hover text and accessible name.
+    starting: 'Starting…',
+    presetsFailed: 'Opening presets failed: {err}',
+    duplicateFailed: 'Duplicate failed: {err}',
+    selectCommand: 'Select an agent tree row', // The agentTree.select command's title.
+  },
+  launchNotice: {
+    title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.
+    close: 'Close',
   },
 } as const
 

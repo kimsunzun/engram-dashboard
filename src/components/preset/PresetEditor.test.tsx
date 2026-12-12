@@ -93,7 +93,7 @@ async function advance(ms = 0) {
 async function mount(props: Partial<PresetEditorProps> = {}) {
   const rendered = render(
     <LibraryQueryProvider>
-      <PresetEditor path={ROOT} {...props} />
+      <PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />
     </LibraryQueryProvider>,
   )
   await advance()
@@ -253,7 +253,7 @@ describe('PresetEditor — read-only (a built-in preset)', () => {
     }))
     render(
       <LibraryQueryProvider>
-        <PresetEditor path="built-in/default" readOnly />
+        <PresetEditor target={{ kind: 'preset', path: 'built-in/default' }} readOnly />
       </LibraryQueryProvider>,
     )
     await advance()

@@ -17,6 +17,10 @@ import { installViewCommandBridge } from './commands/viewCommandBridge'
 //   It is style wiring, so it is installed once at the app root, not in the slot components (this wiring comes up in every tab window).
 import { installNativeScrollActivity } from './components/ui/nativeScrollActivity'
 import { RootErrorBoundary } from './components/ui/RootErrorBoundary'
+// ADR-0491: the bottom-right popup column, once per window (this root renders the main and the pop-out windows alike); importing
+//   the launch-notice popup registers it as a column item.
+import { BottomRightColumn } from './components/ui/BottomRightColumn'
+import './components/launch/LaunchNoticePopup'
 import { useLanguage } from './i18n/react'
 
 function bootPull<T>(name: string, fetch: () => Promise<T>, apply: (value: T) => void): void {
@@ -78,6 +82,7 @@ function App() {
           </Routes>
         </div>
       </HashRouter>
+      <BottomRightColumn />
     </RootErrorBoundary>
   )
 }

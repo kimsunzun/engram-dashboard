@@ -1,31 +1,46 @@
 // ADR-0491: the launch entry points — what an activation reply carries reaches them, and the caller's promise keeps its outcome.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const busCommand = vi.hoisted(() => vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({ recorded: true })))
+vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 
 import { LaunchRefusedError, type SpawnAnswer } from '../api/agentClient'
 import type { ProblemRow } from '../api/busTypes'
 import type { AgentInfo } from '../api/types'
-import { handOverLaunch, loggable, receiveLaunchRefusal } from './launchFeedback'
+import { useLaunchNoticeQueue } from './launchNoticeQueue'
+import { handOverLaunch, handOverLaunchAnswer, loggable, receiveLaunchRefusal } from './launchFeedback'
+
+beforeEach(() => {
+  busCommand.mockClear()
+  useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 1 })
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
+  useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 0 })
 })
 
 const AGENT = { id: 'a1' } as AgentInfo
 const ROW = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, line: null, text: 'Notice: …' }
 
+function answer(notices: SpawnAnswer['notices'], noticeToken: string | null = null): SpawnAnswer {
+  return { agent: AGENT, notices, noticeToken, noticesChanged: noticeToken !== null }
+}
+
 describe('handOverLaunch', () => {
   it('resolves the agent after handing its notices to the notice entry point', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const answer: SpawnAnswer = { agent: AGENT, notices: [ROW] }
-    await expect(handOverLaunch('a1', Promise.resolve(answer))).resolves.toBe(AGENT)
+    await expect(handOverLaunch('a1', Promise.resolve(answer([ROW])))).resolves.toBe(AGENT)
     expect(info).toHaveBeenCalledWith('[launchNotices] agent=a1 count=1 codes=folder-listing-partial')
   })
 
-  it('hands nothing over for a start without notices', async () => {
+  it('hands nothing over for a start without notices or a token', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
-    await handOverLaunch(null, Promise.resolve({ agent: AGENT, notices: [] }))
+    await handOverLaunch(null, Promise.resolve(answer([])))
     expect(info).not.toHaveBeenCalled()
+    expect(useLaunchNoticeQueue.getState().entries).toEqual([])
+    expect(busCommand).not.toHaveBeenCalled()
   })
 
   it('hands a structured refusal to the block entry point and rejects with it unchanged', async () => {
@@ -34,6 +49,7 @@ describe('handOverLaunch', () => {
     const refusal = new LaunchRefusedError('launch refused', { reasons: [reason] }, 'a9')
     await expect(handOverLaunch(null, Promise.reject(refusal))).rejects.toBe(refusal)
     expect(info).toHaveBeenCalledWith('[launchBlocked] agent=new created=a9 reasons=1 codes=preset-cycle')
+    expect(busCommand).not.toHaveBeenCalled()
   })
 
   it('passes any other rejection on without handing it over', async () => {
@@ -54,12 +70,45 @@ describe('handOverLaunch', () => {
   })
 })
 
+// ADR-0491 decision 1: the reply's notices and token reach this window's popup queue; the popup acknowledges once on screen.
+describe('handOverLaunchAnswer — the notices and the token reach the popup queue', () => {
+  it('resolves the whole answer; the notices and their token are queued for the popup', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const whole = answer([ROW], 'tok-1')
+    await expect(handOverLaunchAnswer('a1', Promise.resolve(whole))).resolves.toBe(whole)
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => [e.agentId, e.notices, e.token])).toEqual([['a1', [ROW], 'tok-1']])
+  })
+
+  it('a changed empty set is acknowledged with no popup', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    await handOverLaunchAnswer('a1', Promise.resolve(answer([], 'tok-empty')))
+    expect(useLaunchNoticeQueue.getState().entries).toEqual([])
+    expect(busCommand).toHaveBeenCalledWith('agent.noticesShown', { target: 'a1', token: 'tok-empty' })
+    expect(info).not.toHaveBeenCalled()
+  })
+
+  it('rows without a token are queued with none', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    await handOverLaunchAnswer('a1', Promise.resolve(answer([ROW], null)))
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.token)).toEqual([null])
+    expect(busCommand).not.toHaveBeenCalled()
+  })
+
+  it('an answer whose token is undefined hands nothing over for no rows', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const loose = { agent: AGENT, notices: [] } as unknown as SpawnAnswer
+    await handOverLaunchAnswer('a1', Promise.resolve(loose))
+    expect(busCommand).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+  })
+})
+
 // The args of a notice or a block reason are outside text — a pass-through override can hold an inline credential.
 describe('what the launch entry points log', () => {
   it('codes and counts only — no args, no rendered line', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const notice = { code: 'folder-listing-partial', args: { folder: 'D:/SECRET' }, line: null, text: 'Notice: D:/SECRET' }
-    await handOverLaunch('a1', Promise.resolve({ agent: AGENT, notices: [notice] }))
+    await handOverLaunch('a1', Promise.resolve(answer([notice])))
     const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'codex-passthrough-hooks', args: { arg: 'hooks.Stop=SECRET' } }
     const refusal = new LaunchRefusedError('launch refused', { reasons: [reason] }, null)
     await handOverLaunch('a1', Promise.reject(refusal)).catch(() => undefined)
@@ -70,7 +119,7 @@ describe('what the launch entry points log', () => {
   it('escapes control characters in a code', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const notice = { code: 'a\nb', args: {}, line: null, text: 't' }
-    await handOverLaunch('a1', Promise.resolve({ agent: AGENT, notices: [notice] }))
+    await handOverLaunch('a1', Promise.resolve(answer([notice])))
     expect(info).toHaveBeenCalledWith('[launchNotices] agent=a1 count=1 codes=a\\x0ab')
   })
 

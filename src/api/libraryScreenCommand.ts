@@ -32,9 +32,29 @@ export interface LibraryScreenCommands {
   }
   'libraryView.setCollapse': { args: { id: string; open: boolean }; ok: unknown }
   'libraryView.open': { args: { number: number; view_id: string; slot_id: string }; ok: { reused: boolean } }
-  'libraryView.reveal': { args: { number: number; path: string }; ok: unknown }
-  /** `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). */
-  'slot.focusLast': { args: { kind: 'AgentPresets'; agent: string }; ok: { found: boolean } }
+  /** `number` omitted = the shell's find-and-focus: the library slot touched last, else the first number not open, opened. */
+  'libraryView.reveal': { args: { number?: number; path: string }; ok: unknown }
+  /**
+   * `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). `ReferenceGraph` = bring the graph
+   * viewer forward (`showInReferenceGraph`); `slot_id` = the area shown, null when none was found.
+   */
+  'slot.focusLast': {
+    args: { kind: 'AgentPresets'; agent: string } | { kind: 'ReferenceGraph' }
+    ok: { found: boolean; slot_id?: string | null }
+  }
+  /**
+   * One more agent preset slot for `agent` (an agent id, as `slot.focusLast`) in the first empty area of main's visible tab — the
+   * agent tree's "Presets…". Refused `CONFLICT` when no area is empty or no UI is open.
+   */
+  'agentPresets.open': {
+    args: { agent: string }
+    ok: { window: string; window_id: string; view_id: string; slot_id: string; pending: boolean; layout: unknown }
+  }
+  /** Folds (`collapsed` = true) or opens one agent preset area — one set shared by every agent preset slot. */
+  'agentPresets.setCollapse': {
+    args: { area: 'WorkingFolder' | 'Presets'; collapsed: boolean }
+    ok: { working_folder: boolean; presets: boolean }
+  }
 }
 
 /**

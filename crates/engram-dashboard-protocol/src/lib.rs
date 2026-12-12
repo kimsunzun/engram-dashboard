@@ -50,8 +50,8 @@ pub use domain::{
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk,
-    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, StructuredEvent, SubscribeAction,
-    ToolCategory, ToolOutcome, TurnOutcome,
+    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, SpawnDelivery, StructuredEvent,
+    SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
     PeerState, PeerStateAcceptNew, PeerStateAgent, PeerStateKnock, PeerStateNearby,
@@ -119,8 +119,14 @@ pub use secret::Secret;
 ///   as no popup — its requests are still listed), and the new request kinds `acceptNew` · `incoming` (words, not enums — an older
 ///   app shows an unknown kind).
 ///
+/// - v12: launch notices recorded by who saw them (ADR-0491) — `AgentCommand::SpawnByCwd.deliver_notices` becomes the mode
+///   `delivery` ([`SpawnDelivery`]), `Spawn` answers `Spawned` instead of `Ack`, `Spawned` gains `notice_token` · `notices_changed`,
+///   and the agent catalog gains `agent.noticesShown`. Silent both ways: an old daemon answers `Spawn` with `Ack`, sends no token
+///   and does not know the acknowledgement, so the screen shows nothing; a new daemon behind an old shell never hears an
+///   acknowledgement, so it shows the set on every launch.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;

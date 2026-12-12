@@ -857,7 +857,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 47] = [
+        const BUS_ONLY: [&str; 48] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -866,6 +866,7 @@ mod tests {
             "agent.launchBlocks",
             "agent.listQueuedInputs",
             "agent.newAgentPreset",
+            "agent.noticesShown",
             "agent.presets",
             "agent.reorderPresets",
             "agent.resolve",

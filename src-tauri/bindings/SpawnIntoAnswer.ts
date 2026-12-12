@@ -2,6 +2,8 @@
 
 /**
  * The answer of invoke `spawn_into`: the new agent's id and the daemon's launch notice rows as received
- * (`{code, args, line?, text}` — the shell does not know the agent types, ADR-0270).
+ * (`{code, args, line?, text}` — the shell does not know the agent types, ADR-0270). `notice_token` = what the popup
+ * sends back in `agent.noticesShown` once it showed the set (`null` = nothing to acknowledge); `notices_changed` =
+ * the set differs from the one recorded as shown, also when it is empty — then the popup acknowledges without showing.
  */
-export type SpawnIntoAnswer = { agent_id: string, notices: Array<unknown>, };
+export type SpawnIntoAnswer = { agent_id: string, notices: Array<unknown>, notice_token: string | null, notices_changed: boolean, };

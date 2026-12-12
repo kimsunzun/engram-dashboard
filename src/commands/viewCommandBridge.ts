@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
+import { LaunchRefusedError } from '../api/agentClient'
 import { CommandFailure, list, run, type CommandHelp } from './registry'
 
 /** Shell → this window. Comes only to the window picked as the destination. */
@@ -40,7 +41,10 @@ export function offeredCommands(): OfferedCommand[] {
     .map(cmd => ({ name: cmd.id, help: cmd.help }))
 }
 
-/** A failure's code and its args, when the handler threw a [`CommandFailure`] — the shell keeps only the codes it advertises. */
+/**
+ * A failure's code and its args, when the handler threw a [`CommandFailure`] or a [`LaunchRefusedError`] (a launch through a webview
+ * command, ADR-0491) — the shell keeps only the codes it advertises.
+ */
 interface FailureCode {
   code: string
   args: Record<string, unknown> | null
@@ -66,7 +70,7 @@ async function settle(request: CommandRequest): Promise<void> {
     const value = await run(request.name, args, { requestId: request.request_id })
     await answer(request.request_id, jsonSafe(value), null)
   } catch (e) {
-    const typed = e instanceof CommandFailure ? { code: e.code, args: e.args } : undefined
+    const typed = e instanceof CommandFailure || e instanceof LaunchRefusedError ? { code: e.code, args: e.args } : undefined
     await answer(request.request_id, null, e instanceof Error ? e.message : String(e), typed)
   }
 }

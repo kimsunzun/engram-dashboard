@@ -427,6 +427,8 @@ impl Spawner {
             Ok(SpawnedAgent {
                 id: agent.to_string(),
                 notices: Vec::new(),
+                notice_token: None,
+                notices_changed: false,
             }),
         )
     }
@@ -3168,6 +3170,8 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
     let started = |agent: Uuid| SpawnedAgent {
         id: agent.to_string(),
         notices: notices.clone(),
+        notice_token: None,
+        notices_changed: false,
     };
 
     let w = World::new();

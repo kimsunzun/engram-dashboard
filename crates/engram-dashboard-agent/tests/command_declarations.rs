@@ -3,15 +3,15 @@
 use engram_dashboard_agent::commands::{
     AgentAttachPresetArgs, AgentCancelQueuedInputArgs, AgentDetachPresetArgs, AgentDuplicateArgs,
     AgentInterruptArgs, AgentLaunchBlocksArgs, AgentListArgs, AgentListQueuedInputsArgs,
-    AgentMoveArgs, AgentNewAgentPresetArgs, AgentNewArgs, AgentPresetsArgs, AgentRenameArgs,
-    AgentReorderPresetsArgs, AgentResolveArgs, AgentRosterSummaryArgs, AgentSetNewAgentPresetArgs,
-    AgentSetWorkspaceArgs, AgentSpawnArgs, LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs,
-    LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs,
-    LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
-    LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
-    LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
-    LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs,
-    PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
+    AgentMoveArgs, AgentNewAgentPresetArgs, AgentNewArgs, AgentNoticesShownArgs, AgentPresetsArgs,
+    AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs, AgentRosterSummaryArgs,
+    AgentSetNewAgentPresetArgs, AgentSetWorkspaceArgs, AgentSpawnArgs, LibraryAddMountArgs,
+    LibraryCopyArgs, LibraryDeleteArgs, LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs,
+    LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs,
+    LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs,
+    LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
+    LibraryRestoreArgs, LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs,
+    PresetAddArgs, PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
     PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs,
     UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
 };
@@ -40,6 +40,7 @@ fn declared_names_are_the_cli_verbs() {
             "agent.move",
             "agent.new",
             "agent.newAgentPreset",
+            "agent.noticesShown",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
@@ -95,7 +96,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.setNewAgentPreset`
+            == 32 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; two in v10 — `agent.setNewAgentPreset` · `agent.noticesShown`
     );
 }
 
@@ -218,12 +219,14 @@ fn the_preset_verbs_are_declared_in_generation_9_with_their_effect() {
     }
 }
 
-/// The S25 screen-stage additions (ADR-0490 · TRD step 11a (7)) — catalog 10, ordinary; only the setting's write is `Write`.
+/// The S25 screen-stage additions (ADR-0490 · TRD step 11a (7) · ADR-0491) — catalog 10, ordinary; only the setting's write
+/// and the notice acknowledgement are `Write`.
 #[test]
 fn the_screen_stage_verbs_are_declared_in_generation_10_with_their_effect() {
     let cases = [
         ("agent.newAgentPreset", Effect::Read),
         ("agent.setNewAgentPreset", Effect::Write),
+        ("agent.noticesShown", Effect::Write),
         ("agent.rosterSummary", Effect::Read),
         ("agent.launchBlocks", Effect::Read),
         ("preset.backendTags", Effect::Read),
@@ -880,6 +883,11 @@ fn required_matches_what_deserialization_actually_demands() {
             "agent.setNewAgentPreset",
             parses::<AgentSetNewAgentPresetArgs>,
             json!({ "preset": "p.yaml" }),
+        ),
+        (
+            "agent.noticesShown",
+            parses::<AgentNoticesShownArgs>,
+            json!({ "target": "alpha", "token": "t-1" }),
         ),
         (
             "agent.rosterSummary",

@@ -6,22 +6,28 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open/kill/rename/delete). Actions flow only through agentClient / viewStore (backend-authoritative invoke→emit) — no raw invoke/ptyApi (ADR-0011).
+//! with stopPropagation to show the item-targeted menu (activate/open/kill/presets/graph/duplicate/rename/delete). Actions flow only through agentClient / viewStore and the shell command wrappers
+//!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
 
 import { useEffect, useRef, useState } from 'react'
-import { Tree, type NodeRendererProps } from 'react-arborist'
+import { Tree, type NodeRendererProps, type TreeApi } from 'react-arborist'
 
-import { LaunchRefusedError } from '../../api/agentClient'
+import { BusCommandError, LaunchRefusedError } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
+import { showLaunchBlocked, type BlockAnchor } from '../../api/launchBlocked'
+import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import { offerAgentRowSelect } from '../../commands/agentTreeCommands'
+import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { handOverLaunch, loggable } from '../../lib/launchFeedback'
 import { useAgentStore } from '../../store/agentStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
 import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
+import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
-import { isFailureBlocked, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
-import { failureLine } from './failureKinds'
+import { BEFORE_LAUNCH_STATUS, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
+import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { t } from '../../i18n'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
@@ -49,16 +55,49 @@ type RowError =
         | 'agent.cancelReservedFailed'
         | 'agent.renameFailed'
         | 'agent.reparentFailed'
+        | 'agentTree.presetsFailed'
+        | 'agentTree.duplicateFailed'
       err: string
+      /** The cause alone — what the row writes first (the action and the code are in its hover, `err` in the full line). */
+      cause: string
     }
+  // CP3's wording (`graphFailureText`) — made from the error where shown, with the row's name.
+  | { key: 'graphLinks.graphFailed'; error: unknown }
 
-function rowErrorText(error: RowError): string {
+function rowErrorText(error: RowError, node: AgentTreeNode): string {
+  if (error.key === 'graphLinks.graphFailed') return graphFailureText({ agent: node.id }, treeDisplayName(node), error.error, errorText)
   return 'err' in error ? t(error.key, { err: error.err }) : t(error.key)
+}
+
+/** What the row writes at the spot: the cause first, so a narrow tree cuts the action words, not the reason (a line with no cause: the line). */
+function rowErrorCause(error: RowError, node: AgentTreeNode): string {
+  if (error.key === 'graphLinks.graphFailed') return causeOf(error.error)
+  return 'cause' in error ? error.cause : rowErrorText(error, node)
 }
 
 /** react-arborist row height and indent (px). */
 const ROW_HEIGHT = 28
 const INDENT = 12
+
+/** T-110 · PRD OD8: a launch answered sooner than this shows no cue. */
+export const LAUNCH_CUE_DELAY_MS = 300
+
+/** An error's text for a row line — the refusal's own `CODE: text` for a bus or shell refusal. */
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** An error's cause without the refusal code in front — a bus or shell refusal's text after its `CODE: `. */
+function causeOf(e: unknown): string {
+  if (e instanceof BusCommandError && e.message.startsWith(`${e.code}: `)) return e.message.slice(e.code.length + 2)
+  return errorText(e)
+}
+
+/** The rectangle of `row` in CSS px of this window's client area — the block window's anchor. */
+function anchorOf(row: HTMLElement): BlockAnchor {
+  const rect = row.getBoundingClientRect()
+  return { x: rect.left, y: rect.top, w: rect.width, h: rect.height }
+}
 
 export default function AgentList() {
   const rowMenuRef = useRef<HTMLDivElement>(null)
@@ -76,6 +115,22 @@ export default function AgentList() {
   //   so green stayed for seconds after the refusal was in hand; this set raises the forbidden marker immediately.
   //   ★Not merged with errorById★: that one holds any action's failure (kill/open/rename), so merging would make a row whose rename failed an "unopenable" item. Only the activation path writes here.
   const [activationRejectedIds, setActivationRejectedIds] = useState<Set<string>>(new Set())
+  // T-110 · PRD OD8: a launch's cue per row — `quiet` until `LAUNCH_CUE_DELAY_MS` passes, then `shown` (⟳ "Starting…") until the reply.
+  //   No cancel; the launch action stays disabled through `busyIds` from the press on.
+  const [launchCueById, setLaunchCueById] = useState<Record<string, 'quiet' | 'shown'>>({})
+  const launchCueTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  useEffect(() => {
+    const timers = launchCueTimers.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+  // The marks' source (`rosterMarks.ts`) and the `takes_presets` of the "Presets…" item (PRD OD9).
+  const rosterSummary = useRosterSummary()
+  // CP5 `agentTree.select`: the tree's API (scroll) and the element that takes the keyboard focus.
+  const treeRef = useRef<TreeApi<AgentTreeNode> | undefined>(undefined)
+  const treeHostRef = useRef<HTMLDivElement>(null)
 
   // ★Inline-edit local state (frontend-only draft, separate from the backend-authoritative name)★:
   //   renameProfile only on commit (Enter/blur).
@@ -103,6 +158,35 @@ export default function AgentList() {
   const forest: AgentTreeNode[] = mergeTreeNodes(profiles, agents)
   // Flattened for tree presence/absence and menu staleness checks (one level, so roots + each children). react-arborist walks the forest directly.
   const flatRows: AgentTreeNode[] = forest.flatMap(n => [n, ...n.children])
+  // The row select offered to `agentTree.select` reads the rows of the latest render.
+  const flatRowsRef = useRef(flatRows)
+  flatRowsRef.current = flatRows
+
+  useEffect(
+    () =>
+      offerAgentRowSelect((agentId, focus) => {
+        // A tree in a hidden tab stays mounted with `display: none` (ADR-0056 keep-alive) — it renders no box, and the person cannot see it.
+        const host = treeHostRef.current
+        if (!host || host.getClientRects().length === 0) return false
+        const tree = treeRef.current
+        if (!tree || !flatRowsRef.current.some(row => row.id === agentId)) return false
+        setSelectedAgent(agentId)
+        // A row under a collapsed parent: open its parents first. react-arborist's `select` checks the row among the rows shown
+        //   before its redraw and selects nothing for a hidden one, so the selection is set directly.
+        tree.openParents(agentId)
+        tree.setSelection({ ids: [agentId], anchor: agentId, mostRecent: agentId })
+        if (focus) {
+          // The focus first: entering the tree puts its keyboard position on the row it had, and `focus` then moves it to this row
+          //   (scrolling to it), so the arrow keys go on from here.
+          host.querySelector<HTMLElement>('[role="tree"]')?.focus()
+          tree.focus(agentId)
+        } else {
+          void tree.scrollTo(agentId)
+        }
+        return true
+      }),
+    [setSelectedAgent],
+  )
 
   useEffect(() => {
     const el = treeContainerRef.current
@@ -180,20 +264,110 @@ export default function AgentList() {
   const activateReserved = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
-    // Retry start = the last refusal is no longer the current fact (the spinner takes its place).
+    // Retry start = the last refusal is no longer the current fact (the launch cue takes its place).
     clearActivationRejected(agentId)
+    beginLaunchCue(agentId)
+    // The cue and the lock end with the launch reply; the profile re-read after a start runs on its own.
+    const endLaunch = () => {
+      endLaunchCue(agentId)
+      endInFlight(agentId)
+    }
     // ADR-0491: the reply's launch notices and block reasons reach the screen's consumer (T-112).
-    handOverLaunch(agentId, agentClient.spawnProfile(agentId, false))
-      .then(() => refreshProfiles())
-      .catch(e => {
+    handOverLaunch(agentId, agentClient.spawnProfile(agentId, false)).then(
+      () => {
+        endLaunch()
+        refreshProfiles().catch(e => console.error(`[refreshProfiles] after spawnProfile agent=${agentId}`, e))
+      },
+      e => {
+        endLaunch()
         console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
         // A structured refusal reaches here as an `Error` where the shell carrier used to give its text — the row keeps that text.
-        setError(agentId, { key: 'agent.activateFailed', err: e instanceof LaunchRefusedError ? e.message : String(e) })
-        // The very spot that raises the "failed" badge — the glyph switches at the same moment (the two disagreeing was the defect).
+        setError(agentId, {
+          key: 'agent.activateFailed',
+          err: e instanceof LaunchRefusedError ? e.message : String(e),
+          cause: causeOf(e),
+        })
+        // The very spot that writes the failure at the row — the glyph switches at the same moment (the two disagreeing was the defect).
         markActivationRejected(agentId)
+        if (e instanceof LaunchRefusedError && (e.blocked?.reasons.length ?? 0) > 0) requestBlockWindow(agentId)
+      },
+    )
+  }
+
+  const beginLaunchCue = (agentId: string) => {
+    setLaunchCueById(prev => ({ ...prev, [agentId]: 'quiet' }))
+    launchCueTimers.current.set(
+      agentId,
+      setTimeout(() => {
+        launchCueTimers.current.delete(agentId)
+        setLaunchCueById(prev => (prev[agentId] === 'quiet' ? { ...prev, [agentId]: 'shown' } : prev))
+      }, LAUNCH_CUE_DELAY_MS),
+    )
+  }
+  const endLaunchCue = (agentId: string) => {
+    clearTimeout(launchCueTimers.current.get(agentId))
+    launchCueTimers.current.delete(agentId)
+    setLaunchCueById(prev => {
+      if (!(agentId in prev)) return prev
+      const next = { ...prev }
+      delete next[agentId]
+      return next
+    })
+  }
+
+  // 12a hand-over (ADR-0497): a person's launch refused with block reasons asks the shell for that agent's block window beside the
+  //   row. The row keeps its refusal display whatever the shell answers — `NotBlocked` and `NoWindow` (only `built-in/default`
+  //   attached) open nothing, and an opened window does not replace the row's ⛔ (TRD §2-4 6). A failed request is only logged:
+  //   the refusal is already shown at the row (failure-reporting rule a).
+  const requestBlockWindow = (agentId: string) => {
+    const row = Array.from(treeHostRef.current?.querySelectorAll<HTMLElement>('[data-agent-row]') ?? []).find(
+      el => el.dataset.agentRow === agentId,
+    )
+    showLaunchBlocked(agentId, row ? anchorOf(row) : null).then(
+      answer => console.info(`[show_launch_blocked] agent=${agentId} shown=${answer.shown}`),
+      (e: unknown) =>
+        console.warn(
+          `[show_launch_blocked] request failed agent=${agentId} code=${e instanceof BusCommandError ? e.code : e instanceof Error ? e.name : typeof e}`,
+        ),
+    )
+  }
+
+  // "Presets…" (agentPresets.open — one more preset slot per call), "Show in reference graph" (CP3) and "Duplicate" (agent.duplicate —
+  //   the daemon names the copy). The LLM sends the same commands; a failure shows at the row (failure-reporting rule a).
+  const rowRequest = (agentId: string, tag: string, request: () => Promise<unknown>, failed: (e: unknown) => RowError) => {
+    if (!beginInFlight(agentId)) return
+    clearError(agentId)
+    request()
+      .catch(e => {
+        console.error(`[${tag}] agent=${agentId}`, e)
+        setError(agentId, failed(e))
       })
       .finally(() => endInFlight(agentId))
   }
+  const openPresets = (agentId: string) =>
+    rowRequest(
+      agentId,
+      'agentPresets.open',
+      () => runLibraryScreenCommand('agentPresets.open', { agent: agentId }),
+      e => ({ key: 'agentTree.presetsFailed', err: errorText(e), cause: causeOf(e) }),
+    )
+  const showInGraph = (agentId: string) =>
+    rowRequest(agentId, 'showInReferenceGraph', () => showInReferenceGraph({ agent: agentId }), error => ({
+      key: 'graphLinks.graphFailed',
+      error,
+    }))
+  const duplicate = (agentId: string) =>
+    rowRequest(
+      agentId,
+      'agent.duplicate',
+      // The copy is made once the command answers; the profile re-read after it runs on its own — its failure is only logged,
+      //   so a made copy never reads "Duplicate failed" (which would invite a second one).
+      () =>
+        agentClient.busCommand('agent.duplicate', { target: agentId }).then(() => {
+          refreshProfiles().catch(e => console.error(`[refreshProfiles] after agent.duplicate agent=${agentId}`, e))
+        }),
+      e => ({ key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
+    )
 
   // "Open" = assign this agent to the target slot of this window's active view (reuses the existing assign path — same as AgentTree).
   //   ★Target slot = selectOpenTarget (pure function)★: the focused slot by default; when focus is on a control slot (tree, etc.), an unknown content slot, or focus=null it falls back to the first empty slot instead of overwriting (safety net for the LayoutLeaf click-to-focus gate); with no empty slot nothing is assigned (never clobber).
@@ -218,7 +392,7 @@ export default function AgentList() {
       .assignAgent(viewId, slotId, agentId)
       .catch(e => {
         console.error('[assignAgent]', e)
-        setError(agentId, { key: 'agent.openFailed', err: String(e) })
+        setError(agentId, { key: 'agent.openFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
   }
@@ -230,7 +404,7 @@ export default function AgentList() {
       .killAgent(agentId)
       .catch(e => {
         console.error('[kill]', e)
-        setError(agentId, { key: 'agent.killFailed', err: String(e) })
+        setError(agentId, { key: 'agent.killFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
   }
@@ -244,7 +418,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[deleteProfile]', e)
-        setError(agentId, { key: 'agent.cancelReservedFailed', err: String(e) })
+        setError(agentId, { key: 'agent.cancelReservedFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(agentId))
   }
@@ -262,7 +436,7 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[reparentProfile]', e)
-        setError(childId, { key: 'agent.reparentFailed', err: String(e) })
+        setError(childId, { key: 'agent.reparentFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(childId))
   }
@@ -293,14 +467,29 @@ export default function AgentList() {
       .then(() => refreshProfiles())
       .catch(e => {
         console.error('[renameProfile]', e)
-        setError(node.id, { key: 'agent.renameFailed', err: String(e) })
+        setError(node.id, { key: 'agent.renameFailed', err: String(e), cause: causeOf(e) })
       })
       .finally(() => endInFlight(node.id))
   }
 
   const menuNode = rowMenu ? flatRows.find(r => r.id === rowMenu.agentId) : undefined
+  type RowMenuItem = { id: string; label: string; disabled: boolean; action: () => void }
+  // PRD OD6 order: Presets… · Show in reference graph · Duplicate — both row kinds. "Presets…" is left out for an agent whose
+  //   backend takes no preset (OD9 — the summary row says so; no row yet = offered); "Presets…" and "Duplicate" for a running agent
+  //   with no profile (an ad-hoc start — neither has a profile to act on).
+  const presetItems = (agentId: string): RowMenuItem[] => {
+    const hasProfile = menuNode?.hasProfile ?? false
+    const busy = busyIds.has(agentId)
+    return [
+      ...(hasProfile && rosterSummary.get(agentId)?.takes_presets !== false
+        ? [{ id: 'presets', label: t('agentTree.presets'), disabled: busy, action: () => openPresets(agentId) }]
+        : []),
+      { id: 'showInGraph', label: t('agentTree.showInGraph'), disabled: busy, action: () => showInGraph(agentId) },
+      ...(hasProfile ? [{ id: 'duplicate', label: t('agentTree.duplicate'), disabled: busy, action: () => duplicate(agentId) }] : []),
+    ]
+  }
   // ADR-0373: `id` is the React key — a label is translated text and must not be one.
-  const rowMenuItems: Array<{ id: string; label: string; disabled: boolean; action: () => void }> = !rowMenu
+  const rowMenuItems: RowMenuItem[] = !rowMenu
     ? []
     : rowMenu.kind === 'reserved'
       ? [
@@ -310,6 +499,7 @@ export default function AgentList() {
             disabled: busyIds.has(rowMenu.agentId),
             action: () => activateReserved(rowMenu.agentId),
           },
+          ...presetItems(rowMenu.agentId),
           {
             id: 'rename',
             label: t('agent.rowRename'),
@@ -331,6 +521,7 @@ export default function AgentList() {
             disabled: busyIds.has(rowMenu.agentId),
             action: () => killAgentGuarded(rowMenu.agentId),
           },
+          ...presetItems(rowMenu.agentId),
           // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile it shows the Error inline (not fabricated).
           {
             id: 'rename',
@@ -348,22 +539,34 @@ export default function AgentList() {
     const isReserved = data.kind === 'reserved'
     const isBusy = busyIds.has(data.id)
     const rowError = errorById[data.id]
-    const err = rowError === undefined ? undefined : rowErrorText(rowError)
+    const err = rowError === undefined ? undefined : rowErrorText(rowError, data)
+    const errCause = rowError === undefined ? undefined : rowErrorCause(rowError, data)
     const hasChildren = data.children.length > 0
-    // ADR-0173: wording comes only from the kind table (not hard-coded in the component).
-    const failureTitle = isFailureBlocked(data.status, data.lastFailure)
-      ? failureLine(data.lastFailure)
-      : null
     // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
     //   without waiting for the record or the observed process death. ★Keep a single in-flight channel★: `isBusy` is the existing marker for every request on this row (activate, kill, open, rename, move) — a second ledger could diverge from opacity/cursor.
-    const phase = rowPhase(isBusy, activationRejectedIds.has(data.id))
-    const glyph = rowGlyphIcon(phase, data.status, data.lastFailure)
+    //   A launch also rides `isBusy`; its cue (`launchCueById`) only decides what the row shows meanwhile.
+    const phase = rowPhase(isBusy, activationRejectedIds.has(data.id), launchCueById[data.id] ?? null)
+    // Inside the cue delay the row keeps its look from before the launch (PRD OD8 — an answer sooner shows no cue): a reserved row's,
+    //   though the roster may already list the agent with an optimistic `Running`.
+    const launching = phase === 'launching'
+    const shownStatus = launching ? BEFORE_LAUNCH_STATUS : data.status
+    const shownReserved = isReserved || launching
+    // ADR-0173 · Q7: the roster mark (⛔ / ⚠) with its hover lines — wording only from the kind table and the launch text (not hard-coded here).
+    const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure)
+    const markKind = mark?.kind ?? null
+    const glyph = rowGlyphIcon(phase, data.status, data.lastFailure, markKind)
+    const hint = shownReserved ? t('agent.doubleClickToActivate') : data.cwd
+    const markTitle = mark && mark.lines.length > 0 ? mark.lines.join('\n') : null
     // Hover follows the same phase — an old failure text appearing while waiting would make glyph and words disagree.
-    //   Right after a refusal `err` (inline activation failure) is already first, so the reason shows as is.
+    //   Q7: the summary's block reasons come first — fresher than the row's last action error, which stays readable at the row (`err` below).
     const rowTitle =
-      phase === 'pending'
-        ? t('agent.glyphPending')
-        : (err ?? failureTitle ?? (isReserved ? t('agent.doubleClickToActivate') : data.cwd))
+      phase === 'starting'
+        ? t('agentTree.starting')
+        : phase === 'pending'
+          ? t('agent.glyphPending')
+          : ((mark?.blockReasons ? markTitle : null) ?? err ?? markTitle ?? hint)
+    // The launch cue's quiet span shows nothing new — not even the wait cursor or the dimming.
+    const showsWait = phase === 'pending' || phase === 'starting'
     return (
       <div
         ref={dragHandle}
@@ -379,7 +582,7 @@ export default function AgentList() {
           // Fix the toggle width so a leaf without a toggle still aligns its glyph with its parent.
           paddingLeft: `${12 + node.level * INDENT}px`,
           paddingRight: '12px',
-          cursor: isBusy ? 'wait' : 'pointer',
+          cursor: showsWait ? 'wait' : 'pointer',
           // ★Do not use `--surface-elevated`★: in light (#ffffff) and e-ink (#f0f0f0) it equals this panel background (`--bg-secondary`), so the selection mark vanishes (only dark differs, so a visual check misses it).
           //   Mixing in `--text` works because that token contrasts with the background by definition, so a difference remains in all three themes.
           background:
@@ -388,9 +591,9 @@ export default function AgentList() {
               : 'transparent',
           fontFamily: 'var(--font-ui)',
           fontSize: '12px',
-          color: isReserved ? 'var(--text-muted)' : 'var(--text)',
-          fontStyle: isReserved ? 'italic' : 'normal',
-          opacity: isBusy ? 0.6 : 1,
+          color: shownReserved ? 'var(--text-muted)' : 'var(--text)',
+          fontStyle: shownReserved ? 'italic' : 'normal',
+          opacity: showsWait ? 0.6 : 1,
           userSelect: 'none',
         }}
         onClick={() => setSelectedAgent(data.id)}
@@ -407,7 +610,8 @@ export default function AgentList() {
           if (e.key === 'Enter') commitEdit(data)
           else if (e.key === 'Escape') cancelEdit()
         }}
-        // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason is one line on mouse-over)★: same verdict as the glyph (`isFailureBlocked`) so they cannot disagree; the inline action-failure message (err) is the just-pressed control's result and takes precedence.
+        // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason on mouse-over)★: same verdict as the glyph (`rowMark`) so they cannot disagree. Q7: the summary's block reasons
+        //   come first, then the just-pressed control's failure line (`err`), which the row also writes at the spot.
         title={rowTitle}
         onContextMenu={e => {
           e.preventDefault()
@@ -437,7 +641,7 @@ export default function AgentList() {
         {/* State = icon shape (primary signal). ADR-0062: active (Running) gets *supplementary* green (--status-running theme var), others muted; the e-ink block neutralizes the variable → only the shape remains. No color literals in the component, variables only (ADR-0062 §44).
             ★Color is owned by the span's CSS color★: the icon's stroke and fill are both currentColor so they follow it — lucide's `color` prop sets only stroke, so a filled circle's fill would not follow.
             data-agent-glyph-shape = DOM observation surface: keeps the state readout textContent carried in the text-glyph days (an svg leaves no text).
-            ★ADR-0173: two axes ride this spot★ — a row with a last failure that is not up gets the forbidden marker (shape=`blocked`) **swapped in** instead of the state shape, and color/hover follow the same verdict. Not placing
+            ★ADR-0173: the axes ride this spot★ — a row that is not up with a last failure or a roster mark gets the marker (shape=`blocked` / `warning`) **swapped in** instead of the state shape, and color/hover follow the same verdict. Not placing
             two glyphs side by side is the point of that decision, so do not add a second <span> here. */}
         {/* ★role+aria-label are needed for the state to be heard★: without accessibility props lucide adds aria-hidden to the svg (node_modules/lucide-react) and the icon vanishes from the accessibility tree — without this a Running row and an Exited row
             would have the same readable name. */}
@@ -445,22 +649,29 @@ export default function AgentList() {
           data-agent-glyph="1"
           data-agent-glyph-shape={glyph.shape}
           // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting.
-          className={phase === 'pending' ? 'engram-glyph-spin' : undefined}
+          className={showsWait ? 'engram-glyph-spin' : undefined}
           role="img"
-          // ★The heard name stays the state vocabulary as is★: the last failure's reason is carried on one line by the row `title` (hover), whose sole wording source is the kind table (failureKinds); repeating it here could diverge across two surfaces.
+          // ★The heard name stays the state vocabulary as is★: the mark's reasons are carried by the row `title` (hover), whose wording comes from `rowMark`; repeating them here could diverge across two surfaces.
           //   Machine reading (tests, CDP, LLM) is carried by `data-agent-glyph-shape` above as `blocked`. ★Exception while waiting★: `status` is then an optimistic value (`Running` right after the double-click), and reading it as is would revive by sound a lie already removed from the screen.
-          aria-label={phase === 'pending' ? t('agent.glyphPending') : data.status}
-          aria-busy={phase === 'pending' ? true : undefined}
+          aria-label={phase === 'pending' ? t('agent.glyphPending') : phase === 'starting' ? t('agentTree.starting') : shownStatus}
+          aria-busy={showsWait ? true : undefined}
           style={{
             display: 'flex',
             alignItems: 'center',
-            // ADR-0173: with a last failure and not up, glyph and color switch together to the forbidden marker — same verdict as `glyph` above.
-            color: rowGlyphColor(phase, data.status, data.lastFailure),
+            // ADR-0173: with a last failure or a roster mark and not up, glyph and color switch together to the marker — same verdict as `glyph` above.
+            color: rowGlyphColor(phase, data.status, data.lastFailure, markKind),
             flexShrink: 0,
           }}
         >
           <glyph.Icon size={12} fill={glyph.fill} />
         </span>
+        {/* PRD OD8: the cue is ⟳ "Starting…" on the row, in words beside the symbol. */}
+        {phase === 'starting' && (
+          // aria-hidden: the symbol's accessible name already says it — read once, not twice.
+          <span data-agent-cue="starting" aria-hidden="true" style={{ color: 'var(--text-muted)', fontSize: '10px', flexShrink: 0 }}>
+            {t('agentTree.starting')}
+          </span>
+        )}
         {/* cwd is not shown (title only). */}
         {editingId === data.id ? (
           <input
@@ -502,9 +713,24 @@ export default function AgentList() {
             {displayNameOf(data)}
           </span>
         )}
+        {/* Failure-reporting rule a: the reason at the spot — the cause, cut to the row; the full line (action, code, cause) on hover. */}
         {err && (
-          <span style={{ marginLeft: 'auto', color: 'var(--text-muted)', fontSize: '10px', flexShrink: 0 }}>
-            {t('agent.rowFailedBadge')}
+          <span
+            data-agent-row-error="1"
+            title={err}
+            style={{
+              marginLeft: 'auto',
+              color: 'var(--text-muted)',
+              fontSize: '10px',
+              flex: '0 1 auto',
+              minWidth: 0,
+              maxWidth: '60%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {errCause}
           </span>
         )}
       </div>
@@ -562,8 +788,9 @@ export default function AgentList() {
             {t('agent.emptyList')}
           </div>
         ) : (
-          <div data-testid="agent-tree">
+          <div data-testid="agent-tree" ref={treeHostRef}>
             <Tree<AgentTreeNode>
+              ref={treeRef}
               data={forest}
               idAccessor="id"
               childrenAccessor="children"

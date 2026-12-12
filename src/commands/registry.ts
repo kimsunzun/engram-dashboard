@@ -134,7 +134,7 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
 }
 
 /**
- * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget`, the copy template, and the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx`); not passing the `humanOnly` gate is why it exists.
+ * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget`, the copy template, the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx` — and the screen's link helpers `showInReferenceGraph` in `commands/referenceGraphCommands.ts` and `showAgentLink` in `commands/agentLinks.ts`); not passing the `humanOnly` gate is why it exists.
  * ★Do not expose this to `__engramCmd` (`store/eventBus.ts`) or the bus bridge (`commands/viewCommandBridge.ts`)★ — exposing it gives the gate of [`run`] a bypass. ★No gate measures that prohibition (call-site discipline)★ — `commands/registry.test.ts` only shows the two entry points behave differently.
  */
 export function runAsHuman(id: string, args?: CommandArgs): unknown {

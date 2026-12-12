@@ -97,7 +97,7 @@ async function mount(props: Partial<PresetEditorProps> = {}, beside: ReactNode =
   const rendered = render(
     <LibraryQueryProvider>
       {beside}
-      <PresetEditor path={ROOT} {...props} />
+      <PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />
     </LibraryQueryProvider>,
   )
   await advance()

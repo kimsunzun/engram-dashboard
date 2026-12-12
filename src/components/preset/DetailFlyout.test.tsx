@@ -119,7 +119,7 @@ async function advance(ms = 0) {
 }
 
 async function mount(props: Partial<PresetEditorProps> = {}, wrap: (editor: ReactNode) => ReactNode = e => e) {
-  const rendered = render(<LibraryQueryProvider>{wrap(<PresetEditor path={ROOT} {...props} />)}</LibraryQueryProvider>)
+  const rendered = render(<LibraryQueryProvider>{wrap(<PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />)}</LibraryQueryProvider>)
   await advance()
   return rendered
 }
@@ -382,6 +382,34 @@ describe('DetailFlyout — the row menu and the double-click', () => {
     fireEvent.doubleClick(row('s.yaml'))
     await advance()
     expect(screen.getByText(/^s\.yaml could not be shown in the library: /)).toBeTruthy()
+  })
+
+  it("the card's agent link follows the agent-link rule: no open preset slot → the agent tree row (agentTree.select)", async () => {
+    const answer = daemon.busCommand.getMockImplementation()!
+    daemon.busCommand.mockImplementation(async (name, args) =>
+      name === 'library.read' ? { ...readOk('team/rules.md'), agents_direct: [{ id: 'a-7', name: 'reviewer' }] } : answer(name, args),
+    )
+    shell.focusLast.mockImplementation(async () => false)
+    const select = vi.fn(async (_args: unknown) => ({ selected: true }))
+    register({ id: 'agentTree.select', title: () => 'select', category: 'agent', run: args => select(args) })
+    await mount({}, editor => <div data-library-slot="2">{editor}</div>)
+    fireEvent.click(row('rules.md'))
+    await advance(READ_SETTLE_MS)
+    const states: ViewStates = {
+      revision: 1,
+      libraries: [],
+      library_collapse: { 'detail.agents': true },
+      agent_presets: { working_folder: false, presets: false },
+      selection: { revision: 1, libraries: [] },
+    }
+    await act(async () => {
+      await refreshLibraryViewStates({ listen: async () => () => {}, invoke: async <T,>() => states as T })
+    })
+    fireEvent.click(within(card()!).getByRole('button', { name: 'reviewer' }))
+    await advance()
+    expect(shell.focusLast.mock.calls).toEqual([['a-7']])
+    expect(select.mock.calls).toEqual([[{ agent: 'a-7' }]])
+    expect(within(card()!).queryByText(/no open preset slot/i)).toBeNull()
   })
 
   it("the card's toggle writes the shared collapse; its preset link goes to that preset in the library slot around the editor", async () => {

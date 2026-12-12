@@ -6,12 +6,14 @@
 //   would otherwise join a first read already running, and that read's pre-change answer would clear the staleness.
 // ADR-0426
 
-import type { ReactNode } from 'react'
-import { QueryClient, QueryClientProvider, useQuery, type UseQueryResult } from '@tanstack/react-query'
+import { useMemo, type ReactNode } from 'react'
+import { QueryClient, QueryClientProvider, useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query'
 
 import { agentClient } from '../../api/clientFactory'
 import type { BusCommands } from '../../api/agentClient'
 import type {
+  AgentLaunchBlocksOk,
+  AgentPresetsOk,
   LibraryFoldersOk,
   LibraryKind,
   LibraryListOk,
@@ -116,18 +118,31 @@ const committedAt = new Map<string, number>()
  * last (whose `data` keeps its identity).
  */
 export function usePresetGet(path: string | null): LibraryQuery<PresetGetOk> & { dataUpdatedAt: number } {
-  const key = [ROOT, 'preset', path]
-  const q = useQuery({
-    queryKey: key,
-    queryFn: async () => {
-      const started = ++presetClock
-      const answer = await agentClient.busCommand('preset.get', { path: path ?? '' })
-      const committed = (committedAt.get(path ?? '') ?? 0) > started ? libraryQueryClient.getQueryData<PresetGetOk>(key) : undefined
-      return committed ?? answer
-    },
-    enabled: path !== null,
-  })
+  const q = useQuery({ queryKey: presetKey(path), queryFn: () => readPreset(path ?? ''), enabled: path !== null })
   return { ...view(q), dataUpdatedAt: q.dataUpdatedAt }
+}
+
+function presetKey(path: string | null): unknown[] {
+  return [ROOT, 'preset', path]
+}
+
+async function readPreset(path: string): Promise<PresetGetOk> {
+  const started = ++presetClock
+  const answer = await agentClient.busCommand('preset.get', { path })
+  const committed = (committedAt.get(path) ?? 0) > started ? libraryQueryClient.getQueryData<PresetGetOk>(presetKey(path)) : undefined
+  return committed ?? answer
+}
+
+/**
+ * The `usePresetGet` read of each of `paths`, by path, through the same cache: an expanded row draws the same answer, a library
+ * change re-reads them, and the last answer stays while a re-read runs. The map is a new one when a read starts or ends (an answer or
+ * a failure lands) — not on every render.
+ */
+export function usePresetGets(paths: readonly string[]): ReadonlyMap<string, LibraryQuery<PresetGetOk>> {
+  const results = useQueries({ queries: paths.map(path => ({ queryKey: presetKey(path), queryFn: () => readPreset(path) })) })
+  const landed = results.map(q => `${q.dataUpdatedAt}:${q.errorUpdatedAt}:${q.fetchStatus}`).join('|')
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `landed` stands for `results`, a new array every render
+  return useMemo(() => new Map(paths.map((path, i) => [path, view(results[i])])), [paths, landed])
 }
 
 /**
@@ -176,8 +191,29 @@ export function putPresetView(answer: PresetSaveOk): void {
   libraryQueryClient.setQueryData<PresetGetOk>([ROOT, 'preset', answer.path], answer)
 }
 
+/** `agent.presets {target}` — an agent's attachments, working folder and its lock, and the rows of what it gets; `null` = no fetch. */
+export function useAgentPresetsView(agentId: string | null): LibraryQuery<AgentPresetsOk> {
+  return useBus(['agentPresets', agentId], 'agent.presets', { target: agentId ?? '' }, agentId !== null)
+}
+
+/** `agent.launchBlocks {target}` — the rows a launch of the agent would be refused with now; `null` = no fetch. */
+export function useAgentLaunchBlocks(agentId: string | null): LibraryQuery<AgentLaunchBlocksOk> {
+  return useBus(['agentLaunchBlocks', agentId], 'agent.launchBlocks', { target: agentId ?? '' }, agentId !== null)
+}
+
 /** Reads in flight when a change signal came — each gets one more read once it settles. */
 const followUps = new Set<string>()
+
+/**
+ * Puts an agent preset edit's answer — the agent's view after the change — where `useAgentPresetsView(agentId)` reads it, without a
+ * fetch. A read of it already in flight may predate the edit: it gets one more read once it settles.
+ */
+export function putAgentPresetsView(agentId: string, answer: AgentPresetsOk): void {
+  const key = [ROOT, 'agentPresets', agentId]
+  const query = libraryQueryClient.getQueryCache().find({ queryKey: key, exact: true })
+  if (query !== undefined && query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
+  libraryQueryClient.setQueryData<AgentPresetsOk>(key, answer)
+}
 
 libraryQueryClient.getQueryCache().subscribe(event => {
   const hash = event.query.queryHash
@@ -239,6 +275,16 @@ export function invalidateLibrary(): Promise<void> {
     if (query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
   }
   return libraryQueryClient.invalidateQueries({ queryKey: [ROOT] }, { cancelRefetch: false })
+}
+
+/** Re-reads one agent's `agent.presets` and `agent.launchBlocks` after an edit of it; a read already in flight gets one more after it. */
+export function refreshAgentPresets(agentId: string): Promise<void> {
+  const predicate = (query: { queryKey: readonly unknown[] }) =>
+    (query.queryKey[1] === 'agentPresets' || query.queryKey[1] === 'agentLaunchBlocks') && query.queryKey[2] === agentId
+  for (const query of libraryQueryClient.getQueryCache().findAll({ queryKey: [ROOT], predicate })) {
+    if (query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
+  }
+  return libraryQueryClient.invalidateQueries({ queryKey: [ROOT], predicate }, { cancelRefetch: false })
 }
 
 /** Tests only: drop every cached read. */

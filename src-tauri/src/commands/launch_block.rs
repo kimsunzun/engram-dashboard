@@ -18,6 +18,7 @@ use crate::launch_block::{
     EVT_BLOCK_VIEW,
 };
 use crate::layout::MAIN_WINDOW_LABEL;
+use crate::output_channel::WindowChannelRegistry;
 use crate::state::placement::MonitorArea;
 
 // ── Daemon reads ───────────────────────────────────────────────────────────────────────────
@@ -278,13 +279,33 @@ fn raise_on_main(app: &AppHandle, label: &str, focus: bool) -> bool {
     true
 }
 
-/// The `Destroyed` arm's part (`lib.rs`): a gone block window leaves the ledger, so the next show of its agent opens anew.
+/// The `Destroyed` arm's part (`lib.rs`): a gone block window leaves the ledger, so the next show of its agent opens anew, and
+/// its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs' cleanup
+/// withdraws theirs).
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
+    forget_block_window(
+        label,
+        app.try_state::<Arc<LaunchBlocks>>()
+            .as_deref()
+            .map(Arc::as_ref),
+        app.try_state::<WindowChannelRegistry>().as_deref(),
+    );
+}
+
+/// [`on_window_destroyed`] apart from Tauri; a state not managed (an extreme init failure) is skipped.
+fn forget_block_window(
+    label: &str,
+    blocks: Option<&LaunchBlocks>,
+    channels: Option<&WindowChannelRegistry>,
+) {
     if !is_block_label(label) {
         return;
     }
-    if let Some(blocks) = app.try_state::<Arc<LaunchBlocks>>() {
+    if let Some(blocks) = blocks {
         blocks.forget_window(label);
+    }
+    if let Some(channels) = channels {
+        crate::output_channel::unregister_window(channels, label);
     }
 }
 
@@ -350,4 +371,48 @@ pub fn close_launch_blocked(
     //   (`raise_on_main`) and opens a fresh window instead of answering `Reused` for this dying one.
     blocks.forget_window(window.label());
     window.destroy().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use tauri::ipc::Channel;
+
+    use super::*;
+
+    fn registry_with(labels: &[&str]) -> WindowChannelRegistry {
+        let registry: WindowChannelRegistry = Arc::new(Mutex::new(HashMap::new()));
+        for label in labels {
+            crate::output_channel::register_window(
+                &registry,
+                (*label).to_owned(),
+                Channel::new(|_| Ok(())),
+            );
+        }
+        registry
+    }
+
+    fn registered(registry: &WindowChannelRegistry) -> Vec<String> {
+        let mut labels: Vec<String> = registry.lock().unwrap().keys().cloned().collect();
+        labels.sort_unstable();
+        labels
+    }
+
+    #[test]
+    fn a_destroyed_block_window_withdraws_its_output_channel_and_only_its_own() {
+        let registry = registry_with(&["launch-blocked-1", "launch-blocked-2", "main"]);
+        forget_block_window("launch-blocked-1", None, Some(&registry));
+        assert_eq!(registered(&registry), ["launch-blocked-2", "main"]);
+    }
+
+    #[test]
+    fn another_window_destroyed_leaves_the_channels_to_its_own_cleanup() {
+        let registry = registry_with(&["main", "slot-popup-3"]);
+        for label in ["main", "slot-popup-3"] {
+            forget_block_window(label, None, Some(&registry));
+        }
+        assert_eq!(registered(&registry), ["main", "slot-popup-3"]);
+    }
 }

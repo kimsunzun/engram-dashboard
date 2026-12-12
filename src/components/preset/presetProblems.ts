@@ -103,10 +103,14 @@ export function marksByRow(rows: readonly ProblemRow[], root: string): Map<strin
   return marks
 }
 
+/** Whether the row `key` sits under the preset row `preset`, at any depth. */
+export function isInside(key: string, preset: string): boolean {
+  return key.startsWith(preset + KEY_SEPARATOR)
+}
+
 /** The worst mark of the rows under the preset row `key`, at any depth — its own mark not included. */
 export function worstInside(marks: ReadonlyMap<string, ProblemRow[]>, key: string): Severity | null {
-  const prefix = key + KEY_SEPARATOR
   const inside: ProblemRow[] = []
-  for (const [k, rows] of marks) if (k.startsWith(prefix)) inside.push(...rows)
+  for (const [k, rows] of marks) if (isInside(k, key)) inside.push(...rows)
   return worst(inside)
 }

@@ -576,15 +576,16 @@ async fn command_round_trips_and_their_failures_read_as_the_shell_texts() {
     );
 }
 
-/// The spawn adapters over a real link (ADR-0348): the bus spawner (`OwnedSpawner`) asks the daemon to record the
-/// notices as shown, the webview's (`deliver_notices: false`) does not; `Spawned` keeps its notices (`[]` when absent);
-/// a daemon `Error` keeps its block reasons and created-agent id next to its text.
+/// The spawn adapters over a real link (ADR-0348 · ADR-0491): the bus spawner (`OwnedSpawner`) asks for the record on
+/// the reply, the webview's (`PopupAcknowledged`) for the record on the popup's acknowledgement; `Spawned` keeps its
+/// notices (`[]` when absent), its token and its changed flag; a daemon `Error` keeps its block reasons and
+/// created-agent id next to its text.
 #[tokio::test]
-async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structure() {
+async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_structure() {
     use crate::commands::layout::{DaemonSpawner, OwnedSpawner};
     use crate::daemon_client::test_support::wire_agent;
     use crate::layout::{AgentSpawner, SpawnRefusal, SpawnedAgent};
-    use engram_dashboard_protocol::AgentBackendKind;
+    use engram_dashboard_protocol::{AgentBackendKind, SpawnDelivery};
 
     let h = Harness::new(live());
     let endpoint = h.connected().await;
@@ -599,7 +600,7 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
             } else {
                 DaemonSpawner {
                     client: &client,
-                    deliver_notices: false,
+                    delivery: SpawnDelivery::PopupAcknowledged,
                 }
                 .spawn_by_cwd("C:/work".into(), backend)
                 .await
@@ -609,43 +610,59 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
     let sent = |command: AgentCommand| match command {
         AgentCommand::SpawnByCwd {
             request_id,
-            deliver_notices,
+            delivery,
             ..
-        } => (request_id, deliver_notices),
+        } => (request_id, delivery),
         other => panic!("expected SpawnByCwd, got {other:?}"),
     };
     let agent = AgentId::new_v4();
     let row = serde_json::json!({ "code": "skipped-field", "args": {}, "text": "t" });
 
     let task = spawn(true);
-    let (rid, deliver) = sent(h.command(&endpoint).await);
-    assert!(deliver, "the bus spawner shows the notices");
+    let (rid, delivery) = sent(h.command(&endpoint).await);
+    assert_eq!(
+        delivery,
+        SpawnDelivery::ReplyRecorded,
+        "the bus spawner's reply records the notices"
+    );
     endpoint.push(text(&AgentEvent::Spawned {
         request_id: rid,
         agent: wire_agent(agent, "a"),
         notices: Some(vec![row.clone()]),
+        notice_token: None,
+        notices_changed: true,
     }));
     assert_eq!(
         joined("spawned with notices", task).await,
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: vec![row],
+            notice_token: None,
+            notices_changed: true,
         })
     );
 
     let task = spawn(false);
-    let (rid, deliver) = sent(h.command(&endpoint).await);
-    assert!(!deliver, "the webview spawner does not show them yet");
+    let (rid, delivery) = sent(h.command(&endpoint).await);
+    assert_eq!(
+        delivery,
+        SpawnDelivery::PopupAcknowledged,
+        "the webview spawner leaves the record to its popup"
+    );
     endpoint.push(text(&AgentEvent::Spawned {
         request_id: rid,
         agent: wire_agent(agent, "a"),
         notices: None,
+        notice_token: Some("t-1".into()),
+        notices_changed: true,
     }));
     assert_eq!(
-        joined("spawned without notices", task).await,
+        joined("spawned with a changed empty set", task).await,
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: Vec::new(),
+            notice_token: Some("t-1".into()),
+            notices_changed: true,
         })
     );
 
@@ -5747,7 +5764,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
         tokio::spawn(async move {
             DaemonSpawner {
                 client: &client,
-                deliver_notices: false,
+                delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
             }
             .spawn_by_cwd("C:/work".into(), None)
             .await
@@ -5764,7 +5781,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
                 cwd: "C:/work".into(),
                 backend: None,
                 request_id: RequestId::new(),
-                deliver_notices: false,
+                delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
             }),
         ),
         (
@@ -6045,6 +6062,8 @@ async fn the_forward_keeps_a_screen_launchs_block_reasons_until_that_agent_start
         request_id: rid,
         agent: wire_agent(agent, "a"),
         notices: None,
+        notice_token: None,
+        notices_changed: false,
     }));
     joined("started", task).await.unwrap();
     assert_eq!(store.held(&agent.to_string()), None);
@@ -6279,6 +6298,8 @@ async fn the_relayed_spawn_goes_out_with_no_open_wait_and_waits_the_launch_deadl
         request_id,
         agent: wire_agent(agent, "a"),
         notices: None,
+        notice_token: None,
+        notices_changed: false,
     }));
     let outcome = match h
         .command_until(&endpoint, |cmd| {

@@ -1,14 +1,17 @@
 // The preset editor's row card and row gestures (PRD R27 · R29 · E1 · SD14–16 · SD32). A press on an item row — instruction ·
 //   skill · hook · settings, also inside an expanded preset — toggles a card with that item's detail (the library pane's
 //   `ItemDetail`, one component); ↑ / ↓ step the card through those rows in screen order. The card floats in the window's top
-//   layer at the left edge of the editor, from the editor's top at its full height (`FloatingLayer` `fullHeight`) — in a library
-//   slot that is the left edge of the right-hand area, so it covers the list. It closes on Esc (`presetEditor.closeCard`, focus in
+//   layer at its full height (`FloatingLayer` `fullHeight`): outside the editor's left edge in a library slot (the left edge of the
+//   right-hand area, so it covers the list); outside the agent preset slot's right edge, from the slot's top (over the next slot,
+//   flipped to the left at the window's edge — PRD L186). It closes on Esc (`presetEditor.closeCard`, focus in
 //   the editor or the card), ×, a press outside the card and the rows, its own row pressed again, or a press on a row with no card.
 // A folder row's card is the folder scan preview instead (`preset.previewFolder` through `usePresetPreviewFolder`); preset rows open no
 //   card (a press expands them). `noCard` (the block window) draws no card; the right-click menu ("Show in reference graph") and
-//   the double-click (go to the item in the library) are the same in every mode and only on item rows.
+//   the double-click (go to the item in the library) are the same in every mode and on item rows — in an agent slot a folder row's
+//   double-click, and a missing item's or nested preset's, go to the preset that holds it.
 // Closing the card or the row menu while it holds the focus puts the focus back on the row (else the editor's root), never on
-//   <body> — the editor's keys stay live. A press on empty space in the editor clears the selected row (PRD R46).
+//   <body> — the editor's keys stay live. A press on empty space in the editor clears the selected row (PRD R46) — in an agent slot,
+//   on empty space anywhere in the slot (PRD L186); a press outside keeps it (PRD L203 · E1).
 // A refused graph or library action shows in one line at the bottom of the editor (failure rule a).
 
 import {
@@ -26,9 +29,10 @@ import {
 import { X } from 'lucide-react'
 
 import type { PresetPreviewFolderOk } from '../../api/busTypes'
-import { focusLast, runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import { showAgentLink } from '../../commands/agentLinks'
 import { FOCUS_SCOPE_ATTR, libraryNumberAround, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
-import { runAsHuman } from '../../commands/registry'
+import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { t, type StringKey } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
@@ -53,7 +57,8 @@ const CARD_SECTIONS: ReadonlySet<DraftSection> = new Set<DraftSection>([...ITEM_
 
 type PreviewLoad = PresetPreviewFolderOk['loads'][number]
 
-const MODE_WORDS = { Terminal: 'presetEditorB.modeTerminal', StreamJson: 'presetEditorB.modeStreamJson' } as const satisfies Record<
+/** An agent's mode in the UI language — a folder card's load lines and the agent target's head. */
+export const MODE_WORDS = { Terminal: 'presetEditorB.modeTerminal', StreamJson: 'presetEditorB.modeStreamJson' } as const satisfies Record<
   PreviewLoad['mode'],
   StringKey
 >
@@ -79,11 +84,17 @@ function revealInLibrary(el: Element | null, path: string): Promise<void> {
   return libraryActions(number).reveal(path)
 }
 
-/** The card's links: a preset name goes to it in the library slot around the editor, an agent name to its preset slot. */
-function cardLinks(root: Element | null): ItemDetailLinks {
+/** Goes to `path`'s place through the shell's find-and-focus (`libraryView.reveal` with no number: the library slot touched last,
+ * else one opens) — an agent target, which sits in no library slot. */
+function revealAnywhere(path: string): Promise<void> {
+  return runLibraryScreenCommand('libraryView.reveal', { path }).then(() => undefined)
+}
+
+/** The card's links: a preset name goes to its place in the library (`reveal`), an agent name follows the agent-link rule (SD17). */
+function cardLinks(reveal: (path: string) => Promise<void>): ItemDetailLinks {
   return {
-    revealPreset: path => revealInLibrary(root, path),
-    showAgent: focusLast,
+    revealPreset: reveal,
+    showAgent: async agentId => (await showAgentLink(agentId)) !== 'none',
     setCollapse: async (id, open) => {
       await runLibraryScreenCommand('libraryView.setCollapse', { id, open })
     },
@@ -107,8 +118,13 @@ function stopContextMenu(e: ReactMouseEvent) {
   e.stopPropagation()
 }
 
+/** The rows on screen: a row inside a folded area (kept mounted under `hidden` — `AgentTargetEditor`) counts as gone. */
 function rowElements(root: Element): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(`[${ROW_KEY_ATTR}]`))
+  const shown = (el: HTMLElement) => {
+    for (let at: HTMLElement | null = el; at !== null && at !== root; at = at.parentElement) if (at.hidden) return false
+    return true
+  }
+  return Array.from(root.querySelectorAll<HTMLElement>(`[${ROW_KEY_ATTR}]`)).filter(shown)
 }
 
 /** `el`'s rectangle, measured again when it or the window resizes. */
@@ -138,8 +154,10 @@ function useRectOf(el: HTMLElement): Rect | null {
 
 export interface DetailFlyoutProps {
   row: SelectedRow
-  /** The element the card attaches to: at its left edge, from its top at its full height — the editor's root. */
+  /** The element the card attaches to: outside its `side` edge, from its top at its full height — the editor's root. */
   edge: HTMLElement
+  /** The edge it attaches to — it flips to the other one when the window has no room on this side. */
+  side: 'left' | 'right'
   links: ItemDetailLinks
   /** The editor's key handlers: the card is part of the editor's focus scope (Esc · Ctrl+Z · Ctrl+S act from inside it). */
   keys: EditorKeyHandlers
@@ -150,7 +168,7 @@ export interface DetailFlyoutProps {
 }
 
 /** The row's detail card. */
-export default function DetailFlyout({ row, edge, links, keys, onStep, onClose, cardRef }: DetailFlyoutProps) {
+export default function DetailFlyout({ row, edge, side, links, keys, onStep, onClose, cardRef }: DetailFlyoutProps) {
   const status = useLibraryStatus()
   const rect = useRectOf(edge)
   const [el, setEl] = useState<HTMLDivElement | null>(null)
@@ -168,7 +186,7 @@ export default function DetailFlyout({ row, edge, links, keys, onStep, onClose, 
   return (
     <FloatingLayer
       ref={setRef}
-      anchor={{ kind: 'fullHeight', side: 'left', rect, area: rect }}
+      anchor={{ kind: 'fullHeight', side, rect, area: rect }}
       gap={0}
       role="dialog"
       aria-label={t('presetEditorB.cardLabel', { name })}
@@ -289,6 +307,15 @@ export interface DetailCardOptions {
   select: (row: SelectedRow | null) => void
   /** Draws the card instead of `DetailFlyout` (`PresetEditorProps.cardSlot`). */
   cardSlot?: (row: SelectedRow) => ReactNode
+  /**
+   * `library` (default): the card attaches outside the editor's left edge, a press on the editor's empty space clears the selection,
+   * and a double-click goes to the item in the library slot around the editor. `agent` (an agent target — PRD L186): the card
+   * attaches outside `hostRef`'s right edge at its full height, a press on `hostRef`'s empty space clears the selection, and a
+   * double-click goes through the shell's find-and-focus — a folder entry, a missing item or a missing nested preset to the preset that holds it.
+   */
+  mode?: 'library' | 'agent'
+  /** `PresetEditorProps.hostRef`; absent = the editor's root. */
+  hostRef?: RefObject<HTMLElement | null>
 }
 
 export interface DetailCard {
@@ -296,14 +323,28 @@ export interface DetailCard {
   pressed: (row: SelectedRow) => void
   /** Esc: closes the open card; with none open, clears the selection (PRD E1). */
   closeCard: () => void
-  /** An item row's right-click menu and double-click; a row with a card is also recorded for ↑ / ↓. */
-  gestures: (row: SelectedRow) => Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'>
+  /**
+   * An item row's right-click menu and double-click (in `agent` mode a folder row's and a missing nested preset row's double-click too); `missing` = the row's item
+   * was not found. A row with a card is also recorded for ↑ / ↓.
+   */
+  gestures: (row: SelectedRow, missing: boolean) => Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'>
   /** The card, the row menu and the failure line — the editor renders this once. */
   layer: ReactNode
+  /** Whether the focus is in the open card — read before a fold hides its row, to put the focus somewhere better than the editor's root. */
+  holdsFocus: () => boolean
 }
 
 /** The card's state and the row gestures of one editor. */
-export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: DetailCardOptions): DetailCard {
+export function useDetailCard({
+  rootRef,
+  noCard,
+  keysRef,
+  select,
+  cardSlot,
+  mode = 'library',
+  hostRef,
+}: DetailCardOptions): DetailCard {
+  const agentMode = mode === 'agent'
   const [open, setOpen] = useState<SelectedRow | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
   const [note, setNote] = useState<string | null>(null)
@@ -371,7 +412,7 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
     }
   }, [cardOpen, rootRef])
 
-  // The open row went (removed, or its preset folded): its card goes too.
+  // The open row went (removed, its preset row folded, or its area folded): its card goes too.
   useEffect(() => {
     const root = rootRef.current
     if (shown === null || !root) return
@@ -382,11 +423,12 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
   })
 
   // PRD R46: a press on empty space in the editor clears the insertion point; a press on a row or on a control (the "+", a chip, a
-  //   field) keeps it, and so does a press outside the editor (E1).
+  //   field) keeps it, and so does a press outside the editor (E1). In an agent slot the empty space is the slot's (PRD L186) — a press
+  //   outside the slot keeps it, so a selection made in a library slot for ⇐ does not take the insertion point away.
   const selectRef = useRef(select)
   selectRef.current = select
   useEffect(() => {
-    const root = rootRef.current
+    const root = hostRef?.current ?? rootRef.current
     if (!root) return
     const onPress = (e: MouseEvent) => {
       const target = e.target
@@ -399,7 +441,7 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
     }
     root.addEventListener('mousedown', onPress)
     return () => root.removeEventListener('mousedown', onPress)
-  }, [rootRef])
+  }, [rootRef, hostRef])
 
   const keys = useMemo<EditorKeyHandlers>(
     () => ({
@@ -423,18 +465,28 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
     setNote(null)
     // The command the LLM calls (`referenceGraph.show {item}`), on the human path.
     Promise.resolve()
-      .then(() => runAsHuman('referenceGraph.show', { item: path }))
-      .catch((e: unknown) => setNote(t('presetEditorB.graphFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })))
+      .then(() => showInReferenceGraph({ item: path }))
+      .catch((e: unknown) =>
+        setNote(graphFailureText({ item: path }, lastPart(path), e, error => escapeControls(failureWhy(error)))),
+      )
   }
+  const revealPath = (path: string) => (agentMode ? revealAnywhere(path) : revealInLibrary(rootRef.current, path))
   const reveal = (path: string) => {
     setNote(null)
-    revealInLibrary(rootRef.current, path).catch((e: unknown) =>
+    revealPath(path).catch((e: unknown) =>
       setNote(t('presetEditorB.revealFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })),
     )
   }
-  const gestures = (row: SelectedRow): Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'> => {
+  const gestures = (row: SelectedRow, missing: boolean): Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'> => {
     if (CARD_SECTIONS.has(row.section)) rows.current.set(row.key, row)
+    // PRD R31 addendum: in an agent slot a folder entry (no library item), a missing item and a missing nested preset go to the
+    //   preset that holds them.
+    const holder = row.chain.length > 0 ? row.chain[row.chain.length - 1] : null
+    if (agentMode && (row.section === 'folders' || (row.section === 'presets' && missing))) {
+      return holder === null ? {} : { onDoubleClick: () => reveal(holder) }
+    }
     if (!ITEM_SECTIONS.has(row.section)) return {}
+    const target = agentMode && missing ? holder : row.path
     return {
       onContextMenu: (e: ReactMouseEvent<HTMLDivElement>) => {
         e.preventDefault()
@@ -443,7 +495,7 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
         menuFrom.current = e.currentTarget
         setMenu({ x: e.clientX, y: e.clientY, path: row.path })
       },
-      onDoubleClick: () => reveal(row.path),
+      onDoubleClick: target === null ? undefined : () => reveal(target),
     }
   }
   const closeMenu = useCallback(() => {
@@ -465,8 +517,9 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
         {shown !== null && !cardSlot && root ? (
           <DetailFlyout
             row={shown}
-            edge={root}
-            links={cardLinks(root)}
+            edge={(agentMode ? hostRef?.current : null) ?? root}
+            side={agentMode ? 'right' : 'left'}
+            links={cardLinks(revealPath)}
             keys={keys}
             onStep={delta => stepRef.current(delta)}
             onClose={close}
@@ -490,5 +543,6 @@ export function useDetailCard({ rootRef, noCard, keysRef, select, cardSlot }: De
       ) : null}
     </>
   )
-  return { pressed, closeCard, gestures, layer }
+  const holdsFocus = () => cardRef.current?.contains(document.activeElement) === true
+  return { pressed, closeCard, gestures, layer, holdsFocus }
 }

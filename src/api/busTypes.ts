@@ -88,6 +88,8 @@ export type { AgentLaunchBlocksArgs } from '../../crates/engram-dashboard-agent/
 export type { AgentLaunchBlocksOk } from '../../crates/engram-dashboard-agent/bindings/AgentLaunchBlocksOk'
 export type { AgentNewAgentPresetArgs } from '../../crates/engram-dashboard-agent/bindings/AgentNewAgentPresetArgs'
 export type { AgentNewAgentPresetOk } from '../../crates/engram-dashboard-agent/bindings/AgentNewAgentPresetOk'
+export type { AgentNoticesShownArgs } from '../../crates/engram-dashboard-agent/bindings/AgentNoticesShownArgs'
+export type { AgentNoticesShownOk } from '../../crates/engram-dashboard-agent/bindings/AgentNoticesShownOk'
 export type { AgentPresetsArgs } from '../../crates/engram-dashboard-agent/bindings/AgentPresetsArgs'
 export type { AgentPresetsOk } from '../../crates/engram-dashboard-agent/bindings/AgentPresetsOk'
 export type { AgentReorderPresetsArgs } from '../../crates/engram-dashboard-agent/bindings/AgentReorderPresetsArgs'

@@ -16,7 +16,7 @@ vi.mock('../store/viewStore', () => ({
 }))
 
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned' }, notices: [] })),
+  spawnAgent: vi.fn(async (): Promise<unknown> => ({ agent: { id: 'spawned' }, notices: [], noticeToken: null, noticesChanged: false })),
   killAgent: vi.fn(async () => undefined),
 }))
 vi.mock('../api/clientFactory', () => ({
@@ -104,8 +104,12 @@ describe('core content (slotContentCommands) routing', () => {
 
   it('slot.createAgentHere: cwd picked in the shell folder picker → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
     pickMock.pickFolder.mockResolvedValue('C:/picked')
-    clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'brand-new' }, notices: [] })
-    await run('slot.createAgentHere', CTX)
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, line: null, text: 'Notice: …' }
+    clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'brand-new' }, notices: [row], noticeToken: null, noticesChanged: false })
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    // ADR-0491 · failure-reporting rule e: the LLM caller reads the notice rows a person sees, once the agent is placed.
+    await expect(run('slot.createAgentHere', CTX)).resolves.toEqual({ agent: { id: 'brand-new' }, notices: [row] })
+    info.mockRestore()
     expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/picked', 'claude')
     expect(vs.assignAgent).toHaveBeenCalledWith('v1', 's1', 'brand-new')

@@ -2902,6 +2902,9 @@ mod tests {
         fn duplicate_agent(&self, _: AgentId) -> Result<AgentProfile, PtyError> {
             unreachable!("not a library call")
         }
+        fn notices_shown(&self, _: AgentId, _: &str) -> bool {
+            unreachable!("not a library call")
+        }
         fn list_queued_inputs(&self, _: AgentId) -> Option<QueuedListing> {
             unreachable!("not a library call")
         }

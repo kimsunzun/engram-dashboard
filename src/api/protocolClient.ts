@@ -17,7 +17,7 @@
 // and the held amount is bounded only by the hold cap — on overflow it returns to the buffer phase and claims a full replay again (`holdLive`).
 
 import type { Band } from '../../src-tauri/bindings/Band'
-import { BusCommandError, LaunchRefusedError, readLaunchBlocked, readLaunchNotices } from './agentClient'
+import { BusCommandError, LaunchRefusedError, readLaunchBlocked, readLaunchNotices, readNoticeToken } from './agentClient'
 import type {
   AgentClient,
   BusCommands,
@@ -625,10 +625,22 @@ export class ProtocolClient implements AgentClient {
       this.resolvePending(c.request_id, c.profile)
       return
     }
-    // ADR-0348: an activation's answer carries its launch notices; the caller hands them to the screen's consumer.
+    // ADR-0348 · ADR-0491: an activation's answer carries its launch notices and the token that acknowledges them; the caller
+    //   hands them to the screen's consumer.
     if ('Spawned' in msg) {
-      const s = msg.Spawned as { request_id: string; agent: AgentInfo; notices?: unknown }
-      const answer: SpawnAnswer = { agent: s.agent, notices: readLaunchNotices(s.notices) }
+      const s = msg.Spawned as {
+        request_id: string
+        agent: AgentInfo
+        notices?: unknown
+        notice_token?: unknown
+        notices_changed?: unknown
+      }
+      const answer: SpawnAnswer = {
+        agent: s.agent,
+        notices: readLaunchNotices(s.notices),
+        noticeToken: readNoticeToken(s.notice_token),
+        noticesChanged: s.notices_changed === true,
+      }
       this.resolvePending(s.request_id, answer)
       return
     }
@@ -902,9 +914,11 @@ export class ProtocolClient implements AgentClient {
    * Resending an activation of the same id before the answer arrives is forbidden too (two requests land together in the daemon's check/register window).
    * Canonical contract: 「the call contract of the activation set」 at the head of `AgentCommand` in `crates/engram-dashboard-protocol/src/messages.rs`.
    */
-  // ADR-0491: no delivery field — notice delivery stays withheld until the launch-notice popup exists.
+  // ADR-0491: the screen's launch-notice popup records the set by acknowledging it (`agent.noticesShown`).
   spawnAgent(cwd: string, backend: AgentBackendKind): Promise<SpawnAnswer> {
-    return this.sendCommand<SpawnAnswer>((request_id) => ({ SpawnByCwd: { cwd, backend, request_id } }))
+    return this.sendCommand<SpawnAnswer>((request_id) => ({
+      SpawnByCwd: { cwd, backend, request_id, delivery: 'PopupAcknowledged' },
+    }))
   }
   killAgent(agentId: string): Promise<void> {
     return this.sendCommand<void>((request_id) => ({ Kill: { agent_id: agentId, request_id } }))

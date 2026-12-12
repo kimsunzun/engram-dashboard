@@ -15,8 +15,8 @@ import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
 import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
 import SettingsSlot from '../../slots/settings/SettingsSlot'
-import PendingScreenSlot from '../../slots/PendingScreenSlot'
 import LibrarySlot from '../../slots/library/LibrarySlot'
+import AgentPresetsSlot from '../../slots/agent-presets/AgentPresetsSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
 import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
@@ -211,9 +211,9 @@ const SlotBody = memo(function SlotBody({
   const isReferenceGraph = node.content.type === 'reference_graph'
   const isSettings = node.content.type === 'settings'
   const isLibrary = node.content.type === 'library'
-  const isPendingScreen = node.content.type === 'agent_presets'
+  const isAgentPresets = node.content.type === 'agent_presets'
   const hasContent =
-    agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isLibrary || isPendingScreen
+    agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isLibrary || isAgentPresets
   return (
     <div
       ref={borderRef}
@@ -286,8 +286,9 @@ const SlotBody = memo(function SlotBody({
         ) : node.content.type === 'library' ? (
           <LibrarySlot slotId={node.id} number={node.content.number} />
         ) : node.content.type === 'agent_presets' ? (
-          <PendingScreenSlot
+          <AgentPresetsSlot
             slotId={node.id}
+            agentId={node.content.agent_id}
             title={t('slot.presetsTitle', { agent: presetsAgentName(node.content.agent_id, agents, profiles) })}
           />
         ) : isForeign ? (

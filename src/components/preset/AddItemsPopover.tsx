@@ -10,10 +10,12 @@
 //   keys (Ctrl+Z …) keep working right after. A relink carries the `root_generation` read when the popover opened.
 // LLM path: the same edits are `preset.add` (by path — also what ⇐ adds) and `library.relink`; a person's unsaved draft has none
 //   (known gap G52 · M93).
+// An agent target (`AgentTargetEditor`) uses the same routes on its Presets area with no draft: a pick or a ⇐ add is attached at once
+//   (`agent.attachPreset` — the LLM's command too), and a relink re-points the agent with every other reference to the old path.
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
-import type { LibraryKind, LibraryStatusOk } from '../../api/busTypes'
+import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
 import { libraryNumberAround } from '../../commands/focusScope'
 import { t, type StringKey } from '../../i18n'
@@ -112,7 +114,8 @@ const POPOVER_STYLE: CSSProperties = {
 }
 
 export type AddItemsMode =
-  | { kind: 'add'; present: ReadonlySet<string>; presetPath: string; onAdd: (row: SearchRow) => void }
+  /** `presetPath` = the edited preset, which cannot pick itself; `null` = an agent target. */
+  | { kind: 'add'; present: ReadonlySet<string>; presetPath: string | null; onAdd: (row: SearchRow) => void }
   | { kind: 'relink'; from: string; onPick: (row: SearchRow) => void }
 
 export interface AddItemsPopoverProps {
@@ -197,16 +200,30 @@ export function RelinkButton({ name, onOpen }: { name: string; onOpen: (anchor: 
   )
 }
 
-export interface PresetAddingInput {
+/** An agent attach's outcome: how many went in and the line about the ones the daemon skipped, or why nothing went in. */
+export type AttachOutcome = { applied: number; skipped: string | null } | { failed: string }
+
+/** Where an agent target's adds go instead of a draft. */
+export interface AgentAttach {
+  /** Attaches `paths` after `after` (else at the end), one call after another in call order. */
+  attach: (paths: string[], after: string | null) => Promise<AttachOutcome>
+  /**
+   * `library.relink` — it re-points the agent's reference with every other one — queued after the agent's edits before it, so an edit
+   * queued after it sees the agent as the relink left it. Resolves its answer; rejects with its refusal.
+   */
+  relink: (from: string, to: string, generation: LibraryStatusOk['root_generation']) => Promise<LibraryRelinkOk>
+}
+
+export type PresetAddingInput = {
   /** The editor's root — its library slot number is the one ⇐ never takes from. */
   rootRef: RefObject<HTMLElement | null>
-  presetPath: string
-  /** The draft's lists shown; `null` before the first read. */
+  /** The edited preset — a pick cannot be itself; `null` = an agent target. */
+  presetPath: string | null
+  /** The lists shown — the draft's, or an agent's attached presets; `null` before the first read. */
   lists: DraftLists | null
   selected: SelectedRow | null
   readOnly: boolean
-  dispatch: (edit: DraftEdit) => void
-}
+} & ({ dispatch: (edit: DraftEdit) => void; agent?: undefined } | { agent: AgentAttach; dispatch?: undefined })
 
 export interface PresetAdding {
   /** "+" and "⇐" for a section header (`EditorSection`); none for folders (piece E) or a read-only editor. */
@@ -224,11 +241,16 @@ type Popover = {
   /** Where the focus goes back to when it closes. */
   back: Element | null
   relink: { from: string; generation: Promise<Generation> } | null
+  /**
+   * This opening's insertion point: several picks go in pick order, each after the one before (an agent's after the last one that
+   * went in). Its own, so a late answer of an earlier opening cannot move a later one's.
+   */
+  after: { current: string | null }
 }
 type Result = { text: string; warn: boolean }
 
 /** The editor's add routes — what `PresetEditor` wires into its section headers, its not-found rows and its body. */
-export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly, dispatch }: PresetAddingInput): PresetAdding {
+export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly, dispatch, agent }: PresetAddingInput): PresetAdding {
   const [popover, setPopover] = useState<Popover | null>(null)
   const [result, setResult] = useState<Result | null>(null)
   const [ownNumber, setOwnNumber] = useState<number | null>(null)
@@ -241,8 +263,8 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
   // The ⇐ add and a picked relink finish after an await: they read the lists and the insertion point as they are then.
   const latest = useRef({ lists, selected })
   latest.current = { lists, selected }
-  // Several picks of one opening go in pick order, each after the one before.
-  const after = useRef<string | null>(null)
+  // An agent's picks wait for the answer of the one before — each goes after the last one that went in.
+  const picking = useRef<Promise<void>>(Promise.resolve())
 
   const insertionPoint = (section: EntrySection): string | null => {
     const row = latest.current.selected
@@ -259,10 +281,32 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
   const openAdd = (section: EntrySection) => {
     const header = rootRef.current?.querySelector(`[data-editor-section="${section}"]`)?.firstElementChild
     if (!header) return
-    after.current = insertionPoint(section)
     setResult(null)
     // The header's first button is its "+".
-    setPopover({ section, anchor: header.getBoundingClientRect(), back: header.querySelector('button'), relink: null })
+    setPopover({
+      section,
+      anchor: header.getBoundingClientRect(),
+      back: header.querySelector('button'),
+      relink: null,
+      after: { current: insertionPoint(section) },
+    })
+  }
+  const addPicked = (section: EntrySection, path: string, after: { current: string | null }) => {
+    if (agent === undefined) {
+      dispatch({ type: 'add', section, entries: [{ path, backend: null }], after: after.current })
+      after.current = path
+      return
+    }
+    picking.current = picking.current.then(async () => {
+      setResult(null)
+      const outcome = await agent.attach([path], after.current)
+      if ('failed' in outcome) {
+        setResult({ warn: true, text: outcome.failed })
+        return
+      }
+      if (outcome.applied > 0) after.current = path
+      if (outcome.skipped !== null) setResult({ warn: true, text: outcome.skipped })
+    })
   }
 
   const addSelected = async (section: EntrySection, number: number) => {
@@ -293,23 +337,37 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
       })
     }
     const otherKind = paths.length - fitting.length - unread.length
-    const cycle = section === 'presets' ? fitting.filter(path => path === presetPath).length : 0
+    const cycle = section === 'presets' && presetPath !== null ? fitting.filter(path => path === presetPath).length : 0
     const already = present(section)
     const fresh = fitting.filter(path => !(section === 'presets' && path === presetPath) && !already.has(path))
     const repeated = fitting.length - cycle - fresh.length
+    // An agent's add counts what the daemon attached, and says what it skipped.
+    let added = fresh.length
+    let daemonSkipped: string | null = null
     if (fresh.length > 0) {
-      dispatch({ type: 'add', section, entries: fresh.map(path => ({ path, backend: null })), after: insertionPoint(section) })
+      if (agent === undefined) {
+        dispatch({ type: 'add', section, entries: fresh.map(path => ({ path, backend: null })), after: insertionPoint(section) })
+      } else {
+        const outcome = await agent.attach(fresh, insertionPoint(section))
+        if ('failed' in outcome) {
+          setResult({ warn: true, text: outcome.failed })
+          return
+        }
+        added = outcome.applied
+        daemonSkipped = outcome.skipped
+      }
     }
     // R24: a partial add says in one line what went in and why the rest did not.
-    if (otherKind + cycle + repeated + unread.length > 0) {
-      const parts = [t('presetEditorC.added', { n: String(fresh.length) })]
+    if (otherKind + cycle + repeated + unread.length > 0 || daemonSkipped !== null) {
+      const parts = [t('presetEditorC.added', { n: String(added) })]
       if (unread.length > 0) {
         parts.push(t('presetEditorC.skippedUnread', { n: String(unread.length), why: refusalText(unread[0]) }))
       }
       if (cycle > 0) parts.push(t('presetEditorC.skippedCycle', { n: String(cycle) }))
       if (otherKind > 0) parts.push(t('presetEditorC.skippedKind', { n: String(otherKind) }))
       if (repeated > 0) parts.push(t('presetEditorC.skippedPresent', { n: String(repeated) }))
-      setResult({ warn: fresh.length === 0, text: parts.join(' · ') })
+      if (daemonSkipped !== null) parts.push(daemonSkipped)
+      setResult({ warn: added === 0 || daemonSkipped !== null, text: parts.join(' · ') })
     }
   }
 
@@ -323,7 +381,7 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
     )
     // The relinked row keeps its element (rows are keyed by place), while its [Relink] goes once the item is found.
     const back = anchor.closest('[role="listitem"]') ?? anchor
-    setPopover({ section, anchor: anchor.getBoundingClientRect(), back, relink: { from: path, generation } })
+    setPopover({ section, anchor: anchor.getBoundingClientRect(), back, relink: { from: path, generation }, after: { current: null } })
     // R19: the old folder is read again first, so a name changed outside Engram shows in the search; a change it finds comes back
     //   as `library-changed` and the search re-reads.
     const slash = path.lastIndexOf('/')
@@ -350,8 +408,11 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
       return
     }
     try {
-      const answer = await agentClient.busCommand('library.relink', { from, to, root_generation: mounts.generation })
-      if (answer.fixed.length > 0) {
+      const answer =
+        agent !== undefined
+          ? await agent.relink(from, to, mounts.generation)
+          : await agentClient.busCommand('library.relink', { from, to, root_generation: mounts.generation })
+      if (agent === undefined && answer.fixed.length > 0) {
         dispatch({ type: 'applyPathMap', map: Object.fromEntries(answer.fixed.map(pair => [pair.from, pair.to])) })
       }
       const parts = [answer.more > 0 ? t('presetEditorC.relinkedMore', { n: String(answer.more) }) : t('presetEditorC.relinked')]
@@ -395,7 +456,7 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
 
   let open: ReactNode = null
   if (popover !== null) {
-    const { section, anchor, relink } = popover
+    const { section, anchor, relink, after } = popover
     const mode: AddItemsMode =
       relink !== null
         ? { kind: 'relink', from: relink.from, onPick: row => void relinkTo(relink.from, row.path, relink.generation, popover.back) }
@@ -403,10 +464,7 @@ export function usePresetAdding({ rootRef, presetPath, lists, selected, readOnly
             kind: 'add',
             present: new Set((lists?.[section] ?? []).map(e => e.path)),
             presetPath,
-            onAdd: row => {
-              dispatch({ type: 'add', section, entries: [{ path: row.path, backend: null }], after: after.current })
-              after.current = row.path
-            },
+            onAdd: row => addPicked(section, row.path, after),
           }
     open = <AddItemsPopover key={`${section}:${relink?.from ?? ''}`} section={section} anchor={anchor} mode={mode} onClose={close} />
   }

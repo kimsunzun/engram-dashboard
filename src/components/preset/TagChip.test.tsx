@@ -81,7 +81,7 @@ const INNER = preset('team/inner.yaml', { instructions: [{ path: 'team/n.md', ba
 async function mount(props: Partial<PresetEditorProps> = {}) {
   render(
     <LibraryQueryProvider>
-      <PresetEditor path={ROOT} {...props} />
+      <PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />
     </LibraryQueryProvider>,
   )
   await advance()

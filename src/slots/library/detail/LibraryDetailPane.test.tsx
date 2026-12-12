@@ -11,14 +11,20 @@ const os = vi.hoisted(() => ({ openPath: vi.fn(async (_file: unknown): Promise<u
 vi.mock('../../../api/localOs', () => ({ openPath: (file: unknown) => os.openPath(file) }))
 const shell = vi.hoisted(() => ({ focusLast: vi.fn(async (_agentId: string): Promise<boolean> => true) }))
 vi.mock('../../../api/libraryScreenCommand', () => ({ focusLast: (agentId: string) => shell.focusLast(agentId) }))
+const graph = vi.hoisted(() => ({ show: vi.fn(async (_target: unknown): Promise<void> => {}) }))
+vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../commands/referenceGraphCommands')>()),
+  showInReferenceGraph: (target: unknown) => graph.show(target),
+}))
 
 import { BusCommandError } from '../../../api/agentClient'
+import { __resetRegistryForTest, CommandFailure, register } from '../../../commands/registry'
 import type { FileTextRow, LibraryReadOk, LibraryStatusOk } from '../../../api/busTypes'
 import type { ViewStates } from '../../../../src-tauri/bindings/ViewStates'
 import type { LibraryActions } from '../libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider, type LibraryQuery } from '../libraryQueries'
 import { refreshLibraryViewStates, resetLibraryViewStoreForTest, type LibraryViewState } from '../libraryViewStore'
-import LibraryDetailPane from './LibraryDetailPane'
+import LibraryDetailPane, { ItemDetail } from './LibraryDetailPane'
 import { KEEP_OLD_MS, READ_SETTLE_MS } from './useDetailRead'
 
 
@@ -144,6 +150,8 @@ beforeEach(() => {
   os.openPath.mockImplementation(async () => ({ outcome: 'opened' }))
   shell.focusLast.mockReset()
   shell.focusLast.mockImplementation(async () => true)
+  graph.show.mockReset()
+  graph.show.mockImplementation(async () => {})
 })
 
 afterEach(() => {
@@ -644,5 +652,101 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
     fireEvent.keyDown(screen.getByRole('option', { name: 'refs/a.md' }), { key: 'Enter' })
     await advance(0)
     expect(os.openPath).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('LibraryDetailPane — the header Graph button (OD6 · Q10)', () => {
+  it("an item's header ends with Graph (icon + label), which shows it in the reference graph", async () => {
+    readsFrom({ 'team/a.md': readOk('team/a.md') })
+    renderPane(view(['team/a.md'], ['instruction']))
+    await advance(READ_SETTLE_MS)
+    const button = screen.getByRole('button', { name: 'Graph' })
+    expect(button.getAttribute('title')).toBe('Show in reference graph')
+    expect(button.querySelector('svg')).not.toBeNull()
+    // The right end: after the heading, in the same header row.
+    const header = document.querySelector('[data-detail-header]')!
+    expect(header.textContent).toBe('a.md')
+    // The right end: the last child of the one header row that holds the heading.
+    const headerRow = button.parentElement!
+    expect(headerRow.contains(header)).toBe(true)
+    expect(headerRow.lastElementChild).toBe(button)
+    expect(headerRow.firstElementChild!.contains(header)).toBe(true)
+    fireEvent.click(button)
+    expect(graph.show).toHaveBeenCalledWith({ item: 'team/a.md' })
+  })
+
+  it('a failure shows in the status line', async () => {
+    readsFrom({ 'team/a.md': readOk('team/a.md') })
+    graph.show.mockImplementation(async () => {
+      throw new Error('no viewer')
+    })
+    renderPane(view(['team/a.md'], ['instruction']))
+    await advance(READ_SETTLE_MS)
+    fireEvent.click(screen.getByRole('button', { name: 'Graph' }))
+    await advance(0)
+    expect(screen.getByRole('status').textContent).toBe('a.md could not be shown in the reference graph: no viewer')
+  })
+
+  it('a folder, a file of no kind and the editor row card (no showInGraph link) have no Graph button', async () => {
+    renderPane(view(['team/docs'], ['folder']))
+    await advance(READ_SETTLE_MS * 2)
+    expect(screen.queryByRole('button', { name: 'Graph' })).toBeNull()
+    cleanup()
+
+    readsFrom({ 'team/x.bin': readOk('team/x.bin', {}, { kind: null }) })
+    renderPane(view(['team/x.bin'], ['file']))
+    await advance(READ_SETTLE_MS)
+    expect(document.querySelector('[data-detail-header]')!.textContent).toBe('x.bin')
+    expect(screen.queryByRole('button', { name: 'Graph' })).toBeNull()
+    cleanup()
+
+    readsFrom({ 'team/a.md': readOk('team/a.md') })
+    render(
+      <LibraryQueryProvider>
+        <ItemDetail
+          path="team/a.md"
+          status={statusOf()}
+          links={{ revealPreset: async () => {}, showAgent: async () => true, setCollapse: async () => {} }}
+        />
+      </LibraryQueryProvider>,
+    )
+    await advance(READ_SETTLE_MS)
+    expect(document.querySelector('[data-detail-header]')!.textContent).toBe('a.md')
+    expect(screen.queryByRole('button', { name: 'Graph' })).toBeNull()
+  })
+})
+
+describe('LibraryDetailPane — round 1: graph NOT_FOUND and the agent-link rule (SD17 · CP5)', () => {
+  afterEach(() => __resetRegistryForTest())
+
+  it('an item the graph has no node for says it is not in the reference graph', async () => {
+    readsFrom({ 'team/a.md': readOk('team/a.md') })
+    graph.show.mockRejectedValue(new CommandFailure('NOT_FOUND', 'item not in graph'))
+    renderPane(view(['team/a.md'], ['instruction']))
+    await advance(READ_SETTLE_MS)
+    fireEvent.click(screen.getByRole('button', { name: 'Graph' }))
+    await advance(0)
+    expect(screen.getByRole('status').textContent).toBe('Not in the reference graph')
+  })
+
+  it('an agent with no open preset slot selects its agent tree row (agentTree.select); selected: false says so', async () => {
+    readsFrom({ 'team/a.md': readOk('team/a.md', { agents_direct: [{ id: 'id-7', name: 'reviewer' }] }) })
+    shell.focusLast.mockImplementation(async () => false)
+    let answer = { selected: true }
+    const select = vi.fn(async () => answer)
+    register({ id: 'agentTree.select', title: () => 'select', run: select })
+    renderPane(view(['team/a.md'], ['instruction']))
+    await openToggles(['detail.agents'])
+    await advance(READ_SETTLE_MS)
+    fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
+    await advance(0)
+    expect(shell.focusLast).toHaveBeenCalledWith('id-7')
+    expect(select).toHaveBeenCalledWith({ agent: 'id-7' }, { human: true })
+    expect(screen.queryByRole('status')).toBeNull()
+
+    answer = { selected: false }
+    fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
+    await advance(0)
+    expect(screen.getByRole('status').textContent).toBe('No preset slot is open for this agent.')
   })
 })

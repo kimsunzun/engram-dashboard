@@ -50,8 +50,8 @@ vi.mock('./tree/LibraryTreePane', () => ({
 vi.mock('./list/LibraryListPane', () => ({ default: () => <p data-testid="list-pane" /> }))
 vi.mock('./detail/LibraryDetailPane', () => ({ default: () => <p data-testid="detail-pane" /> }))
 vi.mock('../../components/preset/PresetEditor', () => ({
-  default: ({ path, readOnly }: { path: string; readOnly?: boolean }) => (
-    <p data-testid="preset-editor" data-path={path} data-read-only={String(readOnly === true)} />
+  default: ({ target, readOnly }: { target: { kind: 'preset'; path: string }; readOnly?: boolean }) => (
+    <p data-testid="preset-editor" data-path={target.path} data-read-only={String(readOnly === true)} />
   ),
 }))
 

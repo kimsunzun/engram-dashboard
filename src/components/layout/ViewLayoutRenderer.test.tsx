@@ -114,6 +114,11 @@ vi.mock('../../slots/library/LibrarySlot', () => ({
     <div data-testid="library-slot" data-slot-id={slotId} data-number={number} />
   ),
 }))
+vi.mock('../../slots/agent-presets/AgentPresetsSlot', () => ({
+  default: ({ slotId, agentId, title }: { slotId: string; agentId: string; title: string }) => (
+    <div data-testid="agent-presets-slot" data-slot-id={slotId} data-agent-id={agentId} data-title={title} />
+  ),
+}))
 vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
   default: () => <div data-testid="reference-graph-slot" />,
 }))
@@ -348,61 +353,45 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
-  // ADR-0428: until the screen is built, a stand-in names the slot — never the empty-slot "+", which invites replacing it.
-  it('content.type=agent_presets slot → the stand-in panel names it and fills the slot (no +)', () => {
+  // ADR-0428
+  it('content.type=agent_presets slot → AgentPresetsSlot mounts with its slot, its agent and its title and fills the slot (no +)', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-1' })} focusedSlotId={null} />)
-    const panel = frameOf('s1').querySelector('[data-slot-pending]')
-    expect(panel?.textContent).toContain('This screen is not built yet.')
+    const slot = screen.getByTestId('agent-presets-slot')
+    expect(slot.getAttribute('data-slot-id')).toBe('s1')
+    expect(slot.getAttribute('data-agent-id')).toBe('a-1')
+    expect(slot.getAttribute('data-title')).toBe('Presets - Agent')
     expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
     expect(borderOf('s1').style.overflow).toBe('hidden')
   })
 
-  it('the stand-in panel is a region named by its title, described by its line, with a visible keyboard focus ring', () => {
-    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-1' })} focusedSlotId={null} />)
-    const panel = frameOf('s1').querySelector<HTMLElement>('[data-slot-pending]')!
-    expect(panel.getAttribute('role')).toBe('region')
-    expect(panel.getAttribute('aria-label')).toBe('Presets - Agent')
-    const described = document.getElementById(panel.getAttribute('aria-describedby') ?? '')
-    expect(described?.textContent).toBe('This screen is not built yet.')
-    // Tailwind 4: outline-none would turn the focus-visible ring's outline style off (jsdom computes no Tailwind, so the classes are checked).
-    expect(panel.className.split(' ')).toEqual(
-      expect.arrayContaining(['focus-visible:outline', 'focus-visible:outline-1', 'focus-visible:outline-accent']),
-    )
-    expect(panel.className.split(' ')).not.toContain('outline-none')
-    // The title is primary text in the theme's foreground; the line under it stays muted.
-    expect(panel.querySelector('span')?.className).toBe('text-foreground')
-    expect(described?.className).toBe('text-muted')
-  })
-
-  // The panel names the agent as the tree does — the shell's tab name for the slot is the daemon's display name, the same rule (ADR-0101).
-  it('content.type=agent_presets slot of an asleep agent with a rename → the panel names it by the rename, not the creation name', () => {
+  // The slot names the agent as the tree does — the shell's tab name for the slot is the daemon's display name, the same rule (ADR-0101).
+  it('content.type=agent_presets slot of an asleep agent with a rename → the slot is named by the rename, not the creation name', () => {
     agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: 'QA shown', cwd: '/tmp/agentcwd', parent_id: null, created_at: 0, epoch: 1 }]
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
-    const panel = frameOf('s1').querySelector('[data-slot-pending]')!
-    expect(panel.getAttribute('aria-label')).toBe('Presets - QA shown')
-    expect(panel.textContent).toContain('Presets - QA shown')
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - QA shown')
   })
 
-  it('content.type=agent_presets slot of an asleep agent without a rename → the panel names it by its folder', () => {
+  it('content.type=agent_presets slot of an asleep agent without a rename → the slot is named by its folder', () => {
     agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: null, cwd: 'C:\\data\\agentcwd', parent_id: null, created_at: 0, epoch: 1 }]
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
-    expect(frameOf('s1').querySelector('[data-slot-pending]')?.getAttribute('aria-label')).toBe('Presets - agentcwd')
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - agentcwd')
   })
 
   // The tree names a live agent by its profile's rename, else its session's folder (`mergeTreeNodes` → `treeDisplayName`) — not by
   //   `AgentInfo.name` and not by the profile's own folder, so all three differ here.
-  it('content.type=agent_presets slot of a live agent → the panel names it by the folder of its session, as the tree does', () => {
+  it('content.type=agent_presets slot of a live agent → the slot is named by the folder of its session, as the tree does', () => {
     agentStoreState.agents = [{ id: 'a-9', name: 'roster-name', cwd: '/tmp/agentcwd', status: { type: 'Running' }, capabilities: {} }]
     agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: null, cwd: '.', parent_id: null, created_at: 0, epoch: 1 }]
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
-    expect(frameOf('s1').querySelector('[data-slot-pending]')?.getAttribute('aria-label')).toBe('Presets - agentcwd')
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - agentcwd')
   })
 
-  it('content.type=agent_presets slot → the stand-in panel names the agent, the agent word when the roster lacks it', () => {
+  it('content.type=agent_presets slot → the slot names the agent, the agent word when the roster lacks it', () => {
     render(
       <ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'nobody' })} focusedSlotId={null} />,
     )
-    expect(frameOf('s1').querySelector('[data-slot-pending]')?.textContent).toContain('Presets - Agent')
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - Agent')
     expect(emptyIcons()).toHaveLength(0)
   })
 

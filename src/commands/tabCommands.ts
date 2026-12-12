@@ -3,7 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
-import { LaunchRefusedError, readLaunchBlocked, readLaunchNotices } from '../api/agentClient'
+import { LaunchRefusedError, readLaunchBlocked, readLaunchNotices, readNoticeToken } from '../api/agentClient'
 import type {
   LayoutNode,
   SlotContent,
@@ -16,7 +16,7 @@ import type {
 import { t } from '../i18n'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
 import { matchDeclaredSpelling } from './enumArg'
-import { register } from './registry'
+import { CommandFailure, register } from './registry'
 import { readWindowLabelFromHash, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 
@@ -347,13 +347,19 @@ function isSpawnIntoRefusal(e: unknown): e is SpawnIntoRefusal {
 
 /**
  * A `spawn_into` refusal handed to the screen's launch consumer, then made the thrown error: a launch block or a created-asleep agent
- * is a [`LaunchRefusedError`]; the notices of a start that was not placed reach the consumer too. Any other rejection passes as is.
+ * is a [`LaunchRefusedError`]; a start that was not placed is a `CONFLICT` [`CommandFailure`] with `{agent_id, notices}` — the shell
+ * bus `agent.spawnInto`'s placement refusal — and its notices reach the consumer too, shown and never acknowledged (a refusal
+ * carries no token, so the set shows again on the next launch). Any other rejection passes as is.
  */
 // ADR-0348
 // ADR-0491
 function spawnIntoFailure(e: unknown): unknown {
   if (!isSpawnIntoRefusal(e)) return e
-  if (e.live_agent_id) receiveLaunchNotices(e.live_agent_id, readLaunchNotices(e.notices))
+  if (e.live_agent_id) {
+    const notices = readLaunchNotices(e.notices)
+    receiveLaunchNotices(e.live_agent_id, notices, null)
+    return new CommandFailure('CONFLICT', e.message, { agent_id: e.live_agent_id, notices })
+  }
   if (e.launch_blocked == null && e.created_agent_id == null) return new Error(e.message)
   const refusal = new LaunchRefusedError(e.message, readLaunchBlocked(e.launch_blocked), e.created_agent_id)
   receiveLaunchRefusal(null, refusal)
@@ -364,7 +370,12 @@ register({
   id: 'agent.spawnInto',
   title: () => t('agent.spawnInto'),
   category: 'agent',
-  // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Returns the new AgentId; its launch notices and a refusal's block reasons go to the screen's launch consumer (ADR-0491). Slot policy and failure visibility are the backend's.
+  // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Slot policy and failure visibility are the backend's.
+  // ADR-0491: answers `{agent_id, notices}` like the shell bus `agent.spawnInto` — the notice rows a person sees in the popup
+  //   (failure-reporting rule e); they and a refusal's block reasons also go to the screen's launch consumer, which shows them
+  //   and acknowledges the answer's token. A refusal carries `code` / `args` on the thrown error (`spawnIntoFailure`). This
+  //   command has no `help`, so it is not on the bus — an in-window caller (`__engramCmd`) reads them; were it relayed, the
+  //   shell would keep `args` only for `CONFLICT` / `NOT_FOUND` (`WEBVIEW_ERROR_CODES`).
   // ★FIX 5★: tab/slot get UUID validation before invoke (bad value → throw before the spawn).
   run: args => {
     const cwd = args?.cwd
@@ -380,8 +391,9 @@ register({
       cwd,
     }).then(
       (answer) => {
-        receiveLaunchNotices(answer.agent_id, readLaunchNotices(answer.notices))
-        return answer.agent_id
+        const notices = readLaunchNotices(answer.notices)
+        receiveLaunchNotices(answer.agent_id, notices, readNoticeToken(answer.notice_token))
+        return { agent_id: answer.agent_id, notices }
       },
       (e: unknown) => {
         throw spawnIntoFailure(e)

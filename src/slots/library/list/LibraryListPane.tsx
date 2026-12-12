@@ -3,7 +3,8 @@
 //   gesture is a `libraryView.*` write (`actions`) and the list redraws from the shell's notice. The search text is not view state.
 // Each gesture's LLM path: navigate / select / setLayout / back / forward = the shell bus commands `libraryView.*`; New = the daemon's
 //   `library.newFolder` / `library.newFile`, the name edit after it = `library.rename`, Refresh = `library.refresh`, search =
-//   `library.list {folder, query}`; a double-click's open is the screen-only `os_open_path` (ADR-0496).
+//   `library.list {folder, query}`, "Show in reference graph" = `referenceGraph.show {item}` (its own group before Refresh, on item
+//   rows only — a plain folder is no graph node); a double-click's open is the screen-only `os_open_path` (ADR-0496).
 // ADR-0428
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
@@ -12,6 +13,7 @@ import { X } from 'lucide-react'
 import { agentClient } from '../../../api/clientFactory'
 import { openPath } from '../../../api/localOs'
 import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
+import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
 import ContextMenu, { type ContextMenuItem } from '../../../components/ui/ContextMenu'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
@@ -378,6 +380,23 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
             newMenu(item.path, item.kind === 'Skill' || item.kind === 'Hook')
           : newMenu(folder, hookTakenHere),
       )
+    }
+    // The research order (`docs/research/tree-context-menu-order-2026-12-06.md`): the references group sits after create and
+    //   transfer, before modify and Refresh.
+    if (isGraphItemKind(item.kind)) {
+      rows.push({
+        id: 'show-in-graph',
+        label: t('graphLinks.showInGraph'),
+        separatorBefore: rows.length > 0,
+        onSelect: () => {
+          setNotice(null)
+          const target = { item: item.path }
+          showInReferenceGraph(target).catch((e: unknown) => {
+            console.error(`[LibraryListPane] referenceGraph.show failed: ${String(e)}`)
+            setNotice(graphFailureText(target, item.name, e, err => (err instanceof Error ? err.message : String(err))))
+          })
+        },
+      })
     }
     rows.push({ ...refreshItem, separatorBefore: rows.length > 0 })
     setMenu({ x: e.clientX, y: e.clientY, items: rows })

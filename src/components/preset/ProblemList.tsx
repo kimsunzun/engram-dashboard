@@ -1,5 +1,6 @@
 // The problem list under the editor's head (PRD R51 · SD44): one line per problem in the daemon's words (`blockReasonText`, the
-//   same wording as the row marks), ⚠ for what a launch skips and ⛔ in the blocking colour for what blocks it. Hidden when empty;
+//   same wording as the row marks), ⚠ for what a launch skips and ⛔ in the blocking colour for what blocks it, then the launch
+//   notices the host puts in (an agent's codex terminal omissions — SD19) as ⚠ lines that press nowhere. Hidden when empty;
 //   a long list shows its first lines, then "+N more". A line whose problem names a row is pressable — the editor then takes the
 //   person to that row.
 
@@ -28,19 +29,25 @@ export function ProblemMark({ blocking }: { blocking: boolean }) {
   )
 }
 
+type Line = { row: ProblemRow } | { notice: string }
+
 export default function ProblemList({
   rows,
+  notices = [],
   canPress,
   onPress,
 }: {
   rows: readonly ProblemRow[]
+  /** Launch notice lines, already worded — after the problem rows. */
+  notices?: readonly string[]
   canPress: (row: ProblemRow) => boolean
   onPress: (row: ProblemRow) => void
 }) {
   const [all, setAll] = useState(false)
-  if (rows.length === 0) return null
-  const shown = all ? rows : rows.slice(0, PROBLEM_LINES_SHOWN)
-  const hidden = rows.length - shown.length
+  const lines: Line[] = [...rows.map(row => ({ row })), ...notices.map(notice => ({ notice }))]
+  if (lines.length === 0) return null
+  const shown = all ? lines : lines.slice(0, PROBLEM_LINES_SHOWN)
+  const hidden = lines.length - shown.length
   return (
     <div
       data-problem-list=""
@@ -48,7 +55,17 @@ export default function ProblemList({
       style={{ maxHeight: PROBLEM_LIST_MAX_HEIGHT, borderBottom: '1px solid var(--border)' }}
     >
       <ul aria-label={t('presetEditor.problems')}>
-        {shown.map((row, i) => {
+        {shown.map((line, i) => {
+          if ('notice' in line) {
+            return (
+              <li key={i} data-problem-severity="warning" data-problem-notice="">
+                <p className="truncate px-1" title={line.notice}>
+                  <ProblemMark blocking={false} /> <span>{line.notice}</span>
+                </p>
+              </li>
+            )
+          }
+          const { row } = line
           const blocking = severityOf(row) === 'blocking'
           const text = problemLine(row)
           const content = (

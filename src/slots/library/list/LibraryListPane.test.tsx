@@ -11,9 +11,15 @@ vi.mock('../../../api/clientFactory', () => ({
   agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
 }))
 
+const graph = vi.hoisted(() => ({ show: vi.fn(async (_target: unknown): Promise<void> => {}) }))
+vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../commands/referenceGraphCommands')>()),
+  showInReferenceGraph: (target: unknown) => graph.show(target),
+}))
+
 import { BusCommandError } from '../../../api/agentClient'
 import { LIBRARY_COMMANDS } from '../../../commands/keybindings'
-import { __resetRegistryForTest, getCommand } from '../../../commands/registry'
+import { __resetRegistryForTest, CommandFailure, getCommand } from '../../../commands/registry'
 import type { LibraryActions } from '../libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../libraryQueries'
 import type { LibraryViewState } from '../libraryViewStore'
@@ -927,5 +933,69 @@ describe('LibraryListPane — review round 2', () => {
     expect(screen.queryByText(/No results for/)).toBeNull()
     await act(async () => answerNext(answer([])))
     expect(await screen.findByText('No results for "zzz" in m')).toBeTruthy()
+  })
+})
+
+describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', () => {
+  /** The open menu's top rows in order, `|` for a separator. */
+  const menuShape = () => {
+    const menu = document.querySelector('[role="menu"]')!
+    return [...menu.children].flatMap(child => {
+      const id = child
+        .querySelector('[data-library-list-menu-item], [data-library-list-menu-container]')!
+        .getAttribute(child.querySelector('[data-library-list-menu-container]') ? 'data-library-list-menu-container' : 'data-library-list-menu-item')
+      return child.querySelector(':scope > [role="separator"]') ? ['|', id] : [id]
+    })
+  }
+
+  beforeEach(() => {
+    graph.show.mockReset()
+    graph.show.mockImplementation(async () => {})
+  })
+
+  it('an item row has it in its own group directly before Refresh; a folder row has none', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('m/b.md'))
+    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'refresh'])
+    expect(menuItem('show-in-graph').textContent).toBe('Show in reference graph')
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(rowOf('m/skill'))
+    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'refresh'])
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(rowOf('m/a.yaml'))
+    expect(menuShape()).toEqual(['new', '|', 'show-in-graph', '|', 'refresh'])
+    fireEvent.mouseDown(document.body)
+    fireEvent.contextMenu(rowOf('m/sub'))
+    expect(menuShape()).toEqual(['open', 'new', '|', 'refresh'])
+  })
+
+  it('it shows the row in the reference graph; a failure shows in the dismissable line', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderPane()
+    await waitFor(() => expect(rowOf('m/skill')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('m/skill'))
+    fireEvent.click(menuItem('show-in-graph'))
+    expect(graph.show).toHaveBeenCalledWith({ item: 'm/skill' })
+
+    graph.show.mockRejectedValue(new Error('NOT_FOUND gone'))
+    fireEvent.contextMenu(rowOf('m/b.md'))
+    fireEvent.click(menuItem('show-in-graph'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('b.md could not be shown in the reference graph: NOT_FOUND gone'))
+
+    graph.show.mockRejectedValue(new CommandFailure('NOT_FOUND', 'item not in graph'))
+    fireEvent.contextMenu(rowOf('m/a.yaml'))
+    fireEvent.click(menuItem('show-in-graph'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Not in the reference graph'))
+  })
+
+  it('a search hit carries it too', async () => {
+    listAnswer = async args =>
+      args.query ? answer([row('m/sub/Abc.md', 'Instruction')]) : answer([row('m/b.md', 'Instruction')], [{ path: 'm/sub', name: 'sub' }])
+    renderPane()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'ab' } })
+    await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md']))
+    fireEvent.contextMenu(rowOf('m/sub/Abc.md'))
+    expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'refresh'])
   })
 })

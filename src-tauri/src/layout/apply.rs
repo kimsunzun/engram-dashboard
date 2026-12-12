@@ -212,12 +212,16 @@ pub trait AgentSpawner: Send + Sync {
 }
 
 /// A started agent. `notices` = the daemon's launch notice rows (`AgentEvent::Spawned.notices`, `[]` when absent),
-/// passed on undecoded — the shell does not know the agent types (ADR-0270).
+/// passed on undecoded — the shell does not know the agent types (ADR-0270). `notice_token` · `notices_changed` = the
+/// reply's acknowledgement token and changed flag, as received (`Spawned.notice_token` · `notices_changed`).
 // ADR-0348
+// ADR-0491
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedAgent {
     pub id: String,
     pub notices: Vec<serde_json::Value>,
+    pub notice_token: Option<String>,
+    pub notices_changed: bool,
 }
 
 /// Why a spawn-and-place did not end placed. `message` is the whole text (`Display`); the other fields are the
@@ -225,8 +229,9 @@ pub struct SpawnedAgent {
 /// - `launch_blocked` = the daemon's `{"reasons": […]}` object, verbatim;
 /// - `created_agent_id` = the daemon added this agent to the roster and it did not start — it is asleep and not placed;
 /// - `live_agent_id` = a spawn succeeded before the placement failed — this agent runs and is not placed;
-/// - `notices` = the rows of that spawn — the daemon may have recorded them as shown, so they must reach the caller
-///   with the failure.
+/// - `notices` = the rows of that spawn — a reply-recorded spawn (the bus `agent.spawnInto`) recorded them as shown,
+///   so they must reach the caller with the failure; a popup-acknowledged one (the Tauri `spawn_into`) carries no
+///   token here, so nothing records them and they show again on the next launch (ADR-0491).
 ///
 /// A refusal of the shell's own (validation, placement) has only `message` and, after a spawn, `live_agent_id` and
 /// `notices`.

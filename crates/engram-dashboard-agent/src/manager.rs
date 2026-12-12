@@ -111,17 +111,23 @@ impl SpawnOutcome {
     }
 }
 
-/// Whether the caller of an activation shows the returned notices to a reader (a person, an LLM, the CLI).
+/// Whether the caller of an activation shows the returned notices to a reader (a person, an LLM, the CLI), and when
+/// the set counts as shown.
 ///
-/// Notices are shown once per agent: only a caller that delivers them may mark them as seen, so only `Delivered`
-/// records the notice fingerprint ([`AgentProfile::notice_fingerprint`]). Either way the notices are returned and
-/// every launch logs them.
+/// Notices are shown once per agent: only a set a reader was shown may be marked as seen, so only `Delivered` and an
+/// acknowledged `OnAcknowledgement` record the notice fingerprint ([`AgentProfile::notice_fingerprint`]). Either way
+/// the notices are returned and every launch logs them.
 // ADR-0341
+// ADR-0491
 // TRD S25 §1-5 「Notices once per agent」
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeDelivery {
     /// The caller puts the notices on its success reply — a launch that started a process records their fingerprint.
     Delivered,
+    /// The caller shows them later (the screen's popup): a launch that started a process with a changed set answers a
+    /// token ([`Activated::notice_token`]), and the set is recorded only when [`AgentManager::notices_shown`] gets it
+    /// back — a reply lost with its window records nothing.
+    OnAcknowledgement,
     /// The caller does not show them — nothing is recorded, so the next delivering caller still gets the set.
     Withheld,
 }
@@ -147,6 +153,41 @@ pub struct Activated {
     // ADR-0341
     // ADR-0420
     pub notices: Vec<Notice>,
+    /// This launch's notice set differs from the one stored as shown — also for an empty set (X → none). `false` when
+    /// this call launched nothing.
+    // ADR-0491
+    pub notices_changed: bool,
+    /// With [`NoticeDelivery::OnAcknowledgement`] and a changed set: what the caller hands back to
+    /// [`AgentManager::notices_shown`] once it showed the set. `None` otherwise.
+    // ADR-0491
+    pub notice_token: Option<String>,
+}
+
+impl Activated {
+    /// A success that launched nothing (already running, or another request's launch) — no notices to show or record.
+    fn launched_nothing(info: AgentInfo) -> Self {
+        Self {
+            info,
+            notices: Vec::new(),
+            notices_changed: false,
+            notice_token: None,
+        }
+    }
+}
+
+/// A launch's notice set as the record compares and writes it ([`ProfileRegistry::record_notice_fingerprint`]).
+// ADR-0341
+struct ShownSet {
+    epoch: u32,
+    baseline: Option<String>,
+    fingerprint: String,
+}
+
+/// A set handed to an acknowledging caller and not acknowledged yet, with the token that acknowledges it.
+// ADR-0491
+struct PendingNotices {
+    token: String,
+    set: ShownSet,
 }
 
 /// A create ([`AgentManager::create_and_activate`]) that did not end in a started agent.
@@ -731,6 +772,12 @@ pub struct AgentManager {
     // ADR-0360
     early_exit_window: Duration,
 
+    /// Per agent, the last notice set handed out with [`NoticeDelivery::OnAcknowledgement`] and not acknowledged yet. In
+    /// memory only: a daemon restart forgets it, so the set shows again on the next launch. ★A leaf★: nothing else is
+    /// locked while it is held.
+    // ADR-0491
+    pending_notices: Mutex<HashMap<AgentId, PendingNotices>>,
+
     /// Test only — when filled, the spawn sends the command it assembled and the materials on it here and stops before launching the process
     /// (measures argv without a real CLI).
     #[cfg(test)]
@@ -868,6 +915,7 @@ impl AgentManager {
             inputs_pending,
             launch: LaunchPorts::noop(),
             early_exit_window: EARLY_EXIT_WINDOW,
+            pending_notices: Mutex::new(HashMap::new()),
             #[cfg(test)]
             spec_probe: Mutex::new(None),
         }
@@ -1093,9 +1141,13 @@ impl AgentManager {
     }
 
     /// Agent deletion (tree "delete") — a change with a caller: a save `Err` does not delete ([`PtyError::Store`]); a missing id also attempts a save, so in a refusal state it is `Err`.
+    /// A deletion also drops the agent's unacknowledged notice set — there is no profile left to record it on.
     // ADR-0291 R17 (E4)
+    // ADR-0491
     pub fn try_delete_agent(&self, id: AgentId) -> Result<(), PtyError> {
-        self.profiles.try_remove(id).map_err(PtyError::Store)
+        self.profiles.try_remove(id).map_err(PtyError::Store)?;
+        sync::lock(&self.pending_notices).remove(&id);
+        Ok(())
     }
 
     /// Display name override set/clear (tree "rename").
@@ -1837,9 +1889,12 @@ impl AgentManager {
     ///
     /// `delivery` = whether the caller shows them. With [`NoticeDelivery::Delivered`] a success that started a process
     ///   (a fresh start, or a resume — incl. a resume request that opened a new conversation) records the notice
-    ///   fingerprint; an activation that launched nothing (already running) or failed anywhere — before the process,
-    ///   or after it (`EarlyVerdict::LinkFailed`, an early exit, a diagnosed resume failure) — records nothing.
+    ///   fingerprint; with [`NoticeDelivery::OnAcknowledgement`] such a success with a changed set answers a token
+    ///   ([`Activated::notice_token`]) and the set is recorded only when [`AgentManager::notices_shown`] gets it back. An
+    ///   activation that launched nothing (already running) or failed anywhere — before the process, or after it
+    ///   (`EarlyVerdict::LinkFailed`, an early exit, a diagnosed resume failure) — records nothing and answers no token.
     // ADR-0341
+    // ADR-0491
     // TRD S25 §1-5 「Notices once per agent」
     /// `origin` = who asked ([`LaunchOrigin`]).
     pub fn activate_profile_reporting(
@@ -1907,10 +1962,7 @@ impl AgentManager {
             );
             // ★Writes nothing to 「the last failure」★: no activation was attempted — no failure to record, no ground to clear (as the moot branch of `spawn_agent`, ADR-0172).
             // No launch, so no notices and no fingerprint record either.
-            return Ok(Activated {
-                info: self.agent_info(&session),
-                notices: Vec::new(),
-            });
+            return Ok(Activated::launched_nothing(self.agent_info(&session)));
         }
 
         if mode == SpawnMode::Fresh {
@@ -1922,17 +1974,11 @@ impl AgentManager {
             // ADR-0172
             let (outcome, launched) = outcome?;
             return match outcome.into_info() {
-                Some(info) => Ok(Activated {
-                    info,
-                    notices: self.deliver_notices(profile.id, launched, delivery),
-                }),
+                Some(info) => Ok(self.deliver_notices(info, launched, delivery)),
                 // A moot spawn launched nothing — no notices.
                 None => self
                     .agent_info_by_id(profile.id)
-                    .map(|info| Activated {
-                        info,
-                        notices: Vec::new(),
-                    })
+                    .map(Activated::launched_nothing)
                     .map_err(|e| match e {
                         PtyError::NotFound(id) => PtyError::SpawnFailed(format!(
                             "another request is already starting agent {id}; this one did nothing"
@@ -1968,10 +2014,7 @@ impl AgentManager {
                         None => return Err(e),
                     },
                 };
-                Ok(Activated {
-                    info,
-                    notices: self.deliver_notices(profile.id, launched, delivery),
-                })
+                Ok(self.deliver_notices(info, launched, delivery))
             }
             RestoreOutcome::Failed { reason } => Err(PtyError::SpawnFailed(reason)),
             // Only resumable profiles enter, so other outcomes are unreachable (defensive Err). ★The defensive branch does not touch state★ — it does not know what happened and an assertive failure could stamp an
@@ -1982,28 +2025,92 @@ impl AgentManager {
         }
     }
 
-    /// The reply's notices of a successful caller activation — and, when the caller delivers them, the record that
-    /// this agent has been shown this set. `launched` is `None` when the activation launched nothing.
+    /// The answer of a successful caller activation with its notices — and, by `delivery`, the record that this agent
+    /// has been shown this set (`Delivered`) or the token that records it later (`OnAcknowledgement` with a changed
+    /// set). A launch of the same agent replaces the token handed out before. `launched` is `None` when the activation
+    /// launched nothing.
     /// ★Call only on a success the caller is answered with★ — a failure must not mark the set as seen.
     // ADR-0341
+    // ADR-0491
     fn deliver_notices(
         &self,
-        id: AgentId,
+        info: AgentInfo,
         launched: Option<LaunchNotices>,
         delivery: NoticeDelivery,
-    ) -> Vec<Notice> {
+    ) -> Activated {
         let Some(launched) = launched else {
-            return Vec::new();
+            return Activated::launched_nothing(info);
         };
-        if delivery == NoticeDelivery::Delivered {
-            self.profiles.record_notice_fingerprint(
-                id,
-                launched.epoch,
-                launched.baseline.as_deref(),
-                launched.fingerprint,
-            );
+        let id = info.id;
+        let changed = launched.baseline.as_deref() != Some(launched.fingerprint.as_str());
+        let set = ShownSet {
+            epoch: launched.epoch,
+            baseline: launched.baseline,
+            fingerprint: launched.fingerprint,
+        };
+        let mut table = sync::lock(&self.pending_notices);
+        let notice_token = match delivery {
+            NoticeDelivery::OnAcknowledgement if changed => {
+                let token = uuid::Uuid::new_v4().to_string();
+                table.insert(
+                    id,
+                    PendingNotices {
+                        token: token.clone(),
+                        set,
+                    },
+                );
+                Some(token)
+            }
+            NoticeDelivery::Delivered => {
+                table.remove(&id);
+                drop(table);
+                self.record_shown(id, set);
+                None
+            }
+            NoticeDelivery::OnAcknowledgement | NoticeDelivery::Withheld => {
+                table.remove(&id);
+                None
+            }
+        };
+        Activated {
+            info,
+            notices: launched.notices,
+            notices_changed: changed,
+            notice_token,
         }
-        launched.notices
+    }
+
+    /// `agent.noticesShown`: records the set handed out with `token` as shown for `id` — `true` = the record changed.
+    /// A token that is not the agent's latest (a later launch replaced it, it was used already, or the daemon
+    /// restarted since) records nothing; the record itself is the compare-and-set of
+    /// [`ProfileRegistry::record_notice_fingerprint`], so a set a later launch compared against is never overwritten.
+    // ADR-0491
+    pub fn notices_shown(&self, id: AgentId, token: &str) -> bool {
+        let pending = {
+            let mut table = sync::lock(&self.pending_notices);
+            match table.get(&id) {
+                Some(pending) if pending.token == token => table.remove(&id),
+                _ => None,
+            }
+        };
+        match pending {
+            Some(pending) => self.record_shown(id, pending.set),
+            None => {
+                tracing::debug!(agent = %id, "notices shown: not the agent's latest token — nothing recorded");
+                false
+            }
+        }
+    }
+
+    /// The one record of a shown set — [`ProfileRegistry::record_notice_fingerprint`] with what the launch compared.
+    // ADR-0341
+    fn record_shown(&self, id: AgentId, set: ShownSet) -> bool {
+        self.profiles.record_notice_fingerprint(
+            id,
+            set.epoch,
+            set.baseline.as_deref(),
+            set.fingerprint,
+        )
     }
 
     /// `launched` with the link's run notices appended — each logged first at `warn` (a run notice is an anomaly, and a
@@ -4100,12 +4207,70 @@ mod tests {
             let launched = AgentManager::with_run_notices(id, Some(launched), run.clone())
                 .expect("a launch that started a process");
             assert_eq!(launched.fingerprint, "plan");
+            let info = manager.agent_info_by_id(id).expect("the fixture's session");
             assert_eq!(
-                manager.deliver_notices(id, Some(launched), NoticeDelivery::Delivered),
+                manager
+                    .deliver_notices(info, Some(launched), NoticeDelivery::Delivered)
+                    .notices,
                 expected
             );
         }
         assert!(AgentManager::with_run_notices(id, None, run).is_none());
+    }
+
+    /// The unacknowledged token `id` holds, if any.
+    fn pending_token(manager: &AgentManager, id: AgentId) -> Option<String> {
+        sync::lock(&manager.pending_notices)
+            .get(&id)
+            .map(|pending| pending.token.clone())
+    }
+
+    /// A changed set launched by `epoch` against nothing recorded.
+    fn changed_set(epoch: u32, fingerprint: &str) -> LaunchNotices {
+        LaunchNotices {
+            epoch,
+            fingerprint: fingerprint.to_string(),
+            notices: Vec::new(),
+            baseline: None,
+        }
+    }
+
+    /// ★A launch that is not acknowledged drops the token handed out before★ — reply-recorded and withheld alike, in
+    /// the same incarnation (no epoch bump, so the record's compare-and-set alone would not stop the old token), and
+    /// so does deleting the agent.
+    // ADR-0491
+    #[test]
+    fn a_later_launch_or_a_delete_drops_the_unacknowledged_token() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let info = || manager.agent_info_by_id(id).expect("the fixture's session");
+        for later in [NoticeDelivery::Delivered, NoticeDelivery::Withheld] {
+            let token = manager
+                .deliver_notices(
+                    info(),
+                    Some(changed_set(4, "x")),
+                    NoticeDelivery::OnAcknowledgement,
+                )
+                .notice_token
+                .expect("a changed set has a token");
+            assert_eq!(pending_token(&manager, id), Some(token.clone()));
+            let answered = manager.deliver_notices(info(), Some(changed_set(4, "y")), later);
+            assert_eq!(answered.notice_token, None, "{later:?}");
+            assert_eq!(pending_token(&manager, id), None, "{later:?} drops it");
+            assert!(!manager.notices_shown(id, &token), "{later:?}");
+        }
+
+        let token = manager
+            .deliver_notices(
+                info(),
+                Some(changed_set(4, "x")),
+                NoticeDelivery::OnAcknowledgement,
+            )
+            .notice_token
+            .expect("a changed set has a token");
+        assert_eq!(pending_token(&manager, id), Some(token));
+        manager.try_delete_agent(id).expect("the delete saves");
+        assert_eq!(pending_token(&manager, id), None, "the delete drops it");
     }
 
     /// ★A delivered `Ready` finishes the decision **on the spot**★ — no window wait. A large backstop is given and the elapsed time measured; a decision that waits for time again is caught here.

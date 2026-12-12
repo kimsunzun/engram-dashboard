@@ -1294,6 +1294,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "agent.move",
             "agent.new",
             "agent.newAgentPreset",
+            "agent.noticesShown",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",

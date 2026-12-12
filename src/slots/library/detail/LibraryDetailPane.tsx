@@ -5,18 +5,20 @@
 // Nothing selected = the dimmed guidance line; a folder = name and location only (it is no item, so nothing is read); several =
 //   "N items selected", with counts per kind only when every path's kind is known (`selectionCounts`). The body is read through
 //   the guards in `useDetailRead`. A refused action or an agent with no open preset slot shows in one status line.
-// A preset name goes to that preset (`libraryView.reveal` — its place in the tree, selected); an agent name shows that agent's
-//   open preset slot (`slot.focusLast`, SD17). When none is open the status line says so — selecting the agent's tree row
-//   instead comes with step 13 ④, as does the header's Graph button (OD6).
+// A preset name goes to that preset (`libraryView.reveal` — its place in the tree, selected); an agent name follows the agent-link
+//   rule (`showAgentLink`, SD17): its open preset slot, else its agent tree row, else the status line says neither is there. The
+//   header's Graph button (icon + label at its right end, an item only — OD6)
+//   shows the item in the reference graph (`showInReferenceGraph` = `referenceGraph.show {item}`); a failure shows in the status line.
 // `ItemDetail` is also the preset editor's row card (`DetailFlyout`, PRD R15 — one component): its links come in as callbacks,
 //   so it is bound to no library number.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Folder, type LucideIcon } from 'lucide-react'
+import { ChevronDown, ChevronRight, Folder, Network, type LucideIcon } from 'lucide-react'
 
 import type { LibraryReadOk, LibraryStatusOk, SkillMemberRow } from '../../../api/busTypes'
-import { focusLast } from '../../../api/libraryScreenCommand'
 import { openPath, type LibraryFile } from '../../../api/localOs'
+import { showAgentLink } from '../../../commands/agentLinks'
+import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
 import { t } from '../../../i18n'
 import { lastPart } from '../../../lib/libraryPath'
 import { kindIcon } from '../kindIcon'
@@ -76,17 +78,29 @@ export default function LibraryDetailPane({ view, status, actions }: LibraryPane
     <ItemDetail
       path={path}
       status={status}
-      links={{ revealPreset: actions.reveal, showAgent: focusLast, setCollapse: actions.setCollapse }}
+      links={{
+        revealPreset: actions.reveal,
+        showAgent: async agentId => (await showAgentLink(agentId)) !== 'none',
+        setCollapse: actions.setCollapse,
+        showInGraph: item => showInReferenceGraph({ item }),
+      }}
     />
   )
 }
 
-function Header({ icon: Icon, name }: { icon: LucideIcon | null; name: string }) {
-  return (
+function Header({ icon: Icon, name, action }: { icon: LucideIcon | null; name: string; action?: ReactNode }) {
+  const title = (
     <h2 className="flex min-w-0 shrink-0 items-center gap-1 font-semibold" data-detail-header="">
       {Icon ? <Icon size={14} aria-hidden="true" className="shrink-0" /> : null}
       <span className="truncate">{name}</span>
     </h2>
+  )
+  if (action === undefined) return title
+  return (
+    <div className="flex min-w-0 shrink-0 items-center gap-1">
+      <div className="min-w-0 flex-1">{title}</div>
+      {action}
+    </div>
   )
 }
 
@@ -148,10 +162,15 @@ function SeveralView({ paths, counts }: { paths: string[]; counts: { kind: Selec
 export interface ItemDetailLinks {
   /** A preset name: go to that preset's place in the library. */
   revealPreset(path: string): Promise<void>
-  /** An agent name: show that agent's open preset slot; resolves whether one was open. */
+  /** An agent name: show that agent (its open preset slot, or where the host's rule takes it); resolves whether it was shown. */
   showAgent(agentId: string): Promise<boolean>
   /** Opens or collapses one of the toggles Library 1–4 share (`libraryView.setCollapse`). */
   setCollapse(id: string, open: boolean): Promise<void>
+  /**
+   * The header's Graph button: shows the item in the reference graph. Left out = no button — the editor row card has none (SD32);
+   * its row menu carries the entry instead.
+   */
+  showInGraph?(path: string): Promise<void>
 }
 
 /** One item's detail — header, location, toggles, body (PRD R15 · SD16). */
@@ -223,6 +242,23 @@ function ItemView({
       (e: unknown) => setNote(t('libraryDetail.focusFailed', { why: failureWhy(e) })),
     )
   }
+  const showInGraph = links.showInGraph
+  const graphButton =
+    showInGraph !== undefined && isGraphItemKind(kind) ? (
+      <button
+        type="button"
+        data-detail-graph=""
+        title={t('graphLinks.showInGraph')}
+        className="flex shrink-0 items-center gap-1 rounded px-1 hover:bg-[var(--row-hover-bg)]"
+        onClick={() => {
+          setNote(null)
+          showInGraph(path).catch((e: unknown) => setNote(graphFailureText({ item: path }, read.row.name, e, failureWhy)))
+        }}
+      >
+        <Network size={14} aria-hidden="true" />
+        {t('graphLinks.graph')}
+      </button>
+    ) : undefined
   const setToggle = (id: string, open: boolean) => {
     setNote(null)
     links.setCollapse(id, open).catch((e: unknown) => setNote(t('libraryDetail.toggleFailed', { why: failureWhy(e) })))
@@ -274,7 +310,7 @@ function ItemView({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-1">
-      <Header icon={kindIcon(kind)} name={read.row.name} />
+      <Header icon={kindIcon(kind)} name={read.row.name} action={graphButton} />
       <Location path={read.row.path} status={status} absolute={read.absolute} />
       <div className="flex shrink-0 flex-wrap gap-2">
         {toggles.map(toggle => {

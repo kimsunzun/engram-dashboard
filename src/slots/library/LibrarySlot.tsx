@@ -377,7 +377,7 @@ function RightPane(props: LibraryPaneProps) {
   const { selection, selection_kinds: kinds } = props.view
   if (selection.length === 1 && kinds.length === 1 && kinds[0] === 'preset') {
     const path = selection[0]
-    return <PresetEditor key={path} path={path} readOnly={path.startsWith(BUILT_IN_PREFIX)} />
+    return <PresetEditor key={path} target={{ kind: 'preset', path }} readOnly={path.startsWith(BUILT_IN_PREFIX)} />
   }
   return <LibraryDetailPane {...props} />
 }

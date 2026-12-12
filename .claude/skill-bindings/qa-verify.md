@@ -104,7 +104,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 - 명령 목록은 앱에게 묻는다: `node scripts/cdp.mjs eval "window.__engramCmd.list().map(c=>c.id).sort()"`.
 - 실행 = `window.__engramCmd.run('<id>', { … })`.
-- 에이전트 띄우기 = `run('agent.spawnInto', { cwd: '<$QA_TMP 아래 폴더>', backend: 'claude' | 'codex' })` → 새 AgentId. 끄기 = `run('agent.kill', { agentId })`.
+- 에이전트 띄우기 = `run('agent.spawnInto', { cwd: '<$QA_TMP 아래 폴더>', backend: 'claude' | 'codex' })` → `{ agent_id, notices }` (실행 알림 줄은 `notices`). 끄기 = `run('agent.kill', { agentId: <agent_id> })`.
 - 칸에 에이전트 올리기 = `run('layout.setSlotContent', { viewId, slotId, content: { type: 'agent', agent_id } })` — `viewId` · `slotId` 는 DOM 의 `[data-view-id]` · `[data-slot-id]`.
 - 챗(JSON) 에이전트 출력은 칸에 올린 뒤 그 칸 DOM 에서 읽는다 — 칸 없는 view 로 구독하면 `buffering` 에 멈춘다.
 - 터미널 칸 글자 = `run('slot.domMode.enable', { slotId })` 뒤 그 칸 `innerText`(평문만 · 부른 창에서만). 되돌리기 = `slot.domMode.disable`.

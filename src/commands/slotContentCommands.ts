@@ -7,7 +7,7 @@ import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
-import { handOverLaunch } from '../lib/launchFeedback'
+import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
 import { register } from './registry'
@@ -92,10 +92,12 @@ register({
     //   so the caller must say what it picked. That this command cannot pick codex is not a blank but a placement matter —
     //   the door where a human picks the backend is on the tree side (`agentlist.create*`), and this command is out of the menu
     //   (ADR-0067 — comment below).
-    // ADR-0491: the reply goes to the screen's launch consumer.
-    const agent = await handOverLaunch(null, agentClient.spawnAgent(cwd, 'claude'))
+    // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}`
+    //   once the agent is placed — the rows a person sees (failure-reporting rule e).
+    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, 'claude'))
     // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
-    return useViewStore.getState().assignAgent(viewId, slotId, agent.id)
+    await useViewStore.getState().assignAgent(viewId, slotId, agent.id)
+    return { agent, notices }
   },
 })
 

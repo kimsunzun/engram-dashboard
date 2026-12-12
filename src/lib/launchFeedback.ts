@@ -1,6 +1,7 @@
 // ADR-0491: the screen's entry points for what an activation reply carries — the launch notices of a start and the block reasons
-//   of a refused one. The launch-notice popup and the block window fill them in later steps; until then they only log, and the
-//   senders keep notice delivery withheld, so the daemon records no set as shown and the popup will still get it.
+//   of a refused one. The notices go to this window's launch-notice popup, which acknowledges the set to the daemon once it is
+//   on screen (`./launchNoticeQueue.ts`); the block reasons are only logged here — the agent tree opens the block window for its
+//   own refused launch (`src/api/launchBlocked.ts`).
 // Every webview activation path hands its reply here: the double-click (`spawnProfile`), the direct spawn (`spawnAgent`) and the
 //   shell's `spawn_into`. A hand-over never changes the caller's outcome: a failure inside one is logged and the reply stands.
 // Logs carry codes and counts only — a row's args are outside text, and a pass-through override can hold a credential.
@@ -8,6 +9,7 @@
 import { LaunchRefusedError, type SpawnAnswer } from '../api/agentClient'
 import type { LaunchNoticeRow } from '../api/busTypes'
 import type { AgentInfo } from '../api/types'
+import { queueLaunchNotices } from './launchNoticeQueue'
 import { escapeControls } from './launchText'
 
 /** Runs `hand`; a failure is logged by its name and goes no further. */
@@ -23,11 +25,17 @@ function codesOf(rows: readonly { code: string }[]): string {
   return rows.map((row) => escapeControls(row.code)).join(',')
 }
 
-/** The launch notices of `agentId`'s start, as the daemon sent them (empty = nothing to show). */
-export function receiveLaunchNotices(agentId: string, notices: readonly LaunchNoticeRow[]): void {
-  if (notices.length === 0) return
+/**
+ * The launch notices of `agentId`'s start, as the daemon sent them (empty = nothing to show), and the token that acknowledges
+ * them (`null` = nothing to acknowledge — a changed empty set still carries one).
+ */
+export function receiveLaunchNotices(agentId: string, notices: readonly LaunchNoticeRow[], noticeToken: string | null): void {
+  if (notices.length === 0 && typeof noticeToken !== 'string') return
   handOver('launchNotices', () => {
-    console.info(`[launchNotices] agent=${agentId} count=${notices.length} codes=${codesOf(notices)}`)
+    if (notices.length > 0) {
+      console.info(`[launchNotices] agent=${agentId} count=${notices.length} codes=${codesOf(notices)}`)
+    }
+    queueLaunchNotices(agentId, notices, noticeToken)
   })
 }
 
@@ -42,20 +50,25 @@ export function receiveLaunchRefusal(agentId: string | null, refusal: LaunchRefu
 }
 
 /**
- * Hands an activation's reply to the entry points above: resolves the started agent after handing its notices over; a structured
+ * Hands an activation's reply to the entry points above: resolves the whole answer after handing its notices over; a structured
  * refusal is handed over and every refusal rejects unchanged. `agentId` = the agent activated, `null` for a create.
  */
-export function handOverLaunch(agentId: string | null, reply: Promise<SpawnAnswer>): Promise<AgentInfo> {
+export function handOverLaunchAnswer(agentId: string | null, reply: Promise<SpawnAnswer>): Promise<SpawnAnswer> {
   return reply.then(
     (answer) => {
-      receiveLaunchNotices(answer.agent.id, answer.notices)
-      return answer.agent
+      receiveLaunchNotices(answer.agent.id, answer.notices, answer.noticeToken)
+      return answer
     },
     (e: unknown) => {
       if (e instanceof LaunchRefusedError) receiveLaunchRefusal(agentId, e)
       throw e
     },
   )
+}
+
+/** [`handOverLaunchAnswer`] resolving the started agent alone. */
+export function handOverLaunch(agentId: string | null, reply: Promise<SpawnAnswer>): Promise<AgentInfo> {
+  return handOverLaunchAnswer(agentId, reply).then((answer) => answer.agent)
 }
 
 /** Shown block codes of a refusal in its log line — the rest are counted. */

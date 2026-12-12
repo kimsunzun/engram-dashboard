@@ -248,8 +248,9 @@ pub struct AgentProfile {
     /// The omission identity ([`crate::launch::notice_fingerprint`]) of the launch notices last delivered to a caller.
     /// `None` = nothing recorded · `Some("")` = an empty set was delivered (X → none → X shows X again).
     /// ★Author = the launch alone★ — written by `ProfileRegistry::record_notice_fingerprint` once a caller that delivers
-    ///   notices got a success reply from a launch that started a process; never on boot restore, a moot activation or
-    ///   any failure. `merge_preserving_live` keeps the live value. A duplicated agent starts without it (`None`) —
+    ///   notices got a success reply from a launch that started a process, or once the screen acknowledged that
+    ///   launch's set (`AgentManager::notices_shown` — ADR-0491); never on boot restore, a moot activation or any
+    ///   failure. `merge_preserving_live` keeps the live value. A duplicated agent starts without it (`None`) —
     ///   `agent.duplicate` builds its copy from `AgentProfile::new` and does not carry it. The creation paths store the
     ///   caller copy's value as is, so this holds only while every builder starts from `AgentProfile::new`.
     // ADR-0341
@@ -1015,7 +1016,7 @@ impl ProfileRegistry {
     /// launch's compare and its epoch bump) can still leave the earlier set stored — accepted (S25 step 16 review).
     /// The fingerprint already stored → no write. An internal roster write, like the post-launch `auto_restore` raise
     /// (ADR-0291): a save failure keeps the change in memory, dirty (no `Err`) — the activation has already succeeded,
-    /// and its reply is about to leave.
+    /// and its reply is about to leave or the screen has already shown the set.
     // ADR-0341
     // ADR-0291
     // TRD S25 §1-5 「Notices once per agent」

@@ -22,6 +22,7 @@ import {
   HANDLE_SECTION_ATTR,
   ROW_DRAG_TYPE,
   useSectionReorder,
+  type MoveSink,
   type RowDragItem,
   type SectionReorder,
 } from './useSectionReorder'
@@ -68,15 +69,18 @@ function useScopedManager(root: HTMLElement | null): DragDropManager | null {
 export function ReorderScope({
   lists,
   dispatch,
+  onMove,
   children,
 }: {
   lists: DraftLists | null
   dispatch: (edit: DraftEdit) => void
+  /** Takes the moves instead of `dispatch` (`MoveSink`). */
+  onMove?: MoveSink
   children: ReactNode
 }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   const manager = useScopedManager(root)
-  const reorder = useSectionReorder(lists, dispatch, root)
+  const reorder = useSectionReorder(lists, dispatch, root, onMove)
   return (
     <div ref={setRoot} style={{ display: 'contents' }} onKeyDown={reorder.onKeyDown}>
       {manager ? (
@@ -96,14 +100,23 @@ export function ReorderHandle({ section, index }: { section: DraftSection; index
   if (move === null) throw new Error('[ReorderHandle] rendered outside a ReorderScope')
   const ref = useRef<HTMLSpanElement>(null)
   const [, drag, preview] = useDrag<RowDragItem, unknown, unknown>(
-    () => ({ type: ROW_DRAG_TYPE, item: { section, index } }),
+    () => ({
+      type: ROW_DRAG_TYPE,
+      // Read when the drag starts: the row it starts on, even if an answer re-draws the list before the drop.
+      item: () => ({ section, index, rowKey: ref.current?.closest('[data-row-key]')?.getAttribute('data-row-key') ?? '' }),
+    }),
     [section, index],
   )
   const [edge, drop] = useDrop<RowDragItem, unknown, DropEdge>(
     () => ({
       accept: ROW_DRAG_TYPE,
       canDrop: item => item.section === section && item.index !== index,
-      drop: item => move(section, item.index, index),
+      // The destination goes as the drop line showed it — this row and its side — for a move sink that resolves it later.
+      drop: item =>
+        move(section, item.index, index, item.rowKey, {
+          rowKey: ref.current?.closest('[data-row-key]')?.getAttribute('data-row-key') ?? '',
+          side: item.index > index ? 'before' : 'after',
+        }),
       // Moving up lands before this row, moving down after it.
       collect: monitor => {
         const item = monitor.getItem() as RowDragItem | null

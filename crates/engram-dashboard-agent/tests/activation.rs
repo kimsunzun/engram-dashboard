@@ -1461,6 +1461,105 @@ fn a_withheld_or_moot_activation_records_nothing() {
     let _ = std::fs::remove_file(&batch);
 }
 
+fn acknowledging(manager: &AgentManager, profile: &AgentProfile) -> Activated {
+    manager
+        .activate_profile_reporting(
+            profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::OnAcknowledgement,
+            LaunchOrigin::Screen,
+        )
+        .expect("the activation succeeds")
+}
+
+/// An acknowledging caller's set is recorded only when its token comes back (`notices_shown`): a wrong token, a
+/// repeat, a token a later launch replaced, and one a reply-recorded launch overtook record nothing; a changed empty
+/// set has a token too (X → none → X shows X again); an unchanged set has none.
+// ADR-0491
+#[test]
+fn an_acknowledged_activation_records_only_when_its_latest_token_comes_back() {
+    let (manager, kits, profiles) = noticing_manager("notices-ack");
+    let (profile, batch, count) = long_lived_profile("notices-ack");
+    let id = profile.id;
+    profiles.try_upsert(profile.clone()).expect("save succeeds");
+    let x = vec![notice("omitted", json!({ "names": ["a.md"] }), None)];
+    let y = vec![notice("other", json!({}), None)];
+
+    kits.set(x.clone());
+    let first = acknowledging(&manager, &profile);
+    assert_eq!(first.notices, x);
+    assert!(first.notices_changed);
+    let token = first
+        .notice_token
+        .clone()
+        .expect("a changed set has a token");
+    assert_eq!(
+        recorded(&profiles, id),
+        None,
+        "nothing before the acknowledgement"
+    );
+    assert!(!manager.notices_shown(id, "not-the-token"));
+    assert_eq!(
+        recorded(&profiles, id),
+        None,
+        "a wrong token records nothing"
+    );
+    assert!(manager.notices_shown(id, &token));
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
+    assert!(!manager.notices_shown(id, &token), "a repeat is a no-op");
+    kill_and_reap(&manager, id);
+
+    let same = acknowledging(&manager, &profile);
+    assert!(same.notices.is_empty() && !same.notices_changed);
+    assert_eq!(
+        same.notice_token, None,
+        "an unchanged set has nothing to acknowledge"
+    );
+    kill_and_reap(&manager, id);
+
+    kits.set(Vec::new());
+    let emptied = acknowledging(&manager, &profile);
+    assert!(emptied.notices.is_empty() && emptied.notices_changed);
+    let token = emptied
+        .notice_token
+        .expect("a changed empty set has a token");
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
+    assert!(manager.notices_shown(id, &token));
+    assert_eq!(recorded(&profiles, id), Some(String::new()));
+    kill_and_reap(&manager, id);
+
+    kits.set(x.clone());
+    let stale = acknowledging(&manager, &profile)
+        .notice_token
+        .expect("X is new again after the empty set");
+    kill_and_reap(&manager, id);
+    let latest = acknowledging(&manager, &profile);
+    assert_eq!(latest.notices, x, "an unacknowledged set shows again");
+    assert!(
+        !manager.notices_shown(id, &stale),
+        "a replaced token is ignored"
+    );
+    assert_eq!(recorded(&profiles, id), Some(String::new()));
+    assert!(manager.notices_shown(id, &latest.notice_token.expect("token")));
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
+    kill_and_reap(&manager, id);
+
+    kits.set(y.clone());
+    let overtaken = acknowledging(&manager, &profile)
+        .notice_token
+        .expect("a changed set has a token");
+    kill_and_reap(&manager, id);
+    assert_eq!(delivered(&manager, &profile, SpawnMode::Fresh).notices, y);
+    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&y)));
+    assert!(
+        !manager.notices_shown(id, &overtaken),
+        "a token a reply-recorded launch overtook is ignored"
+    );
+    kill_and_reap(&manager, id);
+    let _ = std::fs::remove_file(&count);
+    let _ = std::fs::remove_file(&batch);
+}
+
 /// A caller resume that started a process records (past the early-exit window), and the next resume with the same set
 /// gets an empty list.
 #[test]

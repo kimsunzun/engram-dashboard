@@ -1,39 +1,30 @@
-// The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane now, the agent preset slot and the block
-//   window in step 13 ④). Top to bottom: the head (name · ● · "Used by N agents" · [↶] [↷] [Save]), the problem list, then the
+// The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane, the agent preset slot and the block
+//   window). Its target is a preset or an agent (`EditorTarget`); an agent target is `AgentTargetEditor`, everything below is the
+//   preset target. Top to bottom: the head (name · ● · "Used by N agents" · [↶] [↷] [Save]), the problem list, then the
 //   six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft.
 // Edits change only the in-memory draft (`presetDraft`); [Save] writes it with one `preset.save` (`useSavePreset`). An unsaved
 //   draft is judged by a debounced `preset.check` — the problem list, the row marks and the conflict lines follow it; a clean
 //   draft shows what `preset.get` said about the file. The draft goes when the editor unmounts (hold 23: no draft file, no prompt).
 // `readOnly` (a built-in preset): no edits, no buttons and no `preset.check` (the daemon refuses a check of the built-in mount).
-// An expanded preset row lists what that preset holds, read-only and flat, its own preset rows expandable in turn (SD34).
+// An expanded preset row lists what that preset holds, read-only and flat, its own preset rows expandable in turn (SD34 — `EditorRows`).
 // The root carries `data-focus-scope="preset-editor"`: the presetEditor.* key commands act on the editor holding the focus.
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
-import { Redo2, Undo2, X, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Redo2, Undo2, X } from 'lucide-react'
 
 import { agentClient } from '../../api/clientFactory'
-import type { PresetCheckArgs, PresetGetOk, ProblemRow, ReasonRow } from '../../api/busTypes'
+import type { PresetCheckArgs, ProblemRow } from '../../api/busTypes'
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { reasonCode } from '../../lib/refusalCode'
-import { kindIcon } from '../../slots/library/kindIcon'
 import { putPresetView, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { useDetailCard, type DetailCard } from './DetailFlyout'
-import EditorRow from './EditorRow'
+import AgentTargetEditor, { type AgentTargetEdits } from './AgentTargetEditor'
+import { useDetailCard } from './DetailFlyout'
 import EditorSection from './EditorSection'
+import { keyOf, ListRow, presetName, RowViewContext, statesOf, useRowFocus, type RowView } from './EditorRows'
 import FolderSection from './FolderSection'
 import {
   applyEdit,
@@ -50,31 +41,26 @@ import {
   markSaved,
   redo,
   saveArgs,
-  TAGGED_SECTIONS,
   undo,
   type DraftEdit,
-  type DraftEntry,
   type DraftLists,
   type DraftSection,
   type PresetDraft,
   type RootGeneration,
 } from './presetDraft'
 import { attachEditorKeys, registerPresetEditorCommands, type EditorKeyHandlers } from './presetEditorCommands'
-import { folderItem, marksByRow, rowKey, splitKey, stateProblem, targetsOf, unmodeledRows, worstInside } from './presetProblems'
+import { folderItem, marksByRow, splitKey, targetsOf, unmodeledRows } from './presetProblems'
 import { failureText, listTitle, SECTION_TITLES } from './presetWords'
 import ProblemList from './ProblemList'
 import { useSavePreset, type SaveRequest } from './useSavePreset'
 // Piece C: the add routes — the "+" popover, ⇐ and [Relink].
-import { RelinkButton, usePresetAdding, type PresetAdding } from './AddItemsPopover'
-// Piece D: ⋮⋮ order and the backend tag chip.
-import { ReorderHandle, ReorderScope } from './ReorderHandle'
-import TagChip from './TagChip'
-import { REORDER_SECTIONS } from './useSectionReorder'
+import { usePresetAdding } from './AddItemsPopover'
+// Piece D: ⋮⋮ order.
+import { ReorderScope } from './ReorderHandle'
 
 /** How long the draft rests before `preset.check` judges it. */
 export const PRESET_CHECK_DELAY_MS = 300
-/** How long a row's border flashes after a problem line took the person to it. */
-export const ROW_FLASH_MS = 1000
+export { ROW_FLASH_MS } from './EditorRows'
 
 /** The row a press selected — the insertion point for adds, and the row the detail card shows (piece B). */
 export interface SelectedRow {
@@ -87,49 +73,41 @@ export interface SelectedRow {
   index: number | null
 }
 
+/**
+ * What the editor shows (CP1 · PRD R59 ④).
+ * - `preset` — a library path or `built-in/default`: an edit draft with ↶ ↷ and [Save] (`preset.save`).
+ * - `agent` — an agent id: its working folder and its presets (`agent.presets` · `agent.launchBlocks`). No draft, no undo / redo
+ *   and no [Save] (SD26): each edit applies at once through its `agent.*` bus command (`AgentTargetEdits`).
+ * A host keys the editor by its target (`key={path}` / `key={agentId}`): a preset's draft belongs to the preset it was started for,
+ * and another target must start a fresh editor.
+ */
+export type EditorTarget = { kind: 'preset'; path: string } | { kind: 'agent'; agentId: string }
+
 export interface PresetEditorProps {
-  /**
-   * The preset — a library path or `built-in/default`. A host keys the editor by it (`key={path}`): the draft belongs to the
-   * preset it was started for, and another path must start a fresh editor.
-   */
-  path: string
-  /** Shows the preset without edits, buttons or `preset.check` (a built-in). */
+  target: EditorTarget
+  /** A preset target shown without edits, buttons or `preset.check` (a built-in). */
   readOnly?: boolean
   /** The block window (step 13 ④): a row press only selects, no card opens. */
   noCard?: boolean
   /** Draws the open detail card instead of `DetailFlyout`; called only when `noCard` is off and a row's card is open. */
   cardSlot?: (selected: SelectedRow) => ReactNode
+  /**
+   * An agent target's host — its slot, or the block window's page: the detail card attaches outside its right edge from its top at
+   * its full height, and a press on its empty space clears the selected row (PRD L186); a press outside it keeps the row (PRD L203).
+   * Absent = the editor's own root. Ignored for a preset target (the library: the card at the editor's left edge).
+   */
+  hostRef?: RefObject<HTMLElement | null>
+  /** Which edits of an agent target's Presets area are on; absent or off = that control is not drawn. Ignored for a preset target. */
+  agentEdits?: AgentTargetEdits
 }
 
-const SECTION_ICONS: Record<DraftSection, LucideIcon> = {
-  presets: kindIcon('Preset'),
-  instructions: kindIcon('Instruction'),
-  skills: kindIcon('Skill'),
-  hooks: kindIcon('Hook'),
-  settings: kindIcon('Settings'),
-  folders: kindIcon('Folder'),
-}
-
-function presetName(path: string): string {
-  return lastPart(path).replace(/\.ya?ml$/i, '')
-}
-
-function keyOf(section: DraftSection, chain: readonly string[], path: string): string {
-  return rowKey(chain, section === 'folders' ? folderItem(path) : path)
-}
-
-/** Each entry's `state` from a `preset.get` answer, by section and path (the first place of a path). */
-function statesOf(read: PresetGetOk | undefined): Map<string, ReasonRow> {
-  const states = new Map<string, ReasonRow>()
-  if (read) {
-    for (const section of ['presets', 'instructions', 'skills', 'hooks', 'settings'] as const) {
-      for (const row of read[section]) {
-        const key = keyOf(section, [], row.path)
-        if (row.state && !states.has(`${section}:${key}`)) states.set(`${section}:${key}`, row.state)
-      }
-    }
-  }
-  return states
+/** The editor: a preset target or an agent target, each with its own state. */
+export default function PresetEditor({ target, readOnly, agentEdits, hostRef, ...shared }: PresetEditorProps) {
+  return target.kind === 'agent' ? (
+    <AgentTargetEditor agentId={target.agentId} agentEdits={agentEdits} hostRef={hostRef} {...shared} />
+  ) : (
+    <PresetTargetEditor path={target.path} readOnly={readOnly} {...shared} />
+  )
 }
 
 /** `value` once it has stayed the same for `ms`; `null` passes at once (no stale value waits behind it). */
@@ -144,144 +122,6 @@ function useDebounced<T>(value: T | null, ms: number): T | null {
     return () => clearTimeout(id)
   }, [value, ms])
   return value === null ? null : settled
-}
-
-/** What every row reads from the editor it sits in. */
-interface RowView {
-  readOnly: boolean
-  marks: ReadonlyMap<string, ProblemRow[]>
-  expanded: ReadonlySet<string>
-  toggle: (key: string) => void
-  selectedKey: string | null
-  select: (row: SelectedRow) => void
-  focusKey: string | null
-  flashKey: string | null
-  onFocused: (key: string) => void
-  dispatch: (edit: DraftEdit) => void
-  /** × — removes the row and keeps the keyboard focus in the editor. */
-  removeRow: (section: DraftSection, index: number, key: string) => void
-  /** Piece B: a row's right-click menu and double-click (`DetailFlyout`). */
-  gestures: DetailCard['gestures']
-  /** Piece C: opens the relink popover of a not-found row; `null` in a read-only editor. */
-  relink: PresetAdding['relink']
-}
-
-const RowViewContext = createContext<RowView | null>(null)
-
-function useRowView(): RowView {
-  const view = useContext(RowViewContext)
-  if (view === null) throw new Error('[PresetEditor] a row rendered outside its editor')
-  return view
-}
-
-function ListRow({
-  section,
-  entry,
-  chain,
-  depth,
-  index,
-  state,
-}: {
-  section: DraftSection
-  entry: DraftEntry
-  chain: string[]
-  depth: number
-  index: number | null
-  /** The entry's `state` from its preset's `preset.get` — its mark when no problem row names it. */
-  state?: ReasonRow | null
-}) {
-  const view = useRowView()
-  const key = keyOf(section, chain, entry.path)
-  const marks = view.marks.get(key) ?? (state ? [stateProblem(state, entry.path, chain)] : [])
-  const expandable = section === 'presets'
-  const expanded = expandable ? view.expanded.has(key) : undefined
-  const name = section === 'folders' ? entry.path : lastPart(entry.path)
-  // Piece C: a not-found row of the editor's own lists gets [Relink] (R19); a folder entry has none (R22).
-  const relink = view.relink
-  const relinkButton =
-    relink !== null && index !== null && section !== 'folders' && marks.some(m => m.kind === 'missing') ? (
-      <RelinkButton name={name} onOpen={anchor => relink(section, entry.path, anchor)} />
-    ) : null
-  return (
-    <>
-      <EditorRow
-        rowKey={key}
-        icon={SECTION_ICONS[section]}
-        name={name}
-        title={entry.path}
-        folder={section === 'folders'}
-        depth={depth}
-        // Piece D: the ⋮⋮ handle on the editor's own rows of an orderable section, and the backend tag chip (instructions · skills ·
-        //   hooks) — it opens only on an editable row.
-        handle={!view.readOnly && index !== null && REORDER_SECTIONS.has(section) ? <ReorderHandle section={section} index={index} /> : undefined}
-        tag={
-          TAGGED_SECTIONS.has(section) ? (
-            <TagChip
-              backend={entry.backend}
-              name={name}
-              path={entry.path}
-              onChange={!view.readOnly && index !== null ? backend => view.dispatch({ type: 'setTag', section, index, backend }) : undefined}
-            />
-          ) : undefined
-        }
-        // Piece C: [Relink] right after "Not found" — the row reads "Not found · [Relink] ×".
-        afterMissing={relinkButton ?? undefined}
-        marks={marks}
-        inside={expandable && !expanded ? worstInside(view.marks, key) : null}
-        expanded={expanded}
-        selected={view.selectedKey === key}
-        flashing={view.flashKey === key}
-        focusRequested={view.focusKey === key}
-        onFocused={() => view.onFocused(key)}
-        {...view.gestures({ key, path: entry.path, section, chain, index })}
-        onPress={() => {
-          view.select({ key, path: entry.path, section, chain, index })
-          if (expandable) view.toggle(key)
-        }}
-        onRemove={!view.readOnly && index !== null ? () => view.removeRow(section, index, key) : undefined}
-      />
-      {expanded ? <NestedRows path={entry.path} chain={[...chain, entry.path]} depth={depth + 1} /> : null}
-    </>
-  )
-}
-
-/** An expanded preset row: what that preset holds, flat and read-only, from its own `preset.get`. */
-function NestedRows({ path, chain, depth }: { path: string; chain: string[]; depth: number }) {
-  const read = usePresetGet(path)
-  const indent = { paddingLeft: 4 + depth * 14 }
-  if (read.error) {
-    return (
-      <p className="px-1" style={{ ...indent, color: 'var(--cue-warning)' }}>
-        {t('presetEditor.readFailed', { why: failureText(read.error) })}
-      </p>
-    )
-  }
-  if (!read.data) {
-    return (
-      <p className="px-1 text-muted" style={indent}>
-        {t('presetEditor.loading')}
-      </p>
-    )
-  }
-  const lists = listsOf(read.data)
-  const states = statesOf(read.data)
-  return (
-    <div role="list" aria-label={presetName(path)}>
-      {DRAFT_SECTIONS.flatMap(section =>
-        lists[section].map((entry, i) => (
-          <ListRow
-            key={`${section}:${i}`}
-            section={section}
-            entry={entry}
-            chain={chain}
-            depth={depth}
-            index={null}
-            state={states.get(`${section}:${keyOf(section, [], entry.path)}`)}
-          />
-        )),
-      )}
-    </div>
-  )
 }
 
 /** `row` with its index found again by key in the editor's own lists; `null` when its row is not there. Inner rows as they are. */
@@ -307,7 +147,12 @@ function conflictSection(row: ProblemRow, root: string, lists: DraftLists): Draf
 
 const HEAD_BUTTON = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
-export default function PresetEditor({ path, readOnly = false, noCard = false, cardSlot }: PresetEditorProps) {
+function PresetTargetEditor({
+  path,
+  readOnly = false,
+  noCard = false,
+  cardSlot,
+}: Omit<PresetEditorProps, 'target' | 'agentEdits' | 'hostRef'> & { path: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const get = usePresetGet(path)
   const statusGeneration = useLibraryStatus().data?.root_generation ?? null
@@ -368,41 +213,11 @@ export default function PresetEditor({ path, readOnly = false, noCard = false, c
   const problems = useMemo(() => (source ? [...source.conflicts, ...source.problems] : []), [source])
   const marks = useMemo(() => marksByRow(problems, path), [problems, path])
 
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [chosen, setSelected] = useState<SelectedRow | null>(null)
   // The selection stays valid across remove, undo and a reload: re-indexed by its key, dropped while its row is gone.
   const selected = useMemo(() => validSelection(chosen, draft ? currentLists(draft) : null), [chosen, draft])
-  const [focusKey, setFocusKey] = useState<string | null>(null)
-  const [flashKey, setFlashKey] = useState<string | null>(null)
-  useEffect(() => {
-    if (flashKey === null) return
-    const id = setTimeout(() => setFlashKey(null), ROW_FLASH_MS)
-    return () => clearTimeout(id)
-  }, [flashKey])
-
-  const toggle = useCallback(
-    (key: string) =>
-      setExpanded(prev => {
-        const next = new Set(prev)
-        if (!next.delete(key)) next.add(key)
-        return next
-      }),
-    [],
-  )
-  const onFocused = useCallback((key: string) => {
-    setFocusKey(null)
-    setFlashKey(key)
-  }, [])
-  const pressProblem = (row: ProblemRow) => {
-    const target = targetsOf(row, path)[0]
-    const { chain } = splitKey(target)
-    setExpanded(prev => {
-      const next = new Set(prev)
-      chain.forEach((preset, i) => next.add(rowKey(chain.slice(0, i), preset)))
-      return next
-    })
-    setFocusKey(target)
-  }
+  const { expanded, toggle, focusKey, flashKey, onFocused, goTo } = useRowFocus()
+  const pressProblem = (row: ProblemRow) => goTo(targetsOf(row, path)[0])
 
   // What a save sent later builds from — a confirmation's answer, a stale refusal's retry: the editor as it is then.
   const latest = useRef({ draft, read: get.data })
@@ -525,6 +340,7 @@ export default function PresetEditor({ path, readOnly = false, noCard = false, c
   })
   const rowView: RowView = {
     readOnly,
+    orderable: !readOnly,
     marks,
     expanded,
     toggle,
@@ -540,7 +356,10 @@ export default function PresetEditor({ path, readOnly = false, noCard = false, c
     flashKey,
     onFocused,
     dispatch,
-    removeRow,
+    // The editor's own rows always carry their index.
+    removeRow: readOnly ? null : (section, index, key) => {
+      if (index !== null) removeRow(section, index, key)
+    },
   }
   const name = presetName(path)
   const lists = draft ? currentLists(draft) : null

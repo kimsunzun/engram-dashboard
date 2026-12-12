@@ -43,6 +43,24 @@ describe('ProblemList — the problems under the head (R51 · SD44)', () => {
     expect(second.querySelector('button')).toBeNull()
   })
 
+  it('draws the notice lines after the problems as ⚠ lines that press nowhere, counted in the first lines', () => {
+    const rows = Array.from({ length: PROBLEM_LINES_SHOWN - 1 }, (_, i) => missing(`team/${i}.md`))
+    render(<ProblemList rows={rows} notices={['left out A', 'left out B']} canPress={() => true} onPress={() => {}} />)
+    const lines = screen.getAllByRole('listitem')
+    expect(lines).toHaveLength(PROBLEM_LINES_SHOWN)
+    expect(lines[PROBLEM_LINES_SHOWN - 1].textContent).toBe('⚠ left out A')
+    expect(lines[PROBLEM_LINES_SHOWN - 1].getAttribute('data-problem-severity')).toBe('warning')
+    expect(lines[PROBLEM_LINES_SHOWN - 1].querySelector('button')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '+1 more' }))
+    const all = screen.getAllByRole('listitem')
+    expect(all[all.length - 1].textContent).toBe('⚠ left out B')
+  })
+
+  it('is drawn for notices alone', () => {
+    render(<ProblemList rows={[]} notices={['left out']} canPress={() => true} onPress={() => {}} />)
+    expect(screen.getByRole('list', { name: 'Problems' })).toBeTruthy()
+  })
+
   it('opened in full it keeps to its own share of the height and scrolls, so the rows below keep their room', () => {
     const rows = Array.from({ length: 40 }, (_, i) => missing(`team/${i}.md`))
     render(<ProblemList rows={rows} canPress={() => true} onPress={() => {}} />)

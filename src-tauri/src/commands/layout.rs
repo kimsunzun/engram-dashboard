@@ -8,7 +8,9 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
-use engram_dashboard_protocol::{AgentBackendKind, AgentCommand, AgentEvent, RequestId};
+use engram_dashboard_protocol::{
+    AgentBackendKind, AgentCommand, AgentEvent, RequestId, SpawnDelivery,
+};
 
 use crate::commands::popout::{PopupCounter, TauriWindowHost};
 use crate::commands::settings::TauriSettingsEvents;
@@ -90,12 +92,13 @@ impl SubscriptionSync for RouterSubs<'_> {
 // Interpreting the spawn response (which frame is success) is a transport contract, so it is the adapter's job.
 //
 // backend puts the chosen word on the wire as is — if empty, the daemon rejects it (there is no default on either side).
-// `deliver_notices` = this caller shows the reply's notices to a reader (`SpawnByCwd.deliver_notices`): only the bus
-//   spawner does; the webview reads them but shows nothing yet, so its `spawn_into` asks for none (ADR-0491).
+// `delivery` = who records the reply's notices as shown (`SpawnByCwd.delivery`): the bus spawner's reply (`OwnedSpawner`), or the
+//   webview's popup acknowledgement for the Tauri `spawn_into`.
 // ADR-0348 (M13)
+// ADR-0491
 pub(crate) struct DaemonSpawner<'a> {
     pub(crate) client: &'a DaemonClient,
-    pub(crate) deliver_notices: bool,
+    pub(crate) delivery: SpawnDelivery,
 }
 
 impl AgentSpawner for DaemonSpawner<'_> {
@@ -111,13 +114,21 @@ impl AgentSpawner for DaemonSpawner<'_> {
                     cwd,
                     backend,
                     request_id: RequestId::new(),
-                    deliver_notices: self.deliver_notices,
+                    delivery: self.delivery,
                 })
                 .await;
             match reply {
-                Ok(AgentEvent::Spawned { agent, notices, .. }) => Ok(SpawnedAgent {
+                Ok(AgentEvent::Spawned {
+                    agent,
+                    notices,
+                    notice_token,
+                    notices_changed,
+                    ..
+                }) => Ok(SpawnedAgent {
                     id: agent.id.to_string(),
                     notices: notices.unwrap_or_default(),
+                    notice_token,
+                    notices_changed,
                 }),
                 // ADR-0279: daemon rejection messages (including policy rejections) go through without a prefix.
                 // ADR-0348: the block reasons and the created-asleep id travel next to the text, as received.
@@ -238,7 +249,7 @@ impl WindowHost for OwnedWindowHost {
     }
 }
 
-/// The bus table's spawner (`agent.spawnInto`) — its answer carries the notices to the caller, so it asks for delivery.
+/// The bus table's spawner (`agent.spawnInto`) — its answer carries the notices to the caller, so the reply records them.
 pub(crate) struct OwnedSpawner {
     pub(crate) client: Arc<DaemonClient>,
 }
@@ -253,7 +264,7 @@ impl AgentSpawner for OwnedSpawner {
             // ADR-0348 (M13)
             DaemonSpawner {
                 client: &self.client,
-                deliver_notices: true,
+                delivery: SpawnDelivery::ReplyRecorded,
             }
             .spawn_by_cwd(cwd, backend)
             .await
@@ -633,14 +644,30 @@ pub fn set_usage_slot(
 // ── composite command: spawn_into (D-7 placement-directed spawn) ──────────────────────────────
 
 /// The answer of invoke `spawn_into`: the new agent's id and the daemon's launch notice rows as received
-/// (`{code, args, line?, text}` — the shell does not know the agent types, ADR-0270).
+/// (`{code, args, line?, text}` — the shell does not know the agent types, ADR-0270). `notice_token` = what the popup
+/// sends back in `agent.noticesShown` once it showed the set (`null` = nothing to acknowledge); `notices_changed` =
+/// the set differs from the one recorded as shown, also when it is empty — then the popup acknowledges without showing.
 // ADR-0348
+// ADR-0491
 #[derive(Debug, Clone, PartialEq, serde::Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct SpawnIntoAnswer {
     pub agent_id: String,
     #[ts(type = "Array<unknown>")]
     pub notices: Vec<serde_json::Value>,
+    pub notice_token: Option<String>,
+    pub notices_changed: bool,
+}
+
+impl From<SpawnedAgent> for SpawnIntoAnswer {
+    fn from(out: SpawnedAgent) -> Self {
+        Self {
+            agent_id: out.id,
+            notices: out.notices,
+            notice_token: out.notice_token,
+            notices_changed: out.notices_changed,
+        }
+    }
 }
 
 /// The refusal of invoke `spawn_into` — [`SpawnRefusal`] as the webview receives it: `message` = the whole text;
@@ -692,10 +719,10 @@ pub async fn spawn_into(
             client: &client,
         },
         &TauriEvents { app: &app },
-        // ADR-0491: the webview reads `Spawned.notices` but shows nothing yet — do not let the daemon record them.
+        // ADR-0491: the webview's popup records the set by acknowledging it.
         &DaemonSpawner {
             client: &client,
-            deliver_notices: false,
+            delivery: SpawnDelivery::PopupAcknowledged,
         },
         &window,
         tab,
@@ -704,10 +731,7 @@ pub async fn spawn_into(
         cwd,
     )
     .await
-    .map(|out| SpawnIntoAnswer {
-        agent_id: out.id,
-        notices: out.notices,
-    })
+    .map(SpawnIntoAnswer::from)
     .map_err(SpawnIntoRefusal::from)
 }
 
@@ -816,19 +840,47 @@ mod tests {
         );
     }
 
-    /// ★Only the bus spawner asks the daemon to record the notices as shown★ — the Tauri `spawn_into` answers the
-    /// webview, which reads `Spawned.notices` but shows nothing until the launch-notice popup. Flip it and the set is
-    /// recorded as shown with nobody having seen it.
+    /// The invoke answer carries the spawn's notices, acknowledgement token and changed flag as the popup reads them.
+    // ADR-0491
+    #[test]
+    fn the_spawn_into_answer_carries_the_notice_token_and_the_changed_flag() {
+        let row = serde_json::json!({ "code": "c", "args": {}, "text": "t" });
+        let answer = super::SpawnIntoAnswer::from(crate::layout::SpawnedAgent {
+            id: "a1".into(),
+            notices: vec![row.clone()],
+            notice_token: Some("t-1".into()),
+            notices_changed: true,
+        });
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::json!({
+                "agent_id": "a1",
+                "notices": [row],
+                "notice_token": "t-1",
+                "notices_changed": true,
+            })
+        );
+    }
+
+    /// ★Each spawner asks for its own delivery mode★ — the bus spawner's reply records the notices (its caller reads
+    /// them), the Tauri `spawn_into` leaves the record to the webview popup's acknowledgement. Swap them and the bus
+    /// caller's set shows again on every launch, or the screen's set is recorded with nobody having seen it.
     // ADR-0348 (M13)
     // ADR-0491
     #[test]
-    fn only_the_bus_spawner_asks_for_notice_delivery() {
+    fn the_bus_spawner_records_on_its_reply_and_the_tauri_spawn_into_on_the_popup() {
         let tauri = squashed_item("pub async fn spawn_into(");
-        assert!(tauri.contains("deliver_notices:false"), "{tauri}");
-        assert!(!tauri.contains("deliver_notices:true"), "{tauri}");
+        assert!(
+            tauri.contains("delivery:SpawnDelivery::PopupAcknowledged"),
+            "{tauri}"
+        );
+        assert_eq!(tauri.matches("delivery:").count(), 1, "{tauri}");
 
         let bus = squashed_item("impl AgentSpawner for OwnedSpawner");
-        assert!(bus.contains("deliver_notices:true"), "{bus}");
-        assert!(!bus.contains("deliver_notices:false"), "{bus}");
+        assert!(
+            bus.contains("delivery:SpawnDelivery::ReplyRecorded"),
+            "{bus}"
+        );
+        assert_eq!(bus.matches("delivery:").count(), 1, "{bus}");
     }
 }

@@ -82,6 +82,8 @@ import type {
   AgentLaunchBlocksOk,
   AgentNewAgentPresetArgs,
   AgentNewAgentPresetOk,
+  AgentNoticesShownArgs,
+  AgentNoticesShownOk,
   AgentPresetsArgs,
   AgentPresetsOk,
   AgentReorderPresetsArgs,
@@ -174,6 +176,8 @@ export interface BusCommands {
   'agent.duplicate': { args: AgentDuplicateArgs; ok: AgentDuplicateOk }
   'agent.launchBlocks': { args: AgentLaunchBlocksArgs; ok: AgentLaunchBlocksOk }
   'agent.newAgentPreset': { args: AgentNewAgentPresetArgs; ok: AgentNewAgentPresetOk }
+  // ADR-0491: the launch-notice popup's acknowledgement (`src/lib/launchNoticeQueue.ts`).
+  'agent.noticesShown': { args: AgentNoticesShownArgs; ok: AgentNoticesShownOk }
   'agent.presets': { args: AgentPresetsArgs; ok: AgentPresetsOk }
   'agent.reorderPresets': { args: AgentReorderPresetsArgs; ok: AgentReorderPresetsOk }
   'agent.rosterSummary': { args: AgentRosterSummaryArgs; ok: AgentRosterSummaryOk }
@@ -206,13 +210,19 @@ export class BusCommandError extends Error {
 
 /**
  * The answer of an activation that started an agent (`Spawned`): the agent, and the launch notices of that start as the daemon sent them —
- * empty when there were none or this agent was already shown the same set. Notice delivery is withheld until the launch-notice popup
- * exists, so the daemon records nothing as shown (ADR-0491); the receiver hands them to the screen's consumer (`src/lib/launchFeedback.ts`).
+ * empty when there were none or this agent was already shown the same set. The webview's activations ask for popup-acknowledged
+ * delivery, so the daemon records the set only when the screen sends `noticeToken` back in `agent.noticesShown` (ADR-0491);
+ * the receiver hands all of it to the screen's consumer (`src/lib/launchFeedback.ts`).
+ * `noticeToken` = `null` when there is nothing to acknowledge; `noticesChanged` = the set differs from the one recorded as
+ * shown, also when it is empty (then the token is acknowledged without a popup).
  */
 // ADR-0348
+// ADR-0491
 export interface SpawnAnswer {
   agent: AgentInfo
   notices: LaunchNoticeRow[]
+  noticeToken: string | null
+  noticesChanged: boolean
 }
 
 /** Why a launch was refused — `AgentEvent::Error.launch_blocked`, the same object as the bus `agent.spawn` refusal's `args`: one row per reason. */
@@ -224,16 +234,27 @@ export interface LaunchBlocked {
  * An activation refusal that carries structure (ADR-0348). `blocked` = why the launch was refused (`null` = not a launch block);
  * `createdAgentId` = the activation created that agent and it did not start — it is asleep: wake it rather than create another
  * (`null` = none). `message` is the daemon's text as is.
+ * `code` and `args` follow the bus `agent.spawn` refusal (failure-reporting rule e — an LLM that launched through a webview command
+ * reads the same rows): `CONFLICT` with `{reasons}` when nothing was created (a blocked create or wake), `INTERNAL` with
+ * `{agent_id, reasons?}` when the created agent is asleep (`spawn_create_refusal` in `crates/engram-dashboard-agent/src/commands.rs`).
+ * Approximate: the bus answers a created-asleep store failure through `store_error`, whose code this class does not see.
  */
 export class LaunchRefusedError extends Error {
   readonly blocked: LaunchBlocked | null
   readonly createdAgentId: string | null
+  readonly code: string
+  readonly args: Record<string, unknown> | null
 
   constructor(message: string, blocked: LaunchBlocked | null, createdAgentId: string | null) {
     super(message)
     this.name = 'LaunchRefusedError'
     this.blocked = blocked
     this.createdAgentId = createdAgentId
+    this.code = createdAgentId === null ? 'CONFLICT' : 'INTERNAL'
+    const args: Record<string, unknown> = {}
+    if (blocked !== null) args.reasons = blocked.reasons
+    if (createdAgentId !== null) args.agent_id = createdAgentId
+    this.args = Object.keys(args).length === 0 ? null : args
   }
 }
 
@@ -279,6 +300,17 @@ export function readLaunchNotices(raw: unknown): LaunchNoticeRow[] {
   }
   if (rows.length < raw.length) console.warn(`[launchReply] notice rows that do not read dropped count=${raw.length - rows.length}`)
   return rows
+}
+
+/**
+ * The acknowledgement token of an activation reply (`Spawned.notice_token` · the `spawn_into` answer's `notice_token`): a string,
+ * else `null` — absent means nothing to acknowledge; any other type is dropped with a warning.
+ */
+// ADR-0491
+export function readNoticeToken(raw: unknown): string | null {
+  if (typeof raw === 'string') return raw
+  if (raw !== undefined && raw !== null) console.warn(`[launchReply] notice_token is not a string; dropped type=${typeof raw}`)
+  return null
 }
 
 /**

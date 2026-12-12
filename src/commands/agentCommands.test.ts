@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ agent: { id: 'new-agent' }, notices: [] })),
+  spawnAgent: vi.fn(async (): Promise<unknown> => ({ agent: { id: 'new-agent' }, notices: [], noticeToken: null, noticesChanged: false })),
   renameProfile: vi.fn(async () => undefined),
   createClaudeProfile: vi.fn(async () => ({ id: 'new-profile' })),
   createCodexProfile: vi.fn(async () => ({ id: 'new-codex-profile' })),
@@ -33,7 +33,7 @@ vi.mock('../api/localOs', () => ({
 
 import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
-import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { INPUT_LOCKED_REFUSAL, LaunchRefusedError } from '../api/agentClient'
 import { fireAndForget } from './dispatch'
 import { buildSlotMenu } from './slotMenu'
 import { useAgentStore } from '../store/agentStore'
@@ -72,6 +72,27 @@ describe('agent.spawn routing', () => {
     expect(() => run('agent.spawn', { cwd: '   ' })).toThrow()
     expect(() => run('agent.spawn', {})).toThrow()
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
+  })
+
+  // ADR-0491 · failure-reporting rule e: the LLM caller reads the notice rows a person sees in the popup.
+  it('answers {agent, notices}', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, line: null, text: 'Notice: …' }
+    clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'a1' }, notices: [row], noticeToken: null, noticesChanged: false })
+    await expect(run('agent.spawn', { cwd: 'C:/w' })).resolves.toEqual({ agent: { id: 'a1' }, notices: [row] })
+  })
+
+  it('a launch block rejects with the LaunchRefusedError carrying the bus refusal code and args', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    clientMock.spawnAgent.mockRejectedValueOnce(new LaunchRefusedError('launch refused', { reasons: [reason] }, null))
+    const err = await (run('agent.spawn', { cwd: 'C:/w' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(LaunchRefusedError)
+    expect((err as LaunchRefusedError).code).toBe('CONFLICT')
+    expect((err as LaunchRefusedError).args).toEqual({ reasons: [reason] })
   })
 })
 

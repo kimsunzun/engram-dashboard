@@ -262,7 +262,7 @@ describe('FolderSection in PresetEditor', () => {
   it('an added folder becomes an unsaved draft row of the folder section', async () => {
     render(
       <LibraryQueryProvider>
-        <PresetEditor path={ROOT} />
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
     await flush()
@@ -280,7 +280,7 @@ describe('FolderSection in PresetEditor', () => {
     try {
       render(
         <LibraryQueryProvider>
-          <PresetEditor path={ROOT} />
+          <PresetEditor target={{ kind: 'preset', path: ROOT }} />
         </LibraryQueryProvider>,
       )
       await flush()
@@ -306,7 +306,7 @@ describe('FolderSection in PresetEditor', () => {
   it('a built-in preset shows its folders without "+"', async () => {
     render(
       <LibraryQueryProvider>
-        <PresetEditor path={ROOT} readOnly />
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} readOnly />
       </LibraryQueryProvider>,
     )
     await flush()

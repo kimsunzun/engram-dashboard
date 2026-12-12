@@ -3,12 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
+// ADR-0491: the launch-notice queue acknowledges through the client.
+const busCommand = vi.hoisted(() => vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({ recorded: true })))
+vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 
 import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
-import { run, runAsHuman } from './registry'
+import { CommandFailure, run, runAsHuman } from './registry'
 import { LaunchRefusedError } from '../api/agentClient'
+import { useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
 import { useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
@@ -533,8 +537,8 @@ describe('tab.next (Ctrl+Tab cycling)', () => {
   })
 })
 
-// ADR-0348 · ADR-0491: `agent.spawnInto` reads the widened `spawn_into` answer — the id stays its result, the launch notices and a
-//   refusal's block reasons go to the screen's launch consumer, and a structured refusal is a typed error.
+// ADR-0348 · ADR-0491: `agent.spawnInto` reads the widened `spawn_into` answer — it answers `{agent_id, notices}`, the launch
+//   notices and a refusal's block reasons go to the screen's launch consumer, and a structured refusal is a typed error.
 describe('agent.spawnInto — the spawn_into answer and refusal', () => {
   function shellSpawn(reply: (args: unknown) => unknown): void {
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
@@ -543,12 +547,41 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     })
   }
 
-  it('returns the new agent id and hands the notices over', async () => {
+  beforeEach(() => {
+    busCommand.mockClear()
+    useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 1 })
+  })
+  afterEach(() => {
+    useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 0 })
+  })
+
+  // ADR-0491 · failure-reporting rule e: the LLM caller reads the rows a person sees, in the shell bus agent.spawnInto's shape.
+  it('answers {agent_id, notices} and hands the notices over', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
-    shellSpawn(() => ({ agent_id: 'a1', notices: [row] }))
-    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toBe('a1')
+    shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: null, notices_changed: false }))
+    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({
+      agent_id: 'a1',
+      notices: [{ ...row, line: null }],
+    })
     expect(info).toHaveBeenCalledWith('[launchNotices] agent=a1 count=1 codes=folder-listing-partial')
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a1'])
+    expect(busCommand).not.toHaveBeenCalled()
+    info.mockRestore()
+  })
+
+  // ADR-0491 decision 1 · 5: the answer's token reaches the popup queue with the rows; a changed empty set is acknowledged at once.
+  it('the notice_token goes to the popup queue with the rows; a changed empty set is acknowledged by agent id', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
+    shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: 'tok-1', notices_changed: true }))
+    await run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => [e.agentId, e.token])).toEqual([['a1', 'tok-1']])
+    expect(busCommand).not.toHaveBeenCalled()
+    shellSpawn(() => ({ agent_id: 'a2', notices: [], notice_token: 'tok-2', notices_changed: true }))
+    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({ agent_id: 'a2', notices: [] })
+    expect(busCommand).toHaveBeenLastCalledWith('agent.noticesShown', { target: 'a2', token: 'tok-2' })
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a1'])
     info.mockRestore()
   })
 
@@ -572,7 +605,11 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     expect((err as LaunchRefusedError).message).toBe('launch refused')
     expect((err as LaunchRefusedError).blocked).toEqual({ reasons: [reason] })
     expect((err as LaunchRefusedError).createdAgentId).toBe('a9')
+    // The bus agent.spawn refusal's code and args: created and asleep = INTERNAL with the agent and the reasons.
+    expect((err as LaunchRefusedError).code).toBe('INTERNAL')
+    expect((err as LaunchRefusedError).args).toEqual({ reasons: [reason], agent_id: 'a9' })
     expect(info).toHaveBeenCalledWith('[launchBlocked] agent=new created=a9 reasons=1 codes=preset-cycle')
+    expect(busCommand).not.toHaveBeenCalled()
     info.mockRestore()
   })
 
@@ -601,7 +638,21 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     warn.mockRestore()
   })
 
-  it("a refusal without structure is an Error with the shell's text; a started agent's notices still go over", async () => {
+  it("a refusal without structure is an Error with the shell's text", async () => {
+    shellSpawn(() => {
+      throw { message: 'no such window', launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(LaunchRefusedError)
+    expect(err).not.toBeInstanceOf(CommandFailure)
+    expect((err as Error).message).toBe('no such window')
+  })
+
+  it("a start that was not placed is a CONFLICT with the live agent and its rows; the rows go over, unacknowledged", async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
     shellSpawn(() => {
@@ -617,10 +668,14 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
       () => null,
       (e: unknown) => e,
     )
-    expect(err).toBeInstanceOf(Error)
-    expect(err).not.toBeInstanceOf(LaunchRefusedError)
-    expect((err as Error).message).toBe('placement failed — agent a2 is running')
+    expect(err).toBeInstanceOf(CommandFailure)
+    expect((err as CommandFailure).message).toBe('placement failed — agent a2 is running')
+    expect((err as CommandFailure).code).toBe('CONFLICT')
+    expect((err as CommandFailure).args).toEqual({ agent_id: 'a2', notices: [{ ...row, line: null }] })
     expect(info).toHaveBeenCalledWith('[launchNotices] agent=a2 count=1 codes=folder-listing-partial')
+    // A refusal carries no token: the rows are shown and never acknowledged (the set shows again on the next launch).
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a2'])
+    expect(busCommand).not.toHaveBeenCalled()
     info.mockRestore()
   })
 })

@@ -5007,6 +5007,8 @@ fn started(agent: &str) -> SpawnedAgent {
     SpawnedAgent {
         id: agent.to_string(),
         notices: Vec::new(),
+        notice_token: None,
+        notices_changed: false,
     }
 }
 
@@ -5065,6 +5067,8 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
     let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
         id: "agent-1".to_string(),
         notices: vec![row.clone(), json!({ "code": 7 }), no_line],
+        notice_token: None,
+        notices_changed: false,
     }))
     .await;
     let ok = reply.outcome.expect("placement succeeds");
@@ -5227,6 +5231,8 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
         .send(Ok(SpawnedAgent {
             id: "agent-1".to_string(),
             notices,
+            notice_token: None,
+            notices_changed: false,
         }))
         .expect("puts in the spawn answer");
     world.mail.settle(1).await;

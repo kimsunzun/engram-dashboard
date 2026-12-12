@@ -83,6 +83,7 @@ declare_commands! {
     //   `attached` · `skipped`, and `agent.new`'s `presets` became exactly what is attached. And the roster reads
     //   `agent.rosterSummary` · `agent.launchBlocks` and the tag list `preset.backendTags`; `library.read` answers
     //   `new_agent_preset`, and the move, rename, relink, delete and mount-rename answers carry it when they changed it.
+    //   And the screen's acknowledgement `agent.noticesShown` (ADR-0491).
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -1191,6 +1192,21 @@ declare_commands! {
         agent_id: String,
         name: String,
         state: String,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// The screen's acknowledgement that a person was shown a launch's notices: `token` = the `notice_token` of that
+    /// launch's reply. The set is then recorded as shown for the agent, so the same set does not show again. Idempotent:
+    /// a repeat, a token a later launch replaced, or one from before a daemon restart records nothing (`recorded`
+    /// false). Screen use — `agent.spawn` records its notices with its own reply.
+    // ADR-0491
+    #[effect(Write)]
+    #[since(10)]
+    "agent.noticesShown" => args AgentNoticesShownArgs {
+        target: String,
+        token: String,
+    } -> ok AgentNoticesShownOk {
+        /// The record changed.
+        recorded: bool,
     } errors [NOT_FOUND, CONFLICT];
 
     /// The list of inputs a live agent received mid-turn without confirmation yet that they were accepted (non-terminal only). `state` = `queued` (before confirmation —
@@ -2322,7 +2338,7 @@ pub struct StartedAgent {
 }
 
 impl From<Activated> for StartedAgent {
-    fn from(Activated { info, notices }: Activated) -> Self {
+    fn from(Activated { info, notices, .. }: Activated) -> Self {
         Self {
             id: info.id,
             name: info.name,
@@ -2412,6 +2428,9 @@ pub trait AgentCommandHost: Send + Sync {
     /// policy before calling.
     // ADR-0386
     fn duplicate_agent(&self, id: AgentId) -> Result<AgentProfile, PtyError>;
+    /// `agent.noticesShown` ([`AgentManager::notices_shown`]) — `true` = the record changed.
+    // ADR-0491
+    fn notices_shown(&self, id: AgentId, token: &str) -> bool;
     /// The waiting list of the live incarnation. `None` = no live session.
     // ADR-0231
     fn list_queued_inputs(&self, id: AgentId) -> Option<QueuedListing>;
@@ -2586,6 +2605,10 @@ impl AgentCommandHost for AgentManager {
 
     fn duplicate_agent(&self, id: AgentId) -> Result<AgentProfile, PtyError> {
         AgentManager::try_duplicate_agent(self, id)
+    }
+
+    fn notices_shown(&self, id: AgentId, token: &str) -> bool {
+        AgentManager::notices_shown(self, id, token)
     }
 
     fn list_queued_inputs(&self, id: AgentId) -> Option<QueuedListing> {
@@ -2771,6 +2794,7 @@ pub fn make_table(
     let move_ = (Arc::clone(&host), Arc::clone(&notify));
     let set_workspace = (Arc::clone(&host), Arc::clone(&notify));
     let duplicate = (Arc::clone(&host), Arc::clone(&notify));
+    let notices_shown = Arc::clone(&host);
     let list_queued = Arc::clone(&host);
     let cancel_queued = Arc::clone(&host);
     let interrupt = Arc::clone(&host);
@@ -2841,6 +2865,15 @@ pub fn make_table(
             }),
         )
         .expect("could not plug agent.duplicate into the table");
+    // ADR-0491: blocking — the record saves the roster file.
+    table
+        .insert(
+            "agent.noticesShown",
+            blocking_handler(move |args: AgentNoticesShownArgs| {
+                verb_notices_shown(notices_shown.as_ref(), args)
+            }),
+        )
+        .expect("could not plug agent.noticesShown into the table");
     table
         .insert(
             "agent.listQueuedInputs",
@@ -3859,6 +3892,21 @@ fn verb_duplicate(
     })
 }
 
+/// The screen's acknowledgement of a launch's notices. No roster notification: the notice record is not on the roster
+/// rows.
+// ADR-0491
+fn verb_notices_shown(
+    host: &dyn AgentCommandHost,
+    args: AgentNoticesShownArgs,
+) -> Result<AgentNoticesShownOk, CommandError> {
+    let target = args.target.as_str();
+    reject_blanks(&[("target", Some(target), Blank::NeedsValue)])?;
+    let id = resolve(host, target)?.id;
+    Ok(AgentNoticesShownOk {
+        recorded: host.notices_shown(id, &args.token),
+    })
+}
+
 // ★The two verbs do not change the roster — they emit no roster notification★ (the waiting list flows through the agent output stream).
 // ADR-0231
 fn verb_list_queued_inputs(
@@ -4340,6 +4388,10 @@ mod tests {
         duplicate_answer: Mutex<Option<Result<AgentProfile, PtyError>>>,
         /// What the handler handed `duplicate_agent`.
         duplicate_calls: Mutex<Vec<AgentId>>,
+        /// The `notices_shown` answer.
+        notices_shown_answer: Mutex<bool>,
+        /// What the handler handed `notices_shown` — the resolved id and the token as given.
+        notices_shown_calls: Mutex<Vec<(AgentId, String)>>,
     }
 
     /// Roster notification counter — the watcher of 「renamed but the tree shows the old roster」.
@@ -4634,6 +4686,8 @@ mod tests {
             Ok(Activated {
                 info: fake_info(&started),
                 notices: started.notices,
+                notices_changed: false,
+                notice_token: None,
             })
         }
 
@@ -4698,6 +4752,14 @@ mod tests {
                         cwd: cwd.to_string(),
                     })
                 })
+        }
+
+        fn notices_shown(&self, id: AgentId, token: &str) -> bool {
+            self.notices_shown_calls
+                .lock()
+                .unwrap()
+                .push((id, token.to_string()));
+            *self.notices_shown_answer.lock().unwrap()
         }
 
         fn duplicate_agent(&self, id: AgentId) -> Result<AgentProfile, PtyError> {
@@ -4826,6 +4888,7 @@ mod tests {
                 "agent.move",
                 "agent.new",
                 "agent.newAgentPreset",
+                "agent.noticesShown",
                 "agent.presets",
                 "agent.rename",
                 "agent.reorderPresets",
@@ -5478,6 +5541,41 @@ mod tests {
         assert!(host.workspace_calls.lock().unwrap().is_empty());
     }
 
+    /// `agent.noticesShown` resolves its target, hands the token to the host as given and answers whether the record
+    /// changed — without a roster notification; an unknown target is NOT_FOUND before the host is asked.
+    // ADR-0491
+    #[test]
+    fn notices_shown_hands_the_token_to_the_host_and_announces_nothing() {
+        let host = FakeHost::new();
+        let id = host.with_agent("alpha", false, false);
+        let (table, notify) = wiring(&host);
+
+        for answer in [true, false] {
+            *host.notices_shown_answer.lock().unwrap() = answer;
+            let out = call(
+                &table,
+                "agent.noticesShown",
+                json!({ "target": "alpha", "token": "t-1" }),
+            )
+            .expect("answered");
+            assert_eq!(out, json!({ "recorded": answer }));
+        }
+        assert_eq!(
+            *host.notices_shown_calls.lock().unwrap(),
+            vec![(id, "t-1".to_string()), (id, "t-1".to_string())]
+        );
+        assert_eq!(*notify.calls.lock().unwrap(), 0);
+
+        let err = call(
+            &table,
+            "agent.noticesShown",
+            json!({ "target": "nobody", "token": "t-1" }),
+        )
+        .expect_err("unknown");
+        assert_eq!(err.code(), ErrorCode::NotFound);
+        assert_eq!(host.notices_shown_calls.lock().unwrap().len(), 2);
+    }
+
     #[test]
     fn duplicate_registers_through_the_host_and_announces() {
         let host = FakeHost::new();
@@ -5983,6 +6081,9 @@ mod tests {
             }
             fn duplicate_agent(&self, id: AgentId) -> Result<AgentProfile, PtyError> {
                 self.0.duplicate_agent(id)
+            }
+            fn notices_shown(&self, id: AgentId, token: &str) -> bool {
+                self.0.notices_shown(id, token)
             }
             fn list_queued_inputs(&self, id: AgentId) -> Option<QueuedListing> {
                 self.0.list_queued_inputs(id)
@@ -7297,6 +7398,9 @@ mod tests {
             }
             fn duplicate_agent(&self, id: AgentId) -> Result<AgentProfile, PtyError> {
                 self.0.duplicate_agent(id)
+            }
+            fn notices_shown(&self, id: AgentId, token: &str) -> bool {
+                self.0.notices_shown(id, token)
             }
             fn list_queued_inputs(&self, id: AgentId) -> Option<QueuedListing> {
                 self.0.list_queued_inputs(id)
