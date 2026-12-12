@@ -715,6 +715,8 @@ impl RuntimeStore {
     /// skipped; the outcome also goes to the receiver. A GC not yet begun is answered without running after a cancel —
     /// `Skipped("cancelled")` — and once the worker ended otherwise (a panic) — `Skipped("the runtime store worker
     /// ended")`. A cancel during the GC's planning walk answers `Skipped("cancelled")` too.
+    /// ★A second GC trigger in one daemon run — the S52.6 installer copy included — must first add the in-use set★: a running
+    ///   agent's adapter is safe today only because this process's folders are always kept.
     pub fn gc(
         &self,
         blocker: Option<String>,

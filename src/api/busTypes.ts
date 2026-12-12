@@ -17,3 +17,7 @@ export type { LibraryRefreshOk } from '../../crates/engram-dashboard-agent/bindi
 export type { HarnessListArgs } from '../../crates/engram-dashboard-agent/bindings/HarnessListArgs'
 export type { HarnessListOk } from '../../crates/engram-dashboard-agent/bindings/HarnessListOk'
 export type { HarnessRow } from '../../crates/engram-dashboard-agent/bindings/HarnessRow'
+// ADR-0469: `runtime.status` — the runtime store's progress.
+export type { RuntimeStatusArgs } from '../../crates/engram-dashboard-agent/bindings/RuntimeStatusArgs'
+export type { RuntimeStatusOk } from '../../crates/engram-dashboard-agent/bindings/RuntimeStatusOk'
+export type { RuntimeEntryRow } from '../../crates/engram-dashboard-agent/bindings/RuntimeEntryRow'

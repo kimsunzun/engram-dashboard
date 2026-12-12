@@ -2039,6 +2039,7 @@ mod resolver_alignment {
                 id: *id,
                 canonical_name: name.clone(),
                 live: None,
+                failed: None,
                 cwd: String::new(),
                 parent: None,
             })

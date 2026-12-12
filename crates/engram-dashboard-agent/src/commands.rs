@@ -51,7 +51,7 @@ use crate::profile::{
 };
 use crate::types::{
     AgentId, AgentStatus, CancelError, CancelOutcome, PtyError, AGENT_STATE_LIVE,
-    AGENT_STATE_SLEEPING, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED,
+    AGENT_STATE_PREPARING, AGENT_STATE_SLEEPING, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED,
 };
 use crate::usage::UsageVendorKey;
 
@@ -87,7 +87,9 @@ declare_commands! {
     //   `preset.check` take an optional `hooks` and `preset.reorder` the section word `hooks`. The read
     //   `library.referenceGraph` is added in it too (ADR-0427), its answer naming the narrowed-to node in `focus`. So is
     //   `harness.list` (ADR-0439).
-    //   `runtime.status` (ADR-0469) joins v10 in the same unreleased generation as `agent.newProgram`.
+    //   `runtime.status` (ADR-0469) joins v10 in the same unreleased generation as `agent.newProgram`. So do the preparing
+    //   launch's words (ADR-0475): the `agent.list` state `preparing` and the row's `failed`, and the `agent.spawn` answer's
+    //   `runtime`.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -103,13 +105,27 @@ declare_commands! {
     //   (the RegisterCommands branch of `connection_core`).
     catalog_version: 10;
 
-    /// One row of the roster.
+    /// One row of the roster. `state` = `live` | `sleeping` | `preparing` (waiting for its runtime adapter before it starts — not
+    /// live: mail waits, input is refused).
     struct AgentRow {
         id: String,
         name: String,
         state: String,
         cwd: String,
         parent: Option<String>,
+        /// A sleeping agent whose last start failed while it prepared: why — start it again to retry. `null` otherwise.
+        failed: Option<String>,
+    }
+
+    /// The runtime adapter a preparing agent waits for, read from the runtime store when the answer is made.
+    struct SpawnRuntimeRow {
+        /// The plugin id.
+        plugin: String,
+        /// Its key in that plugin's runtime lock.
+        adapter: String,
+        /// The store's revision at the answer (`runtime.status` answers the same number).
+        revision: u64,
+        state: RuntimeStateWord,
     }
 
     /// One line of the `agent.resolve` answer — the agent one requested word pointed at.
@@ -1030,6 +1046,9 @@ declare_commands! {
         /// Launch notices, each set shown once per agent — empty when nothing was launched or this agent was
         /// already shown the same set.
         notices: Vec<LaunchNoticeRow>,
+        /// With `state` `preparing`: the adapter it waits for — it starts once that is installed (`runtime.status`
+        /// shows the progress); `null` otherwise.
+        runtime: Option<SpawnRuntimeRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Registers a new agent in the roster (does not launch it — it stays asleep). `presets` are judged as
@@ -2177,13 +2196,17 @@ pub const INPUT_AFFECTING: &[&str] = &["agent.cancelQueuedInput", "agent.interru
 // ADR-0419
 pub const SHELL_ONLY: &[&str] = &["library.emptyTrash"];
 
-/// One roster row — only what this table sees from the manager. `live` = `Some(status)` means a session is attached (liveness = [`AgentStatus::is_live`] alone, ADR-0116).
+/// One roster row — only what this table sees from the manager. `live` = `Some(status)` means a session is attached, or the agent's
+/// launch is preparing ([`AgentStatus::Preparing`]) (liveness = [`AgentStatus::is_live`] alone, ADR-0116).
 pub struct AgentRosterRow {
     pub id: AgentId,
     pub canonical_name: String,
     pub cwd: String,
     pub parent: Option<AgentId>,
     pub live: Option<AgentStatus>,
+    /// The reason of an asleep agent's last failure, when its record has one (`AgentProfile::last_failure_reason`).
+    // ADR-0475
+    pub failed: Option<String>,
 }
 
 /// The result of a start — the fields this table reads.
@@ -2477,7 +2500,9 @@ impl AgentCommandHost for AgentManager {
                 canonical_name: entry.canonical_name,
                 cwd: entry.cwd,
                 parent: entry.parent,
-                live: entry.live.map(|info| info.status),
+                // ADR-0475: a preparing row is not live — its status says so (`state_of`).
+                live: entry.live.or(entry.pending).map(|info| info.status),
+                failed: entry.failure,
             })
             .collect()
     }
@@ -2700,6 +2725,7 @@ pub fn make_table(
         Arc::clone(&host),
         Arc::clone(&notify),
         Arc::clone(&harnesses),
+        Arc::clone(&runtime),
     );
     let new = (
         Arc::clone(&host),
@@ -2741,7 +2767,13 @@ pub fn make_table(
         .insert(
             "agent.spawn",
             blocking_handler(move |args: AgentSpawnArgs| {
-                verb_spawn(spawn.0.as_ref(), spawn.1.as_ref(), spawn.2.as_ref(), args)
+                verb_spawn(
+                    spawn.0.as_ref(),
+                    spawn.1.as_ref(),
+                    spawn.2.as_ref(),
+                    spawn.3.as_ref(),
+                    args,
+                )
             }),
         )
         .expect("could not plug agent.spawn into the table");
@@ -2958,6 +2990,7 @@ fn verb_list(host: &dyn AgentCommandHost) -> Result<AgentListOk, CommandError> {
             state: state_of(row.live.as_ref()).to_string(),
             cwd: row.cwd,
             parent: row.parent.map(|p| p.to_string()),
+            failed: row.failed,
         })
         .collect();
     // Not a value at the same moment as the roster sheet — the store state is as of the last save attempt, so it only matches that well to
@@ -3061,6 +3094,7 @@ fn verb_spawn(
     host: &dyn AgentCommandHost,
     notify: &dyn RosterChanged,
     harnesses: &dyn HarnessLookup,
+    runtime: &dyn RuntimeStatusHost,
     args: AgentSpawnArgs,
 ) -> Result<AgentSpawnOk, CommandError> {
     let (target, cwd, name) = (
@@ -3100,7 +3134,7 @@ fn verb_spawn(
         (Some(token), None) if name.is_some() => Err(CommandError::invalid_argument(format!(
             "name does not apply when waking an existing agent ({token}) — changing a name is a separate verb, so drop this field"
         ))),
-        (Some(token), None) => wake_existing(host, notify, token),
+        (Some(token), None) => wake_existing(host, notify, runtime, token),
         // ADR-0448: no creation door picks the harness for the caller — without `harness` nothing is created.
         (None, Some(cwd)) => {
             // A blank `harness` is no choice either — the same answer as the shell's `agent.spawnInto` gives it.
@@ -3122,7 +3156,7 @@ fn verb_spawn(
                     delivery: NoticeDelivery::Delivered,
                 },
             )
-            .map(|activated| started_payload(activated.into(), true))
+            .map(|activated| started_payload(activated.into(), true, runtime))
             .map_err(|refused| spawn_create_refusal(refused, &normalize_spelling(cwd)))
         }
     }
@@ -3134,6 +3168,7 @@ fn verb_spawn(
 fn wake_existing(
     host: &dyn AgentCommandHost,
     notify: &dyn RosterChanged,
+    runtime: &dyn RuntimeStatusHost,
     token: &str,
 ) -> Result<AgentSpawnOk, CommandError> {
     let id = resolve(host, token)?.id;
@@ -3195,7 +3230,7 @@ fn wake_existing(
         ),
         other => CommandError::internal(format!("could not start agent '{token}': {other}")),
     })?;
-    Ok(started_payload(started, false))
+    Ok(started_payload(started, false, runtime))
 }
 
 /// The refusal of a create that names no harness — every door that creates a harness agent answers it (bus
@@ -4041,14 +4076,41 @@ fn current_name(host: &dyn AgentCommandHost, id: AgentId) -> Option<String> {
         .map(|row| row.canonical_name)
 }
 
-fn started_payload(started: StartedAgent, created: bool) -> AgentSpawnOk {
+fn started_payload(
+    started: StartedAgent,
+    created: bool,
+    runtime: &dyn RuntimeStatusHost,
+) -> AgentSpawnOk {
     AgentSpawnOk {
         agent_id: started.id.to_string(),
         name: started.name,
         state: state_of(Some(&started.status)).to_string(),
         created,
         notices: started.notices.into_iter().map(launch_notice_row).collect(),
+        runtime: spawn_runtime_row(&started.status, runtime),
     }
+}
+
+/// A preparing agent's adapter with its state in the store's current snapshot — `None` for any other status, or when the
+/// snapshot no longer lists that adapter.
+// ADR-0475
+fn spawn_runtime_row(
+    status: &AgentStatus,
+    runtime: &dyn RuntimeStatusHost,
+) -> Option<SpawnRuntimeRow> {
+    let AgentStatus::Preparing { runtime: wanted } = status else {
+        return None;
+    };
+    let snapshot = runtime.runtime_snapshot();
+    let state = snapshot.adapters.iter().find_map(|(key, state)| {
+        (key.plugin() == wanted.plugin && key.adapter() == wanted.adapter).then_some(state)
+    })?;
+    Some(SpawnRuntimeRow {
+        plugin: wanted.plugin.clone(),
+        adapter: wanted.adapter.clone(),
+        revision: snapshot.revision,
+        state: runtime_entry_row(state).state,
+    })
 }
 
 /// A launch notice as the declared row — its text by [`notice_text`].
@@ -4089,6 +4151,8 @@ fn launch_blocked_reason(blocked: &LaunchBlocked) -> String {
 fn state_of(status: Option<&AgentStatus>) -> &'static str {
     match status {
         Some(s) if s.is_live() => AGENT_STATE_LIVE,
+        // ADR-0475: not live — a third word, so a caller does not read a starting agent as asleep and start it again.
+        Some(AgentStatus::Preparing { .. }) => AGENT_STATE_PREPARING,
         _ => AGENT_STATE_SLEEPING,
     }
 }
@@ -4601,6 +4665,7 @@ mod tests {
                 cwd: format!("C:/work/{name}"),
                 parent: None,
                 live,
+                failed: None,
             });
             id
         }
@@ -4631,6 +4696,7 @@ mod tests {
                     cwd: r.cwd.clone(),
                     parent: r.parent,
                     live: r.live.clone(),
+                    failed: r.failed.clone(),
                 })
                 .collect()
         }
@@ -4657,6 +4723,7 @@ mod tests {
                 cwd: profile.cwd.to_string_lossy().to_string(),
                 parent: None,
                 live: None,
+                failed: None,
             });
             Ok(profile)
         }
@@ -8175,7 +8242,7 @@ mod tests {
     /// ★Known blind spot (not fixed)★: the list below is **hand-written** and `state_of` emits asleep through a catch-all (`_ =>`), so a new 「live-natured」 variant would silently go out as asleep with this test green; filling the list automatically needs a shape change on the
     /// `AgentStatus` side.
     #[test]
-    fn every_status_maps_to_one_of_the_two_agent_state_words() {
+    fn every_status_maps_to_one_of_the_agent_state_words() {
         assert_eq!(
             state_of(None),
             AGENT_STATE_SLEEPING,
@@ -8201,11 +8268,109 @@ mod tests {
                 "a corpse is not alive: {dead:?}"
             );
         }
+        // ADR-0475: a launch waiting for its runtime adapter is neither — a caller must not start it again as asleep.
+        assert_eq!(
+            state_of(Some(&AgentStatus::Preparing {
+                runtime: crate::types::RuntimeRef {
+                    plugin: "p".into(),
+                    adapter: "a".into(),
+                },
+            })),
+            AGENT_STATE_PREPARING
+        );
         // Not mixed with the message outcome vocabulary (mixing the two axes once tangled decisions — ADR-0116).
         for message_word in ["delivered", "pending", "failed"] {
             assert_ne!(AGENT_STATE_LIVE, message_word);
             assert_ne!(AGENT_STATE_SLEEPING, message_word);
+            assert_ne!(AGENT_STATE_PREPARING, message_word);
         }
+    }
+
+    /// ★`agent.list` names a preparing agent `preparing` and carries a sleeping agent's failure reason in `failed`★ (ADR-0475) —
+    /// `resolve` does not count a preparing agent as live.
+    #[test]
+    fn list_says_preparing_and_carries_the_failure_reason() {
+        let host = FakeHost::new();
+        host.with_status(
+            "prep",
+            Some(AgentStatus::Preparing {
+                runtime: crate::types::RuntimeRef {
+                    plugin: "p".into(),
+                    adapter: "a".into(),
+                },
+            }),
+            false,
+        );
+        host.with_agent("failed", false, false);
+        host.rows.lock().unwrap().last_mut().unwrap().failed =
+            Some("p/a: download failed — start the agent again to retry".into());
+        let (table, _notify) = wiring(&host);
+
+        let out = call(&table, "agent.list", json!({})).expect("query");
+        let row = |name: &str| {
+            out["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(row("prep")["state"], AGENT_STATE_PREPARING);
+        assert_eq!(row("prep")["failed"], serde_json::Value::Null);
+        assert_eq!(row("failed")["state"], AGENT_STATE_SLEEPING);
+        assert_eq!(
+            row("failed")["failed"],
+            "p/a: download failed — start the agent again to retry"
+        );
+        let resolved =
+            call(&table, "agent.resolve", json!({ "targets": ["prep"] })).expect("resolve");
+        assert_eq!(resolved["agents"][0]["live"], false);
+    }
+
+    /// ★A wake that enters the preparing phase answers `preparing` with the adapter and its state at the answer★ (ADR-0475).
+    #[test]
+    fn a_spawn_that_starts_preparing_names_the_adapter_and_its_state() {
+        struct Fixed(RuntimeSnapshot);
+        impl RuntimeStatusHost for Fixed {
+            fn runtime_snapshot(&self) -> RuntimeSnapshot {
+                self.0.clone()
+            }
+        }
+        let host = FakeHost::new();
+        host.with_agent("alpha", false, false);
+        *host.started_status.lock().unwrap() = Some(AgentStatus::Preparing {
+            runtime: crate::types::RuntimeRef {
+                plugin: "p".into(),
+                adapter: "a".into(),
+            },
+        });
+        let notify = Arc::new(FakeNotify::default());
+        let table = make_table(
+            Arc::clone(&host) as Arc<dyn AgentCommandHost>,
+            Arc::clone(&notify) as Arc<dyn RosterChanged>,
+            Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
+            crate::library_commands::fake::FakeLibrary::unplugged(),
+            Arc::new(FakeHarnesses::default()) as Arc<dyn HarnessLookup>,
+            Arc::new(Fixed(RuntimeSnapshot {
+                revision: 7,
+                node: EntryState::Queued,
+                adapters: vec![(
+                    crate::runtime::snapshot::RuntimeKey::new("p", "a").unwrap(),
+                    EntryState::Downloading {
+                        bytes: 1,
+                        total: Some(2),
+                    },
+                )],
+            })) as Arc<dyn RuntimeStatusHost>,
+        );
+
+        let out = call(&table, "agent.spawn", json!({ "target": "alpha" })).expect("wake");
+        assert_eq!(out["state"], AGENT_STATE_PREPARING);
+        assert_eq!(
+            out["runtime"],
+            json!({ "plugin": "p", "adapter": "a", "revision": 7, "state": "Downloading" })
+        );
     }
 
     /// ★The response state is **derived**, not a literal★: if `spawn` answered alive for an agent that died right after launching (ADR-0082 resume early exit — no fresh fallback) the next `list` would say asleep and the caller would write mail to a corpse. Baking `"live"` into
@@ -8394,6 +8559,7 @@ mod tests {
             cwd: String::new(),
             parent: None,
             live: None,
+            failed: None,
         };
         let roster = vec![row(alpha, "alpha"), row(AgentId::new_v4(), &upper)];
 
@@ -8438,6 +8604,7 @@ mod tests {
                 cwd: format!("C:/work/{name}"),
                 parent: None,
                 live: None,
+                failed: None,
             })
             .collect()
     }
@@ -8491,6 +8658,7 @@ mod tests {
                 cwd: row.cwd.clone(),
                 parent: None,
                 live: None,
+                failed: None,
             })
             .collect();
         backward.reverse();
@@ -8769,6 +8937,7 @@ mod tests {
                 cwd: format!("C:/work/{name}"),
                 parent: None,
                 live: live.then_some(AgentStatus::Running),
+                failed: None,
             });
         }
         let (table, _notify) = wiring(&host);

@@ -94,7 +94,7 @@ function profile(
     id, name: '', display_name: displayName, parent_id: parentId,
     command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd, env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
-    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: lastFailure,
+    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: lastFailure, last_failure_reason: null,
     created_at: createdAt,
     last_active: 0, last_start_at: null,
   }
@@ -1029,5 +1029,47 @@ describe('AgentList — language switch', () => {
     fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
 
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
+  })
+})
+
+// ── ADR-0475: a preparing agent and a runtime failure in the tree ─────────────────────────
+describe('Preparing glyph and the runtime failure line (ADR-0475)', () => {
+  const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+  const glyphOf = (id: string) =>
+    document.querySelector(`[data-agent-row="${id}"] [data-agent-glyph]`) as HTMLElement
+  const preparing: AgentInfo['status'] = { type: 'Preparing', runtime: { plugin: 'claude', adapter: 'claude-agent-acp' } }
+
+  it('Preparing → the spoke figure under its own token, muted, and never swapped for the failure mark (it is on its way up)', () => {
+    const g = statusGlyphIcon('Preparing')
+    expect(g.Icon).toBe(Loader)
+    expect(g.shape).toBe('preparing')
+    expect(statusGlyphColor('Preparing')).toBe('var(--text-muted)')
+    // A retry after a runtime failure is Preparing while the old record still stands — the record is not the current fact.
+    expect(statusGlyphIcon('Preparing', 'RuntimeFailed').shape).toBe('preparing')
+    expect(statusGlyphColor('Preparing', 'RuntimeFailed')).toBe('var(--text-muted)')
+  })
+
+  it('a preparing row spins its glyph and its menu stops it (any listed id is a running node)', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w', preparing)], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    expect(glyphOf('a1').dataset.agentGlyphShape).toBe('preparing')
+    expect(glyphOf('a1').classList.contains('engram-glyph-spin')).toBe(true)
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Stop'))
+    expect(clientMock.killAgent).toHaveBeenCalledWith('a1')
+  })
+
+  it('a reserved node whose launch failed preparing shows the reason text in its hover line', () => {
+    useAgentStore.setState({
+      profiles: [{ ...profile('p1', 'C:/r', 0, null, null, 'RuntimeFailed'), last_failure_reason: 'download failed:\nconnection reset' }],
+    })
+    render(<AgentList />)
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+    expect(rowOf('p1').getAttribute('title')).toBe(
+      t('agent.failureLineDetail', {
+        reason: t('agent.failureRuntime'),
+        detail: 'download failed: connection reset',
+      }),
+    )
   })
 })

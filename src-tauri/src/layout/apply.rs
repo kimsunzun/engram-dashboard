@@ -222,12 +222,15 @@ impl SpawnChoice {
 }
 
 /// A started agent. `notices` = the daemon's launch notice rows (`AgentEvent::Spawned.notices`, `[]` when absent),
-/// passed on undecoded — the shell does not know the agent types (ADR-0270).
+/// passed on undecoded — the shell does not know the agent types (ADR-0270). `runtime` = the adapter a preparing agent waits
+/// for (its status was `Preparing` — no process yet; it starts once the adapter is installed), `None` when it started.
 // ADR-0348
+// ADR-0475
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedAgent {
     pub id: String,
     pub notices: Vec<serde_json::Value>,
+    pub runtime: Option<engram_dashboard_protocol::RuntimeRef>,
 }
 
 /// Why a spawn-and-place did not end placed. `message` is the whole text (`Display`); the other fields are the

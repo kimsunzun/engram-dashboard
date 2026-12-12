@@ -284,6 +284,7 @@ fn make_reaper_deps(tag: &str) -> (Arc<ProfileRegistry>, CountingSink, ReaperDep
         profiles: profiles.clone(),
         status_sink: sink_dyn,
         control: Arc::new(engram_dashboard_agent::types::NoopControlChannel),
+        pending: Arc::new(engram_dashboard_agent::pending_launch::PendingTable::default()),
     };
     (profiles, sink, deps)
 }

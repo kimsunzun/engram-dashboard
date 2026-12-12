@@ -203,6 +203,30 @@ describe.each(SLOTS)('%s — absence veil (common to the three slots)', (_name, 
     expect(veil()).toBeNull()
   })
 
+  // ADR-0475: the runtime panels take the veil's place in every renderer — a slot that kept a terminal or DOM view shows them as the chat view does.
+  it('a preparing agent shows the progress panel, not the veil', async () => {
+    agentStoreState.agents = [
+      { id: AGENT, cwd: 'C:/x', status: { type: 'Preparing', runtime: { plugin: 'p', adapter: 'a' } }, epoch: 0 },
+    ]
+    agentStoreState.agentsLoaded = true
+    render(mount())
+    await flush()
+
+    expect(document.querySelector('[data-runtime-preparing="p/a"]')).not.toBeNull()
+    expect(veil()).toBeNull()
+  })
+
+  it('an agent that left the roster with RuntimeFailed shows the failure panel with its reason, not the veil', async () => {
+    agentStoreState.agents = []
+    agentStoreState.agentsLoaded = true
+    agentStoreState.profiles = [{ id: AGENT, last_failure: 'RuntimeFailed', last_failure_reason: 'p/a: download failed' }]
+    render(mount())
+    await flush()
+
+    expect(document.querySelector('[data-runtime-failed]')?.textContent).toContain('p/a: download failed')
+    expect(veil()).toBeNull()
+  })
+
   // ★Write no text (user decision)★: whether failure reason, exit or waiting, all the curtain says is one symbol.
   it('the veil is a single symbol only — it holds no text (including the failure reason)', async () => {
     agentStoreState.agents = [

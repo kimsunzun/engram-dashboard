@@ -4132,6 +4132,7 @@ pub(crate) mod tests {
                     cwd: format!("C:/work/{name}"),
                     parent: None,
                     live: None,
+                    failed: None,
                 })
                 .collect()
         }

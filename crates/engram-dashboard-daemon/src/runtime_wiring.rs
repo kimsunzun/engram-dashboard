@@ -428,6 +428,8 @@ impl RuntimeHandle {
     /// `ensure(needs.demands)`; both run on the store's worker, so this returns at once. With prefetch off only the
     /// `ensure` (every entry `Unavailable("prefetch off")`): the test seam removes nothing either. Call after `daemon.json` is
     /// published (`lib.rs` 8.6) and once per start.
+    /// ★A second GC trigger in one daemon run — the S52.6 installer copy included — must first add the in-use set★
+    ///   (`RuntimeStore::gc`).
     pub fn prefetch(&self, needs: RuntimeNeeds) {
         let Some(store) = &self.store else {
             return;

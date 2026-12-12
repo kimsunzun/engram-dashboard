@@ -32,6 +32,8 @@ export type AgentTreeNode = {
   status: string
   /** ★Separate axis from status★ (ADR-0172): the matching profile's "last failure". A running node can hold it, and "running wins" hides it on screen (decided in one place, `statusGlyph.isFailureBlocked`). An ad-hoc running node with no profile is null. */
   lastFailure: AgentFailureKind | null
+  /** The matching profile's reason text of `lastFailure` (`last_failure_reason` — a preparing launch's failure); null when none. */
+  lastFailureReason: string | null
   kind: 'running' | 'reserved'
   canInterrupt: boolean
   /** Whether a matching profile is held (ADR-0072 drop guard): reserved = always true; running = whether a profile exists (an ad-hoc SpawnByCwd shell has none → false). Reparent needs a real profile on both child and parent (the backend rejects otherwise), so a false node cannot be dragged or be a drop parent. */
@@ -59,6 +61,7 @@ export function mergeTreeNodes(
     status: a.status.type,
     // ADR-0172: an axis absent from the AgentInfo wire, so like display_name it is inherited from the matching profile.
     lastFailure: profileById.get(a.id)?.last_failure ?? null,
+    lastFailureReason: profileById.get(a.id)?.last_failure_reason ?? null,
     kind: 'running' as const,
     canInterrupt: a.capabilities?.control?.interrupt ?? false,
     hasProfile: profileById.has(a.id),
@@ -75,6 +78,7 @@ export function mergeTreeNodes(
       displayName: p.display_name ?? null,
       status: 'Reserved',
       lastFailure: p.last_failure ?? null,
+      lastFailureReason: p.last_failure_reason ?? null,
       kind: 'reserved' as const,
       canInterrupt: false,
       hasProfile: true,

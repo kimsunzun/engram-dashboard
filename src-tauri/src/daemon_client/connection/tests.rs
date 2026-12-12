@@ -601,6 +601,7 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: vec![row],
+            runtime: None,
         })
     );
 
@@ -617,6 +618,32 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: Vec::new(),
+            runtime: None,
+        })
+    );
+
+    // ADR-0475: a preparing agent's adapter rides the answer.
+    let runtime = engram_dashboard_protocol::RuntimeRef {
+        plugin: "builtin-agent-harnesses".into(),
+        adapter: "claude-acp".into(),
+    };
+    let mut preparing = wire_agent(agent, "a");
+    preparing.status = engram_dashboard_protocol::AgentStatus::Preparing {
+        runtime: runtime.clone(),
+    };
+    let task = spawn(true);
+    let (rid, _) = sent(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Spawned {
+        request_id: rid,
+        agent: preparing,
+        notices: None,
+    }));
+    assert_eq!(
+        joined("spawned preparing", task).await,
+        Ok(SpawnedAgent {
+            id: agent.to_string(),
+            notices: Vec::new(),
+            runtime: Some(runtime),
         })
     );
 
@@ -4655,4 +4682,78 @@ async fn a_launch_whose_connection_does_not_open_within_the_shared_timeout_gives
     }
     drop(usage);
     joined("connect", connect).await.expect("connected");
+}
+
+/// ADR-0475: the runtime push reaches every window as `runtime-changed`, stamped with the marker of the socket it came on — the
+/// usage pull's marker for that socket.
+#[tokio::test]
+async fn a_runtime_push_reaches_the_windows_with_its_socket_marker() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_ne!(socket, 0);
+
+    endpoint.push(text(&AgentEvent::RuntimeChanged {
+        snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+            revision: 5,
+            node: engram_dashboard_protocol::RuntimeEntry {
+                state: engram_dashboard_protocol::RuntimeState::Ready,
+                reason: None,
+                url: None,
+                path: Some("node".into()),
+                bytes: None,
+                total: None,
+            },
+            adapters: vec![],
+        },
+    }));
+    wait_for("the runtime notice", || h.events.seen().len() >= 2).await;
+    assert_eq!(
+        h.events.seen(),
+        [
+            "status:connected:none".to_owned(),
+            format!("runtime_changed:5:{socket}"),
+        ]
+    );
+}
+
+/// ADR-0475: a webview bus reply carries the marker of the socket it came on next to `reply` (`socket_epoch`) — the usage pull's
+/// marker for that socket, so a `runtime.status` answer and the runtime push share one revision floor.
+#[tokio::test]
+async fn a_forwarded_bus_reply_carries_its_socket_marker() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_ne!(socket, 0);
+
+    let (request_id, request) = command_request("runtime.status");
+    let AgentEvent::CommandRequest { envelope } = request else {
+        unreachable!()
+    };
+    let client = h.client.clone();
+    let cmd = serde_json::to_value(AgentCommand::Command { envelope }).unwrap();
+    let forward =
+        tokio::spawn(async move { crate::commands::agent::forward_to_daemon(&client, cmd).await });
+    assert!(matches!(
+        h.command(&endpoint).await,
+        AgentCommand::Command { .. }
+    ));
+    let reply = serde_json::value::to_raw_value(&BusReply::ok(
+        request_id,
+        serde_json::json!({ "revision": 3 }),
+    ))
+    .unwrap();
+    endpoint.push(text(&AgentEvent::CommandReply { reply }));
+
+    let value = joined("the forward", forward)
+        .await
+        .expect("the reply")
+        .expect("a reply to raise");
+    let reply = &value["CommandReply"];
+    assert_eq!(reply["socket_epoch"], socket, "{value}");
+    assert_eq!(reply["reply"]["outcome"]["Ok"]["revision"], 3, "{value}");
 }

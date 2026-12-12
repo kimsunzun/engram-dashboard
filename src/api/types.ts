@@ -1,8 +1,14 @@
 // Rust backend type mirror — LLD §3 / frontend-integration-lld.md §1; discriminated unions match the backend #[serde(tag="type")].
 
 import type { AgentSpawnCommand } from '../../crates/engram-dashboard-protocol/bindings/AgentSpawnCommand'
+import type { RuntimeRef } from '../../crates/engram-dashboard-protocol/bindings/RuntimeRef'
+import type { RuntimeSnapshot } from '../../crates/engram-dashboard-protocol/bindings/RuntimeSnapshot'
+
+export type { RuntimeRef, RuntimeSnapshot }
 
 export type AgentStatus =
+  /** A chat launch waiting for its runtime adapter to be installed — the agent has no session yet, so there is no output to subscribe to (ADR-0475). */
+  | { type: 'Preparing'; runtime: RuntimeRef }
   | { type: 'Running' }
   | { type: 'Exiting' }
   | { type: 'Exited'; code: number | null }
@@ -110,6 +116,7 @@ export type AgentFailureKind =
   | 'SpawnFailed'
   | 'EarlyExitAfterResume'
   | 'Other'
+  | 'RuntimeFailed'
 
 /** Persistent profile — the daemon profile file unit. No credentials in env (stored in plain text) */
 export interface AgentProfile {
@@ -133,6 +140,8 @@ export interface AgentProfile {
   failed_reason: string | null
   /** Kind of this entry's last activation failure (ADR-0172); null = none. Lives only in daemon memory — not in the profile file, lost on daemon restart (survives an app window restart). Mirror of wire `AgentProfile.last_failure` (#[serde(default)]). Kind→{retryable · text · action} table = `src/components/agent/failureKinds.ts`. */
   last_failure: AgentFailureKind | null
+  /** The reason text of `last_failure` when its producer has one (a preparing launch's failure); null otherwise. Same lifetime and incarnation scope as `last_failure`. Mirror of wire `AgentProfile.last_failure_reason`. */
+  last_failure_reason: string | null
   created_at: number
   last_active: number
   /** Last process launch time (for records/debugging, not used for reset decisions) */
@@ -146,6 +155,8 @@ export type RestoreOutcome =
   | { type: 'FreshFallback'; old_sid: string | null; new_sid: string; reason: string }
   | { type: 'Blocked'; reason: string }
   | { type: 'Failed'; reason: string }
+  /** The launch waits for its runtime adapter (a preparing row); it opens on its own once the adapter is installed. */
+  | { type: 'Preparing' }
 
 /** The `result` field of the restore-result Tauri event payload */
 export interface RestoreReport {

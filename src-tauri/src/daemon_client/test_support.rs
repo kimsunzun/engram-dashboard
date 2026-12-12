@@ -132,6 +132,17 @@ impl DaemonEvents for RecordingEvents {
         self.record(format!("harnesses_changed:{revision}"));
     }
 
+    fn runtime_changed(
+        &self,
+        snapshot: &engram_dashboard_protocol::RuntimeSnapshot,
+        socket_epoch: u64,
+    ) {
+        self.record(format!(
+            "runtime_changed:{}:{socket_epoch}",
+            snapshot.revision
+        ));
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,

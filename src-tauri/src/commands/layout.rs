@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
 use engram_dashboard_protocol::{
-    AgentCommand, AgentEvent, AgentOutputFormat, AgentSpawnCommand, RequestId,
+    AgentCommand, AgentEvent, AgentOutputFormat, AgentSpawnCommand, AgentStatus, RequestId,
 };
 
 use crate::commands::popout::{PopupCounter, TauriWindowHost};
@@ -123,6 +123,11 @@ impl AgentSpawner for DaemonSpawner<'_> {
                 Ok(AgentEvent::Spawned { agent, notices, .. }) => Ok(SpawnedAgent {
                     id: agent.id.to_string(),
                     notices: notices.unwrap_or_default(),
+                    // ADR-0475
+                    runtime: match agent.status {
+                        AgentStatus::Preparing { runtime } => Some(runtime),
+                        _ => None,
+                    },
                 }),
                 // ADR-0279: daemon rejection messages (including policy rejections) go through without a prefix.
                 // ADR-0348: the block reasons and the created-asleep id travel next to the text, as received.

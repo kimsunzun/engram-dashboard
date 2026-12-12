@@ -103,8 +103,11 @@ export const ko = {
     failureEarlyExitAction: '다시 시도해 보세요',
     failureOther: '활성화에 실패했습니다',
     failureOtherAction: '다시 시도해 보세요',
+    failureRuntime: '에이전트 런타임을 준비하지 못했습니다',
+    failureRuntimeAction: '다시 시작해 보세요',
     // One-line form (text + recommended action) shared by the tree hover and the slot exit screen.
     failureLine: '{reason} — {action}',
+    failureLineDetail: '{reason}: {detail}',
     // AgentList action failure inline messages — a distinct key per action. Do not collapse.
     activateFailed: '활성화 실패: {err}',
     openFailed: '열기 실패: {err}',
@@ -260,6 +263,23 @@ export const ko = {
     toolNoArgs: '인수',
     wait: 'Wait',
     droppedOutput: '이 출력 사건을 싣지 못했습니다',
+  },
+  runtime: {
+    preparing: '에이전트 런타임 준비 중',
+    stateUnknown: '확인 중…',
+    stateUnavailable: '사용할 수 없음',
+    stateQueued: '내려받기 대기 중',
+    stateDownloading: '내려받는 중',
+    stateVerifying: '검증 중',
+    stateUnpacking: '압축 푸는 중',
+    stateInstalling: '설치 중',
+    stateReady: '설치됨 — 에이전트를 띄우는 중',
+    stateOverride: '로컬 사본 사용 — 에이전트를 띄우는 중',
+    stateFailed: '실패',
+    progress: '{done} / {total} MB',
+    progressNoTotal: '{done} MB',
+    start: '다시 시작',
+    startFailed: '시작 실패: {err}',
   },
   /**
    * "Restore?" modal after an abnormal exit and the state file notices (TRD S21-storage §6-7). The sentences rest on the shell's contract (docs of `src-tauri/bindings/CrashCopyStatus.ts` · `RestoreStatusView.ts` · `StateFileStatus.ts`) — change both together.

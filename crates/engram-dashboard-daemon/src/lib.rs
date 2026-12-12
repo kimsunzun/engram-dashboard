@@ -476,6 +476,9 @@ fn build_daemon_wiring_with_store(
         None => (manager, None),
     };
     let manager = Arc::new(manager);
+    // ADR-0475: the `agent-preparing` thread holds the shared manager weakly, so it starts once the manager is wrapped — until it
+    //   runs, a chat launch whose runtime adapter is not usable yet fails at once instead of waiting.
+    manager.start_preparing();
     // ADR-0380: the manager goes into the service as its profile-edit port right here, before any command table can
     //   reach the service; weak, as the manager already holds the service as its launch-kit source.
     if let Some(library) = &library {
@@ -1299,7 +1302,8 @@ mod tests {
     use super::*;
 
     /// All three links are in the production status sink chain — usage observations go as far as the service and the subscribed connections (not
-    /// all connections), state events as far as the fanout. Link order is tied by type in the constructors (`MessagingFlushSink::new` takes a `UsageObserveSink`).
+    /// all connections), state events as far as the fanout — a preparing launch's profile list (ADR-0475) included. Link order is tied by type in
+    /// the constructors (`MessagingFlushSink::new` takes a `UsageObserveSink`).
     #[test]
     fn the_status_chain_feeds_the_usage_service_and_the_fanout() {
         use crate::conn_port::{Frame, FrameSink};
@@ -1344,6 +1348,14 @@ mod tests {
 
         chain.status_changed(uuid::Uuid::new_v4(), AgentStatus::Killed, 1);
         assert!(fanout.sole_text().contains("StatusChanged"));
+
+        chain.profiles_changed(Vec::new());
+        assert_eq!(fanout.texts().len(), 2, "{:?}", fanout.texts());
+        assert!(
+            fanout.texts()[1].contains("ProfileListUpdated"),
+            "{:?}",
+            fanout.texts()
+        );
     }
 
     #[test]
@@ -1589,6 +1601,12 @@ mod tests {
             squash(body_of("fn build_daemon_wiring_with_store("))
                 .contains(".with_runtime(acp.runtime).with_attach_watch(acp.attach);"),
             "the assembly does not plug both ports into the manager"
+        );
+        // ADR-0475: without the preparing thread a chat launch whose adapter is still installing fails at once.
+        assert!(
+            squash(body_of("fn build_daemon_wiring_with_store("))
+                .contains("manager.start_preparing();"),
+            "the assembly does not start the preparing thread"
         );
     }
 

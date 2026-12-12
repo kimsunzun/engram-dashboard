@@ -686,6 +686,7 @@ fn for_driver(event: &AgentEvent) -> bool {
             | AgentEvent::CommandRequest { .. }
             | AgentEvent::CommandReply { .. }
             | AgentEvent::UsageLimitsUpdated { .. }
+            | AgentEvent::RuntimeChanged { .. }
     )
 }
 
@@ -745,8 +746,6 @@ pub(crate) fn emit_broadcast(
         AgentEvent::HarnessesChanged { revision } => {
             events.harnesses_changed(*revision);
         }
-        // ADR-0469: accepted and not relayed — S52.4 ships the runtime snapshot as data only, and no view shows it yet.
-        AgentEvent::RuntimeChanged { .. } => {}
         // A failure outside every round trip — a reply-tagged `Error` never gets here (the reply path takes it first),
         //   so `request_id` is always `None`. Not emitted: no field says which view it belongs to.
         AgentEvent::Error {
@@ -1957,6 +1956,13 @@ mod tests {
         fn harnesses_changed(&self, revision: u64) {
             self.push(format!("harnesses:{revision}"));
         }
+        fn runtime_changed(
+            &self,
+            snapshot: &engram_dashboard_protocol::RuntimeSnapshot,
+            socket_epoch: u64,
+        ) {
+            self.push(format!("runtime:{}:{socket_epoch}", snapshot.revision));
+        }
         fn usage_limits_updated(
             &self,
             _snapshot: &UsageLimitSnapshot,
@@ -1994,9 +2000,10 @@ mod tests {
         assert_eq!(rec.lines(), ["library", "profiles", "harnesses:3"]);
     }
 
-    // ADR-0469: the runtime push is accepted and reaches no frontend port (no view shows it in S52.4).
+    // ADR-0475: the runtime push goes to the driver, which relays it to every window with the socket marker it came on
+    //   (`a_runtime_push_reaches_the_windows_with_its_socket_marker`) — the broadcast path knows no socket.
     #[test]
-    fn the_runtime_broadcast_is_accepted_and_reaches_no_port() {
+    fn the_runtime_push_is_the_drivers_not_a_plain_broadcast() {
         let rec = Recorder::default();
         let entry = engram_dashboard_protocol::RuntimeEntry {
             state: engram_dashboard_protocol::RuntimeState::Ready,
@@ -2006,17 +2013,15 @@ mod tests {
             bytes: None,
             total: None,
         };
-        emit_broadcast(
-            &rec,
-            &rec,
-            &AgentEvent::RuntimeChanged {
-                snapshot: engram_dashboard_protocol::RuntimeSnapshot {
-                    revision: 2,
-                    node: entry,
-                    adapters: vec![],
-                },
+        let push = AgentEvent::RuntimeChanged {
+            snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+                revision: 2,
+                node: entry,
+                adapters: vec![],
             },
-        );
+        };
+        assert!(for_driver(&push));
+        emit_broadcast(&rec, &rec, &push);
         assert!(rec.lines().is_empty(), "{:?}", rec.lines());
     }
 

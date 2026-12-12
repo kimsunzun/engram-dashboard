@@ -774,6 +774,11 @@ impl StatusSink for MessagingFlushSink {
         self.inner.restore_result(report);
     }
 
+    // ADR-0475: a preparing launch's failure record — passed through, not a flush trigger (decorator contract).
+    fn profiles_changed(&self, profiles: Vec<engram_dashboard_agent::profile::AgentProfile>) {
+        self.inner.profiles_changed(profiles);
+    }
+
     // Usage is only passed through, not a flush trigger — it must not be omitted (decorator contract of `turn_ended`).
     fn usage_observed(&self, obs: engram_dashboard_agent::usage::UsageObservation) {
         self.inner.usage_observed(obs);

@@ -19,7 +19,7 @@ import { refreshProfiles } from '../../store/eventBus'
 import { basename } from '../../util/basename'
 import { mergeTreeNodes, type AgentTreeNode } from './mergeTreeNodes'
 import { selectOpenTarget } from './selectOpenTarget'
-import { isFailureBlocked, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
+import { glyphSpins, isFailureBlocked, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { failureLine } from './failureKinds'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { t } from '../../i18n'
@@ -350,7 +350,7 @@ export default function AgentList() {
     const hasChildren = data.children.length > 0
     // ADR-0173: wording comes only from the kind table (not hard-coded in the component).
     const failureTitle = isFailureBlocked(data.status, data.lastFailure)
-      ? failureLine(data.lastFailure)
+      ? failureLine(data.lastFailure, data.lastFailureReason)
       : null
     // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
     //   without waiting for the record or the observed process death. ★Keep a single in-flight channel★: `isBusy` is the existing marker for every request on this row (activate, kill, open, rename, move) — a second ledger could diverge from opacity/cursor.
@@ -442,8 +442,8 @@ export default function AgentList() {
         <span
           data-agent-glyph="1"
           data-agent-glyph-shape={glyph.shape}
-          // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting.
-          className={phase === 'pending' ? 'engram-glyph-spin' : undefined}
+          // Rotation is owned by the stylesheet (agentGlyph.css) — attached only to the waiting figures.
+          className={glyphSpins(glyph) ? 'engram-glyph-spin' : undefined}
           role="img"
           // ★The heard name stays the state vocabulary as is★: the last failure's reason is carried on one line by the row `title` (hover), whose sole wording source is the kind table (failureKinds); repeating it here could diverge across two surfaces.
           //   Machine reading (tests, CDP, LLM) is carried by `data-agent-glyph-shape` above as `blocked`. ★Exception while waiting★: `status` is then an optimistic value (`Running` right after the double-click), and reading it as is would revive by sound a lie already removed from the screen.

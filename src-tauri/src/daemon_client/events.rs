@@ -5,7 +5,8 @@
 // ADR-0012
 
 use engram_dashboard_protocol::{
-    AgentId, AgentInfo, AgentProfile, AgentStatus, RestoreReport, UsageLimitSnapshot,
+    AgentId, AgentInfo, AgentProfile, AgentStatus, RestoreReport, RuntimeSnapshot,
+    UsageLimitSnapshot,
 };
 use tauri::Emitter;
 
@@ -36,6 +37,13 @@ pub(crate) trait DaemonEvents: Send + Sync {
     // ADR-0441
     fn harnesses_changed(&self, revision: u64);
 
+    /// The plugin runtime store's snapshot (the daemon's `RuntimeChanged`) — every window gets it; a view showing a preparing
+    ///   agent's progress reads it (and asks `runtime.status` again on every reconnect). `socket_epoch` = marker of the socket it
+    ///   came from, the same marker as [`Self::usage_limits_updated`]'s (ADR-0195): the store's revision restarts with each daemon
+    ///   run, so the receiver forgets its revision floor only when this grows.
+    // ADR-0475
+    fn runtime_changed(&self, snapshot: &RuntimeSnapshot, socket_epoch: u64);
+
     /// One usage snapshot — once per daemon broadcast. `labels` = the windows that receive it (those with a usage slot — never empty), `socket_epoch` = marker of the socket it came from (ADR-0195 · the receiver forgets the revision only when this grows). Choosing the window is the receiving webview's job — it is sent to all webviews.
     fn usage_limits_updated(
         &self,
@@ -51,6 +59,15 @@ struct UsageLimitsUpdatedPayload<'a> {
     labels: &'a [String],
     socket_epoch: u64,
     snapshot: &'a UsageLimitSnapshot,
+}
+
+/// Payload of `"runtime-changed"` — the field names are the contract with the webview (`ShellRuntimeChanged` in
+///   `src/api/tauriTransport.ts`), the usage payload's `socket_epoch` beside the snapshot; change the receiving side together.
+// ADR-0475
+#[derive(serde::Serialize, Clone)]
+struct RuntimeChangedPayload<'a> {
+    socket_epoch: u64,
+    snapshot: &'a RuntimeSnapshot,
 }
 
 /// Production adapter — pushes to all webviews through the real `AppHandle`. Every `Err` from `emit` is swallowed (trait contract above). It owns the handle because the connection task is `'static` and lives across reconnects. The field is deliberately not `pub`: the only assembler is the production constructor (`super::DaemonClient::new_real_with_owned_runtime`, same parent module) — opened outward, a path would appear taking the `AppHandle` back out of this type and it would stop being a seam and become an `AppHandle` carrier.
@@ -97,6 +114,16 @@ impl DaemonEvents for TauriEmitter {
         let _ = self.0.emit("harnesses-changed", revision);
     }
 
+    fn runtime_changed(&self, snapshot: &RuntimeSnapshot, socket_epoch: u64) {
+        let _ = self.0.emit(
+            "runtime-changed",
+            RuntimeChangedPayload {
+                socket_epoch,
+                snapshot,
+            },
+        );
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,
@@ -128,6 +155,7 @@ impl DaemonEvents for NoDaemonEvents {
     fn profile_list_updated(&self, _profiles: &[AgentProfile]) {}
     fn library_changed(&self) {}
     fn harnesses_changed(&self, _revision: u64) {}
+    fn runtime_changed(&self, _snapshot: &RuntimeSnapshot, _socket_epoch: u64) {}
     fn usage_limits_updated(
         &self,
         _snapshot: &UsageLimitSnapshot,
@@ -178,6 +206,39 @@ mod tests {
         assert_eq!(wire["labels"], serde_json::json!(["main"]));
         assert_eq!(wire["socket_epoch"], 7);
         assert_eq!(wire["snapshot"]["revision"], 3);
+    }
+
+    // ADR-0475: the webview reads the runtime push by these two names (`ShellRuntimeChanged` in `src/api/tauriTransport.ts`).
+    #[test]
+    fn runtime_changed_payload_keys_are_the_webview_contract() {
+        let entry = engram_dashboard_protocol::RuntimeEntry {
+            state: engram_dashboard_protocol::RuntimeState::Ready,
+            reason: None,
+            url: None,
+            path: Some("node".into()),
+            bytes: None,
+            total: None,
+        };
+        let snapshot = RuntimeSnapshot {
+            revision: 4,
+            node: entry,
+            adapters: vec![],
+        };
+        let wire = serde_json::to_value(RuntimeChangedPayload {
+            socket_epoch: 7,
+            snapshot: &snapshot,
+        })
+        .unwrap();
+        let mut keys: Vec<&str> = wire
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["snapshot", "socket_epoch"]);
+        assert_eq!(wire["socket_epoch"], 7);
+        assert_eq!(wire["snapshot"]["revision"], 4);
     }
 
     // The `daemon-connection-state` payload and the pull reply, byte for byte — `src/api/tauriTransport.ts` reads these words and keys; `tauriTransport.test.ts` feeds the same shapes as objects.

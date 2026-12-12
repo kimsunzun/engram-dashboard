@@ -26,6 +26,7 @@ import type {
   OutputSubscription,
   QueuedInputListing,
   ReplayLiveInfo,
+  RuntimeReading,
   UsageSnapshotPull,
   ViewOutputState,
   ViewPhase,
@@ -34,6 +35,8 @@ import type {
 import type { AgentCommand as WireCommand } from '../../crates/engram-dashboard-protocol/bindings/AgentCommand'
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindings/RuntimeEntry'
+import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
 import type { InboundMessage, Transport } from './transport'
 import type {
   AgentBackendKind,
@@ -43,6 +46,7 @@ import type {
   AgentStatus,
   AgentOutputFormat,
   RestoreReport,
+  RuntimeSnapshot,
 } from './types'
 
 // ── replay state machine constants (ADR-0046 §2·§4) ────────────────────────────────────────────
@@ -120,6 +124,13 @@ interface SubState {
 interface Pending {
   resolve: (v: unknown) => void
   reject: (e: unknown) => void
+  /** Resolve a `CommandReply` as `{ ok, socketEpoch }` instead of the bare value (`runtimeStatus`). */
+  withSocket?: boolean
+}
+
+/** The shell's socket marker as the carrier passed it on; anything else (a direct carrier sends none) = 0, marker unknown. */
+function socketMarker(raw: unknown): number {
+  return typeof raw === 'number' ? raw : 0
 }
 
 type WireEvent = Record<string, unknown>
@@ -138,6 +149,32 @@ function harnessLaunch(harness: string, mode: AgentOutputFormat | undefined, ext
   return mode === undefined
     ? { kind: 'Harness', harness, extra_args: extraArgs }
     : { kind: 'Harness', harness, mode, extra_args: extraArgs }
+}
+
+/** The `Command` packet of one bus command (`busCommand`'s comment has the field meanings). */
+function busEnvelope(name: string, request_id: string, args: unknown): WireCommand {
+  return { Command: { envelope: { name, request_id, owner: '', proto_ver: 1, args } } } as WireCommand
+}
+
+/** One `runtime.status` row in the push's entry shape — the bus answer leaves out the fields its state does not name, and its u64 fields arrive as JSON numbers. */
+function runtimeEntry(row: RuntimeEntryRow): RuntimeEntry {
+  return {
+    state: row.state,
+    reason: row.reason ?? null,
+    url: row.url ?? null,
+    path: row.path ?? null,
+    bytes: row.bytes == null ? null : Number(row.bytes),
+    total: row.total == null ? null : Number(row.total),
+  }
+}
+
+/** The `runtime.status` answer as the `RuntimeChanged` snapshot it mirrors (`runtime_status_ok` in the agent crate's commands.rs). */
+function runtimeSnapshot(ok: RuntimeStatusOk): RuntimeSnapshot {
+  return {
+    revision: Number(ok.revision),
+    node: runtimeEntry(ok.node),
+    adapters: ok.adapters.map((a) => ({ plugin: a.plugin, adapter: a.adapter, entry: runtimeEntry(a.entry) })),
+  }
 }
 
 // ViewOutputState (§5 LLM control surface — ADR-0046): the type lives in agentClient.ts (the LLM discovers it by type).
@@ -159,6 +196,7 @@ export class ProtocolClient implements AgentClient {
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
   private libraryCbs = new Set<() => void>()
   private harnessCbs = new Set<(revision: number) => void>()
+  private runtimeCbs = new Set<(reading: RuntimeReading) => void>()
 
   private offMessage: (() => void) | null = null
   private offState: (() => void) | null = null
@@ -612,7 +650,9 @@ export class ProtocolClient implements AgentClient {
    * The rotation of an attached view is issued here too: the frame side only drops a marker mismatch (handleOutput), so nothing else recognizes a re-spawn — removing this branch leaves a live slot blank after a re-spawn.
    */
   private observeRoster(agents: AgentInfo[]): void {
-    const roster = new Map(agents.map((a) => [a.id, a.epoch]))
+    // ADR-0475: a preparing agent has no session to replay yet, so it counts as absent here — its views stay detached and send nothing (a Subscribe would be refused
+    //   and run the ladder for as long as the download takes). The roster that lists it opened attaches them by the rule below.
+    const roster = new Map(agents.filter((a) => a.status?.type !== 'Preparing').map((a) => [a.id, a.epoch]))
     this.roster = roster
     for (const st of this.subs.values()) {
       // Existence is decided by `has`, the marker by `get`: `get() !== undefined` would read an entry that could not carry a marker as "agent does not exist" and the slot would never attach.
@@ -701,14 +741,18 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.harnessCbs) cb(revision)
       return
     }
-    // ADR-0469: the runtime store's push — accepted and ignored; no view shows the runtime yet (S52.4 ships it as data).
+    // ADR-0469: the runtime store's push. `socketEpoch` is added by the shell carrier (ADR-0475) — daemon frames of the direct carrier have none, so 0 (= marker unknown).
     if ('RuntimeChanged' in msg) {
+      const r = msg.RuntimeChanged as { snapshot: RuntimeSnapshot; socketEpoch?: unknown }
+      const reading: RuntimeReading = { snapshot: r.snapshot, socketEpoch: socketMarker(r.socketEpoch) }
+      for (const cb of this.runtimeCbs) cb(reading)
       return
     }
     // ADR-0272: the reply of `busCommand`, the pair of the `Command` envelope it sends — without this branch that promise never resolves
     //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
     if ('CommandReply' in msg) {
-      this.settleCommandReply((msg.CommandReply as { reply?: unknown }).reply)
+      const c = msg.CommandReply as { reply?: unknown; socketEpoch?: unknown }
+      this.settleCommandReply(c.reply, socketMarker(c.socketEpoch))
       return
     }
     if ('UsageLimitsUpdated' in msg) {
@@ -764,7 +808,7 @@ export class ProtocolClient implements AgentClient {
    * still rejects its waiter when the number reads, so it does not hang; one without a number wakes nothing and is logged — the shell never passes one
    * (its pairing gives such a reply no number, and that wait ends at the shell's reply limit).
    */
-  private settleCommandReply(reply: unknown): void {
+  private settleCommandReply(reply: unknown, socketEpoch: number): void {
     const r = isRecord(reply) ? reply : {}
     if (typeof r.request_id !== 'string') {
       console.warn('[ProtocolClient] command reply without a request_id — dropped')
@@ -772,7 +816,9 @@ export class ProtocolClient implements AgentClient {
     }
     const outcome = isRecord(r.outcome) ? r.outcome : {}
     if ('Ok' in outcome) {
-      this.resolvePending(r.request_id, outcome.Ok)
+      // A waiter that asked for the socket marker (`runtimeStatus`) gets it with the value.
+      const value = this.pending.get(r.request_id)?.withSocket ? { ok: outcome.Ok, socketEpoch } : outcome.Ok
+      this.resolvePending(r.request_id, value)
     } else if (isRecord(outcome.Err)) {
       this.rejectPending(r.request_id, new BusCommandError(outcome.Err))
     } else {
@@ -796,11 +842,11 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
-  private async sendCommand<T>(build: (requestId: string) => unknown): Promise<T> {
+  private async sendCommand<T>(build: (requestId: string) => unknown, withSocket = false): Promise<T> {
     await this.transport.ensureReady()
     const requestId = crypto.randomUUID()
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(requestId, { resolve: resolve as (v: unknown) => void, reject })
+      this.pending.set(requestId, { resolve: resolve as (v: unknown) => void, reject, withSocket })
       try {
         const r = this.transport.send(build(requestId))
         if (r && typeof (r as Promise<void>).catch === 'function') {
@@ -1009,9 +1055,15 @@ export class ProtocolClient implements AgentClient {
   // `owner` is the destination token, which the daemon fills from its own roster by `name`, so the webview leaves it empty; `proto_ver` is the
   //   sender's declaration generation, for diagnostics only (`CommandEnvelope`) — the webview declares nothing it sends here, so 1.
   busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']> {
-    return this.sendCommand<BusCommands[N]['ok']>((request_id) => ({
-      Command: { envelope: { name, request_id, owner: '', proto_ver: 1, args } },
-    }))
+    return this.sendCommand<BusCommands[N]['ok']>((request_id) => busEnvelope(name, request_id, args))
+  }
+
+  async runtimeStatus(): Promise<RuntimeReading> {
+    const { ok, socketEpoch } = await this.sendCommand<{ ok: RuntimeStatusOk; socketEpoch: number }>(
+      (request_id) => busEnvelope('runtime.status', request_id, {}),
+      /*withSocket*/ true,
+    )
+    return { snapshot: runtimeSnapshot(ok), socketEpoch }
   }
 
   // ── usage (TRD S21 usage-limit-slot §1-8) ──────────────────────────────────────
@@ -1063,6 +1115,12 @@ export class ProtocolClient implements AgentClient {
     this.harnessCbs.add(cb)
     return () => {
       this.harnessCbs.delete(cb)
+    }
+  }
+  onRuntimeChanged(cb: (reading: RuntimeReading) => void): () => void {
+    this.runtimeCbs.add(cb)
+    return () => {
+      this.runtimeCbs.delete(cb)
     }
   }
 

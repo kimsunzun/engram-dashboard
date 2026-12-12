@@ -6,10 +6,20 @@ pub type SinkId = uuid::Uuid;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum AgentStatus {
+    /// A launch waiting for its runtime adapter — the manager's pending row (`AgentManager::list_agents`); no session, no
+    ///   process. Not live ([`AgentStatus::is_live`]).
+    // ADR-0475
+    Preparing {
+        runtime: RuntimeRef,
+    },
     Running,
     Exiting,
-    Exited { code: Option<i32> },
-    Failed { message: String },
+    Exited {
+        code: Option<i32>,
+    },
+    Failed {
+        message: String,
+    },
     Killed,
 }
 
@@ -21,6 +31,14 @@ impl AgentStatus {
     pub fn is_live(&self) -> bool {
         matches!(self, AgentStatus::Running | AgentStatus::Exiting)
     }
+}
+
+/// The runtime adapter a preparing launch waits for — the plugin id and its key in that plugin's runtime lock
+///   (`runtime::snapshot::RuntimeKey`'s two parts).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuntimeRef {
+    pub plugin: String,
+    pub adapter: String,
 }
 
 /// Internal pump→core output event. An extensible enum; core is variant-agnostic (_ => ignore).
@@ -723,6 +741,9 @@ pub const CLI_HELP_SCREEN_KEY: &str = "screen";
 // ADR-0132
 pub const AGENT_STATE_LIVE: &str = "live";
 pub const AGENT_STATE_SLEEPING: &str = "sleeping";
+/// An agent waiting for its runtime adapter before it starts ([`AgentStatus::Preparing`]) — not live.
+// ADR-0475
+pub const AGENT_STATE_PREPARING: &str = "preparing";
 
 /// The `outcome` vocabulary of the rename response — owned by agent for the same reason. The two failure branches (absent · name space
 ///   exhausted) go out as rejection codes, so they are not here.
@@ -1282,6 +1303,10 @@ pub trait StatusSink: Send + Sync + 'static {
     fn agent_list_updated(&self, agents: Vec<AgentInfo>);
     /// Restore attempt result notification (S9 §18-d). Default no-op — sinks that do not use restore need not implement it.
     fn restore_result(&self, _report: crate::profile::RestoreReport) {}
+    /// A profile field the manager writes with no caller to announce it changed — a preparing launch's failure record
+    ///   (`last_failure` · `last_failure_reason`). `profiles` = the whole registry after the change. Default no-op.
+    // ADR-0475
+    fn profiles_changed(&self, _profiles: Vec<crate::profile::AgentProfile>) {}
     /// The backend observed a usage limit (missing-field meaning = [`crate::usage::UsageObservation`]). Default no-op.
     ///
     /// ★Same contract as [`Self::turn_ended`] (non-blocking · non-reentrant)★ — the caller is the output pump, so stopping here stops that

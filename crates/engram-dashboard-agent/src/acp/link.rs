@@ -858,26 +858,31 @@ impl AgentTransport for AcpLink {
     }
 
     fn capabilities(&self) -> TransportCaps {
-        TransportCaps {
-            input: InputCaps {
-                raw: false,
-                message: true,
-                attachment: false,
-            },
-            output: OutputCaps {
-                terminal_bytes: false,
-                structured: true,
-                markdown: false,
-                tool_events: false,
-                usage: false,
-            },
-            control: ControlCaps {
-                resize: false,
-                interrupt: true,
-                cancel: false,
-                graceful_shutdown: false,
-            },
-        }
+        transport_caps()
+    }
+}
+
+/// What every ACP link can do — also the preparing row's transport half before any link exists (manager `preparing.rs`).
+pub(crate) fn transport_caps() -> TransportCaps {
+    TransportCaps {
+        input: InputCaps {
+            raw: false,
+            message: true,
+            attachment: false,
+        },
+        output: OutputCaps {
+            terminal_bytes: false,
+            structured: true,
+            markdown: false,
+            tool_events: false,
+            usage: false,
+        },
+        control: ControlCaps {
+            resize: false,
+            interrupt: true,
+            cancel: false,
+            graceful_shutdown: false,
+        },
     }
 }
 

@@ -1860,6 +1860,7 @@ mod tests {
             profiles: manager.profiles.clone(),
             status_sink: manager.status_sink.clone(),
             control: manager.control.clone(),
+            pending: manager.pending_launches.clone(),
         };
         let id = Uuid::from_u128(0x5eed);
         let reap = |epoch: u32| crate::types::ReapMsg {
@@ -2200,10 +2201,11 @@ mod tests {
         assert_in_order(
             &spawn,
             &[
-                "SpawnReservation::reserve(",
+                "self.reserve_ordinary_launch(profile.id)",
                 "self.get_session(profile.id)",
                 "letscope=self.launch.kits.begin_launch();",
-                "letinserted=self.ensure_registered(&scope,profile,entry,&call)?;",
+                // ADR-0475: a pending launch's open (`given_epoch` set) never inserts.
+                "None=>self.ensure_registered(&scope,profile,entry,&call)?",
                 "self.prelaunch(&scope,profile,&call)?;",
                 "if!inserted{self.register_for_spawn(profile,entry)?;}",
                 ".epoch_for_spawn(profile.id)",
@@ -2254,6 +2256,26 @@ mod tests {
         assert!(!production.contains(".kits.check("));
         assert!(!production.contains(".kits.check_in("));
         assert_eq!(production.matches(".begin_launch()").count(), 1);
+        // ADR-0475: a pending entry opens its own scope for its pre-create check — one per launch attempt, as the launch body.
+        let preparing = include_str!("preparing.rs")
+            .split("mod tests {")
+            .next()
+            .expect("production section");
+        assert_eq!(preparing.matches(".begin_launch()").count(), 1);
+        assert!(!preparing.contains(".kits.check("));
+        assert!(!preparing.contains(".kits.check_in("));
+        let entry = squashed(
+            include_str!("preparing.rs"),
+            "fn enter_pending(",
+            "fn publish_in_pending_section(",
+        );
+        assert_in_order(
+            &entry,
+            &[
+                "letscope=self.launch.kits.begin_launch();",
+                "if!self.ensure_registered(&scope,profile,entry,call)?{self.register_for_spawn(profile,entry)?;}",
+            ],
+        );
         assert!(
             !spawn.contains("dunce::canonicalize("),
             "the spawn path canonicalizes the cwd itself instead of asking the working folder"
@@ -2300,13 +2322,13 @@ mod tests {
                 "self.open_acp(",
                 "control_endpoint.as_ref(),&artifacts)",
                 "launch_lease:kit_guard.lease()",
-                "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)?;",
+                "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation,publication)?;",
                 "kit_guard.disarm();",
             ],
         );
         // TRD S25 §5-2 4 (c2) ①
         let handoff = spawn
-            .split("self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation)?;")
+            .split("self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation,publication)?;")
             .nth(1)
             .and_then(|rest| rest.split("kit_guard.disarm();").next())
             .expect("the session registration ~ disarm span");

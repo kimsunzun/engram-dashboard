@@ -64,7 +64,7 @@ function profile(id: string, cwd: string, createdAt = 0, parentId: string | null
     id, name: '', display_name: null, parent_id: parentId,
     command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd, env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
-    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null,
+    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null, last_failure_reason: null,
     created_at: createdAt,
     last_active: 0, last_start_at: null,
   }

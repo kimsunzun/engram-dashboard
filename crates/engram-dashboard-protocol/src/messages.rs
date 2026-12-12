@@ -1734,8 +1734,7 @@ mod tests {
         assert!(matches!(back, AgentEvent::RuntimeChanged { snapshot: s } if s == snapshot));
     }
 
-    /// ★The frontend accumulator reads these characters as is★ — and the variant is the v12 wire change, so the version pin
-    /// lives here.
+    /// ★The frontend accumulator reads these characters as is★ — the v12 wire change.
     // ADR-0475 decision 10
     #[test]
     fn tool_output_wire_shape_is_pinned_at_v12() {
@@ -1746,7 +1745,32 @@ mod tests {
         let json = serde_json::to_string(&ev).unwrap();
         assert_eq!(json, r#"{"type":"ToolOutput","id":"i-1","text":"a\"b"}"#);
         assert_eq!(serde_json::from_str::<StructuredEvent>(&json).unwrap(), ev);
-        assert_eq!(crate::PROTOCOL_VERSION, 12);
+    }
+
+    /// ★The frontend reads these characters as is★ — the preparing row is the v13 wire change, so the version pin lives here.
+    // ADR-0475
+    #[test]
+    fn the_preparing_status_wire_shape_is_pinned_at_v13() {
+        let status = crate::AgentStatus::Preparing {
+            runtime: crate::RuntimeRef {
+                plugin: "p".into(),
+                adapter: "a".into(),
+            },
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"Preparing","runtime":{"plugin":"p","adapter":"a"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<crate::AgentStatus>(&json).unwrap(),
+            status
+        );
+        assert_eq!(
+            serde_json::to_string(&crate::RestoreOutcome::Preparing).unwrap(),
+            r#"{"type":"Preparing"}"#
+        );
+        assert_eq!(crate::PROTOCOL_VERSION, 13);
     }
 
     /// An old daemon's failure has no `created_agent_id` and reads as "nothing created"; `None` keeps the old bytes.
@@ -2334,6 +2358,7 @@ mod tests {
             restart_count: 0,
             failed_reason: None,
             last_failure: None,
+            last_failure_reason: None,
             created_at: 1,
             last_active: 1,
             last_start_at: None,

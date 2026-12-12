@@ -66,7 +66,8 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 23: the slot kind `ReferenceGraph` joins `SlotContentKind` and the row `SlotKind`, and the `layout.setSlotContent` /
 //   `layout.get` summaries list it (ADR-0428).
 // Generation 24: `agent.spawnInto` gains `mode`, and `backend` is renamed `harness` — any harness id the daemon checks
-//   (ADR-0441 · ADR-0448).
+//   (ADR-0441 · ADR-0448); its answer gains `runtime`, the adapter a preparing agent waits for (ADR-0475) — the same unreleased
+//   generation.
 // ADR-0291
 // ADR-0227
 // ADR-0225
@@ -214,6 +215,13 @@ declare_commands! {
     enum SpawnOutputFormat {
         Terminal,
         StreamJson,
+    }
+
+    /// The adapter a preparing agent waits for (`agent.spawnInto`) — the plugin id and its key in that plugin's runtime lock.
+    // ADR-0475
+    struct SpawnIntoRuntimeRow {
+        plugin: String,
+        adapter: String,
     }
 
     /// A launch notice (`agent.spawnInto`) — something the launch left out, on purpose or because it was not found.
@@ -651,7 +659,8 @@ declare_commands! {
     /// window = window_id or a label within the same run (numbers are not accepted) — if omitted, the window of that tab when view_id is given, otherwise main.
     /// If view_id is not a tab of window, CONFLICT before spawn.
     /// Answer = agent_id · layout (the area rows of the tab it was placed in — layout.get rows shape · no ids) · notices (the same set comes
-    /// only once per agent · [] if none).
+    /// only once per agent · [] if none) · runtime (the adapter it waits for when it is preparing — it starts once that is installed,
+    /// runtime.status shows the progress; null when it started).
     // ADR-0348
     // ADR-0369
     #[effect(Write)]
@@ -669,6 +678,7 @@ declare_commands! {
         agent_id: String,
         layout: Vec<LayoutRow>,
         notices: Vec<LaunchNoticeRow>,
+        runtime: Option<SpawnIntoRuntimeRow>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Resolves a spatial/direction word (top-left · right · up …) into a slot id. Without view_id the target is that window's active tab,
@@ -1761,6 +1771,10 @@ async fn verb_spawn_into(
         agent_id: placed.out.id,
         layout: layout_of(placed.rows),
         notices: notice_rows(placed.out.notices),
+        runtime: placed.out.runtime.map(|runtime| SpawnIntoRuntimeRow {
+            plugin: runtime.plugin,
+            adapter: runtime.adapter,
+        }),
     })
 }
 

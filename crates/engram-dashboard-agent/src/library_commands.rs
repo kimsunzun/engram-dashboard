@@ -2525,6 +2525,7 @@ mod tests {
                     cwd: "C:/work".to_owned(),
                     parent: None,
                     live: None,
+                    failed: None,
                 })
                 .collect()
         }

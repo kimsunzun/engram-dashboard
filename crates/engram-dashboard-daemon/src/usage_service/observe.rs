@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use engram_dashboard_agent::profile::RestoreReport;
+use engram_dashboard_agent::profile::{AgentProfile, RestoreReport};
 use engram_dashboard_agent::types::{AgentId, AgentInfo, AgentStatus, StatusSink};
 use engram_dashboard_agent::usage::UsageObservation;
 
@@ -35,6 +35,10 @@ impl StatusSink for UsageObserveSink {
 
     fn restore_result(&self, report: RestoreReport) {
         self.inner.restore_result(report);
+    }
+
+    fn profiles_changed(&self, profiles: Vec<AgentProfile>) {
+        self.inner.profiles_changed(profiles);
     }
 
     fn usage_observed(&self, obs: UsageObservation) {
@@ -84,6 +88,10 @@ mod tests {
             ));
         }
 
+        fn profiles_changed(&self, profiles: Vec<AgentProfile>) {
+            self.note(format!("profiles_changed {}", profiles.len()));
+        }
+
         fn usage_observed(&self, obs: UsageObservation) {
             self.note(format!("usage_observed {obs:?}"));
         }
@@ -112,6 +120,7 @@ mod tests {
             epoch: 4,
             outcome: RestoreOutcome::Resumed,
         });
+        sink.profiles_changed(Vec::new());
         sink.usage_observed(obs.clone());
         sink.turn_ended(id, 5);
         sink.inputs_drained(id, 6);
@@ -122,6 +131,7 @@ mod tests {
                 format!("status_changed {id} Killed 3"),
                 "agent_list_updated 0".to_owned(),
                 format!("restore_result {id} 4 Resumed"),
+                "profiles_changed 0".to_owned(),
                 format!("usage_observed {obs:?}"),
                 format!("turn_ended {id} 5"),
                 format!("inputs_drained {id} 6"),

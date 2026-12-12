@@ -4,6 +4,7 @@ import { agentClient } from '../api/clientFactory'
 import { list as cmdList, run as cmdRun } from '../commands/registry'
 import { useAgentStore } from './agentStore'
 import { useHarnessStore } from './harnessStore'
+import { useRuntimeStore } from './runtimeStore'
 import { useUsageStore } from './usageStore'
 import { initMainWindowFromBackend, subscribeViewEvents } from './viewStore'
 
@@ -33,6 +34,8 @@ async function resyncAfterReconnect(): Promise<void> {
   void useUsageStore.getState().pull()
   // A harness notice dropped while disconnected — re-ask if a view holds the rows.
   useHarnessStore.getState().changed()
+  // ADR-0475: the runtime is re-asked on every reconnect while a panel shows it (the first connect is the panel's own mount ask).
+  useRuntimeStore.getState().connected()
   try {
     const agents = await agentClient.getAgents()
     useAgentStore.getState().setAgents(agents)
@@ -103,8 +106,8 @@ export function initEventBus(): Promise<void> {
       )
 
       unlistenFns.push(
-        agentClient.onStatusChanged((id, status) => {
-          useAgentStore.getState().onStatusChanged(id, status)
+        agentClient.onStatusChanged((id, status, epoch) => {
+          useAgentStore.getState().onStatusChanged(id, status, epoch)
         }),
       )
 
@@ -124,6 +127,13 @@ export function initEventBus(): Promise<void> {
       unlistenFns.push(
         agentClient.onHarnessesChanged(() => {
           useHarnessStore.getState().changed()
+        }),
+      )
+
+      // ADR-0475: the runtime store's push with the shell's socket marker — the store's floor sorts it against the answers.
+      unlistenFns.push(
+        agentClient.onRuntimeChanged(reading => {
+          useRuntimeStore.getState().merge(reading)
         }),
       )
 

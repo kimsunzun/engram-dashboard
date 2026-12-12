@@ -34,6 +34,8 @@ pub mod mechanisms;
 // ADR-0101
 pub mod name;
 pub mod output_core;
+// ADR-0475
+pub mod pending_launch;
 pub mod profile;
 // ADR-0311
 pub mod profile_edit;

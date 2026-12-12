@@ -678,7 +678,7 @@ mod tests {
         manager.profiles.upsert(p.clone());
         manager
             .profiles
-            .set_last_failure(p.id, None, Some(AgentFailureKind::SpawnFailed));
+            .set_last_failure(p.id, None, Some(AgentFailureKind::SpawnFailed), None);
         p
     }
 

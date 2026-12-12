@@ -48,7 +48,8 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 {tool} agent — the agents of this team: who is here, and how to create, start and rearrange them.
 
   {tool} agent.list
-      Every agent, live and sleeping. id, name, state(live|sleeping), cwd, parent.
+      Every agent, live and sleeping. id, name, state(live|sleeping|preparing), cwd, parent, failed.
+      preparing = its runtime is still being installed; it starts by itself once that is done (mail to it waits, typed input is refused). failed = why a sleeping agent's last start failed while it was preparing (null otherwise) — start it again with agent.spawn to retry.
       That name is the name that points to a teammate; write it as is in eg_send's to.
       store is the state of the registry file (agents = agent-profiles.json). state is Writable (can write) · ReadOnly (the daemon did not accept that file when it started — the registry is empty and cannot change for this whole run) · Refusing (the last save was refused — the next change tries again and clears it if accepted), and reason, why the file is not accepted, is Newer (a file written by a newer version than this daemon — file_version is that version) · Unreadable (the file cannot be read).
 
@@ -65,6 +66,7 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 
   {tool} agent.spawn --target <name|id>
       Starts it — fresh the first time, or resuming the previous session if there is one. If the launch is blocked, nothing starts: it returns CONFLICT and args.reasons carries the reasons — fix the listed items and start it again. A preset item that is not found, or one in a library mount that is not registered or not there, does not stop the start: it is left out and named in notices. notices in a success reply name what the start left out — on purpose, or because it was not found (the same bundle comes only once per agent).
+      state preparing = its runtime is still being installed: runtime names it (plugin, adapter, revision, state — runtime.status shows the progress) and the agent starts by itself once it is ready; a second start changes nothing.
 
   {tool} agent.spawn --cwd <folder> --harness <id> [--mode <Terminal|StreamJson>] [--name <name>]
       Creates a new agent for the folder and starts it. harness is required (there is no default); mode omitted = the harness's default (StreamJson for claude and codex).

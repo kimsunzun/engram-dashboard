@@ -8,6 +8,10 @@
 //! the stop test measures.
 // ADR-0469
 
+#[cfg(feature = "test-harness")]
+#[path = "../../engram-dashboard-agent/tests/support/fake_acp.rs"]
+mod fake_acp;
+
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -1172,4 +1176,277 @@ fn a_stop_during_a_stalled_download_ends_the_process_within_the_bound() {
         took <= Duration::from_secs(5) + Duration::from_secs(5),
         "the process exited {took:?} after the stop request"
     );
+}
+
+/// A preparing launch through the daemon's runtime port over a real store (ADR-0475): the manager's port is the one the store
+///   was started with, under the `runtime-fixtures` seam (`demands_override`). The chat harness is the test's own, opening the
+///   fake ACP agent (this crate's `engram-daemon-fake-acp`) whatever adapter it is handed — the tiny package is no ACP agent.
+#[cfg(feature = "test-harness")]
+mod preparing_over_the_store {
+    use super::*;
+
+    use engram_dashboard_agent::acp::{ChatLaunch, LaunchRoles};
+    use engram_dashboard_agent::backend::{
+        AgentHarness, CallCtx, HarnessCallError, TransportShape,
+    };
+    use engram_dashboard_agent::harness_lookup::{
+        HarnessHandle, HarnessListing, HarnessLookup, HarnessUnavailable,
+    };
+    use engram_dashboard_agent::launch::LaunchArtifacts;
+    use engram_dashboard_agent::manager::AgentManager;
+    use engram_dashboard_agent::persistence::FileProfileStore;
+    use engram_dashboard_agent::profile::{
+        AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    };
+    use engram_dashboard_agent::runtime::store::AdapterLaunch;
+    use engram_dashboard_agent::session_id::SessionId;
+    use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
+    use engram_dashboard_agent::types::{
+        AgentId, AgentInfo, AgentStatus, BackendCaps, CommandSpec, ControlEndpoint, ModelCaps,
+        NoopControlChannel, SessionCaps, StatusSink,
+    };
+
+    use super::fake_acp::{capabilities, Script};
+
+    const HARNESS: &str = "store-test";
+
+    /// A chat harness needing the test plugin's adapter `a`; its chat launch records the adapter it is handed and runs the fake
+    ///   agent on `script`.
+    struct StoreHarness {
+        script: PathBuf,
+        given: Mutex<Vec<Option<AdapterLaunch>>>,
+    }
+
+    impl AgentHarness for StoreHarness {
+        fn assigns_session_id(&self, _command: &AgentLaunch) -> bool {
+            false
+        }
+
+        fn can_resume_stored_session(&self, _command: &AgentLaunch) -> bool {
+            true
+        }
+
+        fn supports_control_channel(&self) -> bool {
+            false
+        }
+
+        fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
+            false
+        }
+
+        fn build_spec(
+            &self,
+            _command: &AgentLaunch,
+            _mode: SpawnMode,
+            _session_id: Option<SessionId>,
+            _resume_session_id: Option<SessionId>,
+            _cwd: PathBuf,
+            _env: Vec<(String, String)>,
+            _control: Option<ControlEndpoint>,
+            _artifacts: &LaunchArtifacts,
+            _ctx: &CallCtx,
+        ) -> Result<CommandSpec, HarnessCallError> {
+            Err(HarnessCallError::Refused("chat only".to_owned()))
+        }
+
+        fn capabilities(&self, _command: &AgentLaunch) -> BackendCaps {
+            BackendCaps {
+                session: SessionCaps {
+                    resume: true,
+                    snapshot: false,
+                    cwd_env: true,
+                },
+                model: ModelCaps {
+                    select: false,
+                    temperature: false,
+                    max_tokens: false,
+                },
+            }
+        }
+
+        fn transport_shape(&self, _command: &AgentLaunch) -> TransportShape {
+            TransportShape::Acp
+        }
+
+        fn runtime_requirement(&self, _command: &AgentLaunch) -> Option<RuntimeKey> {
+            Some(key("a"))
+        }
+
+        fn chat_launch(
+            &self,
+            _command: &AgentLaunch,
+            adapter: Option<AdapterLaunch>,
+            _resume: Option<&SessionId>,
+            cwd: PathBuf,
+            env: Vec<(String, String)>,
+            _control: Option<&ControlEndpoint>,
+            _artifacts: &LaunchArtifacts,
+            _ctx: &CallCtx,
+        ) -> Result<ChatLaunch, HarnessCallError> {
+            self.given.lock().unwrap().push(adapter);
+            Ok(ChatLaunch {
+                spec: CommandSpec {
+                    program: env!("CARGO_BIN_EXE_engram-daemon-fake-acp").to_owned(),
+                    args: vec![self.script.to_string_lossy().into_owned()],
+                    console_line: None,
+                    env,
+                    env_remove: Vec::new(),
+                    cwd,
+                },
+                session_meta: None,
+                additional_dirs: Vec::new(),
+                additional_dirs_meta: None,
+                config_options: Vec::new(),
+                system_prompt: None,
+                mcp: None,
+                roles: LaunchRoles::default(),
+            })
+        }
+    }
+
+    struct OneHarness(Arc<StoreHarness>);
+
+    impl HarnessLookup for OneHarness {
+        fn get(&self, id: &str, _ctx: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
+            if id == HARNESS {
+                Ok(HarnessHandle::new(
+                    HARNESS,
+                    self.0.clone() as Arc<dyn AgentHarness>,
+                ))
+            } else {
+                Err(HarnessUnavailable::Unknown)
+            }
+        }
+
+        fn known(&self, id: &str) -> Result<(), HarnessUnavailable> {
+            if id == HARNESS {
+                Ok(())
+            } else {
+                Err(HarnessUnavailable::Unknown)
+            }
+        }
+
+        fn list(&self) -> Vec<HarnessListing> {
+            Vec::new()
+        }
+    }
+
+    struct Quiet;
+
+    impl StatusSink for Quiet {
+        fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+        fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+    }
+
+    /// ★A launch whose adapter failed waits for its retry and opens with the store's adapter once it is installed★: the first
+    ///   install fails (the tarball answers 404); a start of the agent retries it through the port — the retry re-queues the
+    ///   override's fixture demand, not the daemon's own scan — and answers a `Preparing` row; once the install is `Ready` the
+    ///   store's push wakes the manager's thread, which opens the launch under the row's epoch with the store's Node and
+    ///   script.
+    #[test]
+    fn a_launch_waits_for_its_failed_adapter_to_be_retried_and_opens_with_the_installed_one() {
+        let scratch = Scratch::new("preparing");
+        let archive = Arc::new(runner_archive());
+        let tgz = Arc::new(adapter_tgz());
+        let serve_tgz = Arc::new(AtomicBool::new(false));
+        let server = {
+            let (archive, tgz, serve_tgz) = (archive.clone(), tgz.clone(), serve_tgz.clone());
+            let node = archive_url_path();
+            Server::start(move |path| {
+                if path == node {
+                    Reply::Ok(archive.clone())
+                } else if path == ADAPTER_TGZ_PATH && serve_tgz.load(Ordering::SeqCst) {
+                    Reply::Ok(tgz.clone())
+                } else {
+                    Reply::Status(404)
+                }
+            })
+        };
+        let lock = scratch.path("runtime.lock.toml");
+        std::fs::write(&lock, lock_text(UNUSED_BASE, &archive)).unwrap();
+        let demand = registry_demand(&scratch.path("plugin"), &server.base(), &tgz);
+        let data = DataLayout::new(scratch.path("data"));
+        let port = DaemonRuntime::new();
+        let handle = start_runtime(
+            RuntimePaths::of(&data),
+            fixture_boot(&lock, &server.base(), &demand),
+            &port,
+            Arc::new(TwoConnections::default()),
+        );
+        handle.prefetch(RuntimeNeeds::default());
+        let status = wait_settled(&handle, "the failing install");
+        assert_eq!(adapter_state(&status, "a"), "Failed", "{status}");
+
+        let script = scratch.path("script.json");
+        Script::new()
+            .handshake(capabilities(true, false, false, false, false), "sess/1")
+            .write_to(&script);
+        let harness = Arc::new(StoreHarness {
+            script,
+            given: Mutex::new(Vec::new()),
+        });
+        let tracker = Arc::new(SessionTracker::new(
+            TrackerConfig {
+                enabled: false,
+                poll_interval: Duration::from_secs(1),
+            },
+            Arc::new(|_, _| {}),
+        ));
+        let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
+            scratch.path("profiles"),
+        ))));
+        let manager = Arc::new(
+            AgentManager::new_with_control(
+                Arc::new(Quiet),
+                profiles,
+                tracker,
+                Arc::new(NoopControlChannel),
+            )
+            .with_harnesses(Arc::new(OneHarness(harness.clone())))
+            .with_runtime(port.clone()),
+        );
+        manager.start_preparing();
+
+        serve_tgz.store(true, Ordering::SeqCst);
+        let work = scratch.path("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let profile = AgentProfile::new(
+            "preparing".into(),
+            AgentLaunch::harness(HARNESS, AgentOutputFormat::StreamJson, vec![]),
+            work,
+            vec![],
+            true,
+        );
+        let id = profile.id;
+        let row = manager
+            .activate_profile(&profile, SpawnMode::Fresh)
+            .expect("a failed adapter is retried and the launch waits");
+        assert!(
+            matches!(&row.status, AgentStatus::Preparing { runtime } if runtime.adapter == "a"),
+            "{row:?}"
+        );
+
+        assert!(
+            wait_until(HANG_GUARD, || manager.agent_epoch(id) == Some(row.epoch)),
+            "the launch never opened: {}",
+            wire_status(&handle)
+        );
+        assert_eq!(adapter_state(&wire_status(&handle), "a"), "Ready");
+        let given = harness.given.lock().unwrap().clone();
+        assert_eq!(given.len(), 1, "{given:?}");
+        let adapter = given[0].as_ref().expect("the store's adapter");
+        assert!(
+            adapter.node.is_file() && adapter.script.is_file(),
+            "{adapter:?}"
+        );
+        assert_eq!(Some(adapter.clone()), port.launch(&key("a")).ok());
+
+        manager.kill_agent(id).expect("stop");
+        assert!(
+            wait_until(HANG_GUARD, || manager.list_agents().is_empty()),
+            "the stopped session was never reaped"
+        );
+        manager.shutdown_all();
+        stop(&handle);
+    }
 }

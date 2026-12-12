@@ -546,6 +546,12 @@ fn caps_to_wire(c: &CoreCaps) -> WireCaps {
 fn status_to_wire(status: &CoreStatus) -> engram_dashboard_protocol::AgentStatus {
     use engram_dashboard_protocol::AgentStatus as W;
     match status {
+        CoreStatus::Preparing { runtime } => W::Preparing {
+            runtime: engram_dashboard_protocol::RuntimeRef {
+                plugin: runtime.plugin.clone(),
+                adapter: runtime.adapter.clone(),
+            },
+        },
         CoreStatus::Running => W::Running,
         CoreStatus::Exiting => W::Exiting,
         CoreStatus::Exited { code } => W::Exited { code: *code },
@@ -594,6 +600,7 @@ pub(crate) fn restore_outcome_to_wire(outcome: &CoreRestoreOutcome) -> WireResto
         CoreRestoreOutcome::Failed { reason } => WireRestoreOutcome::Failed {
             reason: reason.clone(),
         },
+        CoreRestoreOutcome::Preparing => WireRestoreOutcome::Preparing,
     }
 }
 
@@ -696,6 +703,7 @@ fn failure_kind_to_wire(k: CoreFailureKind) -> WireFailureKind {
         CoreFailureKind::SpawnFailed => WireFailureKind::SpawnFailed,
         CoreFailureKind::EarlyExitAfterResume => WireFailureKind::EarlyExitAfterResume,
         CoreFailureKind::Other => WireFailureKind::Other,
+        CoreFailureKind::RuntimeFailed => WireFailureKind::RuntimeFailed,
     }
 }
 
@@ -724,13 +732,14 @@ fn profile_to_wire(p: &CoreProfile) -> WireProfile {
         restart_count: p.restart_count,
         failed_reason: p.failed_reason.clone(),
         last_failure: p.last_failure.map(failure_kind_to_wire),
+        last_failure_reason: p.last_failure_reason.clone(),
         created_at: p.created_at,
         last_active: p.last_active,
         last_start_at: p.last_start_at,
     }
 }
 
-fn core_profiles_to_wire(profiles: Vec<CoreProfile>) -> Vec<WireProfile> {
+pub(crate) fn core_profiles_to_wire(profiles: Vec<CoreProfile>) -> Vec<WireProfile> {
     profiles.iter().map(profile_to_wire).collect()
 }
 

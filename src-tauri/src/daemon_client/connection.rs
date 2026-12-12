@@ -536,6 +536,16 @@ impl LinkClient {
         &self,
         cmd: AgentCommand,
     ) -> Result<AgentEvent, CommandFailure> {
+        self.send_command_on(cmd).await.map(|(reply, _)| reply)
+    }
+
+    /// [`Self::send_command`] with the generation of the connection the reply came on — the socket marker a webview reply carries
+    ///   (ADR-0195, as the usage push's).
+    // ADR-0475
+    pub(crate) async fn send_command_on(
+        &self,
+        cmd: AgentCommand,
+    ) -> Result<(AgentEvent, Generation), CommandFailure> {
         use CommandFailure::Local;
 
         if protocol_state::command_request_id(&cmd).is_none() {
@@ -554,7 +564,9 @@ impl LinkClient {
         }
         let reply_deadline = reply_deadline_of(&cmd);
         match peer.request_in(generation, cmd, reply_deadline).await {
-            Ok(ShellIn::Event(event)) => protocol_state::classify_reply(Ok(event)),
+            Ok(ShellIn::Event(event)) => {
+                protocol_state::classify_reply(Ok(event)).map(|reply| (reply, generation))
+            }
             // `ShellWire::reply_tag` never tags an output frame, so none answers a request.
             Ok(ShellIn::Output(bytes)) => Err(Local(format!(
                 "{SEND_FAILED_PREFIX}: an output frame answered the request ({} bytes)",
@@ -1213,7 +1225,7 @@ impl Driver {
         }
     }
 
-    /// An event of connection `generation` the driver handles itself: a replay event (`SubscribeAck` · `ReplayComplete` · `SubscribeFailed`; the follow-up `Subscribe` goes out on that connection), a daemon command request, a command reply too broken to match a request, a usage snapshot.
+    /// An event of connection `generation` the driver handles itself: a replay event (`SubscribeAck` · `ReplayComplete` · `SubscribeFailed`; the follow-up `Subscribe` goes out on that connection), a daemon command request, a command reply too broken to match a request, a usage snapshot, a runtime store push.
     fn on_driver_event(&mut self, generation: Generation, event: AgentEvent) {
         let windows = &self.windows;
         let mut deliver =
@@ -1277,6 +1289,10 @@ impl Driver {
                     snapshot,
                     subscribed,
                 } => self.relay_usage_snapshot(generation, &snapshot, &subscribed),
+                // ADR-0475: to every window, stamped with the socket it came on — the store's revision restarts per daemon run.
+                AgentEvent::RuntimeChanged { snapshot } => {
+                    self.events.runtime_changed(&snapshot, generation.0)
+                }
                 other => tracing::debug!(
                     peer = %self.key.peer_id(),
                     event = event_kind(&other),

@@ -43,6 +43,7 @@ function profile(
     restart_count: 0,
     failed_reason: null,
     last_failure: null,
+    last_failure_reason: null,
     created_at: 0,
     last_active: 0,
     last_start_at: null,

@@ -15,6 +15,7 @@ import {
   INPUT_LOCKED_REFUSAL,
   type ConnectionState,
   type OutputChunk,
+  type RuntimeReading,
   type UsageSnapshotPull,
 } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
@@ -1659,26 +1660,26 @@ describe('event routing (eventBus common surface)', () => {
     expect([first, second]).toEqual([2, 3])
   })
 
-  // ADR-0469: accepted and ignored — no callback runs and no warning is logged.
-  it('RuntimeChanged → accepted, no callback and no warning', () => {
+  // ADR-0475: the push reaches onRuntimeChanged with the shell's socket marker; a daemon frame of the direct carrier has none (0 = unknown).
+  it('RuntimeChanged → onRuntimeChanged with the snapshot and the socket marker the carrier added (0 when none)', () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
-    let calls = 0
-    c.onLibraryChanged(() => (calls += 1))
-    c.onHarnessesChanged(() => (calls += 1))
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    t.control({
-      RuntimeChanged: {
-        snapshot: {
-          revision: 1,
-          node: { state: 'Queued', reason: null, url: null, path: null, bytes: null, total: null },
-          adapters: [],
-        },
-      },
-    })
-    expect(calls).toBe(0)
-    expect(warn).not.toHaveBeenCalled()
-    warn.mockRestore()
+    const seen: RuntimeReading[] = []
+    const off = c.onRuntimeChanged((r) => seen.push(r))
+    const snapshot = {
+      revision: 1,
+      node: { state: 'Queued', reason: null, url: null, path: null, bytes: null, total: null },
+      adapters: [],
+    }
+    t.control({ RuntimeChanged: { snapshot, socketEpoch: 4 } })
+    t.control({ RuntimeChanged: { snapshot } })
+    expect(seen).toEqual([
+      { snapshot, socketEpoch: 4 },
+      { snapshot, socketEpoch: 0 },
+    ])
+    off()
+    t.control({ RuntimeChanged: { snapshot, socketEpoch: 4 } })
+    expect(seen).toHaveLength(2)
   })
 
   it('does not piggyback on a broadcast AgentListUpdated while getAgents is in progress', async () => {
@@ -2181,5 +2182,112 @@ describe('busCommand — one Command envelope, settled by its CommandReply', () 
     await sent(t)
     t.setState('reconnecting')
     await expect(p).rejects.toThrow('connection lost')
+  })
+})
+
+// ── ADR-0475: a preparing agent is not subscribed; runtime.status answers are marked with their connection ──────────
+describe('a preparing agent — no Subscribe until the roster lists it opened', () => {
+  const preparing = { type: 'Preparing', runtime: { plugin: 'claude', adapter: 'claude-agent-acp' } }
+
+  it('a view mounted on a preparing agent stays detached and sends nothing; the roster listing it running attaches it', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7, status: preparing }] } })
+    const states: string[] = []
+    await c.subscribeOutput(V1, AGENT, () => {}, (s) => states.push(s))
+    expect(t.replayCalls).toEqual([])
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+
+    // The same entry listed again while it waits (a list update for another agent) sends nothing either.
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7, status: preparing }, { id: 'other', epoch: 1, status: { type: 'Running' } }] } })
+    expect(t.replayCalls).toEqual([])
+
+    // Opened under the same epoch — the attach rule (detached → buffering) asks the replay.
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7, status: { type: 'Running' } }] } })
+    expect(t.replayCalls.map((r) => r.agentId)).toEqual([AGENT])
+    expect(states).toEqual(['detached', 'buffering'])
+    t.output(AGENT, 7, 0)
+    await Promise.resolve()
+    t.marker(AGENT, 7, t.replayCalls[0].gen)
+    expect(c.getViewOutputState(V1)?.phase).toBe('live')
+  })
+
+  it('a live view whose agent turns preparing (stopped and woken again) is detached, and the reopened incarnation is a new session', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    let resets = 0
+    await c.subscribeOutput(V1, AGENT, () => {}, undefined, () => (resets += 1))
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(c.getViewOutputState(V1)?.phase).toBe('live')
+
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 2, status: preparing }] } })
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+    expect(t.replayCalls).toHaveLength(1)
+
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 2, status: { type: 'Running' } }] } })
+    expect(t.replayCalls).toHaveLength(2)
+    await Promise.resolve()
+    t.marker(AGENT, 2, t.replayCalls[1].gen)
+    expect(resets).toBe(1)
+  })
+})
+
+describe('runtimeStatus — the bus runtime.status answer in the push shape, with the reply\'s socket marker', () => {
+  async function envelope(t: MockTransport): Promise<{ name: string; request_id: string; args: unknown }> {
+    for (let i = 0; i < 10 && t.lastSent('Command') === undefined; i++) await Promise.resolve()
+    return t.lastSent<{ envelope: { name: string; request_id: string; args: unknown } }>('Command')!.envelope
+  }
+
+  it('sends runtime.status and answers the snapshot with absent fields as null and the socket marker of the reply', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.runtimeStatus()
+    const { name, request_id, args } = await envelope(t)
+    expect([name, args]).toEqual(['runtime.status', {}])
+    t.control({
+      CommandReply: {
+        socketEpoch: 6,
+        reply: {
+          request_id,
+          outcome: {
+            Ok: {
+              revision: 4,
+              node: { state: 'Ready', path: 'C:/node' },
+              adapters: [{ plugin: 'claude', adapter: 'claude-agent-acp', entry: { state: 'Downloading', bytes: 10, total: 40 } }],
+            },
+          },
+        },
+      },
+    })
+    await expect(p).resolves.toEqual({
+      socketEpoch: 6,
+      snapshot: {
+        revision: 4,
+        node: { state: 'Ready', reason: null, url: null, path: 'C:/node', bytes: null, total: null },
+        adapters: [
+          {
+            plugin: 'claude',
+            adapter: 'claude-agent-acp',
+            entry: { state: 'Downloading', reason: null, url: null, path: null, bytes: 10, total: 40 },
+          },
+        ],
+      },
+    })
+  })
+
+  it('a reply with no marker answers 0 (unknown), and a plain busCommand still resolves the bare value', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.runtimeStatus()
+    const { request_id } = await envelope(t)
+    t.control({ CommandReply: { reply: { request_id, outcome: { Ok: { revision: 0, node: { state: 'Queued' }, adapters: [] } } } } })
+    expect((await p).socketEpoch).toBe(0)
+
+    const q = c.busCommand('harness.list', {})
+    await Promise.resolve()
+    const rid = t.lastSent<{ envelope: { request_id: string } }>('Command')!.envelope.request_id
+    t.control({ CommandReply: { socketEpoch: 6, reply: { request_id: rid, outcome: { Ok: { harnesses: [] } } } } })
+    await expect(q).resolves.toEqual({ harnesses: [] })
   })
 })

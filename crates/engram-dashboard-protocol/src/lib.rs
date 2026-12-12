@@ -42,8 +42,8 @@ pub use domain::{
     AgentBackendKind, AgentFailureKind, AgentInfo, AgentOutputFormat, AgentProfile,
     AgentSpawnCommand, AgentStatus, Capabilities, ControlCaps, EnvelopeFormat, InputCaps,
     ModelCaps, OutputCaps, RestartPolicy, RestoreOutcome, RestoreReport, RuntimeAdapterEntry,
-    RuntimeEntry, RuntimeSnapshot, RuntimeState, SessionCaps, SnapshotChunk, UsageLimitSnapshot,
-    UsageScopedWindow, UsageStateDetail, UsageVendorState, UsageWindow,
+    RuntimeEntry, RuntimeRef, RuntimeSnapshot, RuntimeState, SessionCaps, SnapshotChunk,
+    UsageLimitSnapshot, UsageScopedWindow, UsageStateDetail, UsageVendorState, UsageWindow,
 };
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
@@ -103,5 +103,9 @@ pub use secret::Secret;
 /// - v12: [`StructuredEvent::ToolOutput`] (ADR-0475 decision 10) — a tool call's output for the ACP chat bridge. Old shell + new
 ///   daemon: the accumulator draws an unknown-event marker and the tool OUT body never shows.
 ///
+/// - v13: the preparing launch (ADR-0475) — [`AgentStatus::Preparing`] on the agent list, [`RestoreOutcome::Preparing`],
+///   [`AgentFailureKind::RuntimeFailed`] and the profile's `last_failure_reason`. Old shell + new daemon: a list carrying
+///   a preparing row fails to decode as a whole, so every agent vanishes from the tree.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;

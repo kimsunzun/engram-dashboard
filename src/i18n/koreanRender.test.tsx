@@ -200,7 +200,7 @@ function profile(id: string, displayName: string | null): AgentProfile {
     id, name: '', display_name: displayName, parent_id: null,
     command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd: 'C:/work/beta', env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
-    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null,
+    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null, last_failure_reason: null,
     created_at: 0, last_active: 0, last_start_at: null,
   }
 }

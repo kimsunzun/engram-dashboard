@@ -25,7 +25,7 @@ export type StatusGlyphIcon = {
    *   **Only growing is safe** — `blocked` grew that way (the last failure axis of ADR-0173),
    *   and `pending` is next (the presentation layer below — while waiting for an answer).
    */
-  shape: 'filled-circle' | 'square' | 'x' | 'circle' | 'blocked' | 'pending'
+  shape: 'filled-circle' | 'square' | 'x' | 'circle' | 'blocked' | 'pending' | 'preparing'
 }
 
 /**
@@ -48,6 +48,7 @@ const BLOCKED_GLYPH: StatusGlyphIcon = { Icon: Ban, fill: 'none', shape: 'blocke
  *   the signal "this entry cannot be opened right now", and putting it on a running entry would be a lie.
  * ★`Exiting` is also on the 「running」 side★: it is a **transitional** transition the manager emits, not a state that stays (ADR-0005).
  *   Counting it as a resting state makes the row flicker with the prohibition mark for the few seconds of a normal exit.
+ * ★So is `Preparing`★: the agent is on its way up (a retry after a runtime failure lands here), so the old failure is not the current fact.
  * ★Why swapping loses nothing★: the display appears only for entries that are not up, and then the original symbol (square/empty circle)
  *   has no information to carry.
  */
@@ -55,7 +56,7 @@ export function isFailureBlocked(
   status: string,
   lastFailure?: AgentFailureKind | null,
 ): boolean {
-  return Boolean(lastFailure) && status !== 'Running' && status !== 'Exiting'
+  return Boolean(lastFailure) && status !== 'Running' && status !== 'Exiting' && status !== 'Preparing'
 }
 
 /**
@@ -67,6 +68,7 @@ export function isFailureBlocked(
  * must still compile as is. Making it required would make callers unrelated to this axis carry `null` too.
  *
  * Mapping (ADR-0062):
+ *   - Preparing              → eight spokes, spinning (waiting for its runtime — ADR-0475; the drawing side spins it)
  *   - Running                → filled circle (working)
  *   - Exiting/Exited/Killed  → square    (stopped — Exiting is the transition just before terminal)
  *   - Failed                 → ✗ shape  (error)
@@ -90,6 +92,8 @@ export function statusGlyphIcon(
   // ADR-0173: look at it before the status branches — it is a swapping axis so it overrides the status mapping.
   if (isFailureBlocked(status, lastFailure)) return BLOCKED_GLYPH
   switch (status) {
+    case 'Preparing':
+      return PREPARING_GLYPH
     case 'Running':
       return { Icon: Circle, fill: 'currentColor', shape: 'filled-circle' }
     case 'Exiting':
@@ -170,6 +174,17 @@ export function rowPhase(inFlight: boolean, activationRejected: boolean): RowPha
  *   keyframes. This module still makes neither JSX nor styles (ADR-0168).
  */
 const PENDING_GLYPH: StatusGlyphIcon = { Icon: Loader, fill: 'none', shape: 'pending' }
+
+/**
+ * `Preparing` borrows the waiting figure (`Loader`, the reasons above) — both say "on its way, not usable yet" — under its own token, so a selector tells
+ *   this screen's own wait from the daemon's runtime download.
+ */
+const PREPARING_GLYPH: StatusGlyphIcon = { Icon: Loader, fill: 'none', shape: 'preparing' }
+
+/** Does this glyph spin — the two waiting figures do (`agentGlyph.css`). */
+export function glyphSpins(glyph: StatusGlyphIcon): boolean {
+  return glyph.shape === 'pending' || glyph.shape === 'preparing'
+}
 
 /**
  * The symbol a row actually draws — the final choice with the presentation layer on top.

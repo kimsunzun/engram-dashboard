@@ -13,6 +13,8 @@ import type {
   LibraryReferenceGraphOk,
   LibraryRefreshArgs,
   LibraryRefreshOk,
+  RuntimeStatusArgs,
+  RuntimeStatusOk,
 } from './busTypes'
 import type {
   AgentBackendKind,
@@ -21,6 +23,7 @@ import type {
   AgentStatus,
   AgentOutputFormat,
   RestoreReport,
+  RuntimeSnapshot,
 } from './types'
 
 /**
@@ -56,6 +59,18 @@ export interface BusCommands {
   'library.refresh': { args: LibraryRefreshArgs; ok: LibraryRefreshOk }
   // ADR-0441: the harness rows (`store/harnessStore.ts`).
   'harness.list': { args: HarnessListArgs; ok: HarnessListOk }
+  // ADR-0469: the runtime store's progress — read through [`AgentClient.runtimeStatus`], which keeps the reply's socket marker.
+  'runtime.status': { args: RuntimeStatusArgs; ok: RuntimeStatusOk }
+}
+
+/**
+ * One reading of the runtime store — a `runtime.status` answer or a `RuntimeChanged` push — with `socketEpoch`, the shell's marker of the daemon socket it came on (ADR-0475;
+ * the same marker as [`UsageSnapshotPull.socketEpoch`], ADR-0195 — it never rewinds within the shell process, so a larger one is a later socket).
+ * The store's `revision` restarts at 0 when the daemon restarts, so revisions compare only within one socket. `0` = marker unknown (a carrier without a shell sends none).
+ */
+export interface RuntimeReading {
+  snapshot: RuntimeSnapshot
+  socketEpoch: number
 }
 
 /**
@@ -236,6 +251,8 @@ export interface AgentClient {
    * An agent harness changed state (the daemon's `HarnessesChanged`) — `revision` only; a view showing harnesses asks `harness.list` again. A connection the daemon skipped while its queue was full gets none.
    */
   onHarnessesChanged(cb: (revision: number) => void): () => void
+  /** The runtime store changed (the daemon's `RuntimeChanged`, relayed by the shell to every window) — the whole snapshot with the shell's socket marker ([`RuntimeReading`]). */
+  onRuntimeChanged(cb: (reading: RuntimeReading) => void): () => void
 
   // ── usage ────────────────────────────────────────────────────────────────
   /**
@@ -272,6 +289,8 @@ export interface AgentClient {
    * The daemon finds the command's owner by name — a command another client owns is delivered there.
    */
   busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']>
+  /** Asks the bus `runtime.status` and answers it in the push's shape with the socket marker the shell put on the reply ([`RuntimeReading`]). Rejects like [`busCommand`]. */
+  runtimeStatus(): Promise<RuntimeReading>
 
   // ── profile CRUD ────────────────────────────────────────────────────────────
   listProfiles(): Promise<AgentProfile[]>

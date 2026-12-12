@@ -3,7 +3,12 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ConnectionState } from '../api/agentClient'
+import type { ConnectionState, RuntimeReading } from '../api/agentClient'
+import type { AgentStatus, RuntimeSnapshot } from '../api/types'
+
+function snapshot(revision: number): RuntimeSnapshot {
+  return { revision, node: { state: 'Ready', reason: null, url: null, path: null, bytes: null, total: null }, adapters: [] }
+}
 
 const holder = vi.hoisted(() => ({ client: null as unknown as Record<string, unknown> }))
 vi.mock('../api/clientFactory', () => ({
@@ -25,12 +30,20 @@ vi.mock('./viewStore', () => ({
 }))
 
 function stubClient() {
-  const heard = { harnesses: null as ((revision: number) => void) | null, state: null as ((s: ConnectionState) => void) | null }
+  const heard = {
+    harnesses: null as ((revision: number) => void) | null,
+    state: null as ((s: ConnectionState) => void) | null,
+    runtime: null as ((reading: RuntimeReading) => void) | null,
+    status: null as ((id: string, status: AgentStatus, epoch: number) => void) | null,
+  }
   const off = () => () => {}
   holder.client = {
     connectionState: 'connected' as ConnectionState,
     onAgentListUpdated: off,
-    onStatusChanged: off,
+    onStatusChanged: (cb: (id: string, status: AgentStatus, epoch: number) => void) => {
+      heard.status = cb
+      return () => {}
+    },
     onRestoreResult: off,
     onProfileListUpdated: off,
     onUsageLimitsUpdated: off,
@@ -38,10 +51,15 @@ function stubClient() {
       heard.harnesses = cb
       return () => {}
     },
+    onRuntimeChanged: (cb: (reading: RuntimeReading) => void) => {
+      heard.runtime = cb
+      return () => {}
+    },
     onConnectionStateChange: (cb: (s: ConnectionState) => void) => {
       heard.state = cb
       return () => {}
     },
+    runtimeStatus: vi.fn(async (): Promise<RuntimeReading> => ({ socketEpoch: 2, snapshot: snapshot(0) })),
     getUsageSnapshot: vi.fn(async () => ({ socketEpoch: 0, snapshots: [] })),
     getAgents: vi.fn(async () => []),
     listProfiles: vi.fn(async () => []),
@@ -79,5 +97,66 @@ describe('eventBus → harnessStore', () => {
     heard.state!('reconnecting')
     heard.state!('connected')
     await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
+  })
+})
+
+// ADR-0475: the push goes into the runtime store; a reconnect re-asks runtime.status while a panel watches, and the new connection's answer resets the floor.
+describe('eventBus → runtimeStore', () => {
+  async function freshRuntimeBus() {
+    vi.resetModules()
+    const bus = await import('./eventBus')
+    const runtime = await import('./runtimeStore')
+    return { initEventBus: bus.initEventBus, useRuntimeStore: runtime.useRuntimeStore }
+  }
+
+  it('a RuntimeChanged push lands in the runtime store', async () => {
+    const heard = stubClient()
+    const { initEventBus, useRuntimeStore } = await freshRuntimeBus()
+    await initEventBus()
+    heard.runtime!({ socketEpoch: 1, snapshot: snapshot(3) })
+    expect(useRuntimeStore.getState().snapshot?.revision).toBe(3)
+  })
+
+  it('a reconnect while a panel watches re-asks runtime.status, and the new socket\'s smaller revision replaces the old one', async () => {
+    const heard = stubClient()
+    const { initEventBus, useRuntimeStore } = await freshRuntimeBus()
+    await initEventBus()
+    const runtimeStatus = holder.client.runtimeStatus as ReturnType<typeof vi.fn>
+    runtimeStatus.mockResolvedValueOnce({ socketEpoch: 1, snapshot: snapshot(5) })
+    const release = useRuntimeStore.getState().watch()
+    await vi.waitFor(() => expect(useRuntimeStore.getState().snapshot?.revision).toBe(5))
+
+    heard.state!('reconnecting')
+    heard.state!('connected')
+    await vi.waitFor(() => expect(runtimeStatus).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(useRuntimeStore.getState().socketEpoch).toBe(2))
+    expect(useRuntimeStore.getState().snapshot?.revision).toBe(0)
+    release()
+  })
+
+  it('a reconnect with no panel watching asks nothing', async () => {
+    const heard = stubClient()
+    const { initEventBus } = await freshRuntimeBus()
+    await initEventBus()
+    heard.state!('reconnecting')
+    heard.state!('connected')
+    await vi.waitFor(() => expect(holder.client.listProfiles).toHaveBeenCalled())
+    expect(holder.client.runtimeStatus).not.toHaveBeenCalled()
+  })
+})
+
+// ADR-0475: the status notice's epoch is passed on to the store, which drops another incarnation's.
+describe('eventBus → agentStore status epoch', () => {
+  it('passes the epoch of a status notice on', async () => {
+    const heard = stubClient()
+    vi.resetModules()
+    const bus = await import('./eventBus')
+    const store = await import('./agentStore')
+    await bus.initEventBus()
+    store.useAgentStore.setState({ agents: [{ id: 'a1', epoch: 4, status: { type: 'Running' } } as never] })
+    heard.status!('a1', { type: 'Killed' }, 3)
+    expect(store.useAgentStore.getState().agents[0].status).toEqual({ type: 'Running' })
+    heard.status!('a1', { type: 'Killed' }, 4)
+    expect(store.useAgentStore.getState().agents[0].status).toEqual({ type: 'Killed' })
   })
 })

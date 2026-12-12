@@ -117,8 +117,12 @@ export const en = {
     failureEarlyExitAction: 'Try again',
     failureOther: 'Activation failed',
     failureOtherAction: 'Try again',
+    failureRuntime: 'Could not prepare the agent runtime', // ADR-0475 — a preparing launch failed; the record carries a reason text.
+    failureRuntimeAction: 'Start it again',
     // One-line form (text + suggested action) shared by the tree hover and the slot's exit screen.
     failureLine: '{reason}. {action}.',
+    // The line when the record carries a reason text (`last_failure_reason`) — no action is added: the daemon's reason already ends with what to do.
+    failureLineDetail: '{reason}: {detail}',
     // Inline messages for AgentList action failures — one distinct key per action; do not collapse them.
     activateFailed: 'Activation failed: {err}',
     openFailed: 'Open failed: {err}',
@@ -291,6 +295,25 @@ export const en = {
     wait: 'Wait', // ADR-0372: stays English in `ko.ts`. The wait indicator above the input.
     // The chat view shows this for the dropped-output placeholder (`PLACEHOLDER_ERROR_MESSAGE` in `src/api/wsFrame.ts`).
     droppedOutput: 'This output could not be delivered.',
+  },
+  // A chat slot whose agent waits for its runtime adapter (ADR-0475) — `src/components/slot/RuntimePanels.tsx`.
+  runtime: {
+    preparing: 'Preparing the agent runtime',
+    // The runtime store's state words (`RuntimeState`); `stateUnknown` = no reading of this adapter yet.
+    stateUnknown: 'Checking…',
+    stateUnavailable: 'Unavailable',
+    stateQueued: 'Waiting to download',
+    stateDownloading: 'Downloading',
+    stateVerifying: 'Verifying',
+    stateUnpacking: 'Unpacking',
+    stateInstalling: 'Installing',
+    stateReady: 'Installed — starting the agent',
+    stateOverride: 'Local copy found — starting the agent',
+    stateFailed: 'Failed',
+    progress: '{done} of {total} MB',
+    progressNoTotal: '{done} MB',
+    start: 'Start again', // The failure panel's button — the same activation as double-clicking the reserved node.
+    startFailed: 'Start failed: {err}',
   },
   /**
    * The "Restore?" modal after an abnormal exit and the state-file notices. What the sentences claim

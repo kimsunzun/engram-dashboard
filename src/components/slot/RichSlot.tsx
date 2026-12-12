@@ -30,7 +30,7 @@ import { QueuedInputList } from './QueuedInputList'
 import { isRenderedItem, StructuredTextView } from './StructuredTextView'
 import { WaitStrip } from './chat/WaitRow'
 import { harnessDisplay, launchHarness } from '../../harness-display/harnessDisplay'
-import { SlotUnavailableVeil } from './SlotUnavailableVeil'
+import { SlotAbsenceCover } from './RuntimePanels'
 import { ESC_SCOPE, isInterruptEscape, OVERLAY_SELECTOR } from './interruptKey'
 import './richBranding.css' // Where the tone class is defined (the convention that a component imports the css next to it).
 import { ScrollArea } from '../ui/scroll-area' // ADR-0053: the app-wide Radix overlay scrollbar seam
@@ -106,7 +106,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   useEffect(() => agentClient.onConnectionStateChange((s) => setConnected(s === 'connected')), [])
   // Subscription phase too: socket up but agent not in the registry ('detached') or the re-request ladder exhausted ('error') — connection state alone would call these normal.
   const subscriptionDown = phase === 'detached' || phase === 'error'
-  const agentUnavailable = agentGone || !connected || subscriptionDown
+  // ADR-0475: waiting for its runtime adapter — no session yet, so typed input is refused and the subscription stays detached (protocolClient.observeRoster).
+  //   Read from the status itself, not the phase: the phase turns 'detached' only after the subscription's connection wait, and the input must be off from the first frame.
+  const preparing = agent?.status.type === 'Preparing'
+  const agentUnavailable = agentGone || !connected || subscriptionDown || preparing
 
   // Identity label: json mode has no "which agent" signal (the terminal has the welcome banner). The name is shown on the right of WaitStrip, same rule as the tree (displayNameOf).
   const profiles = useAgentStore((s) => s.profiles)
@@ -449,7 +452,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           The textarea is the same element in both layouts (ADR-0145): fixed position (parent children index), only className·rows swap, so React does not remount — splitting would make
           send · IME · focus guard two sets and break the focus being typed in at the transition. The list likewise holds one child position via `{cond && …}`. */}
       <div className={showEmpty ? 'flex flex-none flex-col' : 'flex flex-none flex-col border-t border-border'}>
-        {hasQueued && <QueuedInputList agentId={agentId} entries={queued} />}
+        {/* ADR-0475: hidden while preparing — the rows are an earlier incarnation's and there is no session to cancel them against. */}
+        {hasQueued && !preparing && <QueuedInputList agentId={agentId} entries={queued} />}
         {/* Input box — Enter sends / Shift+Enter newline. Focus guard: stopPropagation keeps keys from leaking to parent/global keybindings (same as the terminal slot's onData capture). */}
         <div
           className={
@@ -493,9 +497,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         </div>
       </div>
 
-      {/* ADR-0148: target agent not there (exit · connection lost · subscription cannot produce output) kills the slot; look shared by the three slots (SlotUnavailableVeil).
+      {/* ADR-0148: target agent not there (exit · connection lost · subscription cannot produce output) kills the slot; look shared by the three slots (SlotAbsenceCover —
+          the veil, or in its place the runtime panels, ADR-0475).
           Last child so earlier children's indexes do not shift and the input box is not remounted (textarea comment). */}
-      {agentUnavailable && <SlotUnavailableVeil phase={phase} />}
+      {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>
   )
 }

@@ -4127,6 +4127,7 @@ fn started(agent: &str) -> SpawnedAgent {
     SpawnedAgent {
         id: agent.to_string(),
         notices: Vec::new(),
+        runtime: None,
     }
 }
 
@@ -4185,6 +4186,7 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
     let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
         id: "agent-1".to_string(),
         notices: vec![row.clone(), json!({ "code": 7 }), no_line],
+        runtime: None,
     }))
     .await;
     let ok = reply.outcome.expect("placement succeeds");
@@ -4203,6 +4205,31 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
                 .values()
                 .all(|v| !v.is_null())),
         "layout rows still drop their null id fields: {ok}"
+    );
+}
+
+/// A preparing agent's answer names the adapter it waits for; a started agent's answers `runtime: null`.
+// ADR-0475
+#[tokio::test]
+async fn spawn_into_answers_a_preparing_agent_with_its_adapter() {
+    let (_world, reply) = spawn_answered(Ok(started("agent-1"))).await;
+    let ok = reply.outcome.expect("placement succeeds");
+    assert_eq!(ok["runtime"], serde_json::Value::Null, "{ok}");
+
+    let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
+        id: "agent-1".to_string(),
+        notices: Vec::new(),
+        runtime: Some(engram_dashboard_protocol::RuntimeRef {
+            plugin: "builtin-agent-harnesses".into(),
+            adapter: "claude-acp".into(),
+        }),
+    }))
+    .await;
+    let ok = reply.outcome.expect("placement succeeds");
+    assert_eq!(ok["agent_id"], "agent-1");
+    assert_eq!(
+        ok["runtime"],
+        json!({ "plugin": "builtin-agent-harnesses", "adapter": "claude-acp" })
     );
 }
 
@@ -4347,6 +4374,7 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
         .send(Ok(SpawnedAgent {
             id: "agent-1".to_string(),
             notices,
+            runtime: None,
         }))
         .expect("puts in the spawn answer");
     world.mail.settle(1).await;

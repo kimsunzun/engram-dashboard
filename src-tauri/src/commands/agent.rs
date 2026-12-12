@@ -193,9 +193,18 @@ pub(crate) async fn forward_to_daemon(
     //   `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not
     //   yet opened by the driver first waits for the open, bounded by the shared 30 s — so the worst case is that plus
     //   its reply deadline (the open gap is normally milliseconds).
-    let event = client.send_command(agent_cmd).await?;
-    let value =
+    let (event, socket_epoch) = client.send_command_marked(agent_cmd).await?;
+    let mut value =
         serde_json::to_value(&event).map_err(|e| format!("failed to serialize reply: {e}"))?;
+    // ADR-0475: a bus reply carries the marker of the socket it came on, next to `reply` (`withSocketMarker` in
+    //   `src/api/tauriTransport.ts`) — a `runtime.status` answer and the `runtime-changed` push share one revision floor per
+    //   socket, as the usage pull and push do (ADR-0195).
+    if let Some(reply) = value
+        .get_mut("CommandReply")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        reply.insert("socket_epoch".to_owned(), socket_epoch.into());
+    }
     Ok(Some(value))
 }
 

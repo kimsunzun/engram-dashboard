@@ -1364,6 +1364,8 @@ fn a_crash_between_the_gc_rename_and_the_delete_leaves_only_tmp_debris_that_the_
     stop(&store);
 }
 
+/// ★A running agent's adapter survives a GC whose keep set no longer names it★ — the one GC of a daemon run keeps what this
+///   process made ready, so the Node and script an `AdapterLaunch` handed out still exist (there is no in-use set).
 #[test]
 fn gc_keeps_what_this_process_made_ready_even_when_the_keep_set_omits_it() {
     let rig = Rig::new("gc-used");
@@ -1371,6 +1373,9 @@ fn gc_keeps_what_this_process_made_ready_even_when_the_keep_set_omits_it() {
     let a = key("a");
     store.ensure(&[demand("a", b"lock-a")]);
     wait_for(&store, "ready", |s| settled(s, std::slice::from_ref(&a)));
+    let launch = store
+        .adapter_launch(&a)
+        .expect("a ready adapter hands out its launch");
     let GcOutcome::Done { removed, .. } = gc(&store, None, BTreeMap::new()) else {
         panic!("gc skipped");
     };
@@ -1379,6 +1384,14 @@ fn gc_keeps_what_this_process_made_ready_even_when_the_keep_set_omits_it() {
         .layout()
         .adapter_dir(&a, &LockHash::of(b"lock-a"))
         .is_dir());
+    assert!(
+        launch.node.exists(),
+        "the launch's Node is gone: {launch:?}"
+    );
+    assert!(
+        launch.script.exists(),
+        "the launch's script is gone: {launch:?}"
+    );
     stop(&store);
 }
 

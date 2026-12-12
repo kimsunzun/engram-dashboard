@@ -801,6 +801,18 @@ describe('TauriTransport library and profile-list broadcasts', () => {
     emit('harnesses-changed', 7)
     expect(seen).toEqual([7])
   })
+
+  // ADR-0469 · ADR-0475: the shell relays the daemon's runtime push to every window; the payload is the snapshot with the shell's socket marker.
+  it('runtime-changed listen → control RuntimeChanged{snapshot, socketEpoch} → onRuntimeChanged with the snapshot and the shell\'s socket marker', async () => {
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    const seen: unknown[] = []
+    c.onRuntimeChanged((reading) => seen.push(reading))
+    await t.start()
+    const snapshot = { revision: 2, node: { state: 'Ready', reason: null, url: null, path: 'C:/n', bytes: null, total: null }, adapters: [] }
+    emit('runtime-changed', { socket_epoch: 3, snapshot })
+    expect(seen).toEqual([{ snapshot, socketEpoch: 3 }])
+  })
 })
 
 // ADR-0272: a bus command rides forward_daemon_command, and its reply comes back as that invoke's return.
@@ -835,6 +847,24 @@ describe('TauriTransport bus command round trip', () => {
         },
       ],
     ])
+  })
+
+  // ADR-0475: the shell puts its socket marker on a bus reply (`socket_epoch` beside `reply`); runtimeStatus answers it as `socketEpoch`.
+  it('runtimeStatus → the socket marker the shell put on the CommandReply comes back with the snapshot', async () => {
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('req-r1-0000-0000-0000-000000000000')
+    const t = new TauriTransport()
+    const c = new ProtocolClient(t)
+    await t.start()
+    await flush()
+    h.state.forwardReply = {
+      CommandReply: {
+        socket_epoch: 9,
+        reply: { request_id: 'req-r1-0000-0000-0000-000000000000', outcome: { Ok: { revision: 2, node: { state: 'Queued' }, adapters: [] } } },
+      },
+    }
+    const reading = await c.runtimeStatus()
+    expect(reading.socketEpoch).toBe(9)
+    expect(reading.snapshot.revision).toBe(2)
   })
 })
 

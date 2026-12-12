@@ -161,6 +161,9 @@ pub enum RestoreOutcome {
     Failed {
         reason: String,
     },
+    /// The agent waits for its runtime adapter and opens once it is installed — `auto_restore` is kept.
+    // ADR-0475
+    Preparing,
 }
 
 // ── Persistent profiles ────────────────────────────────────────────────────────────────
@@ -273,13 +276,21 @@ pub struct AgentProfile {
     ///   lifetime to **the daemon's lifetime**
     ///   (ADR-0171 layer 3) and exempts file-format compatibility. The type has no serde derive, so deleting this skip fails to compile
     ///   (`failure::AgentFailureKind`).
-    /// ★One writing point★: `manager::AgentManager::note_activation_result` (success = clear / failure = record) — its comment is the
-    ///   canonical 「why」. More callers
+    /// ★Writing points★: `manager::AgentManager::note_activation_result` (success = clear / failure = record) — its comment is the
+    ///   canonical 「why」 — and a preparing launch's failure settlement (`manager/preparing.rs`, ADR-0475). More callers
     ///   would split the causality (cf. ADR-0127).
     /// ★A snapshot cannot revert it★: `upsert_preserving_hierarchy` keeps the live value.
     // ADR-0172
     #[serde(skip)]
     pub last_failure: Option<AgentFailureKind>,
+
+    /// The reason text of `last_failure` when its producer has one (a preparing launch's failure, `AgentFailureKind::RuntimeFailed`).
+    ///   Written and cleared with `last_failure` in the same call, so the two never describe different failures; the same
+    ///   `#[serde(skip)]` lifetime.
+    // ADR-0172
+    // ADR-0475
+    #[serde(skip)]
+    pub last_failure_reason: Option<String>,
 
     pub auto_restore: bool,
 
@@ -338,6 +349,7 @@ impl AgentProfile {
             old_session_ids: Vec::new(),
             epoch: 0,
             last_failure: None,
+            last_failure_reason: None,
             auto_restore,
             restart_policy: RestartPolicy::Always,
             restart_count: 0,
@@ -779,6 +791,7 @@ fn merge_preserving_live(m: &mut HashMap<AgentId, AgentProfile>, mut profile: Ag
         // The last failure: the only writer is activation observation; reverting to the old copy would bring back an already-cleared failure.
         // ADR-0172
         profile.last_failure = live.last_failure;
+        profile.last_failure_reason = live.last_failure_reason.clone();
         // ★The backend session handle and its history also keep the live value★ — the writer is the runtime (the first-submission latch
         //   writes it **after** this upsert, ADR-0226; the claude file watcher too), not the
         //   snapshot. ★Prevents★ a handle that arrived after the copy was taken being overwritten and **persisted** (the way back to that
@@ -886,21 +899,47 @@ impl ProfileRegistry {
     /// ★Known and accepted residual of `None`★: no axis to compare, so it writes unconditionally, right after the observation (a few
     ///   commands wide). Closing it needs failed spawns to carry a generation
     ///   (a `spawn_agent` error-type change, separate).
-    /// ★One caller★: `AgentManager::note_activation_result`; `pub(crate)` lets **the compiler** keep a second write path out of the
-    ///   daemon/shell.
+    /// ★Two callers★: `AgentManager::note_activation_result` and a preparing launch's failure settlement (`manager/preparing.rs` —
+    ///   with `reason`, ADR-0475); `pub(crate)` lets **the compiler** keep another write path out of the daemon/shell. The one
+    ///   other write is a kind-scoped clear ([`Self::clear_last_failure_of`]).
     /// ★No disk write — does not take `mutate` (as `epoch_for_spawn`)★: the field is `#[serde(skip)]`, so saving changes no byte.
+    /// `reason` = the record's text ([`AgentProfile::last_failure_reason`]) — written with `kind`, so clearing the kind clears it.
     // ADR-0172
+    // ADR-0475
     pub(crate) fn set_last_failure(
         &self,
         id: AgentId,
         incarnation: Option<u32>,
         kind: Option<AgentFailureKind>,
+        reason: Option<String>,
     ) -> bool {
         let mut guard = self.lock();
         match guard.map.get_mut(&id) {
             Some(p) if incarnation.is_some_and(|e| e != p.epoch) => false,
-            Some(p) if p.last_failure != kind => {
+            Some(p) if p.last_failure != kind || p.last_failure_reason != reason => {
                 p.last_failure = kind;
+                p.last_failure_reason = reason;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Clears 「the last failure」 of `incarnation` only while its kind is `kind` (its reason with it) — the epoch and the kind are
+    ///   compared inside this lock, so a record of another kind or of a newer incarnation stays. `true` = cleared. No disk write (as
+    ///   [`Self::set_last_failure`]). Caller: a pending launch's ready open (`manager/preparing.rs` `clear_runtime_failure`).
+    // ADR-0475
+    pub(crate) fn clear_last_failure_of(
+        &self,
+        id: AgentId,
+        incarnation: u32,
+        kind: AgentFailureKind,
+    ) -> bool {
+        let mut guard = self.lock();
+        match guard.map.get_mut(&id) {
+            Some(p) if p.epoch == incarnation && p.last_failure == Some(kind) => {
+                p.last_failure = None;
+                p.last_failure_reason = None;
                 true
             }
             _ => false,
@@ -2184,9 +2223,9 @@ mod tests {
         let id = p.id;
         reg.upsert(p);
 
-        assert!(reg.set_last_failure(id, None, Some(AgentFailureKind::SpawnFailed)));
+        assert!(reg.set_last_failure(id, None, Some(AgentFailureKind::SpawnFailed), None));
         assert!(
-            !reg.set_last_failure(id, None, Some(AgentFailureKind::SpawnFailed)),
+            !reg.set_last_failure(id, None, Some(AgentFailureKind::SpawnFailed), None),
             "rewriting the same value is not a change"
         );
         assert_eq!(
@@ -2194,12 +2233,12 @@ mod tests {
             Some(AgentFailureKind::SpawnFailed)
         );
         assert!(
-            reg.set_last_failure(id, None, None),
+            reg.set_last_failure(id, None, None, None),
             "clearing is also a change"
         );
         assert_eq!(reg.get(id).unwrap().last_failure, None);
         assert!(
-            !reg.set_last_failure(Uuid::new_v4(), None, Some(AgentFailureKind::Other)),
+            !reg.set_last_failure(Uuid::new_v4(), None, Some(AgentFailureKind::Other), None),
             "a missing id is a no-op"
         );
 
@@ -2231,32 +2270,75 @@ mod tests {
         );
 
         assert!(
-            !reg.set_last_failure(id, Some(old), Some(AgentFailureKind::EarlyExitAfterResume)),
+            !reg.set_last_failure(
+                id,
+                Some(old),
+                Some(AgentFailureKind::EarlyExitAfterResume),
+                None
+            ),
             "the old incarnation's late observation must be rejected"
         );
         assert_eq!(reg.get(id).unwrap().last_failure, None);
 
         assert!(
-            reg.set_last_failure(id, Some(live), Some(AgentFailureKind::EarlyExitAfterResume)),
+            reg.set_last_failure(
+                id,
+                Some(live),
+                Some(AgentFailureKind::EarlyExitAfterResume),
+                None
+            ),
             "the current incarnation's observation is written as is"
         );
         // Clearing takes the same guard — the old incarnation's success observation must not clear the new incarnation's record.
-        assert!(!reg.set_last_failure(id, Some(old), None));
+        assert!(!reg.set_last_failure(id, Some(old), None, None));
         assert_eq!(
             reg.get(id).unwrap().last_failure,
             Some(AgentFailureKind::EarlyExitAfterResume)
         );
         assert!(
-            reg.set_last_failure(id, Some(live), None),
+            reg.set_last_failure(id, Some(live), None, None),
             "the current incarnation clears it"
         );
 
         // A failure that ended before the incarnation has no generation to compare, so it writes unconditionally (the `None` branch of the
         //   contract).
-        assert!(reg.set_last_failure(id, None, Some(AgentFailureKind::SpawnFailed)));
+        assert!(reg.set_last_failure(id, None, Some(AgentFailureKind::SpawnFailed), None));
         assert_eq!(
             reg.get(id).unwrap().last_failure,
             Some(AgentFailureKind::SpawnFailed)
+        );
+    }
+
+    /// ★A kind-scoped clear touches only its kind of its incarnation★ — a record of another kind, or one the clearing incarnation
+    ///   is not the current one for, stays; the reason leaves with the kind.
+    #[test]
+    fn a_kind_scoped_clear_leaves_other_kinds_and_other_incarnations() {
+        let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
+        let p = sample();
+        let id = p.id;
+        reg.upsert(p);
+        let old = reg.epoch_for_spawn(id).expect("first incarnation marker");
+        let live = reg.epoch_for_spawn(id).expect("second incarnation marker");
+
+        reg.set_last_failure(
+            id,
+            None,
+            Some(AgentFailureKind::RuntimeFailed),
+            Some("download failed".into()),
+        );
+        assert!(!reg.clear_last_failure_of(id, old, AgentFailureKind::RuntimeFailed));
+        assert!(!reg.clear_last_failure_of(id, live, AgentFailureKind::Other));
+        assert_eq!(
+            reg.get(id).unwrap().last_failure,
+            Some(AgentFailureKind::RuntimeFailed)
+        );
+        assert!(reg.clear_last_failure_of(id, live, AgentFailureKind::RuntimeFailed));
+        let cleared = reg.get(id).unwrap();
+        assert_eq!(cleared.last_failure, None);
+        assert_eq!(cleared.last_failure_reason, None);
+        assert!(
+            !reg.clear_last_failure_of(id, live, AgentFailureKind::RuntimeFailed),
+            "nothing left to clear is no change"
         );
     }
 
@@ -2266,7 +2348,12 @@ mod tests {
         let p = sample();
         let id = p.id;
         reg.upsert(p.clone());
-        reg.set_last_failure(id, None, Some(AgentFailureKind::NoConversationToResume));
+        reg.set_last_failure(
+            id,
+            None,
+            Some(AgentFailureKind::NoConversationToResume),
+            None,
+        );
         // upsert with the old snapshot the spawn caller held (last_failure=None).
         reg.upsert_preserving_hierarchy(p);
         assert_eq!(

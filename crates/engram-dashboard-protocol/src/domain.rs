@@ -13,11 +13,30 @@ use crate::ids::{AgentId, ProfileId};
 #[serde(tag = "type")]
 #[ts(export)]
 pub enum AgentStatus {
+    /// A launch waiting for its runtime adapter to be installed — no process yet; the row leaves the list when the
+    ///   launch opens, fails or is stopped. Not live: input is refused and mail is parked.
+    // ADR-0475
+    Preparing {
+        runtime: RuntimeRef,
+    },
     Running,
     Exiting,
-    Exited { code: Option<i32> },
-    Failed { message: String },
+    Exited {
+        code: Option<i32>,
+    },
+    Failed {
+        message: String,
+    },
     Killed,
+}
+
+/// The runtime adapter a preparing launch waits for — a plugin id and its key in that plugin's runtime lock, the same pair
+///   as [`RuntimeAdapterEntry`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct RuntimeRef {
+    pub plugin: String,
+    pub adapter: String,
 }
 
 /// Per-area capability (prevents a bool explosion).
@@ -117,6 +136,8 @@ pub enum RestoreOutcome {
     Failed {
         reason: String,
     },
+    /// The agent waits for its runtime adapter — it opens once the adapter is installed; `auto_restore` is kept.
+    Preparing,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
@@ -322,6 +343,9 @@ declare_failure_kinds! {
     EarlyExitAfterResume,
     /// The producer could not classify it — **and** the spot where the consumer absorbs unknown vocabulary.
     Other,
+    /// The runtime adapter the launch waited for could not be installed, or its launch failed after it was — the profile's
+    ///   `last_failure_reason` says why.
+    RuntimeFailed,
     ; absorbing = Other
 }
 
@@ -370,6 +394,11 @@ pub struct AgentProfile {
     /// canonical for why it is needed).
     #[serde(default)]
     pub last_failure: Option<AgentFailureKind>,
+    /// The reason text of `last_failure` when its producer has one (a preparing launch's failure); `null` otherwise. Same
+    ///   lifetime and incarnation scope as `last_failure` — daemon memory only.
+    #[serde(default)]
+    #[ts(type = "string | null")]
+    pub last_failure_reason: Option<String>,
     pub created_at: i64,
     pub last_active: i64,
     /// Last process start time (for records·debugging, not used for the reset decision).

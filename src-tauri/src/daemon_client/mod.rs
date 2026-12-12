@@ -460,6 +460,20 @@ impl DaemonClient {
             .map_err(|failure| failure.to_string())
     }
 
+    /// Same round trip as [`Self::send_command`], with the socket marker of the connection the reply came on — the marker a webview
+    ///   reply carries (ADR-0195, as the usage push's `socket_epoch`). Contract: `LinkClient::send_command_on`.
+    // ADR-0475
+    pub async fn send_command_marked(
+        &self,
+        cmd: AgentCommand,
+    ) -> Result<(AgentEvent, u64), String> {
+        self.link
+            .send_command_on(cmd)
+            .await
+            .map(|(reply, generation)| (reply, generation.0))
+            .map_err(|failure| failure.to_string())
+    }
+
     /// Same round trip as [`Self::send_command`] but keeps the failure's origin as a type (`CommandFailure::Daemon` = the daemon replied `Error`, `CommandFailure::Local` = ended shell-side) so callers need not read the wording (ADR-0281); text identical to the sibling's. Every failure inside this function (no request_id · not connected · channel closed · reply lost) is `Local`.
     /// Precondition: the caller already stamped a request_id into `cmd` (commands/agent.rs fills `RequestId::new()`), so the reply-matching key is known to the caller too and fits idempotency (same key on retry).
     pub async fn send_command_with_origin(
