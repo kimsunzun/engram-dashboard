@@ -392,8 +392,9 @@ pub(crate) fn put_reason(row: &mut Map<String, Value>, reason: &Reason) {
 }
 
 /// Notice code: codex terminal mode does not load the preset instructions and skills. `args` =
-/// `{instructions: [library paths], skills: [names]}`.
+/// `{instructions: [library paths], skills: [names], skill_paths: [library paths of the same skills]}`.
 // ADR-0337
+// ADR-0503 d4
 pub const CODEX_TERMINAL_OMITTED: &str = "codex-terminal-omitted";
 
 /// Notice code: codex terminal mode does not load a folder entry. `args` = `{folder, items: [relative paths]}`.

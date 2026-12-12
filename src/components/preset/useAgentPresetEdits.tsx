@@ -3,11 +3,13 @@
 //   ADR-0498 d2), ⋮⋮ and Alt+↑ / Alt+↓ reorder (`agent.reorderPresets` with the `base_rev` of the view at the move's turn), and a
 //   not-found row's [Relink] re-points it (`library.relink`). Each is one bus command applied at once — the LLM's command too.
 // Each but the relink answers the agent's new view: it goes into the shared cache (`putAgentPresetsView`) — every view of that agent
-//   in this window shows it, with no read after it (a read already in flight still lands and is followed by one more read). Edits go out one at a time, in order, each built when its turn comes from the
-//   view as it is then (the answer of the edit before it): a second Alt+↓ moves the row on from where the first left it, and a row
-//   gone since the press is not sent but said to be stale. A relink runs in the same queue and reads the agent after it. A refused or
-//   failed edit says why at the spot (failure-reporting rule a) — an attach on the add routes' result line, the others on the editor's
-//   line — and the agent is read again; a stale `base_rev` says the presets changed since they were read.
+//   in this window shows it, with no read after it (a read already in flight answers that view instead of its own and is followed by
+//   one more read). Edits go out one at a time, in press order, each built when its turn comes from the view as it is then (the
+//   answer of the edit before it): a second Alt+↓ moves the row on from where the first left it, and a row gone since the press is not
+//   sent but said to be stale. A relink reads the agent after it; when the relink fails or that read fails, the next edit reads the
+//   agent first. A refused or failed edit says why at the spot (failure-reporting rule a) — an attach
+//   on the add routes' result line, the others on the editor's line — and the agent is read again; a stale `base_rev` says the
+//   presets changed since they were read.
 // Focus: after a detach, the row now in the detached row's place (the one before, for the last), else the editor root; after a move,
 //   the moved row; a confirmation closed with Cancel, or an edit that failed, hands it back to where it came from.
 
@@ -21,7 +23,7 @@ import { reasonCode } from '../../lib/refusalCode'
 import { invalidateLibrary, putAgentPresetsView, refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { installLibraryViewStore, refreshLibraryViewStates } from '../../slots/library/libraryViewStore'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { usePresetAdding, type AttachOutcome, type PresetAdding } from './AddItemsPopover'
+import { sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput } from './AddItemsPopover'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AgentTargetEdits } from './AgentTargetEditor'
 import type { AddSelected } from './EditorSection'
@@ -81,9 +83,14 @@ type Step<T> = (now: AgentPresetsOk) => Promise<{ view: AgentPresetsOk; refocus:
 
 type Sent<T> = { ok: true; value: T } | { ok: false; line: string | null }
 
-/** The row keys of the Presets area in order — `built-in/default` first while the Default slot is on. */
+/** The paths of the Presets area in order — `built-in/default` first while the Default slot is on. */
+function topPaths(view: AgentPresetsOk): string[] {
+  return [...(view.default_preset ? [BUILT_IN_DEFAULT] : []), ...view.presets]
+}
+
+/** The row keys of the Presets area in order. */
 function topKeys(view: AgentPresetsOk): string[] {
-  return [...(view.default_preset ? [BUILT_IN_DEFAULT] : []), ...view.presets].map(path => keyOf('presets', [], path))
+  return topPaths(view).map(path => keyOf('presets', [], path))
 }
 
 /** The place of `path` in `list` nearest to `near` (a preset attached twice is there twice); -1 = not there. */
@@ -108,6 +115,8 @@ export interface AgentPresetEditsInput {
   selected: SelectedRow | null
   /** Writes the editor's failure line; `null` clears it. */
   say: (line: string | null) => void
+  /** A relink went through: the rows it re-pointed, old path → new. */
+  onRelinked?: PresetAddingInput['onRelinked']
 }
 
 export interface AgentPresetEdits {
@@ -137,6 +146,7 @@ export function useAgentPresetEdits({
   edits,
   selected,
   say,
+  onRelinked,
 }: AgentPresetEditsInput): AgentPresetEdits {
   // The view a queued edit builds from when its turn comes: the last read, or an answer put after it — set at once, not at the next
   //   render.
@@ -146,8 +156,16 @@ export function useAgentPresetEdits({
     seenRead.current = read
     now.current = read
   }
+  // A relink failed (a transport failure may still have applied it) or went through with the read after it failed: `now` may predate
+  //   it, so the next edit reads the agent first.
+  const stale = useRef(false)
   const generation = useRef(rootGeneration)
   generation.current = rootGeneration
+  // ADR-0503 d9: every edit of this slot — "+" and "Built in" picks, ⇐, ×, the detach-default confirmation's Detach, Alt+↑ / Alt+↓,
+  //   a drop, a relink pick — enters this one queue at its press (one in flight, press order) and clears the lines then (`pressed`).
+  //   Whatever it must read first (⇐'s selection and rows, the relink's mounts) is started at the press — the clicked selection, the
+  //   mounts as the popover opened — and awaited in its own turn, never before it enters: an edit pressed meanwhile would otherwise
+  //   overtake it.
   const queue = useRef<Promise<unknown>>(Promise.resolve())
   /** Runs `work` after everything queued before it — an edit, or a relink. */
   const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
@@ -156,6 +174,8 @@ export function useAgentPresetEdits({
     return done
   }
   const confirm = useConfirm()
+  // The add routes' result line goes at the next edit (`usePresetAdding`, below).
+  const dismissResult = useRef<() => void>(() => {})
 
   // ⇐ reads the library slots' selections from the shell's view states — this window may show no library slot to have started that.
   //   A failure is kept and logged by the store; ⇐ then stays off.
@@ -184,16 +204,32 @@ export function useAgentPresetEdits({
   }, [read]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
-   * Queues one edit after the ones before it. Its answer is put into the cache; a failure reads the agent (and, after a stale root
-   * generation, the library status) again and resolves its `failLine` — written on the editor's line too unless `quiet`.
+   * A press of an edit: the editor's line and the add routes' result line go now — not when its turn comes, which would erase the
+   * answer of an edit queued before it (a relink's "Relinked", a refused ×) before it is seen.
    */
-  const send = <T,>(step: Step<T>, failLine: (e: unknown) => string, quiet = false): Promise<Sent<T>> => {
+  const pressed = () => {
+    say(null)
+    dismissResult.current()
+  }
+
+  /**
+   * Queues one edit after the ones before it. Its answer is put into the cache; a failure reads the agent (and, after a stale root
+   * generation, the library status) again and resolves its `failLine` — written on the editor's line too unless `quiet`. `press`
+   * false = a press that moves nothing in the drawn list, which leaves the lines as they are.
+   */
+  const send = <T,>(step: Step<T>, failLine: (e: unknown) => string, quiet = false, press = true): Promise<Sent<T>> => {
+    if (press) pressed()
     const run = async (): Promise<Sent<T>> => {
-      say(null)
-      const view = now.current
+      let view = now.current
       // No view yet: no control that queues an edit is drawn before the first read.
       if (view === undefined) return { ok: false, line: null }
       try {
+        if (stale.current) {
+          view = await agentClient.busCommand('agent.presets', { target: agentId })
+          stale.current = false
+          now.current = view
+          putAgentPresetsView(agentId, view)
+        }
         const done = await step(view)
         if ('skip' in done) {
           if (done.skip !== null) {
@@ -216,16 +252,22 @@ export function useAgentPresetEdits({
     return enqueue(run)
   }
 
-  // The add routes show the outcome on their own result line (`usePresetAdding`).
-  const attach = async (paths: string[], after: string | null): Promise<AttachOutcome> => {
-    const sent = await send(
-      async () => {
+  // The add routes show the outcome on their own result line (`usePresetAdding`). `after` is read when the attach's turn comes and
+  //   moves to the last preset it attached — a pick queued behind it goes after that one.
+  const attach: AgentAttach['attach'] = async (presets, after) => {
+    const sent = await send<{ applied: number; skipped: string | null }>(
+      async view => {
+        const listed = typeof presets === 'function' ? await presets(new Set(topPaths(view))) : presets
+        // A second "Built in" pick queued before the first answered: the Default slot is on now, so there is nothing to add.
+        const paths = view.default_preset ? listed.filter(path => path !== BUILT_IN_DEFAULT) : listed
+        if (paths.length === 0) return { skip: null }
         const answer = await agentClient.busCommand('agent.attachPreset', {
           target: agentId,
           presets: paths,
-          after,
+          after: after.current,
           root_generation: generation.current,
         })
+        if (answer.applied.length > 0) after.current = answer.applied[answer.applied.length - 1]
         const items = answer.skipped.map(row => t('agentPresetsEdit.skippedItem', { item: escapeControls(row.item), why: editWhy(row) }))
         const skipped = items.length > 0 ? t('agentPresetsEdit.skipped', { n: String(items.length), items: items.join('; ') }) : null
         return { view: answer.view, refocus: undefined, value: { applied: answer.applied.length, skipped } }
@@ -233,7 +275,7 @@ export function useAgentPresetEdits({
       e => t('agentPresetsEdit.attachFailed', { why: editWhy(e) }),
       true,
     )
-    return sent.ok ? sent.value : { failed: sent.line ?? '' }
+    return sent.ok ? sent.value : sent.line === null ? { applied: 0, skipped: null } : { failed: sent.line }
   }
 
   const detachNow = (path: string, yes: boolean, origin: Element | null) => {
@@ -284,6 +326,9 @@ export function useAgentPresetEdits({
     //   distance for a key; where those rows are and the `base_rev` come from the view its turn sees.
     const path = rowKey
     if (from === to) return
+    // A key that moves nothing in the drawn list leaves the lines; it is still queued, as that list may be behind the view its turn
+    //   sees (the clamp below).
+    const drawnMove = drop !== undefined || (to >= 0 && to < (read?.presets.length ?? 0))
     void send(
       async view => {
         const at = nearest(view.presets, path, from)
@@ -291,7 +336,8 @@ export function useAgentPresetEdits({
         const order = [...view.presets]
         order.splice(at, 1)
         if (drop === undefined) {
-          // Clamped: already at that end is no move — as Alt+↑ on the first row.
+          // Clamped: already at that end is no move — as Alt+↑ on the first row. `useSectionReorder` sends a key's step unchecked
+          //   (its drawn list may be behind this view).
           order.splice(Math.min(Math.max(at + to - from, 0), view.presets.length - 1), 0, path)
         } else {
           const beside = nearest(view.presets, drop.rowKey, to)
@@ -311,6 +357,8 @@ export function useAgentPresetEdits({
         return { view: next, refocus: keyOf('presets', [], path), value: null }
       },
       e => (reasonCode(e) === 'rev-mismatch' ? t('agentPresetsEdit.reorderStale') : t('agentPresetsEdit.reorderFailed', { why: editWhy(e) })),
+      false,
+      drawnMove,
     )
   }
 
@@ -329,34 +377,39 @@ export function useAgentPresetEdits({
     lists,
     selected: after,
     readOnly: !(edits.attach || edits.relink),
+    onRelinked,
     agent: {
       attach,
-      // The relink answers no view: the agent is read in the same turn, so an edit queued after it builds from what it left. A
-      //   failure reads it again.
-      relink: (from, to, rootGeneration) =>
-        enqueue(async () => {
-          say(null)
+      // The relink answers no view: the agent is read in the same turn, so an edit queued after it builds from what it left. A failed
+      //   relink (a transport failure may have applied it) or a failed read after it leaves the next edit to read the agent first
+      //   (`stale`).
+      relink: (from, to, mounts) => {
+        pressed()
+        return enqueue(async () => {
           let answer: LibraryRelinkOk
           try {
-            answer = await agentClient.busCommand('library.relink', { from, to, root_generation: rootGeneration })
+            answer = await sendRelink(from, to, mounts)
           } catch (e) {
+            stale.current = true
             void refreshAgentPresets(agentId)
             throw e
           }
           try {
             const view = await agentClient.busCommand('agent.presets', { target: agentId })
+            stale.current = false
             now.current = view
             putAgentPresetsView(agentId, view)
           } catch (e) {
-            // The relink went through; the cache's re-read shows the agent once it answers. Unverified: an edit queued meanwhile
-            //   still builds from the view before the relink.
             console.error(`[useAgentPresetEdits] agent.presets after library.relink failed: ${escapeControls(String(e))}`)
+            stale.current = true
             void refreshAgentPresets(agentId)
           }
           return answer
-        }),
+        })
+      },
     },
   })
+  dismissResult.current = adding.dismissResult
   return {
     view,
     detach: edits.detach ? detach : null,

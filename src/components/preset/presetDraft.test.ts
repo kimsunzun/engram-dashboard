@@ -213,6 +213,28 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
     expect(isDirty(d)).toBe(false)
   })
 
+  // ADR-0503 d5: the fields of a settings row ride the draft for the agent target's dim; they are no edit and never sent.
+  it("a settings row keeps preset.get's field names; they are left out of the save and of the comparison with the file", () => {
+    const read = {
+      presets: [],
+      instructions: [{ path: 'team/a.md', line: 3, fields: null }],
+      skills: [],
+      hooks: [],
+      settings: [
+        { path: 'team/s.yaml', line: 4, fields: ['claude'] },
+        { path: 'team/gone.yaml', line: 5, fields: null },
+      ],
+      folders: [],
+    }
+    const got = listsOf(read)
+    expect(got.settings).toStrictEqual([{ path: 'team/s.yaml', backend: null, fields: ['claude'] }, { path: 'team/gone.yaml', backend: null }])
+    expect(got.instructions).toStrictEqual([{ path: 'team/a.md', backend: null }])
+    expect(entryArgs(got).settings).toStrictEqual([{ path: 'team/s.yaml' }, { path: 'team/gone.yaml' }])
+    const d = createDraft('team/p.yaml', got)
+    const plain = { ...got, settings: [e('team/s.yaml'), e('team/gone.yaml')] }
+    expect(loaded(d, 'team/p.yaml', plain)).toBe(d)
+  })
+
   it('entryArgs sends a tag only for instructions, skills and hooks, and folders as plain paths', () => {
     expect(entryArgs(lists({ hooks: [e('team/h', 'claude')] }))).toEqual({
       presets: [{ path: 'team/inner.yaml' }],

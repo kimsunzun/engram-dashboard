@@ -1055,7 +1055,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 33: the `agents` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0462) · the `id-set` settings
     //   kind in the `settings.set` · `settings.schema` summaries (ADR-0493).
     // 34: `agentPresets.showBlocked` (the launch-block window).
-    assert_eq!(CATALOG_VERSION, 34);
+    // 35: `slot.focusLast` gains `slot_id` (ADR-0503 d8).
+    assert_eq!(CATALOG_VERSION, 35);
     assert_eq!(COMMAND_SPECS.len(), 52);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
@@ -5795,6 +5796,7 @@ fn view_decl_with_effect(name: &str, effect: Option<ViewEffect>) -> ViewCommandD
             effect,
             args: BTreeMap::new(),
             required: Vec::new(),
+            agent_args: Vec::new(),
         },
     }
 }
@@ -6656,6 +6658,7 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
                 args,
                 // A field not in the declaration drops out of `required` — left in, no argument could satisfy the schema.
                 required: vec!["window".to_string(), "ghost".to_string()],
+                agent_args: Vec::new(),
             },
         }],
     );
@@ -6705,6 +6708,39 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
     );
 }
 
+/// A webview declaration's marked agent arguments (`agentArgs` on the wire) reach the registration packet's `agent_args`, so the
+/// daemon resolves names there (ADR-0308); a mark on an undeclared field is dropped, and a change of marks alone is re-advertised.
+// ADR-0503 d6
+#[tokio::test]
+async fn a_reported_agent_mark_reaches_the_registration_packet() {
+    let (bridge, _seen) = recording_bridge(Duration::from_secs(1));
+    let marked: ViewCommandDecl = serde_json::from_value(json!({
+        "name": "agentTree.select",
+        "help": {
+            "summary": "selects an agent's row",
+            "effect": "write",
+            "args": { "agent": { "type": "string" } },
+            "required": ["agent"],
+            "agentArgs": ["agent", "ghost", "agent"],
+        },
+    }))
+    .expect("the webview's shape");
+    let outcome = bridge.report(MAIN_WINDOW_LABEL, vec![marked.clone()]);
+    assert_eq!(outcome.accepted.len(), 1);
+    assert_eq!(outcome.accepted[0].agent_args, vec!["agent".to_string()]);
+    assert_eq!(outcome.added[0].agent_args, vec!["agent".to_string()]);
+    assert!(
+        !outcome.accepted[0].help.contains("agentArgs"),
+        "the mark goes beside help, not in it"
+    );
+
+    let mut unmarked = marked;
+    unmarked.help.agent_args.clear();
+    let outcome = bridge.report(MAIN_WINDOW_LABEL, vec![unmarked]);
+    assert_eq!(outcome.added.len(), 1, "a change of marks is a change");
+    assert!(outcome.added[0].agent_args.is_empty());
+}
+
 /// An item with no description is not registered — a name alone cannot be called, since discovery gives no material for arguments (the registration bundles the shape to remove that round trip — ADR-0156).
 #[tokio::test]
 async fn a_reported_command_without_a_summary_is_left_out() {
@@ -6718,6 +6754,7 @@ async fn a_reported_command_without_a_summary_is_left_out() {
                 effect: Some(ViewEffect::Write),
                 args: BTreeMap::new(),
                 required: Vec::new(),
+                agent_args: Vec::new(),
             },
         }],
     );
@@ -9617,6 +9654,61 @@ async fn focus_last_takes_the_most_recent_other_library_and_answers_none_when_ab
         &queue,
         "slot.focusLast",
         json!({ "kind": "ReferenceGraph", "number": 1 }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+}
+
+// ADR-0503 d8: `slot_id` shows exactly that area even when another of the kind was focused later; an area that is gone or holds
+// another kind answers found false and changes nothing.
+#[tokio::test]
+async fn focus_last_with_a_slot_id_shows_exactly_that_area() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    for (slot, number) in [(a, 1), (b, 2)] {
+        apply::set_slot_content(
+            &world.state,
+            &Subs,
+            &Events,
+            view,
+            slot,
+            SlotContent::Library { number },
+        )
+        .unwrap();
+    }
+    world.report(a, 100);
+    world.report(b, 200);
+    let exact = ok_of(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "Library", "slot_id": a.to_string() }),
+    )
+    .await;
+    assert_eq!(exact["found"], true);
+    assert_eq!(exact["slot_id"], a.to_string());
+    let raises = world.control.calls().len();
+    for slot_id in [uuid::Uuid::new_v4(), b] {
+        let kind = if slot_id == b {
+            "ReferenceGraph"
+        } else {
+            "Library"
+        };
+        let none = ok_of(
+            &receiver,
+            &queue,
+            "slot.focusLast",
+            json!({ "kind": kind, "slot_id": slot_id.to_string() }),
+        )
+        .await;
+        assert_eq!(none["found"], false, "{kind} {slot_id}");
+    }
+    assert_eq!(world.control.calls().len(), raises, "no window raised");
+    let error = refused(
+        &receiver,
+        &queue,
+        "slot.focusLast",
+        json!({ "kind": "Library", "slot_id": "left" }),
     )
     .await;
     assert_eq!(error.code(), ErrorCode::InvalidArgument);

@@ -61,6 +61,14 @@ export interface CommandHelp {
   args?: Record<string, CommandArgSchema>
   /** Argument names that must be present. */
   required?: string[]
+  /**
+   * Argument names that take an agent — the webview's `#[agent_ref]` (ADR-0308): on the bus the daemon turns a name there into the
+   * agent id before the call reaches `run`, answering `NOT_FOUND` / `CONFLICT` itself. An in-window call (`__engramCmd`) skips the
+   * daemon, so the handler still gets whatever was passed and must check it is an id. Only declared `args` count (shell
+   * `ViewCommandHelp::agent_args` in `src-tauri/src/view_commands.rs`).
+   */
+  // ADR-0503 d6
+  agentArgs?: string[]
 }
 
 export interface Command {
@@ -143,7 +151,7 @@ export function runAsHuman(id: string, args?: CommandArgs): unknown {
 
 /**
  * ★Give `help` as a value copy — a shallow copy is not enough★: the snapshot contract of the two functions below broke at that field once `help` became an object (`list().find(...)!.help.summary = 'x'` directly changed a registered command, bypassing the Map entry).
- * Split down through the two nested levels (each field of `args`, the `enum` array) so no alias remains.
+ * Split down through the nested levels (each field of `args`, the `enum` array, `required`, `agentArgs`) so no alias remains.
  */
 function copyHelp(help: CommandHelp | undefined): CommandHelp | undefined {
   if (!help) return undefined
@@ -159,6 +167,7 @@ function copyHelp(help: CommandHelp | undefined): CommandHelp | undefined {
     ...help,
     ...(args ? { args } : {}),
     ...(help.required ? { required: [...help.required] } : {}),
+    ...(help.agentArgs ? { agentArgs: [...help.agentArgs] } : {}),
   }
 }
 

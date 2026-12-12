@@ -145,7 +145,7 @@
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -205,9 +205,6 @@
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--surface-elevated);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

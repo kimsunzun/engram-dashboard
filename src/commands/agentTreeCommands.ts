@@ -4,6 +4,8 @@
 // It carries `help`, so the bus reaches it — in the window the shell picks for the envelope (`renderModeCommands.ts` head):
 //   a window that shows no tree, or whose shown tree has no such row, answers `selected: false` and changes nothing.
 // ADR-0055
+// ADR-0503 d6: `agent` is marked (`agentArgs`), so on the bus the daemon resolves a name to the id before `run`; an in-window call
+//   skips the daemon and stays id-only — `run` keeps its id check.
 
 import { t } from '../i18n'
 import { AGENT_ROW_COMMAND } from './agentLinks'
@@ -33,17 +35,23 @@ register({
   category: 'agent',
   help: {
     summary:
-      "Selects an agent's row in the agent tree shown in the window that runs it and scrolls it into view. Reply = {selected}: false when that window shows no agent tree or the tree has no row for the agent (nothing changed). Takes the agent id only.",
+      "Selects an agent's row in the agent tree shown in the window that runs it and scrolls it into view. Reply = {selected}: false when that window shows no agent tree or the tree has no row for the agent (nothing changed). NOT_FOUND / CONFLICT (candidates) = no agent or several agents by that name.",
     effect: 'write',
-    args: { agent: { type: 'string', description: 'The agent id (a UUID) — not a name.' } },
+    args: {
+      agent: {
+        type: 'string',
+        description: 'An agent: a name or id over the daemon bus (the daemon resolves the name); the id (a UUID) in an in-window __engramCmd call.',
+      },
+    },
     required: ['agent'],
+    agentArgs: ['agent'],
   },
   run: (args, context) => {
     const agent = typeof args?.agent === 'string' ? args.agent.trim() : args?.agent
     if (typeof agent !== 'string' || !AGENT_ID.test(agent)) {
       throw new CommandFailure(
         'INVALID_ARGUMENT',
-        `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID), got ${JSON.stringify(args?.agent)}`,
+        `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${JSON.stringify(args?.agent)}`,
       )
     }
     // ADR-0302: only a person's call moves the keyboard focus — an LLM's never takes it from what the person is typing in.

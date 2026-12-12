@@ -8,11 +8,31 @@
 // A modal that is on top again because the one above it closed is told so (`onTopAgain`) — it was inert meanwhile, so what it does
 //   when it appears (a hold, where the focus goes) may need doing again.
 
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 
 const stack: HTMLElement[] = []
 const topAgain = new Map<HTMLElement, () => void>()
 let applied: { marked: Element[]; observer: MutationObserver } | null = null
+const openListeners = new Set<() => void>()
+
+function publishOpen(): void {
+  for (const listener of openListeners) listener()
+}
+
+function subscribeOpen(listener: () => void): () => void {
+  openListeners.add(listener)
+  return () => openListeners.delete(listener)
+}
+
+function modalOpen(): boolean {
+  return stack.length > 0
+}
+
+/** Whether a modal is open in this window — everything outside the modals is then under one (inert). */
+// ADR-0503 d3: a launch-notice popup under an open modal does not count as displayed (`LaunchNoticePopup.tsx`).
+export function useModalOpen(): boolean {
+  return useSyncExternalStore(subscribeOpen, modalOpen)
+}
 
 function isModal(node: Node): boolean {
   return stack.some(overlay => overlay === node || overlay.contains(node))
@@ -54,11 +74,13 @@ export function useModalLayer(ref: RefObject<HTMLElement | null>, onTopAgain?: (
     stack.push(overlay)
     topAgain.set(overlay, () => latest.current?.())
     apply()
+    publishOpen()
     return () => {
       const wasTop = stack[stack.length - 1] === overlay
       stack.splice(stack.indexOf(overlay), 1)
       topAgain.delete(overlay)
       apply()
+      publishOpen()
       const top = stack[stack.length - 1]
       if (wasTop && top) topAgain.get(top)?.()
     }

@@ -112,15 +112,15 @@ describe('FolderSection add form', () => {
     typeAndSubmit('D:/gone')
     await flush()
     expect(dispatch).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert').textContent).toBe('Not added — folder D:/gone: folder not found or not a folder')
+    expect(screen.getByRole('alert').textContent).toBe('Not added — folder D:\\gone: folder not found or not a folder')
     expect(input()).toBeTruthy()
   })
 
   it('words each preset.add folder refusal code by the launch wording', () => {
     expect(refusalText({ path: 'x', code: 'folder-path-relative' })).toBe('folder x: the folder path is not absolute')
-    expect(refusalText({ path: 'D:/a', code: 'folder-unreadable', why: 'access denied' })).toBe('folder D:/a: the folder cannot be read')
+    expect(refusalText({ path: 'D:/a', code: 'folder-unreadable', why: 'access denied' })).toBe('folder D:\\a: the folder cannot be read')
     expect(refusalText({ path: 'D:/a', code: 'folder-path-cli-unsafe' })).toBe(
-      "folder D:/a: the agent's command line cannot carry this folder path",
+      "folder D:\\a: the agent's command line cannot carry this folder path",
     )
   })
 
@@ -191,6 +191,69 @@ describe('FolderSection add form', () => {
     pending.resolve(accepted('D:/a'))
     await flush()
     expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('Add moves the focus to the path input, so Esc while the check is pending closes the form and drops the late answer', async () => {
+    const pending = deferred<PresetPreviewFolderOk>()
+    daemon.busCommand.mockReturnValueOnce(pending.promise)
+    const dispatch = mountSection()
+    fireEvent.click(plus())
+    fireEvent.change(input(), { target: { value: 'D:/slow' } })
+    const add = screen.getByRole('button', { name: 'Add' })
+    add.focus()
+    fireEvent.click(add)
+    // The Add button is disabled while checking; the webview would drop its focus to <body>, out of the form's Esc.
+    expect((add as HTMLButtonElement).disabled).toBe(true)
+    expect(document.activeElement).toBe(input())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Folder path' })).toBeNull()
+    expect(document.activeElement).toBe(plus())
+    pending.resolve(accepted('D:/slow'))
+    await flush()
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('a check that ends without adding puts the focus back on the path input — from <body> or a form button, never from outside', async () => {
+    daemon.busCommand.mockResolvedValue(refused('D:/gone', 'folder-not-found'))
+    mountSection()
+    fireEvent.click(plus())
+    fireEvent.change(input(), { target: { value: 'D:/gone' } })
+    fireEvent.submit(screen.getByRole('form', { name: 'Add a folder' }))
+    // The focus dropped to <body> while the check ran.
+    input().blur()
+    expect(document.activeElement).toBe(document.body)
+    await flush()
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(document.activeElement).toBe(input())
+
+    daemon.busCommand.mockRejectedValue(new Error('link down'))
+    os.pickFolder.mockResolvedValueOnce('D:/a')
+    const browse = screen.getByRole('button', { name: 'Browse…' })
+    browse.focus()
+    fireEvent.click(browse)
+    await flush()
+    expect(screen.getByRole('alert').textContent).toBe('The folder could not be checked: link down')
+    expect(document.activeElement).toBe(input())
+
+    // The person moved on while the check ran: the focus stays where they put it.
+    fireEvent.submit(screen.getByRole('form', { name: 'Add a folder' }))
+    plus().focus()
+    await flush()
+    expect(screen.getByRole('alert').textContent).toBe('The folder could not be checked: link down')
+    expect(document.activeElement).toBe(plus())
+  })
+
+  it('Escape on a button of the form closes it too, and a reopened form starts empty', () => {
+    mountSection()
+    fireEvent.click(plus())
+    fireEvent.change(input(), { target: { value: 'D:/typed' } })
+    const browse = screen.getByRole('button', { name: 'Browse…' })
+    browse.focus()
+    fireEvent.keyDown(browse, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Folder path' })).toBeNull()
+    expect(document.activeElement).toBe(plus())
+    fireEvent.click(plus())
+    expect((input() as HTMLInputElement).value).toBe('')
   })
 
   it('a read-only section has no "+"', () => {
@@ -271,7 +334,7 @@ describe('FolderSection in PresetEditor', () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Add to Folders' }))
     typeAndSubmit('e:/rules')
     await flush()
-    expect(within(section).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))).toEqual(['D:/docs', 'E:/RULES'])
+    expect(within(section).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))).toEqual(['D:\\docs', 'E:\\RULES'])
     expect(screen.getByLabelText('Unsaved changes')).toBeTruthy()
   })
 
@@ -291,7 +354,7 @@ describe('FolderSection in PresetEditor', () => {
       expect(within(section).getAllByRole('listitem')).toHaveLength(2)
       fireEvent.keyDown(document.activeElement!, { key: 'z', ctrlKey: true })
       await flush()
-      expect(within(section).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))).toEqual(['D:/docs'])
+      expect(within(section).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))).toEqual(['D:\\docs'])
 
       fireEvent.click(within(section).getByRole('button', { name: 'Add to Folders' }))
       fireEvent.keyDown(input(), { key: 'Escape' })

@@ -94,6 +94,22 @@ export function ReorderScope({
 
 type DropEdge = 'top' | 'bottom' | null
 
+/**
+ * Where the dragged row is drawn now, among the rows beside `handle`'s row: a queued move's answer may re-draw the list mid-drag, so
+ * its place at the start can now be another row's (ADR-0503 d9 — an agent target's moves). The place nearest the start when its key
+ * is drawn twice (a preset attached twice); the start place when it is not drawn.
+ */
+function drawnIndex(handle: Element | null, item: RowDragItem): number {
+  let best: number | null = null
+  for (const el of handle?.closest('[data-row-key]')?.parentElement?.querySelectorAll(`[${HANDLE_INDEX_ATTR}]`) ?? []) {
+    if (el.getAttribute(HANDLE_SECTION_ATTR) !== item.section) continue
+    if (el.closest('[data-row-key]')?.getAttribute('data-row-key') !== item.rowKey) continue
+    const at = Number(el.getAttribute(HANDLE_INDEX_ATTR))
+    if (best === null || Math.abs(at - item.index) < Math.abs(best - item.index)) best = at
+  }
+  return best ?? item.index
+}
+
 /** The ⋮⋮ of an orderable row of the editor's own lists — the row it sits in is the drag preview and the drop target. */
 export function ReorderHandle({ section, index }: { section: DraftSection; index: number }) {
   const move = useContext(ReorderContext)
@@ -110,17 +126,20 @@ export function ReorderHandle({ section, index }: { section: DraftSection; index
   const [edge, drop] = useDrop<RowDragItem, unknown, DropEdge>(
     () => ({
       accept: ROW_DRAG_TYPE,
-      canDrop: item => item.section === section && item.index !== index,
+      // Judged against where the dragged row is drawn now, not where the drag began.
+      canDrop: item => item.section === section && drawnIndex(ref.current, item) !== index,
       // The destination goes as the drop line showed it — this row and its side — for a move sink that resolves it later.
-      drop: item =>
-        move(section, item.index, index, item.rowKey, {
+      drop: item => {
+        const from = drawnIndex(ref.current, item)
+        move(section, from, index, item.rowKey, {
           rowKey: ref.current?.closest('[data-row-key]')?.getAttribute('data-row-key') ?? '',
-          side: item.index > index ? 'before' : 'after',
-        }),
+          side: from > index ? 'before' : 'after',
+        })
+      },
       // Moving up lands before this row, moving down after it.
       collect: monitor => {
         const item = monitor.getItem() as RowDragItem | null
-        return item && monitor.isOver() && monitor.canDrop() ? (item.index > index ? 'top' : 'bottom') : null
+        return item && monitor.isOver() && monitor.canDrop() ? (drawnIndex(ref.current, item) > index ? 'top' : 'bottom') : null
       },
     }),
     [section, index, move],

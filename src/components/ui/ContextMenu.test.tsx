@@ -19,6 +19,35 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
     expect(document.body.querySelector('[role="menu"]')).not.toBeNull()
   })
 
+  it("a contextmenu inside the menu goes no further — the box behind it opens no menu of its own (the Menu key's keyup lands here)", () => {
+    const behind = vi.fn()
+    render(
+      <div onContextMenu={behind}>
+        <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A', onSelect: () => {} }]} onClose={() => {}} />
+      </div>,
+    )
+    expect(fireEvent.contextMenu(row('a'))).toBe(false)
+    expect(fireEvent.contextMenu(document.querySelector('[role="menu"]') as HTMLElement)).toBe(false)
+    expect(behind).not.toHaveBeenCalled()
+  })
+
+  it("opened for a row's rectangle it sits under the row at its left edge, and above it — clear of the row — when there is no room below", () => {
+    const menuSize = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'menu' ? new DOMRect(0, 0, 150, 100) : new DOMRect(0, 0, 0, 0)
+    })
+    const items = [{ id: 'a', label: 'A', onSelect: () => {} }]
+    const below = render(<ContextMenu rect={{ left: 20, top: 100, right: 220, bottom: 124 }} items={items} onClose={() => {}} />)
+    const box = () => document.querySelector<HTMLElement>('[role="menu"]')!
+    expect(parseFloat(box().style.left)).toBe(20)
+    expect(parseFloat(box().style.top)).toBeGreaterThanOrEqual(124)
+    below.unmount()
+
+    const bottom = window.innerHeight
+    render(<ContextMenu rect={{ left: 20, top: bottom - 30, right: 220, bottom: bottom - 6 }} items={items} onClose={() => {}} />)
+    expect(parseFloat(box().style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+    menuSize.mockRestore()
+  })
+
   it('a row runs its action and closes; a disabled row neither runs nor closes', () => {
     const run = vi.fn()
     const off = vi.fn()

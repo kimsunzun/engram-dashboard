@@ -570,17 +570,21 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     info.mockRestore()
   })
 
-  // ADR-0491 decision 1 · 5: the answer's token reaches the popup queue with the rows; a changed empty set is acknowledged at once.
-  it('the notice_token goes to the popup queue with the rows; a changed empty set is acknowledged by agent id', async () => {
+  // ADR-0491 decision 1: the answer's token reaches the popup queue with the rows. ADR-0503 d2: a changed empty set comes with no
+  //   token — the daemon recorded it — and still drops a set waiting for that agent.
+  it('the notice_token goes to the popup queue with the rows; a changed empty set acknowledges nothing and drops a waiting set', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
     shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: 'tok-1', notices_changed: true }))
     await run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })
     expect(useLaunchNoticeQueue.getState().entries.map((e) => [e.agentId, e.token])).toEqual([['a1', 'tok-1']])
     expect(busCommand).not.toHaveBeenCalled()
-    shellSpawn(() => ({ agent_id: 'a2', notices: [], notice_token: 'tok-2', notices_changed: true }))
+    const waiting = { agentId: 'a2', notices: [{ ...row, line: null }], token: 'old', revision: 1 }
+    useLaunchNoticeQueue.setState({ pending: [waiting] })
+    shellSpawn(() => ({ agent_id: 'a2', notices: [], notice_token: null, notices_changed: true }))
     await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({ agent_id: 'a2', notices: [] })
-    expect(busCommand).toHaveBeenLastCalledWith('agent.noticesShown', { target: 'a2', token: 'tok-2' })
+    expect(busCommand).not.toHaveBeenCalled()
+    expect(useLaunchNoticeQueue.getState().pending).toEqual([])
     expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a1'])
     info.mockRestore()
   })

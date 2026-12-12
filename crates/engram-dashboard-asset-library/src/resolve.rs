@@ -418,6 +418,7 @@ pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) ->
         loaded: Vec::new(),
         omitted_instructions: Vec::new(),
         omitted_skills: Vec::new(),
+        omitted_skill_paths: Vec::new(),
         omitted_hooks: Vec::new(),
         out: Resolution::default(),
     };
@@ -595,6 +596,9 @@ struct Walk<'l> {
     omitted_instructions: Vec<String>,
     /// Names of skills this mode does not load.
     omitted_skills: Vec<String>,
+    /// The same skills as spelled, in the same order.
+    // ADR-0503 d4
+    omitted_skill_paths: Vec<String>,
     /// Hooks this mode does not load, as spelled.
     omitted_hooks: Vec<String>,
     out: Resolution,
@@ -904,6 +908,7 @@ impl<'l> Walk<'l> {
         if let Some(agent) = self.agent {
             if !agent.loads.skills {
                 self.omitted_skills.push(name.clone());
+                self.omitted_skill_paths.push(spelling);
                 return;
             }
             let refusal = match check_skill(agent.check, agent.mode, file_name, folder, text) {
@@ -1053,8 +1058,10 @@ impl<'l> Walk<'l> {
     }
 
     /// The agent's `omitted` notice, when its mode leaves out instructions or skills it would otherwise load and the
-    /// backend gives a code for it (`args` = `{instructions: [paths], skills: [names]}`); then its `hooks_omitted` notice
-    /// for the hooks its mode leaves out (`args` = `{hooks: [paths]}` — ADR-0420).
+    /// backend gives a code for it (`args` = `{instructions: [paths], skills: [names], skill_paths: [paths]}` —
+    /// `skill_paths` names the same skills as spelled, so the screen matches its rows by path, not by name); then its
+    /// `hooks_omitted` notice for the hooks its mode leaves out (`args` = `{hooks: [paths]}` — ADR-0420).
+    // ADR-0503 d4
     fn omitted_notice(&mut self) {
         let Some(agent) = self.agent else {
             return;
@@ -1065,6 +1072,7 @@ impl<'l> Walk<'l> {
             let args = json!({
                 "instructions": self.omitted_instructions,
                 "skills": self.omitted_skills,
+                "skill_paths": self.omitted_skill_paths,
             });
             self.out.notices.push(reason(code, args, None));
         }
@@ -1825,7 +1833,11 @@ mod tests {
             terminal.notices,
             [reason(
                 "codex-terminal-omitted",
-                json!({ "instructions": ["library/n.md", "library/a.md", "library/k.md"], "skills": ["t", "s"] }),
+                json!({
+                    "instructions": ["library/n.md", "library/a.md", "library/k.md"],
+                    "skills": ["t", "s"],
+                    "skill_paths": ["library/t", "library/s"]
+                }),
                 None
             )]
         );
@@ -1836,6 +1848,25 @@ mod tests {
             ["library/n.md", "library/a.md", "library/l.md"]
         );
         assert!(claude.notices.is_empty());
+    }
+
+    /// A left-out skill is named by its `SKILL.md` name and by its spelling — the name need not be its folder's.
+    // ADR-0503 d4
+    #[test]
+    fn the_terminal_mode_names_a_left_out_skill_by_its_spelling_too() {
+        let lib = library(&[
+            ("P.yaml", &preset("skills:\n  - library/folder\n")),
+            ("folder/SKILL.md", &skill("other-name", "d")),
+        ]);
+        let terminal = run(&lib, &agent("codex", T, &["library/P.yaml"]));
+        assert_eq!(
+            terminal.notices,
+            [reason(
+                "codex-terminal-omitted",
+                json!({ "instructions": [], "skills": ["other-name"], "skill_paths": ["library/folder"] }),
+                None
+            )]
+        );
     }
 
     #[test]
@@ -2381,7 +2412,11 @@ mod tests {
             terminal.notices,
             [reason(
                 "gamma-omitted",
-                json!({ "instructions": ["library/a.md"], "skills": ["bad-one", "s"] }),
+                json!({
+                    "instructions": ["library/a.md"],
+                    "skills": ["bad-one", "s"],
+                    "skill_paths": ["library/bad-one", "library/s"]
+                }),
                 None
             )]
         );

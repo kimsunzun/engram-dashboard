@@ -357,7 +357,7 @@ function spawnIntoFailure(e: unknown): unknown {
   if (!isSpawnIntoRefusal(e)) return e
   if (e.live_agent_id) {
     const notices = readLaunchNotices(e.notices)
-    receiveLaunchNotices(e.live_agent_id, notices, null)
+    receiveLaunchNotices(e.live_agent_id, notices, null, false)
     return new CommandFailure('CONFLICT', e.message, { agent_id: e.live_agent_id, notices })
   }
   if (e.launch_blocked == null && e.created_agent_id == null) return new Error(e.message)
@@ -373,7 +373,7 @@ register({
   // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Slot policy and failure visibility are the backend's.
   // ADR-0491: answers `{agent_id, notices}` like the shell bus `agent.spawnInto` — the notice rows a person sees in the popup
   //   (failure-reporting rule e); they and a refusal's block reasons also go to the screen's launch consumer, which shows them
-  //   and acknowledges the answer's token. A refusal carries `code` / `args` on the thrown error (`spawnIntoFailure`). This
+  //   and acknowledges the answer's token, and drops a waiting set when the answer's set changed to empty (ADR-0503 d2). A refusal carries `code` / `args` on the thrown error (`spawnIntoFailure`). This
   //   command has no `help`, so it is not on the bus — an in-window caller (`__engramCmd`) reads them; were it relayed, the
   //   shell would keep `args` only for `CONFLICT` / `NOT_FOUND` (`WEBVIEW_ERROR_CODES`).
   // ★FIX 5★: tab/slot get UUID validation before invoke (bad value → throw before the spawn).
@@ -392,7 +392,7 @@ register({
     }).then(
       (answer) => {
         const notices = readLaunchNotices(answer.notices)
-        receiveLaunchNotices(answer.agent_id, notices, readNoticeToken(answer.notice_token))
+        receiveLaunchNotices(answer.agent_id, notices, readNoticeToken(answer.notice_token), answer.notices_changed === true)
         return { agent_id: answer.agent_id, notices }
       },
       (e: unknown) => {

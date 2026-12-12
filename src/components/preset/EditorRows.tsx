@@ -10,6 +10,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { PresetGetOk, ProblemRow, ReasonRow } from '../../api/busTypes'
 import { t } from '../../i18n'
 import { lastPart } from '../../lib/libraryPath'
+import { displayOsPath } from '../../lib/osPath'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { usePresetGet } from '../../slots/library/libraryQueries'
 import { RelinkButton, type PresetAdding } from './AddItemsPopover'
@@ -126,7 +127,8 @@ export function ListRow({
   const marks = view.marks.get(key) ?? (state && dimmed === null ? [stateProblem(state, entry.path, chain)] : [])
   const expandable = section === 'presets'
   const expanded = expandable ? view.expanded.has(key) : undefined
-  const name = label?.name ?? (section === 'folders' ? entry.path : lastPart(entry.path))
+  // A folder entry is an OS path, shown with the OS's separators; its key and every command keep it as stored.
+  const name = label?.name ?? (section === 'folders' ? displayOsPath(entry.path) : lastPart(entry.path))
   const missing = marks.some(m => m.kind === 'missing')
   const inside = expandable && !expanded ? (worstInside(view.marks, key) ?? (view.noticeInside?.(key) ? 'warning' : null)) : null
   // Piece C: a not-found row of the editor's own lists gets [Relink] (R19); a folder entry has none (R22).
@@ -143,7 +145,7 @@ export function ListRow({
         icon={SECTION_ICONS[section]}
         name={name}
         description={label?.description}
-        title={entry.path}
+        title={section === 'folders' ? name : entry.path}
         folder={section === 'folders'}
         depth={depth}
         // Piece D: the ⋮⋮ handle on the editor's own rows of an orderable section, and the backend tag chip (instructions · skills ·
@@ -229,6 +231,8 @@ export interface RowFocus {
   onFocused: (key: string) => void
   /** A problem line pressed (G5): expands the preset rows the row `key` sits under, then that row scrolls into view, takes the focus and flashes. */
   goTo: (key: string) => void
+  /** A relink re-pointed rows (old path → new): the expanded rows and the asked focus follow the paths in their keys. */
+  renameKeys: (paths: ReadonlyMap<string, string>) => void
 }
 
 /** The expanded preset rows of one editor and the focus · flash a problem line asks of a row. */
@@ -264,5 +268,17 @@ export function useRowFocus(): RowFocus {
     })
     setFocusKey(key)
   }, [])
-  return { expanded, toggle, focusKey, flashKey, onFocused, goTo }
+  const renameKeys = useCallback((paths: ReadonlyMap<string, string>) => {
+    const rename = (key: string) => {
+      const { chain, item } = splitKey(key)
+      return rowKey(
+        chain.map(preset => paths.get(preset) ?? preset),
+        paths.get(item) ?? item,
+      )
+    }
+    setExpanded(prev => new Set([...prev].map(rename)))
+    setFocusKey(prev => (prev === null ? null : rename(prev)))
+    setFlashKey(prev => (prev === null ? null : rename(prev)))
+  }, [])
+  return { expanded, toggle, focusKey, flashKey, onFocused, goTo, renameKeys }
 }

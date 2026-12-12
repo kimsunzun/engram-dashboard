@@ -1,8 +1,11 @@
 // The one placement layer for floating things (ADR-0493) — menus, popups, tooltips, the detail card. It places its box with `placeFloating`
-// and re-places it on every render, when its own size changes and when the window resizes; the caller gives the look (class, style, z-index).
+// and re-places it on every render, when its own size changes and when the window resizes. It sets a default text look (`DEFAULT_LOOK`); the
+// caller gives the rest of the look (class, style, z-index).
 // ADR-0429: it renders in the window's top layer (a portal to the document body) at its natural size, kept inside the boundary, and capped at the
 //   boundary size — a box the user can point at scrolls inside; a tooltip takes no pointer, so it is clipped instead (ADR-0431) and its content
 //   must say what it left out. The cap and the full height count the border only when the caller's look sets `box-sizing: border-box`.
+// A descendant marked `data-autofocus` takes the focus once, when the box is first shown — React's `autoFocus` runs while the box is still
+//   hidden for measuring, and a hidden element takes no focus.
 
 import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, HTMLAttributes, Ref } from 'react'
@@ -10,6 +13,12 @@ import { createPortal } from 'react-dom'
 
 import { FLOATING_MARGIN, placeFloating, viewportRect } from './floatingPlacement'
 import type { FloatingAnchor, FloatingPlace, Rect } from './floatingPlacement'
+
+/**
+ * The box renders under the document body, which sets no font or color — without this it shows the browser's 16px black text.
+ * The caller's `style` overrides it; a caller class cannot, since an inline style wins over a class.
+ */
+const DEFAULT_LOOK: CSSProperties = { fontFamily: 'var(--font-ui)', fontSize: '12px', color: 'var(--text)' }
 
 export interface FloatingLayerProps extends HTMLAttributes<HTMLDivElement> {
   anchor: FloatingAnchor
@@ -61,6 +70,11 @@ export default function FloatingLayer({
     placeIt()
   })
 
+  const shown = place !== null
+  useLayoutEffect(() => {
+    if (shown) own.current!.querySelector<HTMLElement>('[data-autofocus]')?.focus()
+  }, [shown])
+
   useLayoutEffect(() => {
     window.addEventListener('resize', onWindowResize)
     // jsdom has no ResizeObserver — same handling as `useScrollFollow.ts`.
@@ -95,7 +109,7 @@ export default function FloatingLayer({
     visibility: place ? 'visible' : 'hidden',
   }
   const box = (
-    <div ref={setRefs} {...rest} style={{ ...style, ...placement }}>
+    <div ref={setRefs} {...rest} style={{ ...DEFAULT_LOOK, ...style, ...placement }}>
       {children}
     </div>
   )

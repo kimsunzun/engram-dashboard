@@ -15,6 +15,7 @@ import type { AgentPresetsCollapse } from '../../../src-tauri/bindings/AgentPres
 import type { AgentPresetsNotice } from '../../../src-tauri/bindings/AgentPresetsNotice'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import { escapeControls } from '../../lib/launchText'
 import type { LibraryViewIpc } from '../library/libraryViewStore'
 
 export type { AgentPresetsCollapse }
@@ -70,7 +71,7 @@ export function installAgentPresetsCollapse(ipc: LibraryViewIpc = tauriIpc): Pro
       () => true,
       (e: unknown) => {
         installing = null
-        console.error(`[agentPresetsCollapse] listening failed: ${String(e)}`)
+        console.error(`[agentPresetsCollapse] listening failed: ${escapeControls(String(e))}`)
         return false
       },
     )
@@ -88,9 +89,17 @@ export function useAgentPresetsCollapse(): AgentPresetsCollapse | null {
   return useStore(s => s.collapse)
 }
 
-/** Folds (`collapsed` = true) or opens one area — the shell's command; the drawing follows its notice. */
-export function setAgentPresetsCollapse(area: PresetsArea, collapsed: boolean): Promise<unknown> {
-  return runLibraryScreenCommand('agentPresets.setCollapse', { area, collapsed })
+/**
+ * Folds (`collapsed` = true) or opens one area — the shell's command, sent at once; the drawing follows its notice, and a read of
+ * the fold once the write went through (a listener that could not be registered is tried again first, but its notice may still be
+ * missed). Rejects with the write's failure only; a failed read after it is logged.
+ */
+export async function setAgentPresetsCollapse(area: PresetsArea, collapsed: boolean, ipc: LibraryViewIpc = tauriIpc): Promise<void> {
+  void installAgentPresetsCollapse(ipc)
+  await runLibraryScreenCommand('agentPresets.setCollapse', { area, collapsed })
+  await refreshAgentPresetsCollapse(ipc).catch((e: unknown) =>
+    console.error(`[agentPresetsCollapse] view_states after agentPresets.setCollapse failed: ${escapeControls(String(e))}`),
+  )
 }
 
 /** Tests only: forget the fold, the revision and the registration. */

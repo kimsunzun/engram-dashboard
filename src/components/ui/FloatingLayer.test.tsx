@@ -181,3 +181,58 @@ describe('FloatingLayer — placing again', () => {
     expect(px(box().style.maxHeight)).toBe(720 - 2 * FLOATING_MARGIN)
   })
 })
+
+describe('FloatingLayer — first focus', () => {
+  it('focuses the element marked data-autofocus once the box is shown, not while it is still hidden for measuring', () => {
+    const seen: string[] = []
+    render(
+      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
+        <input aria-label="field" data-autofocus="" onFocus={() => seen.push(box().style.visibility)} />
+      </FloatingLayer>,
+    )
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'field' }))
+    expect(seen).toEqual(['visible'])
+  })
+
+  it('takes the focus only the first time: placing again later does not pull it back', () => {
+    render(
+      <>
+        <button type="button">outside</button>
+        <FloatingLayer anchor={{ kind: 'point', x: 10, y: 700 }} role="menu">
+          <input aria-label="field" data-autofocus="" />
+        </FloatingLayer>
+      </>,
+    )
+    const outside = screen.getByRole('button', { name: 'outside' })
+    act(() => outside.focus())
+    size = { width: 100, height: 200 }
+    act(() => FakeResizeObserver.callbacks[0]())
+    expect(px(box().style.top)).toBe(700 - ANCHOR_GAP - 200)
+    expect(document.activeElement).toBe(outside)
+  })
+})
+
+describe('FloatingLayer — default look', () => {
+  // It renders under the document body, which sets no font or color: without this the box shows the browser's 16px black text.
+  it('sets the UI font, 12px and the theme text color', () => {
+    render(
+      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu">
+        item
+      </FloatingLayer>,
+    )
+    expect(box().style.fontFamily).toBe('var(--font-ui)')
+    expect(box().style.fontSize).toBe('12px')
+    expect(box().style.color).toBe('var(--text)')
+  })
+
+  it("the caller's style wins over the default look", () => {
+    render(
+      <FloatingLayer anchor={{ kind: 'point', x: 10, y: 10 }} role="menu" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
+        item
+      </FloatingLayer>,
+    )
+    expect(box().style.fontSize).toBe('14px')
+    expect(box().style.color).toBe('var(--text-muted)')
+    expect(box().style.fontFamily).toBe('var(--font-ui)')
+  })
+})

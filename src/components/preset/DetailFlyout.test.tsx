@@ -200,11 +200,12 @@ describe('DetailFlyout — a row press opens, swaps and closes the card', () => 
 
   it("a folder row's card is the folder scan preview (preset.previewFolder)", async () => {
     await mount()
-    fireEvent.click(row('D:/docs'))
+    fireEvent.click(row('D:\\docs'))
     await advance()
-    expect(cardName()).toBe('Details of D:/docs')
+    expect(cardName()).toBe('Details of D:\\docs')
     expect(calls('preset.previewFolder')).toEqual([{ folder: 'D:/docs' }])
     const opened = card()!
+    expect(opened.querySelector('[data-detail-header]')?.textContent).toBe('D:\\docs')
     expect(within(opened).getByRole('region', { name: 'claude · Terminal' }).textContent).toContain('predicted')
     expect(within(opened).getByText('Instructions · CLAUDE.md')).toBeTruthy()
     expect(calls('library.read')).toEqual([])
@@ -346,7 +347,7 @@ describe('DetailFlyout — the row menu and the double-click', () => {
   it('a preset row and a folder row have no row menu', async () => {
     await mount()
     fireEvent.contextMenu(row('inner.yaml'))
-    fireEvent.contextMenu(row('D:/docs'))
+    fireEvent.contextMenu(row('D:\\docs'))
     expect(screen.queryByRole('menu')).toBeNull()
   })
 

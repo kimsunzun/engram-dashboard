@@ -920,6 +920,7 @@ export const en = {
     pickerLoading: 'Loading…',
     pickerReadFailed: 'The setting could not be read: {why}',
     pickerSetFailed: 'Not changed: {why}',
+    builtInGroup: 'Built in',
   },
   presetEditorE: {
     formLabel: 'Add a folder',
@@ -946,6 +947,7 @@ export const en = {
     showInGraph: 'Show in reference graph', // The Graph button's tooltip and the library list / tree menu entry.
     graphFailed: '{name} could not be shown in the reference graph: {why}',
     notInGraph: 'Not in the reference graph',
+    noEmptySlot: 'No empty area for the reference graph — clear or split an area first.',
     goToLocation: 'Go to location', // A reference graph node's right-click entry.
     revealFailed: '{name} could not be shown in the library: {why}',
     agentFailed: 'The agent {name} could not be shown: {why}',
@@ -961,6 +963,7 @@ export const en = {
     blocksFailed: 'The launch check could not be read: {why}',
     collapseFailed: 'The area could not be folded: {why}',
     dimOtherBackend: '{backend} only — not loaded for this agent ({agent})', // Tooltip of a dimmed row tagged for another backend (SD24).
+    dimSettingsOtherBackend: '{backends} settings only — not loaded for this agent ({agent})', // Tooltip of a dimmed settings row whose file has fields only for other backends (SD24, ADR-0503 d5).
     folderPath: 'Working folder path',
     apply: 'Apply',
     browse: 'Browse…',
@@ -1012,6 +1015,8 @@ export const en = {
     starting: 'Starting…',
     presetsFailed: 'Opening presets failed: {err}',
     duplicateFailed: 'Duplicate failed: {err}',
+    // Duplicate answered TIMEOUT — the copy may still be made; the profile list is re-read.
+    duplicateMayFinish: 'Duplicate may still finish — check the tree.',
     selectCommand: 'Select an agent tree row', // The agentTree.select command's title.
   },
   launchNotice: {

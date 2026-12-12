@@ -767,22 +767,42 @@ pub fn set_slot_content(
     Ok(())
 }
 
+/// Why [`open_reference_graph`] opened nothing — the text is the line the LLM reads either way.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum OpenGraphError {
+    /// Main's visible tab has no empty area. No automatic split or overwrite: the caller clears or splits an area, or puts
+    /// the viewer into an occupied one — the text names that command. The Tauri adapter answers it as `CONFLICT` with
+    /// [`NO_EMPTY_SLOT_REASON`].
+    // ADR-0503 d7 · ADR-0059
+    #[error("{0}")]
+    NoEmptySlot(String),
+    /// Past the deadline, a poisoned lock or a write the model refused.
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// The `reason` of the `CONFLICT` an [`OpenGraphError::NoEmptySlot`] becomes — the screen words it from this value
+/// (`graphFailureText` in `src/commands/referenceGraphCommands.ts` matches the same string).
+// ADR-0503 d7 · ADR-0059
+pub const NO_EMPTY_SLOT_REASON: &str = "no-empty-slot";
+
 /// Opens a Reference Graph viewer in an empty slot of main's active tab (`referenceGraph.show` when no viewer is open) —
 /// the slot `resolve_spawn_slot` picks with no slot given. Refused, with nothing changed, once `deadline` has passed
 /// (the bridge's instant for that request id; `None` = a call from inside the window) or when that tab has no empty
-/// slot. When a Reference Graph is open by the time the lock is taken (another first call opened one), that viewer
-/// ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing changes — two concurrent first
-/// calls never open two viewers.
+/// slot ([`OpenGraphError::NoEmptySlot`]). When a Reference Graph is open by the time the lock is taken (another first
+/// call opened one), that viewer ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing
+/// changes — two concurrent first calls never open two viewers.
 // ADR-0427
 pub fn open_reference_graph(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
     events: &dyn LayoutEvents,
     deadline: Option<std::time::Instant>,
-) -> Result<GraphViewerOpened, String> {
+) -> Result<GraphViewerOpened, OpenGraphError> {
+    let refused = |e: &dyn Display| OpenGraphError::Refused(e.to_string());
     let (opened, layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| e.to_string())?;
+        let mut mgr = state.0.lock().map_err(|e| refused(&e))?;
+        graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| refused(&e))?;
         if let Some((window, slot)) = mgr.chosen_graph_slot() {
             return Ok(GraphViewerOpened {
                 window,
@@ -792,15 +812,16 @@ pub fn open_reference_graph(
         }
         let view = mgr
             .list_tabs(MAIN_WINDOW_LABEL)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| refused(&e))?
             .active;
-        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {
-            format!(
+        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| match e {
+            super::manager::SpawnSlotError::NoEmptySlot => OpenGraphError::NoEmptySlot(format!(
                 "{e} — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph"
-            )
+            )),
+            other => refused(&other),
         })?;
         mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| refused(&e))?;
         let layout = mgr.snapshot(view).ok();
         let tabs = owner_tabs(&mgr, view);
         subs.resync(&mgr);
@@ -1035,8 +1056,9 @@ pub fn open_agent_presets(
 
 /// `slot.focusLast`: the shared find-and-focus choice among the live slots matching `wanted` (`exclude` left out) — the most
 /// recently focused or touched, else the first in window order — shown and focused; `Ok(None)` when none matches (the
-/// caller's own fallback follows — PRD R59 ②).
-// ADR-0493
+/// caller's own fallback follows — PRD R59 ②). `exact` = only that slot may be the choice (`None` when it is gone or holds
+/// other content) — the caller already knows the slot it means and wants no recency pick.
+// ADR-0493 · ADR-0503 d8
 #[allow(clippy::too_many_arguments)]
 pub fn focus_last(
     state: &LayoutState,
@@ -1047,12 +1069,20 @@ pub fn focus_last(
     control: &dyn WindowControl,
     wanted: &Wanted,
     exclude: Option<Uuid>,
+    exact: Option<Uuid>,
     now_ms: u64,
 ) -> Result<Option<SlotShown>, ShowSlotError> {
     host.require_ui().map_err(TargetError::Apply)?;
     let revealed = {
         let mut mgr = lock_for(state)?;
-        match mgr.choose_slot(wanted, exclude) {
+        let found = match exact {
+            None => mgr.choose_slot(wanted, exclude),
+            Some(slot) => mgr
+                .candidates(wanted, exclude)
+                .into_iter()
+                .find(|c| c.slot == slot),
+        };
+        match found {
             None => return Ok(None),
             Some(found) => reveal_slot(&mut mgr, subs, found.view, found.slot, true, now_ms)?,
         }

@@ -645,8 +645,9 @@ pub fn set_usage_slot(
 
 /// The answer of invoke `spawn_into`: the new agent's id and the daemon's launch notice rows as received
 /// (`{code, args, line?, text}` — the shell does not know the agent types, ADR-0270). `notice_token` = what the popup
-/// sends back in `agent.noticesShown` once it showed the set (`null` = nothing to acknowledge); `notices_changed` =
-/// the set differs from the one recorded as shown, also when it is empty — then the popup acknowledges without showing.
+/// sends back in `agent.noticesShown` once it showed the set (`null` = nothing to acknowledge — also for a changed empty
+/// set, which the daemon records at once, ADR-0503 d2); `notices_changed` = the set differs from the one recorded as shown,
+/// also when it is empty — then the popup acknowledges nothing, and the flag drops a set still waiting for that agent.
 // ADR-0348
 // ADR-0491
 #[derive(Debug, Clone, PartialEq, serde::Serialize, ts_rs::TS)]

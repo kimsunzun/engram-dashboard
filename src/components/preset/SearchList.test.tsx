@@ -123,6 +123,26 @@ describe('SearchList — one search over the library', () => {
     expect(onEscape).toHaveBeenCalledTimes(1)
   })
 
+  it('the field is marked for FloatingLayer to focus once the popover is shown', async () => {
+    await mount()
+    expect(screen.getByRole('searchbox').hasAttribute('data-autofocus')).toBe(true)
+  })
+
+  it('a press on a row keeps the focus in the field, so Esc after a pick still reaches onEscape', async () => {
+    rows = [row('team/alpha'), row('team/beta')]
+    const onEscape = vi.fn()
+    const onPick = await mount({ onEscape })
+    await type('a')
+    const field = screen.getByRole('searchbox')
+    // false = the press's default action (moving the focus to the pressed row) was cancelled.
+    expect(fireEvent.mouseDown(option('alpha'))).toBe(false)
+    fireEvent.click(option('alpha'))
+    expect(onPick).toHaveBeenCalledWith(rows[0])
+    expect(document.activeElement).toBe(field)
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
   it('while a typed term waits for its search, the last results are dimmed and neither a click nor Enter picks them', async () => {
     rows = [row('team/alpha'), row('team/beta')]
     const onPick = await mount()

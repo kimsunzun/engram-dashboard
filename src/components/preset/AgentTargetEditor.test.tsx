@@ -138,3 +138,17 @@ describe('AgentTargetEditor — the edits a host turns on', () => {
     expect(screen.queryByRole('button', { name: 'Add to Presets' })).toBeNull()
   })
 })
+
+describe('AgentTargetEditor — the working folder field', () => {
+  it('shows the stored folder with the OS separators; that folder typed either way offers no Apply', async () => {
+    await mount({})
+    const field = screen.getByRole('textbox', { name: 'Working folder path' }) as HTMLInputElement
+    expect(field.value).toBe('D:\\work')
+    fireEvent.change(field, { target: { value: 'D:/work' } })
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
+    fireEvent.change(field, { target: { value: 'D:\\work' } })
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
+    fireEvent.change(field, { target: { value: 'D:\\other' } })
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeTruthy()
+  })
+})

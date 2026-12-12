@@ -866,6 +866,7 @@ export const ko = {
     pickerLoading: '불러오는 중…',
     pickerReadFailed: '설정을 읽지 못했습니다: {why}',
     pickerSetFailed: '바꾸지 못했습니다: {why}',
+    builtInGroup: '기본 제공',
   },
   presetEditorE: {
     formLabel: '폴더 추가',
@@ -892,6 +893,7 @@ export const ko = {
     showInGraph: '참조 그래프에서 보기',
     graphFailed: '참조 그래프에서 {name}을(를) 보여 주지 못했습니다: {why}',
     notInGraph: '참조 그래프에 없음',
+    noEmptySlot: '참조 그래프를 열 빈 영역이 없습니다 — 영역을 비우거나 나누세요.',
     goToLocation: '위치로 이동',
     revealFailed: '라이브러리에서 {name}을(를) 보여 주지 못했습니다: {why}',
     agentFailed: '에이전트 {name}을(를) 보여 주지 못했습니다: {why}',
@@ -907,6 +909,7 @@ export const ko = {
     blocksFailed: '실행 점검을 읽지 못했습니다: {why}',
     collapseFailed: '영역을 접지 못했습니다: {why}',
     dimOtherBackend: '{backend} 전용 — 이 에이전트({agent})에는 적용되지 않음',
+    dimSettingsOtherBackend: '{backends} 설정만 있음 — 이 에이전트({agent})에는 적용되지 않음',
     folderPath: '작업 폴더 경로',
     apply: '적용',
     browse: '찾아보기…',
@@ -957,6 +960,7 @@ export const ko = {
     starting: '시작 중…',
     presetsFailed: '프리셋 열기 실패: {err}',
     duplicateFailed: '복제 실패: {err}',
+    duplicateMayFinish: '복제가 아직 끝날 수 있습니다 — 트리를 확인하세요.',
     selectCommand: '에이전트 트리 행 선택',
   },
   launchNotice: {

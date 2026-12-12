@@ -1,12 +1,13 @@
 // The agent target's rows from its daemon reads (`agent.presets` · `agent.launchBlocks`), as pure functions: which launch-check
 //   rows are about the agent itself, which rows a codex terminal agent leaves out (SD19), which rows the agent does not load on
 //   purpose (SD24), and a folder entry's mark from its stat in `folders`. Nothing here judges a file — every verdict is the
-//   daemon's; the dim compares only a row's backend tag with the agent's backend (no daemon field says it — step 7 hand-over).
+//   daemon's; the dim compares a row's backend tag with the agent's backend word as spelled, and a settings row's field names
+//   (`preset.get` `fields`) with it ignoring ASCII case, as the daemon's `settings_check_for` does (no daemon field says which
+//   rows an agent leaves out — step 7 hand-over).
 
 import type { AgentPresetsOk, LaunchNoticeRow, ProblemRow } from '../../api/busTypes'
 import { t } from '../../i18n'
 import { launchNoticeText } from '../../lib/launchText'
-import { lastPart } from '../../lib/libraryPath'
 import { type DraftEntry, type DraftLists, type DraftSection } from './presetDraft'
 import { folderItem, rowKey } from './presetProblems'
 
@@ -58,9 +59,9 @@ function strings(args: unknown, key: string): string[] {
 }
 
 /**
- * The omission notice about an entry, worded (SD19). `codex-terminal-omitted` names instructions by library path and skills only by
- * name — matched here to a skill folder's last part, which is the skill's name unless its `SKILL.md` gives another;
- * `codex-terminal-folder-omitted` names one folder entry by path.
+ * The omission notice about an entry, worded (SD19). `codex-terminal-omitted` names instructions by library path and skills by
+ * library path too (`skill_paths`, beside their names — ADR-0503 d4); `codex-terminal-folder-omitted` names one folder entry by
+ * path.
  */
 export function omissionOf(notices: readonly LaunchNoticeRow[]): (section: DraftSection, entry: DraftEntry) => string | null {
   const instructions = new Map<string, string>()
@@ -70,7 +71,7 @@ export function omissionOf(notices: readonly LaunchNoticeRow[]): (section: Draft
     const text = launchNoticeText(notice)
     if (notice.code === CODEX_TERMINAL_OMITTED) {
       for (const path of strings(notice.args, 'instructions')) instructions.set(path, text)
-      for (const name of strings(notice.args, 'skills')) skills.set(name, text)
+      for (const path of strings(notice.args, 'skill_paths')) skills.set(path, text)
     } else {
       const folder = (notice.args as Record<string, unknown> | null)?.folder
       if (typeof folder === 'string') folders.set(folder, text)
@@ -81,7 +82,7 @@ export function omissionOf(notices: readonly LaunchNoticeRow[]): (section: Draft
       case 'instructions':
         return instructions.get(entry.path) ?? null
       case 'skills':
-        return skills.get(lastPart(entry.path)) ?? null
+        return skills.get(entry.path) ?? null
       case 'folders':
         return folders.get(entry.path) ?? null
       default:
@@ -90,9 +91,21 @@ export function omissionOf(notices: readonly LaunchNoticeRow[]): (section: Draft
   }
 }
 
-/** Why a row is not loaded for an agent of `backend` on purpose — it is tagged for another backend (SD24); `null` = it is loaded. */
+/**
+ * Why a row is not loaded for an agent of `backend` on purpose (SD24) — it is tagged for another backend, or it is a settings file
+ * with fields only for other backends (ADR-0503 d5); `null` = it is loaded.
+ */
 export function exclusionReason(entry: DraftEntry, backend: string): string | null {
-  return entry.backend != null && entry.backend !== backend ? t('agentPresets.dimOtherBackend', { backend: entry.backend, agent: backend }) : null
+  if (entry.backend != null && entry.backend !== backend) {
+    return t('agentPresets.dimOtherBackend', { backend: entry.backend, agent: backend })
+  }
+  // The daemon matches a field to a backend word ignoring ASCII case only (agent `settings_check_for`).
+  const asciiLower = (s: string) => s.replace(/[A-Z]/g, c => c.toLowerCase())
+  const word = asciiLower(backend)
+  if (entry.fields != null && entry.fields.length > 0 && !entry.fields.some(field => asciiLower(field) === word)) {
+    return t('agentPresets.dimSettingsOtherBackend', { backends: entry.fields.join(', '), agent: backend })
+  }
+  return null
 }
 
 /**

@@ -6,12 +6,14 @@
 //! ★Display name = display_name override ?? cwd basename (frontend-derived, ADR-0061 — `treeDisplayName`)★. cwd is not shown (name only).
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
-//! with stopPropagation to show the item-targeted menu (activate/open/kill/presets/graph/duplicate/rename/delete). Actions flow only through agentClient / viewStore and the shell command wrappers
+//! with stopPropagation to show the item-targeted menu (activate/open/kill/presets/graph/duplicate/rename/delete) — the shared `ContextMenu`, also opened from the keyboard on the focused row
+//!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
 
-import { useEffect, useRef, useState } from 'react'
-import { Tree, type NodeRendererProps, type TreeApi } from 'react-arborist'
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
+import { TriangleAlert } from 'lucide-react'
+import { Tree, type NodeRendererProps, type RowRendererProps, type TreeApi } from 'react-arborist'
 
 import { BusCommandError, LaunchRefusedError } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
@@ -19,7 +21,9 @@ import { showLaunchBlocked, type BlockAnchor } from '../../api/launchBlocked'
 import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
 import { offerAgentRowSelect } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
+import { isMenuKey } from '../../lib/contextMenuKey'
 import { handOverLaunch, loggable } from '../../lib/launchFeedback'
+import { displayOsPath } from '../../lib/osPath'
 import { useAgentStore } from '../../store/agentStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
@@ -29,6 +33,7 @@ import { selectOpenTarget } from './selectOpenTarget'
 import { BEFORE_LAUNCH_STATUS, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
+import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { t } from '../../i18n'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
 import './agentGlyph.css'
@@ -38,15 +43,14 @@ export { statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 
 /** Row right-click menu — react-arborist virtualization can unmount rows, so it holds only a primitive snapshot, not a NodeApi. */
 type RowMenu = {
-  x: number
-  y: number
+  at: ContextMenuPlace
   agentId: string
   kind: 'running' | 'reserved'
 }
 
 /** A row's action failure, untranslated — the message is made where shown (`rowErrorText`) so it follows a language switch (ADR-0373). `err` is the raw error as text. */
 type RowError =
-  | { key: 'agent.openFailedNoSlot' | 'agent.openFailedNoEmptySlot' }
+  | { key: 'agent.openFailedNoSlot' | 'agent.openFailedNoEmptySlot' | 'agentTree.duplicateMayFinish' }
   | {
       key:
         | 'agent.activateFailed'
@@ -69,10 +73,18 @@ function rowErrorText(error: RowError, node: AgentTreeNode): string {
   return 'err' in error ? t(error.key, { err: error.err }) : t(error.key)
 }
 
-/** What the row writes at the spot: the cause first, so a narrow tree cuts the action words, not the reason (a line with no cause: the line). */
+/**
+ * What the row writes at the spot: the cause first, so a narrow tree cuts the action words, not the reason. A line with no cause
+ * (an empty one too) and a graph line `graphFailureText` words whole (no empty area, ADR-0503 d7): the line.
+ */
 function rowErrorCause(error: RowError, node: AgentTreeNode): string {
-  if (error.key === 'graphLinks.graphFailed') return causeOf(error.error)
-  return 'cause' in error ? error.cause : rowErrorText(error, node)
+  if (error.key === 'graphLinks.graphFailed') {
+    // The reason is asked for only by a line that has one.
+    const asked: { cause?: string } = {}
+    const line = graphFailureText({ agent: node.id }, treeDisplayName(node), error.error, e => (asked.cause = causeOf(e)))
+    return asked.cause || line
+  }
+  return ('cause' in error ? error.cause : '') || rowErrorText(error, node)
 }
 
 /** react-arborist row height and indent (px). */
@@ -87,10 +99,15 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** An error's cause without the refusal code in front — a bus or shell refusal's text after its `CODE: `. */
+/**
+ * An error's cause alone: without a typed refusal's `CODE: ` in front (a bus or shell refusal, `CommandFailure`) and without a
+ * shell wrapper's `[command] ` tag (`referenceGraphCommands.ts` `shell`). '' = no cause.
+ */
 function causeOf(e: unknown): string {
-  if (e instanceof BusCommandError && e.message.startsWith(`${e.code}: `)) return e.message.slice(e.code.length + 2)
-  return errorText(e)
+  const text = errorText(e)
+  const code = e instanceof Error && 'code' in e && typeof e.code === 'string' ? e.code : null
+  const uncoded = code !== null && text.startsWith(`${code}: `) ? text.slice(code.length + 2) : text
+  return uncoded.replace(/^\[[^\]\s]+\] /, '').trim()
 }
 
 /** The rectangle of `row` in CSS px of this window's client area — the block window's anchor. */
@@ -100,8 +117,9 @@ function anchorOf(row: HTMLElement): BlockAnchor {
 }
 
 export default function AgentList() {
-  const rowMenuRef = useRef<HTMLDivElement>(null)
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null)
+  // Prefix of the ids a row's accessible description points at — unique per tree (two trees can show the same agent).
+  const idPrefix = useId()
   // ★react-arborist (react-window) requires explicit width/height★: track the container's measured size with ResizeObserver; jsdom has no ResizeObserver, so the initial value is non-zero and rows draw from the first render (tests observe data-agent-row).
   const treeContainerRef = useRef<HTMLDivElement>(null)
   const [dimensions, setDimensions] = useState({ width: 240, height: 400 })
@@ -199,28 +217,6 @@ export default function AgentList() {
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-
-  // Close on outside click of the row menu (mousedown outside its own ref closes it). Clicks inside the container are exempt so an
-  //   item's mousedown does not close the menu first and swallow onClick (same guard as SlotContextMenu).
-  useEffect(() => {
-    if (!rowMenu) return
-    const h = (e: MouseEvent) => {
-      const t = e.target as Node
-      if (rowMenuRef.current && !rowMenuRef.current.contains(t)) setRowMenu(null)
-    }
-    // Capture phase — pressing the window-drag area never reaches the bubble phase (`layout/titleRow/dragRegion.ts`).
-    document.addEventListener('mousedown', h, true)
-    return () => document.removeEventListener('mousedown', h, true)
-  }, [rowMenu])
-
-  useEffect(() => {
-    if (!rowMenu) return
-    const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRowMenu(null)
-    }
-    document.addEventListener('keydown', h)
-    return () => document.removeEventListener('keydown', h)
-  }, [rowMenu])
 
   // ★Close the menu when the target disappears★: rowMenu outlives its row (kill/deleteProfile/last agent removed → empty transition); once the target leaves flatRows reset to null so a menu aimed at a departed agentId is never rendered.
   useEffect(() => {
@@ -320,9 +316,7 @@ export default function AgentList() {
   //   attached) open nothing, and an opened window does not replace the row's ⛔ (TRD §2-4 6). A failed request is only logged:
   //   the refusal is already shown at the row (failure-reporting rule a).
   const requestBlockWindow = (agentId: string) => {
-    const row = Array.from(treeHostRef.current?.querySelectorAll<HTMLElement>('[data-agent-row]') ?? []).find(
-      el => el.dataset.agentRow === agentId,
-    )
+    const row = rowElementOf(agentId)
     showLaunchBlocked(agentId, row ? anchorOf(row) : null).then(
       answer => console.info(`[show_launch_blocked] agent=${agentId} shown=${answer.shown}`),
       (e: unknown) =>
@@ -331,6 +325,11 @@ export default function AgentList() {
         ),
     )
   }
+
+  /** The drawn row of `agentId`; null when it is scrolled out of the drawn window (react-arborist draws only what is in view). */
+  const rowElementOf = (agentId: string): HTMLElement | null =>
+    Array.from(treeHostRef.current?.querySelectorAll<HTMLElement>('[data-agent-row]') ?? []).find(el => el.dataset.agentRow === agentId) ??
+    null
 
   // "Presets…" (agentPresets.open — one more preset slot per call), "Show in reference graph" (CP3) and "Duplicate" (agent.duplicate —
   //   the daemon names the copy). The LLM sends the same commands; a failure shows at the row (failure-reporting rule a).
@@ -356,18 +355,26 @@ export default function AgentList() {
       key: 'graphLinks.graphFailed',
       error,
     }))
-  const duplicate = (agentId: string) =>
+  const duplicate = (agentId: string) => {
+    const reread = () => refreshProfiles().catch(e => console.error(`[refreshProfiles] after agent.duplicate agent=${agentId}`, e))
+    const timedOut = (e: unknown) => e instanceof BusCommandError && e.code === 'TIMEOUT'
     rowRequest(
       agentId,
       'agent.duplicate',
       // The copy is made once the command answers; the profile re-read after it runs on its own — its failure is only logged,
-      //   so a made copy never reads "Duplicate failed" (which would invite a second one).
+      //   so a made copy never reads "Duplicate failed" (which would invite a second one). An answer past the deadline
+      //   (`TIMEOUT`) leaves the outcome open: the copy may still be made, so the row says so and the list is re-read.
       () =>
-        agentClient.busCommand('agent.duplicate', { target: agentId }).then(() => {
-          refreshProfiles().catch(e => console.error(`[refreshProfiles] after agent.duplicate agent=${agentId}`, e))
-        }),
-      e => ({ key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
+        agentClient.busCommand('agent.duplicate', { target: agentId }).then(
+          () => void reread(),
+          (e: unknown) => {
+            if (timedOut(e)) void reread()
+            throw e
+          },
+        ),
+      e => (timedOut(e) ? { key: 'agentTree.duplicateMayFinish' } : { key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
     )
+  }
 
   // "Open" = assign this agent to the target slot of this window's active view (reuses the existing assign path — same as AgentTree).
   //   ★Target slot = selectOpenTarget (pure function)★: the focused slot by default; when focus is on a control slot (tree, etc.), an unknown content slot, or focus=null it falls back to the first empty slot instead of overwriting (safety net for the LayoutLeaf click-to-focus gate); with no empty slot nothing is assigned (never clobber).
@@ -472,6 +479,10 @@ export default function AgentList() {
       .finally(() => endInFlight(node.id))
   }
 
+  const openRowMenu = (node: AgentTreeNode, at: ContextMenuPlace) => {
+    setSelectedAgent(node.id)
+    setRowMenu({ at, agentId: node.id, kind: node.kind })
+  }
   const menuNode = rowMenu ? flatRows.find(r => r.id === rowMenu.agentId) : undefined
   type RowMenuItem = { id: string; label: string; disabled: boolean; action: () => void }
   // PRD OD6 order: Presets… · Show in reference graph · Duplicate — both row kinds. "Presets…" is left out for an agent whose
@@ -555,7 +566,7 @@ export default function AgentList() {
     const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure)
     const markKind = mark?.kind ?? null
     const glyph = rowGlyphIcon(phase, data.status, data.lastFailure, markKind)
-    const hint = shownReserved ? t('agent.doubleClickToActivate') : data.cwd
+    const hint = shownReserved ? t('agent.doubleClickToActivate') : displayOsPath(data.cwd)
     const markTitle = mark && mark.lines.length > 0 ? mark.lines.join('\n') : null
     // Hover follows the same phase — an old failure text appearing while waiting would make glyph and words disagree.
     //   Q7: the summary's block reasons come first — fresher than the row's last action error, which stays readable at the row (`err` below).
@@ -616,8 +627,7 @@ export default function AgentList() {
         onContextMenu={e => {
           e.preventDefault()
           e.stopPropagation() // ★the row menu wins (ADR-0064)★: stop here so the parent unified slot menu does not appear.
-          setSelectedAgent(data.id)
-          setRowMenu({ x: e.clientX, y: e.clientY, agentId: data.id, kind: data.kind })
+          openRowMenu(data, { x: e.clientX, y: e.clientY })
         }}
       >
         <span
@@ -642,7 +652,7 @@ export default function AgentList() {
             ★Color is owned by the span's CSS color★: the icon's stroke and fill are both currentColor so they follow it — lucide's `color` prop sets only stroke, so a filled circle's fill would not follow.
             data-agent-glyph-shape = DOM observation surface: keeps the state readout textContent carried in the text-glyph days (an svg leaves no text).
             ★ADR-0173: the axes ride this spot★ — a row that is not up with a last failure or a roster mark gets the marker (shape=`blocked` / `warning`) **swapped in** instead of the state shape, and color/hover follow the same verdict. Not placing
-            two glyphs side by side is the point of that decision, so do not add a second <span> here. */}
+            two glyphs side by side is the point of that decision, so the only second symbol is the running row's omission ⚠ below (ADR-0503 d1). */}
         {/* ★role+aria-label are needed for the state to be heard★: without accessibility props lucide adds aria-hidden to the svg (node_modules/lucide-react) and the icon vanishes from the accessibility tree — without this a Running row and an Exited row
             would have the same readable name. */}
         <span
@@ -665,6 +675,19 @@ export default function AgentList() {
         >
           <glyph.Icon size={12} fill={glyph.fill} />
         </span>
+        {/* ADR-0503 d1: a running row's omissions (a codex terminal's) always show beside its status symbol, also while a request on
+            the row is in flight — skipped rows stay hover-only. Not while a launch runs or was just refused: the row is not running then. */}
+        {(phase === 'settled' || phase === 'pending') && mark?.beside && (
+          <span
+            data-agent-omission-mark="1"
+            role="img"
+            aria-label={mark.beside.join('\n')}
+            title={mark.beside.join('\n')}
+            style={{ display: 'flex', alignItems: 'center', color: 'var(--cue-warning)', flexShrink: 0 }}
+          >
+            <TriangleAlert size={12} />
+          </span>
+        )}
         {/* PRD OD8: the cue is ⟳ "Starting…" on the row, in words beside the symbol. */}
         {phase === 'starting' && (
           // aria-hidden: the symbol's accessible name already says it — read once, not twice.
@@ -713,7 +736,13 @@ export default function AgentList() {
             {displayNameOf(data)}
           </span>
         )}
-        {/* Failure-reporting rule a: the reason at the spot — the cause, cut to the row; the full line (action, code, cause) on hover. */}
+        {/* Failure-reporting rule a: the reason at the spot — the cause, cut to the row; the full line (action, code, cause) on hover and,
+            for the keyboard, as the row's accessible description (`AgentTreeRow`). */}
+        {err && (
+          <span id={`${idPrefix}-error-${data.id}`} hidden>
+            {err}
+          </span>
+        )}
         {err && (
           <span
             data-agent-row-error="1"
@@ -788,107 +817,111 @@ export default function AgentList() {
             {t('agent.emptyList')}
           </div>
         ) : (
-          <div data-testid="agent-tree" ref={treeHostRef}>
-            <Tree<AgentTreeNode>
-              ref={treeRef}
-              data={forest}
-              idAccessor="id"
-              childrenAccessor="children"
-              width={dimensions.width}
-              height={dimensions.height}
-              rowHeight={ROW_HEIGHT}
-              indent={INDENT}
-              openByDefault
-              // ★rename is our own right-click→inline input★: our draft state replaces react-arborist's built-in edit (onRename), so the built-in is off (no duplicate edit UI); multi-select is not needed → single select kept.
-              disableEdit
-              disableMultiSelection
-              // ★Not draggable = a node without a profile (ADR-0072 drop guard)★: ad-hoc (SpawnByCwd) has no profile to reparent and the backend rejects no-profile with Error — block the drag up front (reserved and running-with-profile are draggable).
-              disableDrag={(data: AgentTreeNode) => !data.hasProfile}
-              // ★One-level cap + has-profile + parent-invariant UI guard (ADR-0072)★ — three things blocked in the UI:
-              //   ① a drop onto a non-root parent (= under a child), or dropping a node that already has children under another node (both make two levels). A leaf also has children:[], so react-arborist sees it as isInternal and the center drop applies.
-              //   ② a drop with a profile-less node (ad-hoc) as parent — nothing can attach there.
-              //   ③ a drop onto the same parent as now (including root↔root reorder) — backend ordering is created_at based, so reorder is unsupported; react-arborist shows same-parent reorder as a valid drop but nothing happens, so disable it (onMove is already a no-op).
-              //   ★Root-drop normalization★: on a root drop canDrop gives parentNode as the internal root pseudo-node (isRoot, level=-1, data={id:ROOT_ID}), not null; so ② and ③ apply only to a real parent (not isRoot), and root-target comparison is judged by dropParentId (root=null).
-              disableDrop={({ parentNode, dragNodes }) => {
-                const isRootDrop = parentNode == null || parentNode.isRoot
-                const dropParentId = isRootDrop ? null : parentNode.id
-                const dragParent = dragNodes[0]?.parent
-                const currentParentId = dragParent && !dragParent.isRoot ? dragParent.id : null
-                return (
-                  (!isRootDrop && parentNode.level > 0) ||
-                  (!isRootDrop && !parentNode.data.hasProfile) ||
-                  dragNodes.some(n => Array.isArray(n.data.children) && n.data.children.length > 0) ||
-                  currentParentId === dropParentId
-                )
-              }}
-              // ★Drag reparent = onMove (§5)★. Fires reparentProfile with dropParentId (null=root) (no optimistic update).
-              onMove={({ dragIds, parentId }) => {
-                // single drag assumed via disableMultiSelection — only [0] handled (revisit this line if multi-select is re-enabled).
-                if (dragIds.length !== 1) return
-                const childId = dragIds[0]
-                if (childId) reparent(childId, parentId)
-              }}
-            >
-              {NodeRenderer}
-            </Tree>
+          <div
+            data-testid="agent-tree"
+            ref={treeHostRef}
+            onKeyDown={e => {
+              const focused = treeRef.current?.focusedNode
+              if (!focused || !isMenuKey(e.key, e.shiftKey)) return
+              // Attached to the focused row's rectangle (under it, or above it clear of it); at the tree's top when that row is scrolled
+              //   out of the drawn window. The Menu key's contextmenu should land in the menu, which swallows it (`ContextMenu.tsx`) —
+              //   read from Chromium's code (sent on keyup) and the menu taking the focus in a requestAnimationFrame; unverified in
+              //   WebView2 (QA, live).
+              const rowEl = rowElementOf(focused.id)
+              if (rowEl) {
+                const { left, top, right, bottom } = rowEl.getBoundingClientRect()
+                openRowMenu(focused.data, { rect: { left, top, right, bottom } })
+              } else {
+                const box = e.currentTarget.getBoundingClientRect()
+                openRowMenu(focused.data, { x: box.left, y: box.top })
+              }
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+          >
+            <RowDescriptionContext.Provider value={agentId => (agentId in errorById ? `${idPrefix}-error-${agentId}` : undefined)}>
+              <Tree<AgentTreeNode>
+                ref={treeRef}
+                data={forest}
+                idAccessor="id"
+                childrenAccessor="children"
+                width={dimensions.width}
+                height={dimensions.height}
+                rowHeight={ROW_HEIGHT}
+                indent={INDENT}
+                openByDefault
+                // ★rename is our own right-click→inline input★: our draft state replaces react-arborist's built-in edit (onRename), so the built-in is off (no duplicate edit UI); multi-select is not needed → single select kept.
+                disableEdit
+                disableMultiSelection
+                renderRow={AgentTreeRow}
+                // ★Not draggable = a node without a profile (ADR-0072 drop guard)★: ad-hoc (SpawnByCwd) has no profile to reparent and the backend rejects no-profile with Error — block the drag up front (reserved and running-with-profile are draggable).
+                disableDrag={(data: AgentTreeNode) => !data.hasProfile}
+                // ★One-level cap + has-profile + parent-invariant UI guard (ADR-0072)★ — three things blocked in the UI:
+                //   ① a drop onto a non-root parent (= under a child), or dropping a node that already has children under another node (both make two levels). A leaf also has children:[], so react-arborist sees it as isInternal and the center drop applies.
+                //   ② a drop with a profile-less node (ad-hoc) as parent — nothing can attach there.
+                //   ③ a drop onto the same parent as now (including root↔root reorder) — backend ordering is created_at based, so reorder is unsupported; react-arborist shows same-parent reorder as a valid drop but nothing happens, so disable it (onMove is already a no-op).
+                //   ★Root-drop normalization★: on a root drop canDrop gives parentNode as the internal root pseudo-node (isRoot, level=-1, data={id:ROOT_ID}), not null; so ② and ③ apply only to a real parent (not isRoot), and root-target comparison is judged by dropParentId (root=null).
+                disableDrop={({ parentNode, dragNodes }) => {
+                  const isRootDrop = parentNode == null || parentNode.isRoot
+                  const dropParentId = isRootDrop ? null : parentNode.id
+                  const dragParent = dragNodes[0]?.parent
+                  const currentParentId = dragParent && !dragParent.isRoot ? dragParent.id : null
+                  return (
+                    (!isRootDrop && parentNode.level > 0) ||
+                    (!isRootDrop && !parentNode.data.hasProfile) ||
+                    dragNodes.some(n => Array.isArray(n.data.children) && n.data.children.length > 0) ||
+                    currentParentId === dropParentId
+                  )
+                }}
+                // ★Drag reparent = onMove (§5)★. Fires reparentProfile with dropParentId (null=root) (no optimistic update).
+                onMove={({ dragIds, parentId }) => {
+                  // single drag assumed via disableMultiSelection — only [0] handled (revisit this line if multi-select is re-enabled).
+                  if (dragIds.length !== 1) return
+                  const childId = dragIds[0]
+                  if (childId) reparent(childId, parentId)
+                }}
+              >
+                {NodeRenderer}
+              </Tree>
+            </RowDescriptionContext.Provider>
           </div>
         )}
       </div>
 
-      {/* ── Row right-click menu ───────────────────────────────────────── */}
+      {/* ── Row menu (right-click, or Menu key / Shift+F10 on the focused row) ── */}
       {rowMenu && (
-        <div
-          ref={rowMenuRef}
-          // ADR-0237: this Esc closes the menu — while open, a marker so the chat area's Esc does not interrupt the turn (`interruptKey.ts`).
-          data-engram-overlay="1"
-          style={MENU_STYLE(rowMenu.x, rowMenu.y)}
-        >
-          {rowMenuItems.map(item => (
-            <div
-              key={item.id}
-              style={MENU_ITEM_STYLE(item.disabled)}
-              onMouseEnter={e => {
-                if (!item.disabled) e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 20%, transparent)'
-              }}
-              onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-              onClick={e => {
-                e.stopPropagation()
-                if (!item.disabled) {
-                  item.action()
-                  setRowMenu(null)
-                }
-              }}
-            >
-              {item.label}
-            </div>
-          ))}
-        </div>
+        <ContextMenu
+          {...rowMenu.at}
+          items={rowMenuItems.map((item): ContextMenuItem => ({ id: item.id, label: item.label, disabled: item.disabled, onSelect: item.action }))}
+          markerPrefix="agent-row-menu"
+          onClose={() => setRowMenu(null)}
+        />
       )}
     </div>
   )
 }
 
-// Menu common style (same as the SlotContextMenu and AgentTree inline menus — variables only).
-function MENU_STYLE(x: number, y: number): React.CSSProperties {
-  return {
-    position: 'fixed',
-    top: y,
-    left: x,
-    background: 'var(--bg-secondary)',
-    border: '1px solid var(--border)',
-    borderRadius: '4px',
-    zIndex: 1000,
-    minWidth: '150px',
-    boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
-    fontFamily: 'var(--font-ui)',
-    fontSize: '12px',
-  }
-}
-function MENU_ITEM_STYLE(disabled: boolean): React.CSSProperties {
-  return {
-    padding: '6px 12px',
-    cursor: disabled ? 'default' : 'pointer',
-    color: disabled ? 'var(--text-muted)' : 'var(--text)',
-    opacity: disabled ? 0.5 : 1,
-  }
+/** A row's accessible description: the id of the element holding its full failure line; undefined = no failure. */
+const RowDescriptionContext = createContext<(agentId: string) => string | undefined>(() => undefined)
+
+/**
+ * The tree's row (react-arborist's `DefaultRow` with two attribute changes): a row without children has no `aria-expanded` —
+ * every node carries `children: []` for the drop rule (`disableDrop`), so react-arborist calls each leaf an open parent; and a row
+ * with a failure is described by its full line, which the row itself cuts, so the keyboard reaches it.
+ */
+function AgentTreeRow({ node, attrs, innerRef, children }: RowRendererProps<AgentTreeNode>) {
+  const describedBy = useContext(RowDescriptionContext)(node.id)
+  const { 'aria-expanded': expanded, ...rest } = attrs
+  return (
+    <div
+      {...rest}
+      aria-expanded={node.data.children.length > 0 ? expanded : undefined}
+      aria-describedby={describedBy}
+      ref={innerRef}
+      onFocus={e => e.stopPropagation()}
+      onClick={node.handleClick}
+    >
+      {children}
+    </div>
+  )
 }

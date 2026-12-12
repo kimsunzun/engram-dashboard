@@ -180,7 +180,7 @@ describe('request_id pending matching', () => {
   })
 
   // ADR-0491 decision 3 · 4: both webview activations resolve the acknowledgement token and the changed flag with the answer.
-  it('Spawned carries notice_token and notices_changed to spawnAgent and spawnProfile, a changed empty set included', async () => {
+  it('Spawned carries notice_token and notices_changed to spawnAgent and spawnProfile — parsing a token-bearing answer, one without rows included (the daemon sends no token for an empty set, ADR-0503 d2)', async () => {
     const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: …' }
     const t = new MockTransport()
     const c = new ProtocolClient(t)

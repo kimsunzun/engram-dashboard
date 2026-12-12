@@ -3910,7 +3910,7 @@ mod tests {
 
     /// Every field distinct, so a field carried into another's place fails the comparison.
     fn preset_view() -> Value {
-        let entry = |path: &str, line: u32| json!({ "path": path, "backend": null, "line": line, "state": null });
+        let entry = |path: &str, line: u32| json!({ "path": path, "backend": null, "line": line, "state": null, "fields": null });
         json!({
             "path": "team/p.yaml",
             "rev": "r1",
@@ -3919,10 +3919,11 @@ mod tests {
             "instructions": [{
                 "path": "a.md", "backend": "claude", "line": 5,
                 "state": { "code": "not-found", "args": { "path": "a.md" }, "line": 5 },
+                "fields": null,
             }],
             "skills": [entry("s1", 7)],
             "hooks": [entry("team/hooks/h", 8)],
-            "settings": [entry("s.yaml", 9)],
+            "settings": [{ "path": "s.yaml", "backend": null, "line": 9, "state": null, "fields": ["claude"] }],
             "folders": [{ "path": "C:\\f", "line": 11, "status": "unreadable", "status_why": "timed out" }],
             "conflicts": [{
                 "kind": "conflict", "item": null, "via": null,

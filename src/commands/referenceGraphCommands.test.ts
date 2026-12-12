@@ -42,7 +42,7 @@ interface FakeWindow {
 function fakeShell(
   windows: FakeWindow[],
   lastTouched: string | null,
-  opts: { openFails?: string; openAnswers?: { window: string; slot: string; opened: boolean }; unreadable?: string[] } = {},
+  opts: { openFails?: unknown; openAnswers?: { window: string; slot: string; opened: boolean }; unreadable?: string[] } = {},
 ) {
   shell.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
@@ -231,6 +231,28 @@ describe('runShowCommand', () => {
     expect(calls('reference_graph_send')).toEqual([])
   })
 
+  it('no empty area (ADR-0503 d7): the shell\'s typed refusal reaches the caller as CONFLICT with its reason and the same text', async () => {
+    const text = 'no empty slot in this tab — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph'
+    fakeShell([{ label: 'main', number: 1, tabs: [view('t1', leaf('a', 'agent_list'))] }], null, {
+      openFails: { code: 'CONFLICT', message: text, retry: 'never', args: { reason: 'no-empty-slot' } },
+    })
+    const err = await runShowCommand({ fit: true }, { requestId: 'r1' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CommandFailure)
+    expect((err as CommandFailure).code).toBe('CONFLICT')
+    expect((err as CommandFailure).message).toBe(text)
+    expect((err as CommandFailure).args).toEqual({ reason: 'no-empty-slot' })
+    expect(calls('reference_graph_send')).toEqual([])
+  })
+
+  it('any other shell refusal object stays a plain error carrying its text (INTERNAL at the bridge)', async () => {
+    fakeShell([{ label: 'main', number: 1, tabs: [view('t1', leaf('e', 'empty'))] }], null, {
+      openFails: { code: 'INTERNAL', message: 'past this call\'s deadline', retry: 'never' },
+    })
+    const err = await runShowCommand({ fit: true }, { requestId: 'r1' }).catch((e: unknown) => e)
+    expect(err).not.toBeInstanceOf(CommandFailure)
+    expect(String(err)).toContain("[referenceGraph.show] past this call's deadline")
+  })
+
   it('an in-window call carries no request id (no bridge deadline to check)', async () => {
     fakeShell(twoWindows(), null)
     await runShowCommand({ search: 'x' }, undefined)
@@ -247,7 +269,7 @@ describe('runShowCommand', () => {
 describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
   const order = () => shell.invoke.mock.calls.map(([c]) => c as string)
 
-  it('runs referenceGraph.show with the item, then brings the chosen viewer forward (slot.focusLast ReferenceGraph)', async () => {
+  it('runs referenceGraph.show with the item, then brings exactly the viewer sent to forward (slot.focusLast ReferenceGraph slot_id)', async () => {
     fakeShell([{ label: 'main', number: 1, tabs: [view('t1', leaf('m1'))] }], null)
     focusAnswer = { found: true, slot_id: 'm1' }
     graphNamed('lib/a.md')
@@ -259,7 +281,7 @@ describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
       request: { target: { node: 'lib/a.md', mode: 'select' } },
     })
     expect(calls('library_screen_command')).toEqual([
-      ['library_screen_command', { name: 'slot.focusLast', args: { kind: 'ReferenceGraph' } }],
+      ['library_screen_command', { name: 'slot.focusLast', args: { kind: 'ReferenceGraph', slot_id: 'm1' } }],
     ])
     expect(order().indexOf('library_screen_command')).toBeGreaterThan(order().indexOf('reference_graph_send'))
   })
@@ -271,7 +293,9 @@ describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
     await showInReferenceGraph({ agent: 'alpha-id' })
     expect(shell.busCommand).toHaveBeenCalledWith('library.referenceGraph', { target: 'alpha-id' })
     expect(calls('reference_graph_open')).toEqual([['reference_graph_open', { requestId: null }]])
-    expect(calls('library_screen_command')).toHaveLength(1)
+    expect(calls('library_screen_command')).toEqual([
+      ['library_screen_command', { name: 'slot.focusLast', args: { kind: 'ReferenceGraph', slot_id: 'opened-slot' } }],
+    ])
   })
 
   it('the registered handler gets the human mark — the command the LLM calls, on the human path', async () => {
@@ -324,6 +348,13 @@ describe('graphFailureText', () => {
       'a.md could not be shown in the reference graph: ambiguous',
     )
     expect(graphFailureText({ item: 'a.md' }, 'a.md', new Error('no UI'), why)).toBe('a.md could not be shown in the reference graph: no UI')
+  })
+
+  it('no empty area (CONFLICT, reason no-empty-slot) is the translated line for either target, never the LLM text', () => {
+    const full = new CommandFailure('CONFLICT', 'no empty slot in this tab — layout.setSlotContent', { reason: 'no-empty-slot' })
+    const line = 'No empty area for the reference graph — clear or split an area first.'
+    expect(graphFailureText({ item: 'a.md' }, 'a.md', full, why)).toBe(line)
+    expect(graphFailureText({ agent: 'alpha' }, 'alpha', full, why)).toBe(line)
   })
 })
 

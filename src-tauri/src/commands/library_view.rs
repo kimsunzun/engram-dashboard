@@ -230,7 +230,7 @@ fn screen_args(name: &str) -> Option<&'static [&'static str]> {
         "libraryView.setCollapse" => &["id", "open"],
         "libraryView.open" => &["number", "view_id", "slot_id"],
         "libraryView.reveal" => &["number", "path"],
-        "slot.focusLast" => &["kind", "number", "agent", "exclude"],
+        "slot.focusLast" => &["kind", "number", "agent", "exclude", "slot_id"],
         "agentPresets.open" => &["agent"],
         "agentPresets.setCollapse" => &["area", "collapsed"],
         _ => return None,
@@ -369,6 +369,22 @@ mod tests {
         let refused = check_screen_command(
             "agentPresets.setCollapse",
             &serde_json::json!({ "area": "Presets", "collapsed": true, "window": "main" }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    }
+
+    // ADR-0503 d8: "Show in reference graph" brings forward exactly the viewer the request went to.
+    #[test]
+    fn slot_focus_last_from_the_screen_may_name_the_exact_slot() {
+        let exact = serde_json::json!({
+            "kind": "ReferenceGraph",
+            "slot_id": "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f"
+        });
+        assert!(check_screen_command("slot.focusLast", &exact).is_ok());
+        let refused = check_screen_command(
+            "slot.focusLast",
+            &serde_json::json!({ "kind": "ReferenceGraph", "slot": "x" }),
         )
         .unwrap_err();
         assert_eq!(refused.code(), ErrorCode::InvalidArgument);

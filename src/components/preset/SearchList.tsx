@@ -97,8 +97,10 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
     <div className="flex min-w-0 flex-col gap-1">
       <input
         type="search"
-        // The person opened the list to search: the cursor starts in the field (R25).
+        // The person opened the list to search: the cursor starts in the field (R25). In a FloatingLayer the box is still hidden when
+        // autoFocus runs, so the layer focuses the marked field once it is shown; autoFocus covers a field mounted into a shown box.
         autoFocus
+        data-autofocus=""
         aria-label={label}
         placeholder={label}
         value={text}
@@ -146,6 +148,8 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
                     ...(blocked !== null ? { opacity: 0.5 } : {}),
                   }}
                   onMouseEnter={() => setActive(v.index)}
+                  // A press keeps the focus in the field, so Esc after a pick still reaches it (a row takes no focus — it would fall to <body>).
+                  onMouseDown={e => e.preventDefault()}
                   onClick={() => pick(row)}
                 >
                   {checked ? (

@@ -79,12 +79,26 @@ describe('handOverLaunchAnswer — the notices and the token reach the popup que
     expect(useLaunchNoticeQueue.getState().entries.map((e) => [e.agentId, e.notices, e.token])).toEqual([['a1', [ROW], 'tok-1']])
   })
 
-  it('a changed empty set is acknowledged with no popup', async () => {
+  // ADR-0503 d2: the daemon records a changed empty set itself and sends no token; one that still came with a token is not
+  //   acknowledged by the screen.
+  it('an empty set shows no popup and acknowledges nothing, even with a token', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     await handOverLaunchAnswer('a1', Promise.resolve(answer([], 'tok-empty')))
     expect(useLaunchNoticeQueue.getState().entries).toEqual([])
-    expect(busCommand).toHaveBeenCalledWith('agent.noticesShown', { target: 'a1', token: 'tok-empty' })
+    expect(busCommand).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
+  })
+
+  // ADR-0503 d2: a changed empty set comes without a token, yet the set still waiting for that agent (a hidden window) is out of
+  //   date; an unchanged empty answer (the agent was already running, or shown this set) leaves it.
+  it('a changed empty set drops a set still waiting for that agent; an unchanged one keeps it', async () => {
+    const waiting = { agentId: 'a1', notices: [ROW], token: 'old', revision: 1 }
+    useLaunchNoticeQueue.setState({ pending: [waiting], entries: [], hosts: 0 })
+    await handOverLaunchAnswer('a1', Promise.resolve({ agent: AGENT, notices: [], noticeToken: null, noticesChanged: false }))
+    expect(useLaunchNoticeQueue.getState().pending).toEqual([waiting])
+    await handOverLaunchAnswer('a1', Promise.resolve({ agent: AGENT, notices: [], noticeToken: null, noticesChanged: true }))
+    expect(useLaunchNoticeQueue.getState().pending).toEqual([])
+    expect(busCommand).not.toHaveBeenCalled()
   })
 
   it('rows without a token are queued with none', async () => {

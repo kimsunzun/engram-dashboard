@@ -85,13 +85,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 33: the settings tab `agents` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0462); the
 //   settings kind `id-set` joins the `settings.set` · `settings.schema` summaries (ADR-0493).
 // Generation 34: `agentPresets.showBlocked` joins (the launch-block window — `crate::launch_block`).
+// Generation 35: `slot.focusLast` gains `slot_id` (show exactly that area — ADR-0503 d8).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 34;
+    catalog_version: 35;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -1070,12 +1071,13 @@ declare_commands! {
         layout: Vec<LayoutRow>,
     } errors [NOT_FOUND, CONFLICT];
 
-    // ADR-0493
+    // ADR-0493 · ADR-0503 d8
     /// Find-and-focus: shows the open area of that kind (Library · AgentPresets · ReferenceGraph) focused or touched most recently — else the first
     /// in window order — and answers it: its tab made visible, the focus on it, its window brought forward. number narrows Library to one number,
-    /// agent (name or id) narrows AgentPresets to one agent, exclude = a slot_id to leave out (the caller's own).
+    /// agent (name or id) narrows AgentPresets to one agent, exclude = a slot_id to leave out (the caller's own), slot_id = show exactly that area
+    /// (found false when it is gone, holds another kind, or does not match number / agent / exclude).
     /// Answer = found (false = no such area is open — nothing changed, and the other fields are null / empty) · window · window_id · view_id · slot_id ·
-    /// pending · layout (that tab's rows). Errors: INVALID_ARGUMENT for number / agent with another kind or a malformed exclude · NOT_FOUND / CONFLICT
+    /// pending · layout (that tab's rows). Errors: INVALID_ARGUMENT for number / agent with another kind or a malformed exclude / slot_id · NOT_FOUND / CONFLICT
     /// for an unknown or ambiguous agent name · CONFLICT if no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
     /// could not be brought forward.
     #[effect(Write)]
@@ -1086,6 +1088,7 @@ declare_commands! {
         #[agent_ref]
         agent: Option<String>,
         exclude: Option<String>,
+        slot_id: Option<String>,
     } -> ok SlotFocusLastOk {
         found: bool,
         window: Option<String>,
@@ -3029,6 +3032,9 @@ fn verb_slot_focus_last(
     let exclude = optional_text("exclude", args.exclude.as_deref())?
         .map(|raw| uuid_arg_from("exclude", raw, LAYOUT_IDS))
         .transpose()?;
+    let exact = optional_text("slot_id", args.slot_id.as_deref())?
+        .map(|raw| uuid_arg_from("slot_id", raw, LAYOUT_IDS))
+        .transpose()?;
     let wanted = Wanted {
         kind,
         library,
@@ -3043,6 +3049,7 @@ fn verb_slot_focus_last(
         ports.control.as_ref(),
         &wanted,
         exclude,
+        exact,
         now_ms(),
     )
     .map_err(|e| show_error(&ports.state, e, None))?;

@@ -497,6 +497,62 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
   })
 })
 
+describe('LibraryListPane — the menus by keyboard (PRD R50)', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')!
+
+  it("the Menu key or Shift+F10 opens the focused row's menu under the row; Esc closes it and the focus goes back to the list", async () => {
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    // A right-click makes the row the focused one; its menu is closed again.
+    fireEvent.contextMenu(rowOf('m/sub'), { clientX: 30, clientY: 66 })
+    fireEvent.mouseDown(document.body)
+    vi.spyOn(rowOf('m/sub'), 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 44, 200, 22))
+    body().focus()
+    fireEvent.keyDown(body(), { key: 'F10' })
+    expect(menuBox()).toBeNull()
+    fireEvent.keyDown(body(), { key: 'F10', shiftKey: true })
+    expect(menuItem('open')).toBeTruthy()
+    expect(menuItem('refresh')).toBeTruthy()
+    // Under the row (bottom 66), at its left edge.
+    expect(menuBox().style.left).toBe('30px')
+    expect(parseFloat(menuBox().style.top)).toBeGreaterThanOrEqual(66)
+    expect(slotMenu).not.toHaveBeenCalled()
+    await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+    fireEvent.keyDown(menuBox(), { key: 'Escape' })
+    expect(menuBox()).toBeNull()
+    expect(document.activeElement).toBe(body())
+    fireEvent.keyDown(body(), { key: 'ContextMenu' })
+    fireEvent.click(menuItem('open'))
+    expect(actions.navigate).toHaveBeenCalledWith('m/sub')
+  })
+
+  it('a row with no room below gets its keyboard menu above it, clear of the row', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    fireEvent.click(rowOf('m/sub'))
+    const bottom = window.innerHeight
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this.dataset.libraryListRow === 'm/sub' ? new DOMRect(30, bottom - 30, 200, 22) : new DOMRect(0, 0, 300, bottom)
+    })
+    body().focus()
+    fireEvent.keyDown(body(), { key: 'F10', shiftKey: true })
+    expect(menuItem('open')).toBeTruthy()
+    expect(parseFloat(menuBox().style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+    rects.mockRestore()
+  })
+
+  it("with no focused row the key opens the empty space's menu", async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    body().focus()
+    fireEvent.keyDown(body(), { key: 'ContextMenu' })
+    expect(document.querySelector('[data-library-list-menu-container="new"]')).toBeTruthy()
+    expect(menuItem('refresh')).toBeTruthy()
+    expect(menuItem('open')).toBeNull()
+  })
+})
+
 describe('LibraryListPane — the indexing cue and the history keys', () => {
   it('"Indexing…" shows only once a read has been pending for the delay, and goes with the answer', async () => {
     vi.useFakeTimers()

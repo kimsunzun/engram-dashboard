@@ -4,8 +4,9 @@
 //   A refusal shows with the same wording as the row mark of the same code. The rows themselves are the editor's own rows
 //   (marks, ×, selection) — this section only adds the add form around them. The check is `fetchPresetPreviewFolder`, the same
 //   cached read a folder row's detail card draws (`usePresetPreviewFolder`).
-// Closing the form (Esc, an add) with the focus inside it puts the focus back on the section's "+", never on <body>, so the
-//   editor's keys (Ctrl+Z) keep working.
+// Closing the form (Esc anywhere in it, an add) with the focus inside it puts the focus back on the section's "+", never on <body>,
+//   so the editor's keys (Ctrl+Z) keep working; a reopened form starts empty. Add puts the focus on the path input, and a check that
+//   ends without adding puts it back there; closing drops a check still pending.
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
@@ -56,6 +57,12 @@ export interface FolderSectionProps {
 
 const BUTTON = 'shrink-0 rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
+/** The focus is in `form` or already dropped to <body> — the form may move it. */
+function focusIsOurs(form: HTMLFormElement | null): boolean {
+  const active = document.activeElement
+  return active === null || active === document.body || (form?.contains(active) ?? false)
+}
+
 export default function FolderSection({ title, conflicts, folders, readOnly, after, dispatch, children }: FolderSectionProps) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -72,18 +79,26 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
   latest.current = { folders, after, dispatch }
   const rootRef = useRef<HTMLDivElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
-  /** Closes the form; the focus, when it was in the form (or already dropped to <body>), goes back to the "+" it came from. */
+  /** Closes the form and clears its text; the focus, when it is ours, goes back to the "+" it came from. */
   const closeForm = useCallback(() => {
     sent.current += 1
-    const active = document.activeElement
-    if (active === null || active === document.body || formRef.current?.contains(active)) {
+    if (focusIsOurs(formRef.current)) {
       const label = t('presetEditor.add', { section: title })
       rootRef.current?.querySelector<HTMLButtonElement>(`[data-editor-section="folders"] button[aria-label="${label}"]`)?.focus()
     }
     setOpen(false)
+    setText('')
     setState({ status: 'idle' })
   }, [title])
+
+  useEffect(() => {
+    if (state.status === 'refused' || state.status === 'duplicate' || state.status === 'failed') {
+      if (focusIsOurs(formRef.current)) inputRef.current?.focus()
+    }
+  }, [state])
+
   const latestClose = useRef(closeForm)
   latestClose.current = closeForm
 
@@ -110,7 +125,6 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
           return
         }
         send({ type: 'add', section: 'folders', entries: [{ path, backend: null }], after: anchor })
-        setText('')
         latestClose.current()
       },
       (e: unknown) => {
@@ -125,7 +139,11 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const folder = text.trim()
-    if (folder !== '') tryAdd(folder)
+    if (folder !== '') {
+      // Add is disabled while checking, which drops its focus to <body>, where Esc reaches no handler — the input keeps Esc in reach.
+      if (focusIsOurs(formRef.current)) inputRef.current?.focus()
+      tryAdd(folder)
+    }
   }
   const browse = () => {
     pickFolder(t('presetEditorE.pickTitle')).then(
@@ -153,9 +171,22 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
         {children}
       </EditorSection>
       {open ? (
-        <form ref={formRef} className="flex flex-col gap-0.5 px-1" aria-label={t('presetEditorE.formLabel')} onSubmit={submit}>
+        <form
+          ref={formRef}
+          className="flex flex-col gap-0.5 px-1"
+          aria-label={t('presetEditorE.formLabel')}
+          onSubmit={submit}
+          // On the form, not the input: after Browse… the focus is on a button.
+          onKeyDown={e => {
+            if (e.key !== 'Escape') return
+            e.preventDefault()
+            e.stopPropagation()
+            closeForm()
+          }}
+        >
           <div className="flex min-w-0 items-center gap-1">
             <input
+              ref={inputRef}
               type="text"
               // The form opens on "+": the person came to type a path.
               autoFocus
@@ -165,12 +196,6 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
               placeholder={t('presetEditorE.pathPlaceholder')}
               value={text}
               onChange={e => setText(e.target.value)}
-              onKeyDown={e => {
-                if (e.key !== 'Escape') return
-                e.preventDefault()
-                e.stopPropagation()
-                closeForm()
-              }}
             />
             <button type="button" className={BUTTON} style={{ border: '1px solid var(--border)' }} onClick={browse}>
               {t('presetEditorE.browse')}

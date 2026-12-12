@@ -657,7 +657,7 @@ async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_struc
         notices_changed: true,
     }));
     assert_eq!(
-        joined("spawned with a changed empty set", task).await,
+        joined("parsing a token-bearing answer without rows (the daemon sends no token for an empty set — ADR-0503 d2)", task).await,
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: Vec::new(),

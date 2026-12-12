@@ -2,9 +2,9 @@
 //   it moves to `entries` (rendered) only while a popup host is mounted and the window is visible. It is acknowledged to the
 //   daemon (`agent.noticesShown`) by its popup when the popup is first displayed to the person (`LaunchNoticePopup.tsx`) — not
 //   when it renders, not when it closes. A set never displayed is not acknowledged, and the agent's next launch shows it again.
-//   A changed empty set (X → none) has nothing to show and is acknowledged at once (ADR-0491 decision 5); one that comes with
-//   run-notice rows (ADR-0420, e.g. `codex-hooks-untrusted`) is acknowledged when its popup is displayed instead — if it never
-//   is, the next launch hands out a token for the empty set again and nothing is lost.
+// ADR-0503 d2: a changed empty set (X → none) has nothing to show — the daemon records it itself and hands out no token, also
+//   when it comes with run-notice rows (ADR-0420, e.g. `codex-hooks-untrusted`), which are outside the set. It makes the agent's
+//   set not displayed yet out of date — waiting, or rendered but never displayed — and that set is dropped; a displayed one stays.
 // One popup per agent: a later reply for an agent already queued or shown replaces its rows in place (a new revision).
 // Logs carry the agent id and counts only — a row's args are outside text.
 // The popup itself is `src/components/launch/LaunchNoticePopup.tsx`; this module holds no UI.
@@ -35,6 +35,13 @@ interface LaunchNoticeQueueState {
 export const useLaunchNoticeQueue = create<LaunchNoticeQueueState>(() => ({ pending: [], entries: [], hosts: 0 }))
 
 let revisions = 0
+/** The revisions of rendered entries their popup has displayed (`acknowledgeShown`). */
+const displayedRevisions = new Set<number>()
+
+function forgetGone(entries: readonly LaunchNoticeEntry[]): void {
+  const kept = new Set(entries.map((entry) => entry.revision))
+  for (const revision of displayedRevisions) if (!kept.has(revision)) displayedRevisions.delete(revision)
+}
 
 function errorName(e: unknown): string {
   if (e instanceof BusCommandError) return e.code
@@ -65,13 +72,16 @@ function replaced(list: readonly LaunchNoticeEntry[], entry: LaunchNoticeEntry):
 
 /**
  * Takes the launch notices of `agentId`'s start. Rows wait in `pending` until they can be shown; empty `notices` show nothing,
- * and a token with them (a changed empty set) is acknowledged at once. `token` = `null` = nothing to acknowledge.
+ * acknowledge nothing and drop the agent's set not displayed yet. `token` = `null` = nothing to acknowledge.
  */
 export function queueLaunchNotices(agentId: string, notices: readonly LaunchNoticeRow[], token: string | null): void {
   if (notices.length === 0) {
-    // The agent's latest set is empty: a set still waiting for it is out of date.
-    useLaunchNoticeQueue.setState((state) => ({ pending: state.pending.filter((entry) => entry.agentId !== agentId) }))
-    if (typeof token === 'string') acknowledge(agentId, token)
+    // ADR-0503 d2: the agent's latest set is empty — a set of it the person has not seen yet is out of date.
+    const outdated = (entry: LaunchNoticeEntry) => entry.agentId === agentId && !displayedRevisions.has(entry.revision)
+    useLaunchNoticeQueue.setState((state) => ({
+      pending: state.pending.filter((entry) => entry.agentId !== agentId),
+      entries: state.entries.filter((entry) => !outdated(entry)),
+    }))
     return
   }
   const entry: LaunchNoticeEntry = { agentId, notices, token: typeof token === 'string' ? token : null, revision: ++revisions }
@@ -83,17 +93,22 @@ export function queueLaunchNotices(agentId: string, notices: readonly LaunchNoti
 export function showPendingLaunchNotices(): void {
   const { pending, entries, hosts } = useLaunchNoticeQueue.getState()
   if (pending.length === 0 || hosts === 0 || document.visibilityState !== 'visible') return
-  useLaunchNoticeQueue.setState({ pending: [], entries: pending.reduce(replaced, [...entries]) })
+  const shown = pending.reduce(replaced, [...entries])
+  forgetGone(shown)
+  useLaunchNoticeQueue.setState({ pending: [], entries: shown })
 }
 
-/** Called by a popup the first time `entry` is displayed (its caller keeps it to once per entry): acknowledges its token. */
+/** Called by a popup the first time `entry` is displayed (its caller keeps it to once per entry): marks it displayed and acknowledges its token. */
 export function acknowledgeShown(entry: LaunchNoticeEntry): void {
+  displayedRevisions.add(entry.revision)
   if (entry.token !== null) acknowledge(entry.agentId, entry.token)
 }
 
 /** Takes `agentId`'s popup off the screen (closed by ×, Esc or its timer). */
 export function dismissLaunchNotice(agentId: string): void {
-  useLaunchNoticeQueue.setState((state) => ({ entries: state.entries.filter((entry) => entry.agentId !== agentId) }))
+  const entries = useLaunchNoticeQueue.getState().entries.filter((entry) => entry.agentId !== agentId)
+  forgetGone(entries)
+  useLaunchNoticeQueue.setState({ entries })
 }
 
 /** Counts a mounted popup stack and shows what waited for one; the returned function uncounts it. */

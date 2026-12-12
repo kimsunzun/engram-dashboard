@@ -142,7 +142,7 @@ afterEach(() => {
 describe('ReorderHandle — where ⋮⋮ is drawn', () => {
   it('draws ⋮⋮ on the rows of presets, instructions, hooks, settings and folders, and none on skills', async () => {
     await mount()
-    for (const name of ['inner.yaml', 'a.md', 'b.md', 'h1', 'x.yaml', 'D:/f1']) expect(handleOf(name), name).not.toBeNull()
+    for (const name of ['inner.yaml', 'a.md', 'b.md', 'h1', 'x.yaml', 'D:\\f1']) expect(handleOf(name), name).not.toBeNull()
     for (const name of ['s1', 's2']) expect(handleOf(name), name).toBeNull()
   })
 

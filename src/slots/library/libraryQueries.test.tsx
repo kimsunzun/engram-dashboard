@@ -6,12 +6,14 @@ vi.mock('../../api/clientFactory', () => ({
   agentClient: { busCommand: (name: string, args: unknown) => busMock.busCommand(name, args) },
 }))
 
-import type { LibraryKind } from '../../api/busTypes'
+import type { AgentPresetsOk, LibraryKind } from '../../api/busTypes'
 import {
   clearLibraryQueriesForTest,
   invalidateLibrary,
   LibraryQueryProvider,
+  putAgentPresetsView,
   putPresetView,
+  useAgentPresetsView,
   useLibraryFolders,
   useLibraryList,
   useLibraryRead,
@@ -177,6 +179,38 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
     act(() => putPresetView(committed))
     await waitFor(() => expect(JSON.parse(screen.getByTestId('get').textContent!)).toEqual(committed))
     expect(calls('preset.get')).toHaveLength(1)
+  })
+
+  it('an agent.presets read out when an edit answer is put answers that view, never its own older one; the read after it shows its own', async () => {
+    const shown: unknown[] = []
+    function Agent() {
+      const q = useAgentPresetsView('a1')
+      shown.push(q.data)
+      return <Show name="agent" q={q} />
+    }
+    const reads: ((value: unknown) => void)[] = []
+    busMock.busCommand.mockImplementation(name => (name === 'agent.presets' ? new Promise(resolve => reads.push(resolve)) : Promise.resolve({})))
+    render(
+      <LibraryQueryProvider>
+        <Agent />
+      </LibraryQueryProvider>,
+    )
+    await waitFor(() => expect(reads).toHaveLength(1))
+    await act(async () => reads[0]({ read: 1 }))
+    await waitFor(() => expect(screen.getByTestId('agent').textContent).toBe('{"read":1}'))
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    expect(reads).toHaveLength(2)
+    const edited = { put: true } as unknown as AgentPresetsOk
+    act(() => putAgentPresetsView('a1', edited))
+    await act(async () => reads[1]({ read: 2 }))
+    // The read that may predate the edit is followed by one more.
+    await waitFor(() => expect(reads).toHaveLength(3))
+    await act(async () => reads[2]({ read: 3 }))
+    await waitFor(() => expect(screen.getByTestId('agent').textContent).toBe('{"read":3}'))
+    expect(shown).toContainEqual(edited)
+    expect(shown).not.toContainEqual({ read: 2 })
   })
 
   it('a refusal is the hook error after one call — no retry', async () => {

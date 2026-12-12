@@ -3776,7 +3776,11 @@ mod tests {
             plan.notices,
             [Reason {
                 code: CODEX_TERMINAL_OMITTED.to_owned(),
-                args: json!({ "instructions": ["library/rules/a.md"], "skills": ["alpha"] }),
+                args: json!({
+                    "instructions": ["library/rules/a.md"],
+                    "skills": ["alpha"],
+                    "skill_paths": ["library/skills/alpha"]
+                }),
                 line: None,
             }]
         );
@@ -3849,7 +3853,7 @@ mod tests {
             [
                 (
                     "shell-omitted",
-                    &json!({ "instructions": ["library/rules/a.md"], "skills": [] })
+                    &json!({ "instructions": ["library/rules/a.md"], "skills": [], "skill_paths": [] })
                 ),
                 (
                     "shell-folder-omitted",

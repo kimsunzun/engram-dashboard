@@ -90,7 +90,9 @@ export function useSectionReorder(
     const section = handle.getAttribute(HANDLE_SECTION_ATTR) as DraftSection
     const from = Number(handle.getAttribute(HANDLE_INDEX_ATTR))
     e.preventDefault()
-    const to = stepTarget(from, step, lists[section].length)
+    // A move sink's list may be behind a move still in flight, so its end is judged when the move's turn comes (the sink clamps —
+    //   `useAgentPresetEdits` `reorder`); a draft's list is the one drawn.
+    const to = onMove ? from + step : stepTarget(from, step, lists[section].length)
     if (to === null) return
     const rowKey = row.getAttribute('data-row-key') ?? ''
     move(section, from, to, rowKey)

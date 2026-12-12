@@ -105,6 +105,7 @@ describe('command registry (ADR-0055)', () => {
         effect: 'write',
         args: { theme: { type: 'string', enum: ['dark'] } },
         required: ['theme'],
+        agentArgs: ['theme'],
       },
       run: () => {},
     })
@@ -115,6 +116,7 @@ describe('command registry (ADR-0055)', () => {
     leaked.args!.theme.type = 'number'
     leaked.args!.theme.enum!.push('intruder')
     leaked.required!.push('ghost')
+    leaked.agentArgs!.push('ghost')
     const viaGet = getCommand('demo.theme')!.help!
     viaGet.summary = 'tampered via get'
     viaGet.args!.theme.description = 'intruder'
@@ -124,6 +126,7 @@ describe('command registry (ADR-0055)', () => {
     expect(fresh.effect).toBe('write')
     expect(fresh.args!.theme).toEqual({ type: 'string', enum: ['dark'] })
     expect(fresh.required).toEqual(['theme'])
+    expect(fresh.agentArgs).toEqual(['theme'])
   })
 
   it('getCommand: returns a copy → tampering with cmd.run does not leak into the registry (FIX-C)', () => {

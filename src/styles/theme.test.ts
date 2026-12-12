@@ -1,5 +1,5 @@
-// The S25 row-state and state-cue tokens (PRD R60 · SD23) exist in every theme with the same names — a token missing from one theme would
-// fall back to nothing there and its cue would vanish in that theme only.
+// Theme-wide rules read from the theme.css source: color-scheme is set once on :root; the S25 row-state and state-cue tokens (PRD R60 · SD23)
+// exist in every theme with the same names — a token missing from one theme would fall back to nothing there and its cue would vanish in that theme only.
 
 import { describe, expect, it } from 'vitest'
 
@@ -26,6 +26,14 @@ function declaredRowTokens(theme: string): string[] {
   const blocks = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1])
   return blocks.flatMap(body => [...body.matchAll(/(--(?:row|cue)-[\w-]+)\s*:/g)].map(m => m[1])).sort()
 }
+
+describe('color-scheme', () => {
+  // WebView2 draws native scrollbars and form controls light unless told the scheme; one root line covers every slot, portal and window.
+  it('is set once on :root from the theme token', () => {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect([...css.matchAll(/:root\s*\{\s*color-scheme:\s*var\(--color-scheme\);?\s*\}/g)]).toHaveLength(1)
+  })
+})
 
 describe('S25 row-state tokens', () => {
   it.each(THEMES)('the %s theme declares each row-state token exactly once', theme => {

@@ -8,7 +8,8 @@
 //
 // ★A row has only one symbol (ADR-0173)★: even when axes grow (status · last failure · roster mark), symbols are not placed side by
 //   side but swapped. The last-failure decision is in the one `isFailureBlocked`, the roster mark in `rosterMarks.rowMark`, and the
-//   symbol · color · hover all follow them.
+//   symbol · color · hover all follow them. The one exception: a running codex-terminal row also shows the omission ⚠ beside
+//   its status glyph (`beside` from `rosterMarks.rowMark`, drawn by AgentList — ADR-0503 d1).
 
 import { Ban, Circle, Loader, RefreshCw, Square, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 

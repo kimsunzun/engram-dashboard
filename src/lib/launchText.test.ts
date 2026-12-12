@@ -111,14 +111,14 @@ describe('launch notices', () => {
     )
     const attached = notice('missing-item-skipped', { item: 'folder:D:/gone', via: [] })
     expect(launchNoticeText(attached)).toBe(
-      t('launch.missingFolderSkipped', { folder: 'D:/gone', place: t('launch.placeAttached') }),
+      t('launch.missingFolderSkipped', { folder: 'D:\\gone', place: t('launch.placeAttached') }),
     )
   })
 
   it('names at most three skipped entries, then how many more', () => {
     const row = notice('folder-listing-skipped', { folder: 'D:/f', paths: ['a', 'b', 'c', 'd', 'e'] })
     expect(launchNoticeText(row)).toBe(
-      t('launch.folderListingSkipped', { folder: 'D:/f', paths: t('launch.andMore', { list: 'a, b, c', count: '2' }) }),
+      t('launch.folderListingSkipped', { folder: 'D:\\f', paths: t('launch.andMore', { list: 'a, b, c', count: '2' }) }),
     )
   })
 
@@ -133,10 +133,19 @@ describe('launch notices', () => {
     expect(launchNoticeText(notice('missing-item-skipped', { item: 'team/a.md' }))).toBe(DAEMON_TEXT)
   })
 
+  it('shows an OS path with the OS separators; a library path as it is', () => {
+    expect(launchNoticeText(notice('codex-terminal-folder-omitted', { folder: 'D:/rules', items: [] }))).toBe(
+      t('launch.codexTerminalFolderOmitted', { folder: 'D:\\rules' }),
+    )
+    expect(launchNoticeText(notice('builtin-unavailable', { path: 'built-in/default', why: 'w' }))).toBe(
+      t('launch.builtinUnavailable', { path: 'built-in/default', why: 'w' }),
+    )
+  })
+
   it('escapes control characters in daemon values', () => {
     const text = launchNoticeText(notice('folder-listing-partial', { folder: 'D:/a\nb' }))
     expect(text).not.toContain('\n')
-    expect(text).toContain('D:/a\\x0ab')
+    expect(text).toContain('D:\\a\\x0ab')
   })
 })
 
@@ -183,7 +192,7 @@ describe('launch-block reasons', () => {
 
   it('names the subject of each row kind', () => {
     expect(blockReasonText(broken('codex-working-folder-unsafe', { cwd: 'D:/w' }, 'working-folder:D:/w'))).toContain(
-      t('launch.subjectWorkingFolder', { path: 'D:/w' }),
+      t('launch.subjectWorkingFolder', { path: 'D:\\w' }),
     )
     const conflict: ProblemRow = {
       kind: 'conflict',
@@ -196,7 +205,7 @@ describe('launch-block reasons', () => {
     }
     expect(blockReasonText(conflict)).toBe(
       t('launch.blockLine', {
-        subject: `team/a, ${t('launch.subjectFolder', { path: 'D:/b' })}`,
+        subject: `team/a, ${t('launch.subjectFolder', { path: 'D:\\b' })}`,
         reason: t('launch.skillNameConflict', { name: 'review' }),
       }),
     )

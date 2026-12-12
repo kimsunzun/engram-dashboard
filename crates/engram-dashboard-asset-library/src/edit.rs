@@ -205,6 +205,11 @@ pub struct PresetRow {
     /// a settings asset's first refusal or a hook's `hook-shape-invalid`, `wrong-kind`, `builtin-in-library-preset`,
     /// `preset-cycle` (it lists itself); `None` = it reads. What an inner preset reaches is in the view's problem rows.
     pub state: Option<Reason>,
+    /// A settings entry's top-level field names in file order (`kind` · `version` · `description` aside) — a backend's
+    /// word names its settings, and a name no backend knows is listed too; `None` = not a settings entry, or its file
+    /// was not read (missing, unreadable, its mount not usable, not a settings file).
+    // ADR-0503 d5
+    pub fields: Option<Vec<String>>,
 }
 
 /// One folder entry of a [`PresetView`].
@@ -453,6 +458,10 @@ impl LibraryService {
                     backend: item.backend.clone(),
                     line: item.line,
                     state: row_state(lookup, states, list, item, preset),
+                    fields: match list {
+                        ListName::Settings => settings_fields(lookup, states, item),
+                        _ => None,
+                    },
                 })
                 .collect()
         };
@@ -2041,6 +2050,30 @@ fn row_state(
             ItemContent::Hook { definition, .. } => definition.as_ref().err().cloned(),
             _ => None,
         },
+    }
+}
+
+/// The raw-field names of the settings file `item` names, as [`PresetRow::fields`] gives them.
+// ADR-0503 d5
+fn settings_fields(
+    lookup: &dyn Lookup,
+    states: &MountStates,
+    item: &PresetItem,
+) -> Option<Vec<String>> {
+    // ADR-0400 decision 6: an item of a mount that cannot be read is not answered from a stale catalog.
+    if let AssetRef::Library(at) = &item.target {
+        if !matches!(states.of(at), (_, RootState::Ok)) {
+            return None;
+        }
+    }
+    match lookup.item(&item.target) {
+        Looked::Present(view) => match view.content {
+            ItemContent::Settings { doc, .. } => {
+                Some(doc.raw.iter().map(|field| field.name.clone()).collect())
+            }
+            _ => None,
+        },
+        Looked::Missing | Looked::Unreadable(_) => None,
     }
 }
 

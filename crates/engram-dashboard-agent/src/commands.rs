@@ -742,6 +742,11 @@ declare_commands! {
         /// `hook-shape-invalid`, `wrong-kind`, `builtin-in-library-preset`, `preset-cycle`; `null` = it reads. What an
         /// inner preset reaches is in `problems`.
         state: Option<ReasonRow>,
+        /// A settings entry's top-level field names in file order (`kind` · `version` · `description` aside) — a backend's
+        /// word names its settings (an agent of another backend loads nothing of those), and a name no backend knows is listed
+        /// too; `null` = not a settings entry, or its file was not read.
+        // ADR-0503 d5
+        fields: Option<Vec<String>>,
     }
 
     // ADR-0341
@@ -1931,8 +1936,8 @@ declare_commands! {
     //   `library-unavailable` with `mount` (ADR-0400 decision 6); a check or edit of a path in the built-in mount
     //   `built-in`, CONFLICT `mount-read-only` with `mount` and `path` (ADR-0400 decision 20).
 
-    /// A preset's entries with their state, its folder entries, the conflicts and problems a launch of it alone would
-    /// meet, its edition `rev` and how many agents attach it. `path` = a library path or `built-in/default`. NOT_FOUND
+    /// A preset's entries with their state (a settings entry also with its file's backend fields, `fields`), its folder
+    /// entries, the conflicts and problems a launch of it alone would meet, its edition `rev` and how many agents attach it. `path` = a library path or `built-in/default`. NOT_FOUND
     /// `not-found`; INVALID_ARGUMENT `wrong-kind` (not a preset); CONFLICT `library-unavailable` (with `mount` when the
     /// preset's mount cannot be read).
     #[effect(Read)]

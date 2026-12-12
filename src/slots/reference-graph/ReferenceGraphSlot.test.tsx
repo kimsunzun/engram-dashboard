@@ -73,7 +73,9 @@ vi.mock('../../api/libraryScreenCommand', () => ({
   focusLast: (agentId: string) => screenCmd.focusLast(agentId),
 }))
 
-import ReferenceGraphSlot, { isMenuKey } from './ReferenceGraphSlot'
+import { isMenuKey } from '../../lib/contextMenuKey'
+import { MINIMAP_SIZE } from './anchor'
+import ReferenceGraphSlot from './ReferenceGraphSlot'
 
 class FakeObserver {
   observe() {}
@@ -144,6 +146,16 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
       expect(screen.getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true')
     }
     expect(screen.getByRole('searchbox', { name: 'Search by name' })).toBeTruthy()
+  })
+
+  // A9: the fits keep exactly MINIMAP_SIZE clear (anchor.ts) — React Flow's own default box is 200×150.
+  it('draws the minimap at the size the fits reserve', async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(document.querySelector('.react-flow__minimap')).not.toBeNull())
+    const minimap = document.querySelector<HTMLElement>('.react-flow__minimap')!
+    expect(minimap.style.width).toBe(`${MINIMAP_SIZE.width}px`)
+    expect(minimap.style.height).toBe(`${MINIMAP_SIZE.height}px`)
   })
 
   it('marks a node holding a problem and a node in an unusable mount', async () => {

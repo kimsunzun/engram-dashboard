@@ -17,7 +17,7 @@ describe('agentTarget — the agent-level launch check rows', () => {
 describe('agentTarget — the codex terminal omissions', () => {
   const omitted: LaunchNoticeRow = {
     code: 'codex-terminal-omitted',
-    args: { instructions: ['team/rules.md'], skills: ['alpha'] },
+    args: { instructions: ['team/rules.md'], skills: ['alpha'], skill_paths: ['team/skills/alpha-folder'] },
     text: 'x',
   }
   const folder: LaunchNoticeRow = { code: 'codex-terminal-folder-omitted', args: { folder: 'D:/docs', items: ['a.md'] }, text: 'y' }
@@ -27,11 +27,13 @@ describe('agentTarget — the codex terminal omissions', () => {
     expect(omissionNotices([omitted, other, folder])).toEqual([omitted, folder])
   })
 
-  it('names instruction rows by path, skill rows by folder name and a folder entry by its path', () => {
+  // ADR-0503 d4: a skill's name need not be its folder's — the row is matched by its library path, never by its name.
+  it('names instruction rows by path, skill rows by library path and a folder entry by its path', () => {
     const note = omissionOf([omitted, folder])
     expect(note('instructions', { path: 'team/rules.md', backend: null })).not.toBeNull()
     expect(note('instructions', { path: 'team/other.md', backend: null })).toBeNull()
-    expect(note('skills', { path: 'team/skills/alpha', backend: null })).not.toBeNull()
+    expect(note('skills', { path: 'team/skills/alpha-folder', backend: null })).not.toBeNull()
+    expect(note('skills', { path: 'team/skills/alpha', backend: null })).toBeNull()
     expect(note('folders', { path: 'D:/docs', backend: null })).not.toBeNull()
     expect(note('presets', { path: 'team/rules.md', backend: null })).toBeNull()
   })
@@ -42,6 +44,20 @@ describe('agentTarget — intended exclusions', () => {
     expect(exclusionReason({ path: 'a', backend: 'claude' }, 'codex')).toBe('claude only — not loaded for this agent (codex)')
     expect(exclusionReason({ path: 'a', backend: null }, 'codex')).toBeNull()
     expect(exclusionReason({ path: 'a', backend: 'codex' }, 'codex')).toBeNull()
+  })
+
+  // ADR-0503 d5
+  it('dims a settings row whose file has fields only for other backends — either way round — with its own reason', () => {
+    expect(exclusionReason({ path: 's', backend: null, fields: ['claude'] }, 'codex')).toBe(
+      'claude settings only — not loaded for this agent (codex)',
+    )
+    expect(exclusionReason({ path: 's', backend: null, fields: ['codex', 'gemini'] }, 'claude')).toBe(
+      'codex, gemini settings only — not loaded for this agent (claude)',
+    )
+    expect(exclusionReason({ path: 's', backend: null, fields: ['claude', 'codex'] }, 'codex')).toBeNull()
+    expect(exclusionReason({ path: 's', backend: null, fields: ['Codex'] }, 'codex')).toBeNull()
+    expect(exclusionReason({ path: 's', backend: null, fields: [] }, 'codex')).toBeNull()
+    expect(exclusionReason({ path: 's', backend: null }, 'codex')).toBeNull()
   })
 })
 

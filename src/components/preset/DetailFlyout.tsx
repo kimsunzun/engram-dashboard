@@ -36,6 +36,7 @@ import { graphFailureText, showInReferenceGraph } from '../../commands/reference
 import { t, type StringKey } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
+import { displayOsPath } from '../../lib/osPath'
 import ContextMenu from '../ui/ContextMenu'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
@@ -182,7 +183,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
   // A portal leaves the editor's DOM, so the card attaches itself to the editor's keys (`attachEditorKeys`).
   useEffect(() => (el ? attachEditorKeys(el, keys) : undefined), [el, keys])
   if (rect === null) return null
-  const name = row.section === 'folders' ? row.path : lastPart(row.path)
+  const name = row.section === 'folders' ? displayOsPath(row.path) : lastPart(row.path)
   return (
     <FloatingLayer
       ref={setRef}
@@ -239,11 +240,12 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
 function FolderPreview({ folder }: { folder: string }) {
   const preview = usePresetPreviewFolder(folder)
   const answer = preview.data
+  const shown = displayOsPath(folder)
   return (
     <div className="flex h-full min-h-0 flex-col gap-1">
       <h2 className="flex min-w-0 shrink-0 items-center gap-1 font-semibold" data-detail-header="">
-        <span className="truncate" title={folder}>
-          {folder}
+        <span className="truncate" title={shown}>
+          {shown}
         </span>
       </h2>
       {preview.error ? (

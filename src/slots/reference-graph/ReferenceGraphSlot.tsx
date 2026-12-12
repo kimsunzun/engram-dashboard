@@ -43,9 +43,10 @@ import { showAgentLink } from '../../commands/agentLinks'
 import ContextMenu from '../../components/ui/ContextMenu'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
+import { isMenuKey } from '../../lib/contextMenuKey'
 import { escapeControls } from '../../lib/launchText'
 import { failureWhy } from '../library/detail/detailWords'
-import { fitTargetIds, fitViewport, MAX_ZOOM, MIN_ZOOM, planViewport, sameViewport, survivor, type Size } from './anchor'
+import { fitTargetIds, fitViewport, MAX_ZOOM, MIN_ZOOM, MINIMAP_SIZE, planViewport, sameViewport, survivor, type Size } from './anchor'
 import { diffGraph } from './diff'
 import GraphNodeView, { kindColour, type GraphFlowNode } from './GraphNode'
 import {
@@ -136,11 +137,6 @@ interface NodeMenu {
   y: number
   name: string
   location: NodeLocation
-}
-
-/** A key that opens a focused node's menu, as the right-click does: the Menu key or Shift+F10. */
-export function isMenuKey(key: string, shift: boolean): boolean {
-  return key === 'ContextMenu' || (key === 'F10' && shift)
 }
 
 function stopContextMenu(e: ReactMouseEvent) {
@@ -707,7 +703,9 @@ function GraphView({ slotId }: { slotId: string }) {
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} />
+          {/* Its size is the corner every fit keeps clear (`MINIMAP_SIZE` in anchor.ts). */}
           <MiniMap<GraphFlowNode>
+            style={{ width: MINIMAP_SIZE.width, height: MINIMAP_SIZE.height }}
             pannable
             zoomable
             ariaLabel={t('referenceGraph.minimap')}

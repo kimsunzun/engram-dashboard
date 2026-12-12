@@ -31,7 +31,7 @@ import {
   refreshLibraryViewStates,
   resetLibraryViewStoreForTest,
 } from '../../slots/library/libraryViewStore'
-import { RelinkButton, usePresetAdding } from './AddItemsPopover'
+import { RelinkButton, RESULT_CLEAR_MS, usePresetAdding } from './AddItemsPopover'
 import EditorSection from './EditorSection'
 import PresetEditor, { type SelectedRow } from './PresetEditor'
 import { applyEdit, createDraft, currentLists, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
@@ -257,6 +257,20 @@ describe('⇐ — add the selection of the library slot touched last', () => {
     expect(screen.getByRole('status').textContent).toBe(
       '1 added · 1 could not be read (the chosen item is no longer there) · 1 could not be added (another kind)',
     )
+    // It names a failure: a warning, which stays until the next action.
+    await advance(RESULT_CLEAR_MS)
+    expect(screen.getByRole('status').textContent).toContain('1 could not be read')
+  })
+
+  it('a second ⇐ clicked before the first one\'s reads landed counts what went in: its copy is named as already added', async () => {
+    states = viewStates(1, [[2, ['team/x', 'team/rules.md'], ['skill', 'instruction']]])
+    answers.set('library.read', (args: { path: string }) => ({ row: searchRow(args.path, args.path.endsWith('.md') ? 'Instruction' : 'Skill') }))
+    await mount({ start: lists() })
+    fireEvent.click(addSelected('skills'))
+    fireEvent.click(addSelected('skills'))
+    await advance()
+    expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
+    expect(screen.getByRole('status').textContent).toBe('0 added · 1 could not be added (another kind) · 1 already added')
   })
 
   it('a failed fresh read of the view states adds nothing from the copy held here and says why', async () => {
@@ -369,6 +383,21 @@ describe('[Relink] — replace a not-found item', () => {
     expect(document.activeElement).toBe(screen.getByRole('listitem', { name: 'team/new/rules.md' }))
     expect(shown.instructions.map(e => e.path)).toEqual(['team/new/rules.md', 'team/z.md'])
     expect(screen.getByRole('status').textContent).toBe('Relinked · found and relinked 2 more')
+  })
+
+  it('a warning line stays past RESULT_CLEAR_MS', async () => {
+    answers.set('library.relink', { ...relinked, more: 0, skipped: [{ path: 'other', code: 'library-unavailable', args: {} }] })
+    listRows = [searchRow('team/new/rules.md', 'Instruction')]
+    await mount({ start: lists({ instructions: [entry('team/old/rules.md')] }) })
+    fireEvent.click(screen.getByRole('button', { name: 'Relink team/old/rules.md' }))
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(option('rules.md'))
+    await advance()
+    const line = screen.getByRole('status').textContent
+    expect(line).toBe('Relinked · 1 file could not be rewritten')
+    await advance(RESULT_CLEAR_MS)
+    expect(screen.getByRole('status').textContent).toBe(line)
   })
 
   it('says what was not rewritten and where it stopped', async () => {
@@ -528,5 +557,99 @@ describe('wired into PresetEditor', () => {
     } finally {
       dispose()
     }
+  })
+
+  async function relinkInEditor() {
+    __resetRegistryForTest()
+    Element.prototype.scrollIntoView = vi.fn()
+    answers.set('preset.get', view({ instructions: [{ path: 'team/rules.md', line: 3 }, { path: 'team/z.md', line: 4 }] }))
+    answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
+    answers.set('library.relink', { fixed: [{ from: 'team/rules.md', to: 'team/new.md' }], more: 0, written: [ROOT], skipped: [], stopped: null })
+    listRows = [searchRow('team/new.md', 'Instruction')]
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+      </LibraryQueryProvider>,
+    )
+    await advance()
+    fireEvent.click(screen.getByRole('button', { name: 'Relink rules.md' }))
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(option('new.md'))
+    await advance()
+    expect(screen.getByRole('status').textContent).toBe('Relinked')
+  }
+
+  it('"Relinked" goes at the next edit of the draft', async () => {
+    await relinkInEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove z.md' }))
+    expect(screen.queryByText('Relinked')).toBeNull()
+  })
+
+  it('"Relinked" goes by itself after RESULT_CLEAR_MS', async () => {
+    await relinkInEditor()
+    await advance(RESULT_CLEAR_MS - 1)
+    expect(screen.getByRole('status').textContent).toBe('Relinked')
+    await advance(1)
+    expect(screen.queryByText('Relinked')).toBeNull()
+  })
+
+  it('⇐, drawn, Undo, then ⇐ again with the same selection adds it again', async () => {
+    __resetRegistryForTest()
+    Element.prototype.scrollIntoView = vi.fn()
+    answers.set('preset.get', view({ problems: [] }))
+    answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
+    states = viewStates(1, [[2, ['team/x'], ['skill']]])
+    await act(async () => {
+      await installLibraryViewStore()
+      await refreshLibraryViewStates()
+    })
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+      </LibraryQueryProvider>,
+    )
+    await advance()
+    const skills = () => within(screen.getByRole('list', { name: 'Skills' })).queryAllByRole('listitem').map(r => r.getAttribute('aria-label'))
+    const fromLibrary = () => screen.getByRole('button', { name: 'Add selected skill' })
+    fireEvent.click(fromLibrary())
+    await advance()
+    expect(skills()).toEqual(['x'])
+    fireEvent.click(screen.getByRole('button', { name: /^Undo/ }))
+    expect(skills()).toEqual([])
+    fireEvent.click(fromLibrary())
+    await advance()
+    expect(skills()).toEqual(['x'])
+    expect(screen.queryByText(/already added/)).toBeNull()
+  })
+
+  it('an expanded preset row stays expanded under the path its relink gave it', async () => {
+    __resetRegistryForTest()
+    Element.prototype.scrollIntoView = vi.fn()
+    answers.set(
+      'preset.get',
+      view({
+        presets: [{ path: 'team/gone.yaml', line: 2 }],
+        instructions: [],
+        problems: [{ kind: 'missing', item: 'team/gone.yaml', via: [ROOT], code: 'not-found', args: {} }],
+      }),
+    )
+    answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
+    answers.set('library.relink', { fixed: [{ from: 'team/gone.yaml', to: 'team/new.yaml' }], more: 0, written: [ROOT], skipped: [], stopped: null })
+    listRows = [searchRow('team/new.yaml', 'Preset')]
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+      </LibraryQueryProvider>,
+    )
+    await advance()
+    fireEvent.click(screen.getByRole('listitem', { name: 'gone.yaml' }))
+    expect(screen.getByRole('listitem', { name: 'gone.yaml' }).getAttribute('data-expanded')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Relink gone.yaml' }))
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(option('new.yaml'))
+    await advance()
+    expect(screen.getByRole('listitem', { name: 'new.yaml' }).getAttribute('data-expanded')).toBe('true')
   })
 })

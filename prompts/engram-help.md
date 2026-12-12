@@ -230,8 +230,8 @@ Library areas (Library 1–4) and agent preset areas. Each library number has it
       Shows that agent's launch-block window if a launch of it is blocked (one window per agent; an open one comes forward with the new list). Reasons = with its window open, what launching it now would meet (the list is refreshed; none answers NotBlocked); otherwise those of its last launch from the screen that was refused, else what launching it now would meet. Reply = shown (Opened · Reused · NotBlocked = nothing blocks it, nothing opened · NoWindow = blocked but no library preset is attached, so no window) · reasons (the same rows as agent.spawn's args.reasons). NOT_FOUND · CONFLICT = the daemon refused to answer for that agent (its args as given); INTERNAL = the daemon could not be asked or the window did not open. It only shows — to fix, change the listed items, then library.refresh
   {tool} slot.openUnique --content <kind> [--number <1-4>] [--agent <agent>] [--settings_tab <id>] [<area>]
       Shows the area that already shows that content (same kind; same number for Library; same agent for Agent · AgentPresets); only if none does, puts it into <area> or the first empty area of main's visible tab. reused true = an existing area
-  {tool} slot.focusLast --kind <Library|AgentPresets|ReferenceGraph> [--number <1-4>] [--agent <agent>] [--exclude <slot_id>]
-      Shows the area of that kind the user focused or touched last (else the first in window order): its tab shown, focus on it, its window forward. found false = none open, nothing changed
+  {tool} slot.focusLast --kind <Library|AgentPresets|ReferenceGraph> [--number <1-4>] [--agent <agent>] [--exclude <slot_id>] [--slot_id <slot_id>]
+      Shows the area of that kind the user focused or touched last (else the first in window order): its tab shown, focus on it, its window forward. --slot_id = exactly that area instead. found false = none open (with --slot_id: that area is gone, holds another kind, or does not match --number · --agent · --exclude), nothing changed
       None of these opens a window that steals the foreground from another app. INTERNAL = the area is shown but its window could not be brought forward. Those that show an area (libraryView.open · libraryView.reveal · agentPresets.open · slot.openUnique · slot.focusLast) and agentPresets.showBlocked are CONFLICT while the UI is not open, with nothing changed — open it with window.showAll. The saved view state has a size cap: a write past it is CONFLICT (args bytes · limit_bytes) and a reveal that would keep more than 512 open folders is CONFLICT (args field · limit) — clear selections or open folders first; a list of more than 512 paths is INVALID_ARGUMENT
 
   {tool} split.list --view_id <id>
@@ -257,9 +257,9 @@ Arguments are accepted only in the --flag value form; --flag=value is refused. T
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
   {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
-      Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
-  {tool} agentTree.select --agent <agent id>
-      Selects that agent's row in the agent tree of the dashboard window the call reaches and scrolls it into view; the keyboard focus does not move. Reply = {selected}: false when that window shows no agent tree or its tree has no row for the agent (nothing changed). Takes the agent id (a UUID) only — a name is refused
+      Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → CONFLICT, args reason no-empty-slot, nothing opened — place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
+  {tool} agentTree.select --agent <agent>
+      Selects that agent's row in the agent tree of the dashboard window the call reaches and scrolls it into view; the keyboard focus does not move. Reply = {selected}: false when that window shows no agent tree or its tree has no row for the agent (nothing changed). NOT_FOUND / CONFLICT (candidates) = no agent or several agents by that name
 
 The limits that the usage area (content Usage) draws can be read directly with the two below. These two do not need a dashboard window.
 
@@ -424,7 +424,7 @@ A file command can take long (a copy across volumes). If {tool} prints CONNECT_F
 Emptying the trash and deleting for good are done by the user in the library screen.
 
   {tool} preset.get --path <path|built-in/default>
-      The lists, each entry with its state, folders, conflicts, problems, rev and how many agents attach it
+      The lists, each entry with its state (a settings entry also with fields — its file's top-level field names), folders, conflicts, problems, rev and how many agents attach it
   {tool} preset.add --path <path> (--items <list> [--backend <claude|codex>] | --folders <list>) [--after <entry>]
       Adds after that entry (at the end if omitted). Adds what it can: each item it could not add is in skipped with its code and args. One bad folder refuses the whole call
   {tool} preset.remove --path <path> (--items <list> | --folders <list>)

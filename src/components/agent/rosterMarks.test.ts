@@ -74,4 +74,28 @@ describe('rowMark (main default Q7)', () => {
     })
     expect(rowMark(summary({ severity: 'warning', omissions: [omission] }), 'Exiting', null)?.kind).toBeNull()
   })
+
+  it("ADR-0503 d1: a running row's omissions also come as `beside` (its ⚠ next to the status symbol), whatever the severity", () => {
+    expect(rowMark(summary({ severity: 'warning', skipped: [skipped], omissions: [omission] }), 'Running', null)).toEqual({
+      kind: null,
+      lines: [t('presetEditor.skippedLine', { reason: blockReasonText(skipped) }), launchNoticeText(omission)],
+      blockReasons: false,
+      beside: [launchNoticeText(omission)],
+    })
+    expect(rowMark(summary({ severity: 'blocked', reasons: [reason], omissions: [omission] }), 'Running', null)?.beside).toEqual([
+      launchNoticeText(omission),
+    ])
+    expect(rowMark(summary({ severity: 'none', omissions: [omission] }), 'Running', null)).toEqual({
+      kind: null,
+      lines: [launchNoticeText(omission)],
+      blockReasons: false,
+      beside: [launchNoticeText(omission)],
+    })
+  })
+
+  it('no `beside` for skipped rows alone on a running row, nor for a row that is not up (its own mark speaks there)', () => {
+    expect(rowMark(summary({ severity: 'warning', skipped: [skipped] }), 'Running', null)?.beside).toBeUndefined()
+    expect(rowMark(summary({ severity: 'warning', omissions: [omission] }), 'Reserved', null)?.beside).toBeUndefined()
+    expect(rowMark(summary({ severity: 'warning', omissions: [omission] }), 'Exited', null)?.beside).toBeUndefined()
+  })
 })

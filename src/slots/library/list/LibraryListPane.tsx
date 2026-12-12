@@ -14,9 +14,10 @@ import { agentClient } from '../../../api/clientFactory'
 import { openPath } from '../../../api/localOs'
 import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
 import { graphFailureText, isGraphItemKind, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
-import ContextMenu, { type ContextMenuItem } from '../../../components/ui/ContextMenu'
+import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
+import { isMenuKey } from '../../../lib/contextMenuKey'
 import type { LibrarySortColumn } from '../libraryActions'
 import { invalidateLibrary, useLibraryFolders, useLibraryList } from '../libraryQueries'
 import { mountStateCue } from '../mountState'
@@ -107,8 +108,7 @@ interface NameEdit {
 }
 
 interface Menu {
-  x: number
-  y: number
+  at: ContextMenuPlace
   items: ContextMenuItem[]
 }
 
@@ -356,15 +356,14 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
 
   const refreshItem: ContextMenuItem = { id: 'refresh', label: t('libraryList.refresh'), separatorBefore: true, onSelect: refresh }
 
-  const openBackgroundMenu = (e: ReactMouseEvent) => {
+  const openBackgroundMenu = (at: ContextMenuPlace) => {
     setMenu({
-      x: e.clientX,
-      y: e.clientY,
+      at,
       items: term === null ? [newMenu(folder, hookTakenHere), refreshItem] : [{ ...refreshItem, separatorBefore: false }],
     })
   }
 
-  const openRowMenu = (item: ListItem, e: ReactMouseEvent) => {
+  const openRowMenu = (item: ListItem, at: ContextMenuPlace) => {
     setFocused(item.path)
     if (!selection.has(item.path)) {
       anchor.current = item.path
@@ -399,7 +398,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       })
     }
     rows.push({ ...refreshItem, separatorBefore: rows.length > 0 })
-    setMenu({ x: e.clientX, y: e.clientY, items: rows })
+    setMenu({ at, items: rows })
   }
 
   const openFilterMenu = (e: ReactMouseEvent<HTMLButtonElement>) => {
@@ -417,7 +416,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       disabled: view.filter.length === 0,
       onSelect: () => viewWrite('libraryView.setLayout', actions.setLayout({ filter: [] })),
     })
-    setMenu({ x: rect.left, y: rect.bottom, items: checks })
+    setMenu({ at: { x: rect.left, y: rect.bottom }, items: checks })
   }
 
   const onSort = (column: LibrarySortColumn) => {
@@ -429,6 +428,24 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const onListKey = (e: ReactKeyboardEvent) => {
     if (e.target !== e.currentTarget) return
     const at = focused === null ? -1 : items.findIndex(i => i.path === focused)
+    if (isMenuKey(e.key, e.shiftKey)) {
+      // The right-click's menu, attached to the focused row's rectangle (under it, or above it clear of it; the list's top when that
+      //   row is scrolled out of the drawn window); with no focused row, the empty space's menu. The Menu key's contextmenu should land
+      //   in the menu, which swallows it (`ContextMenu.tsx`) — read from Chromium's code (sent on keyup) and the menu taking the focus
+      //   in a requestAnimationFrame; unverified in WebView2 (QA, live).
+      const list = e.currentTarget
+      const rows = [...list.querySelectorAll<HTMLElement>('[data-library-list-row]')]
+      const rowEl = at < 0 ? undefined : rows.find(r => r.dataset.libraryListRow === focused)
+      const box = (rowEl ?? list).getBoundingClientRect()
+      const place: ContextMenuPlace = rowEl
+        ? { rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } }
+        : { x: box.left, y: box.top }
+      if (at >= 0) openRowMenu(items[at], place)
+      else openBackgroundMenu(place)
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     const moveTo = (index: number) => {
       if (items.length > 0) selectTo(items[Math.max(0, Math.min(items.length - 1, index))], e.shiftKey)
     }
@@ -519,16 +536,16 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onEditDone={finishEdit}
         onRowClick={onRowClick}
         onRowDoubleClick={open}
-        onRowContextMenu={openRowMenu}
+        onRowContextMenu={(item, e) => openRowMenu(item, { x: e.clientX, y: e.clientY })}
         onBackgroundClick={() => {
           if (view.selection.length > 0) select([])
         }}
-        onBackgroundContextMenu={openBackgroundMenu}
+        onBackgroundContextMenu={e => openBackgroundMenu({ x: e.clientX, y: e.clientY })}
         onKeyDown={onListKey}
         onLocation={target => viewWrite('libraryView.navigate', actions.navigate(target))}
         emptyLine={emptyLine}
       />
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} markerPrefix="library-list-menu" />}
+      {menu && <ContextMenu {...menu.at} items={menu.items} onClose={() => setMenu(null)} markerPrefix="library-list-menu" />}
     </div>
   )
 }

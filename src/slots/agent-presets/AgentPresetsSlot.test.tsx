@@ -186,7 +186,7 @@ describe('AgentPresetsSlot — a claude agent', () => {
     expect(within(editor).getByRole('button', { name: /Graph/ })).toBeTruthy()
     expect(calls('agent.presets')).toEqual([['agent.presets', { target: AGENT }]])
     expect(calls('agent.launchBlocks')).toEqual([['agent.launchBlocks', { target: AGENT }]])
-    expect(folderInput().value).toBe('D:/work')
+    expect(folderInput().value).toBe('D:\\work')
     expect(folderInput().readOnly).toBe(false)
   })
 
@@ -213,7 +213,7 @@ describe('AgentPresetsSlot — a claude agent', () => {
     fireEvent.click(row('review.yaml'))
     await advance()
     expect(row('rules.md').hasAttribute('data-dimmed')).toBe(false)
-    expect(row('D:/docs')).toBeTruthy()
+    expect(row('D:\\docs')).toBeTruthy()
     const dimmed = row('codex-rules.md')
     expect(dimmed.hasAttribute('data-dimmed')).toBe(true)
     expect(dimmed.querySelector('[data-row-mark]')).toBeNull()
@@ -269,7 +269,7 @@ describe('AgentPresetsSlot — a codex terminal agent', () => {
   it('shows the omission notice as one ⚠ line and ⚠ on the instruction and skill rows it names', async () => {
     const notice = {
       code: 'codex-terminal-omitted',
-      args: { instructions: ['team/rules.md'], skills: ['alpha'] },
+      args: { instructions: ['team/rules.md'], skills: ['alpha'], skill_paths: ['team/skills/alpha'] },
       text: 'daemon text',
     }
     answer('agent.presets', agentView({ backend: 'codex', mode: 'Terminal', notices: [notice] }))
@@ -337,7 +337,7 @@ describe('AgentPresetsSlot — a codex terminal agent', () => {
     answer('preset.get built-in/default', () => new Promise(() => {}))
     act(() => daemon.libraryChanged?.())
     await advance()
-    expect(folderInput().value).toBe('D:/other')
+    expect(folderInput().value).toBe('D:\\other')
     expect(row('review.yaml').querySelector('[data-row-inside="warning"]')).toBeTruthy()
   })
 })
@@ -389,7 +389,7 @@ describe('AgentPresetsSlot — the working folder', () => {
     await advance()
     expect(calls('agent.setWorkspace')).toEqual([['agent.setWorkspace', { target: AGENT, cwd: 'D:/next' }]])
     expect(calls('agent.presets')).toHaveLength(2)
-    expect(folderInput().value).toBe('D:/next')
+    expect(folderInput().value).toBe('D:\\next')
   })
 
   it('Browse… sends the picked folder; a cancelled pick sends nothing', async () => {
@@ -599,7 +599,7 @@ describe('AgentPresetsSlot — a double-click goes to the library through the fi
     await mount()
     fireEvent.click(row('review.yaml'))
     await advance()
-    fireEvent.doubleClick(row('D:/docs'))
+    fireEvent.doubleClick(row('D:\\docs'))
     fireEvent.doubleClick(row('gone.md'))
     await advance()
     expect(reveals()).toEqual([{ path: ATTACHED }, { path: ATTACHED }])
@@ -705,7 +705,7 @@ describe('AgentPresetsSlot — the working folder field', () => {
       folderInput().dispatchEvent(esc)
     })
     document.removeEventListener('keydown', outer)
-    expect(folderInput().value).toBe('D:/work')
+    expect(folderInput().value).toBe('D:\\work')
     expect(outer).not.toHaveBeenCalled()
     // The editor's Esc (clear the selection) did not run either.
     expect(row('review.yaml').hasAttribute('data-selected')).toBe(true)
@@ -772,7 +772,7 @@ describe('AgentPresetsSlot — the working folder field', () => {
     fireEvent.click(browse())
     await advance()
     expect(calls('agent.setWorkspace')).toEqual([['agent.setWorkspace', { target: AGENT, cwd: 'E:/picked' }]])
-    expect(folderInput().value).toBe('E:/picked')
+    expect(folderInput().value).toBe('E:\\picked')
     // Not a draft any more: the field shows the stored folder, no [Apply].
     expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
   })

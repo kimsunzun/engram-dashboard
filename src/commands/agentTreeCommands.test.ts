@@ -17,10 +17,15 @@ function offer(select: (agentId: string, focus: boolean) => boolean): void {
 }
 
 describe('agentTree.select (CP5)', () => {
-  it('is registered under the contact point name with help for the bus (agent required)', () => {
+  it('is registered under the contact point name with help for the bus (agent required, marked for name resolution)', () => {
     const cmd = getCommand(AGENT_ROW_COMMAND)
     expect(AGENT_ROW_COMMAND).toBe('agentTree.select')
     expect(cmd?.help?.required).toEqual(['agent'])
+    // ADR-0503 d6: the mark makes the daemon turn a name into the id before the bus call reaches `run`.
+    expect(cmd?.help?.agentArgs).toEqual(['agent'])
+    // What __engramCmd.list() shows too: it must not promise a name to an in-window caller.
+    expect(cmd?.help?.args?.agent?.description).toMatch(/daemon bus/)
+    expect(cmd?.help?.args?.agent?.description).toMatch(/in-window .*the id|the id .*in-window/)
     expect(cmd?.help?.args?.agent?.type).toBe('string')
     expect(cmd?.help?.effect).toBe('write')
   })
@@ -67,7 +72,7 @@ describe('agentTree.select (CP5)', () => {
     expect(asked).toEqual([false, true, false])
   })
 
-  it('anything but an agent id is refused INVALID_ARGUMENT, naming the value — no tree is asked', () => {
+  it('an in-window call (no daemon hop) still takes only an id: anything else is refused INVALID_ARGUMENT, naming the value — no tree is asked', () => {
     let asked = false
     offer(() => {
       asked = true
@@ -83,7 +88,7 @@ describe('agentTree.select (CP5)', () => {
       expect(error).toBeInstanceOf(CommandFailure)
       expect((error as CommandFailure).code).toBe('INVALID_ARGUMENT')
       expect((error as CommandFailure).message).toBe(
-        `[agentTree.select] agent takes the agent id (a UUID), got ${JSON.stringify(agent)}`,
+        `[agentTree.select] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${JSON.stringify(agent)}`,
       )
     }
     expect(asked).toBe(false)

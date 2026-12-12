@@ -6,6 +6,9 @@
 //   rows; → / Enter / Space open a submenu and ← / Esc close it; Enter / Space run a row; Esc and Tab close the menu. Handled keys go no
 //   further (neither to the React tree around the opener nor to the window's key table). No type-ahead.
 // When it closes with the focus inside it, the focus goes back to where it was when the menu opened — unless a row's action moved it.
+// A contextmenu inside it goes no further: React bubbles it through the portal to the opener's ancestors, where a slot opens its own menu
+//   (`LayoutLeaf.tsx`) — and the Menu key's contextmenu should land here: read from Chromium's code (sent on keyup) and this menu
+//   taking the focus in a requestAnimationFrame; unverified in WebView2 (QA, live).
 // ADR-0493
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -13,7 +16,7 @@ import type { CSSProperties, KeyboardEvent, SyntheticEvent } from 'react'
 
 import { useLanguage } from '../../i18n/react'
 import FloatingLayer from './FloatingLayer'
-import { FLOATING_MARGIN } from './floatingPlacement'
+import { FLOATING_MARGIN, type FloatingAnchor, type Rect } from './floatingPlacement'
 
 /** One row — an action (`onSelect`) or a submenu (`children`, one level only: a child's own `children` are ignored). A disabled submenu row does not open. */
 export interface ContextMenuItem {
@@ -30,10 +33,14 @@ export interface ContextMenuItem {
   children?: ContextMenuItem[]
 }
 
-export interface ContextMenuProps {
-  /** The pointer position the menu opens at (viewport px). */
-  x: number
-  y: number
+/**
+ * Where the menu opens: the pointer position (viewport px) of a right-click, or the rectangle of the row it was opened for from the
+ * keyboard — under that row at its left edge, above it (clear of it) when there is no room below. A point would flip to just above
+ * itself, over the row.
+ */
+export type ContextMenuPlace = { x: number; y: number; rect?: never } | { rect: Rect; x?: never; y?: never }
+
+export type ContextMenuProps = ContextMenuPlace & {
   items: ContextMenuItem[]
   onClose: () => void
   /**
@@ -108,7 +115,9 @@ function moveFocus(e: KeyboardEvent<HTMLElement>, top: HTMLElement): boolean {
   return true
 }
 
-export default function ContextMenu({ x, y, items, onClose, markerPrefix = 'context-menu', portal = true }: ContextMenuProps) {
+export default function ContextMenu(props: ContextMenuProps) {
+  const { items, onClose, markerPrefix = 'context-menu', portal = true } = props
+  const anchor: FloatingAnchor = props.rect ? { kind: 'side', rect: props.rect, side: 'bottom' } : { kind: 'point', x: props.x, y: props.y }
   const ref = useRef<HTMLDivElement>(null)
   // ADR-0373: a language switch changes the labels and so the menu size — re-render so the layer measures again.
   useLanguage()
@@ -157,11 +166,15 @@ export default function ContextMenu({ x, y, items, onClose, markerPrefix = 'cont
   return (
     <FloatingLayer
       ref={ref}
-      anchor={{ kind: 'point', x, y }}
+      anchor={anchor}
       portal={portal}
       role="menu"
       tabIndex={-1}
       onKeyDown={onKeyDown}
+      onContextMenu={e => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
       // ADR-0237: while open, the chat area's Esc does not interrupt the turn (marker of `interruptKey.ts`).
       data-engram-overlay="1"
       style={{ ...MENU_STYLE, zIndex: 1000, fontFamily: 'var(--font-ui)', fontSize: '12px', outline: 'none' }}

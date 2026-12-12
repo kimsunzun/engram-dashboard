@@ -1,7 +1,8 @@
 // The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane, the agent preset slot and the block
 //   window). Its target is a preset or an agent (`EditorTarget`); an agent target is `AgentTargetEditor`, everything below is the
-//   preset target. Top to bottom: the head (name · ● · "Used by N agents" · [↶] [↷] [Save]), the problem list, then the
-//   six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft.
+//   preset target. Top to bottom: the head (name · ● · "Used by N agents" · Graph · [↶] [↷] [Save]), the problem list, then the
+//   six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft. Graph shows the preset in the
+//   reference graph (`referenceGraph.show {item}` — the LLM's command); its failure stays on the editor's line until the next edit, undo / redo or Graph press (Save does not clear it).
 // Edits change only the in-memory draft (`presetDraft`); [Save] writes it with one `preset.save` (`useSavePreset`). An unsaved
 //   draft is judged by a debounced `preset.check` — the problem list, the row marks and the conflict lines follow it; a clean
 //   draft shows what `preset.get` said about the file. The draft goes when the editor unmounts (hold 23: no draft file, no prompt).
@@ -10,15 +11,17 @@
 // The root carries `data-focus-scope="preset-editor"`: the presetEditor.* key commands act on the editor holding the focus.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Redo2, Undo2, X } from 'lucide-react'
+import { Network, Redo2, Undo2, X } from 'lucide-react'
 
 import { agentClient } from '../../api/clientFactory'
 import type { PresetCheckArgs, ProblemRow } from '../../api/busTypes'
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
+import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { reasonCode } from '../../lib/refusalCode'
+import { failureWhy } from '../../slots/library/detail/detailWords'
 import { putPresetView, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
 import { useConfirm } from '../ui/ConfirmDialog'
 import AgentTargetEditor, { type AgentTargetEdits } from './AgentTargetEditor'
@@ -197,8 +200,21 @@ function PresetTargetEditor({
     }
   }, [statusGeneration, path, readOnly, pairTry])
 
+  // The add routes' result line and the Graph failure go at the next edit (`usePresetAdding`, below).
+  const [note, setNote] = useState<string | null>(null)
+  const dismissResult = useRef<() => void>(() => {})
+  const editing = useCallback(() => {
+    dismissResult.current()
+    setNote(null)
+  }, [])
   // The draft's one edit entrance — rows, sections and the pieces' parts.
-  const dispatch = useCallback((edit: DraftEdit) => setDraft(d => (d ? applyEdit(d, edit) : d)), [])
+  const dispatch = useCallback(
+    (edit: DraftEdit) => {
+      editing()
+      setDraft(d => (d ? applyEdit(d, edit) : d))
+    },
+    [editing],
+  )
   const { state: saveState, save, dismiss: dismissSaveFailure } = useSavePreset(request =>
     setDraft(d => (d && d.instance === request.instance ? bound(markSaved(d, request.id), request.generation) : d)),
   )
@@ -216,7 +232,7 @@ function PresetTargetEditor({
   const [chosen, setSelected] = useState<SelectedRow | null>(null)
   // The selection stays valid across remove, undo and a reload: re-indexed by its key, dropped while its row is gone.
   const selected = useMemo(() => validSelection(chosen, draft ? currentLists(draft) : null), [chosen, draft])
-  const { expanded, toggle, focusKey, flashKey, onFocused, goTo } = useRowFocus()
+  const { expanded, toggle, focusKey, flashKey, onFocused, goTo, renameKeys } = useRowFocus()
   const pressProblem = (row: ProblemRow) => goTo(targetsOf(row, path)[0])
 
   // What a save sent later builds from — a confirmation's answer, a stale refusal's retry: the editor as it is then.
@@ -312,8 +328,14 @@ function PresetTargetEditor({
   const card = useDetailCard({ rootRef, noCard, keysRef: keys, select: setSelected, cardSlot })
   keys.current = {
     // A read-only editor never edits, so it has nothing to undo or redo.
-    undo: () => setDraft(d => (d ? undo(d) : d)),
-    redo: () => setDraft(d => (d ? redo(d) : d)),
+    undo: () => {
+      editing()
+      setDraft(d => (d ? undo(d) : d))
+    },
+    redo: () => {
+      editing()
+      setDraft(d => (d ? redo(d) : d))
+    },
     save: doSave,
     closeCard: card.closeCard,
   }
@@ -336,8 +358,17 @@ function PresetTargetEditor({
     lists: draft ? currentLists(draft) : null,
     selected,
     readOnly,
+    onRelinked: renameKeys,
     dispatch,
   })
+  dismissResult.current = adding.dismissResult
+  const name = presetName(path)
+  const showGraph = () => {
+    setNote(null)
+    showInReferenceGraph({ item: path }).catch((e: unknown) =>
+      setNote(graphFailureText({ item: path }, name, e, error => escapeControls(failureWhy(error)))),
+    )
+  }
   const rowView: RowView = {
     readOnly,
     orderable: !readOnly,
@@ -361,7 +392,6 @@ function PresetTargetEditor({
       if (index !== null) removeRow(section, index, key)
     },
   }
-  const name = presetName(path)
   const lists = draft ? currentLists(draft) : null
   const conflictLines: Record<DraftSection, string[]> = {
     presets: [],
@@ -401,41 +431,58 @@ function PresetTargetEditor({
             {agents === 1 ? t('presetEditor.usedByOne') : t('presetEditor.usedBy', { n: String(agents) })}
           </span>
         ) : null}
-        {!readOnly ? (
-          <div className="ml-auto flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              className={HEAD_BUTTON}
-              aria-label={t('presetEditor.undo')}
-              title={t('presetEditor.undo')}
-              disabled={draft === null || !canUndo(draft)}
-              onClick={() => keys.current.undo()}
-            >
-              <Undo2 size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={HEAD_BUTTON}
-              aria-label={t('presetEditor.redo')}
-              title={t('presetEditor.redo')}
-              disabled={draft === null || !canRedo(draft)}
-              onClick={() => keys.current.redo()}
-            >
-              <Redo2 size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={HEAD_BUTTON}
-              title={t('presetEditor.saveTooltip')}
-              disabled={!dirty || draft.generation === null || saveState.saving}
-              style={dirty ? { color: 'var(--accent)', border: '1px solid var(--accent)' } : { border: '1px solid var(--border)' }}
-              onClick={doSave}
-            >
-              {t('presetEditor.save')}
-            </button>
-          </div>
-        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {/* ADR-0503 d10: Graph at the head's right end, before undo (PRD OD6). */}
+          <button
+            type="button"
+            className={`flex items-center gap-0.5 ${HEAD_BUTTON}`}
+            title={t('graphLinks.showInGraph')}
+            onClick={showGraph}
+          >
+            <Network size={14} aria-hidden="true" />
+            {t('graphLinks.graph')}
+          </button>
+          {!readOnly ? (
+            <>
+              <button
+                type="button"
+                className={HEAD_BUTTON}
+                aria-label={t('presetEditor.undo')}
+                title={t('presetEditor.undo')}
+                disabled={draft === null || !canUndo(draft)}
+                onClick={() => keys.current.undo()}
+              >
+                <Undo2 size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={HEAD_BUTTON}
+                aria-label={t('presetEditor.redo')}
+                title={t('presetEditor.redo')}
+                disabled={draft === null || !canRedo(draft)}
+                onClick={() => keys.current.redo()}
+              >
+                <Redo2 size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={HEAD_BUTTON}
+                title={t('presetEditor.saveTooltip')}
+                disabled={!dirty || draft.generation === null || saveState.saving}
+                style={dirty ? { color: 'var(--accent)', border: '1px solid var(--accent)' } : { border: '1px solid var(--border)' }}
+                onClick={doSave}
+              >
+                {t('presetEditor.save')}
+              </button>
+            </>
+          ) : null}
+        </div>
       </div>
+      {note !== null ? (
+        <p role="alert" className="shrink-0" style={{ color: 'var(--cue-warning)' }}>
+          {note}
+        </p>
+      ) : null}
       {saveState.saving ? (
         <p role="status" className="shrink-0 text-muted">
           {t('presetEditor.saving')}

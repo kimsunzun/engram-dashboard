@@ -211,10 +211,11 @@ export class BusCommandError extends Error {
 /**
  * The answer of an activation that started an agent (`Spawned`): the agent, and the launch notices of that start as the daemon sent them —
  * empty when there were none or this agent was already shown the same set. The webview's activations ask for popup-acknowledged
- * delivery, so the daemon records the set only when the screen sends `noticeToken` back in `agent.noticesShown` (ADR-0491);
- * the receiver hands all of it to the screen's consumer (`src/lib/launchFeedback.ts`).
+ * delivery, so the daemon records a changed set that is not empty only when the screen sends `noticeToken` back in
+ * `agent.noticesShown` (ADR-0491); a changed empty set it records at once and gives no token (ADR-0503 d2). The receiver hands
+ * all of it to the screen's consumer (`src/lib/launchFeedback.ts`).
  * `noticeToken` = `null` when there is nothing to acknowledge; `noticesChanged` = the set differs from the one recorded as
- * shown, also when it is empty (then the token is acknowledged without a popup).
+ * shown, also when it is empty — the screen acknowledges nothing then, and uses the flag to drop a set still waiting for that agent.
  */
 // ADR-0348
 // ADR-0491

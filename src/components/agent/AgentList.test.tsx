@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ── react-arborist (react-window) jsdom shim ──────────────────────────────────────
@@ -94,9 +94,9 @@ import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { OVERLAY_SELECTOR } from '../slot/interruptKey'
 import type { AgentInfo, AgentProfile, Capabilities } from '../../api/types'
-import { LaunchRefusedError } from '../../api/agentClient'
+import { BusCommandError, LaunchRefusedError } from '../../api/agentClient'
 import type { LayoutNode } from '../../api/layoutTypes'
-import { blockReasonText } from '../../lib/launchText'
+import { blockReasonText, launchNoticeText } from '../../lib/launchText'
 import { CommandFailure, run, runAsHuman } from '../../commands/registry'
 import { failureLine } from './failureKinds'
 
@@ -498,13 +498,14 @@ describe('background right-click = no own menu (bubbles to the unified slot menu
 
 // ── Row right-click menu: kill · rename wired / restart disabled (ADR-0061 enrichment) ──────────
 describe('row right-click menu', () => {
-  it('carries the overlay marker only while open (ADR-0237) — it disappears with it when a document Esc closes it', () => {
+  it('carries the overlay marker only while open (ADR-0237) — it disappears with it when Esc in the menu closes it', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
     expect(document.querySelector(OVERLAY_SELECTOR)?.textContent).toContain('Stop')
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // The shared menu takes its keys where the focus is — inside it once it opens (`ContextMenu.tsx`).
+    fireEvent.keyDown(document.querySelector('[role="menu"]') as HTMLElement, { key: 'Escape' })
     expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
   })
 
@@ -1057,7 +1058,7 @@ describe('close the row menu with Escape', () => {
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
     expect(screen.getByText('Open')).toBeTruthy()
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.querySelector('[role="menu"]') as HTMLElement, { key: 'Escape' })
     expect(screen.queryByText('Open')).toBeNull()
   })
 })
@@ -1640,5 +1641,247 @@ describe('rowPhase / rowGlyphIcon — launch cue and roster mark (pure)', () => 
     expect(rowGlyphIcon('pending', 'Reserved', null, 'warning').shape).toBe('pending')
     expect(rowGlyphColor('settled', 'Reserved', null, 'warning')).toBe('var(--cue-warning)')
     expect(rowGlyphColor('starting', 'Running', null, 'blocked')).toBe('var(--text-muted)')
+  })
+})
+
+// ── S25 edition-1 polish: the row menu by keyboard, leaf rows, the running row's omission ⚠, row failure text, Duplicate past its
+//   deadline, the working folder in the hover ──────────────────────────────────────────────────────────────────────────────
+describe('agent tree polish (S25 edition 1)', () => {
+  const ID1 = '00000000-0000-4000-8000-000000000001'
+  const ID2 = '00000000-0000-4000-8000-000000000002'
+  const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+  const treeitemOf = (id: string) => rowOf(id).closest('[role="treeitem"]') as HTMLElement
+  const glyphOf = (id: string) => rowOf(id).querySelector('[data-agent-glyph]') as HTMLElement
+  const omissionMarkOf = (id: string) => rowOf(id).querySelector('[data-agent-omission-mark]') as HTMLElement | null
+  const errorOf = (id: string) => rowOf(id).querySelector('[data-agent-row-error]')?.textContent
+  /** The text of the element the row's treeitem names as its description — what a screen reader reads on focus. */
+  const descriptionOf = (id: string) => {
+    const ref = treeitemOf(id).getAttribute('aria-describedby')
+    return ref === null ? null : document.getElementById(ref)?.textContent
+  }
+  async function flush(): Promise<void> {
+    await act(async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    })
+  }
+  const summaryRow = (id: string, over: Record<string, unknown> = {}) => ({
+    agent_id: id, name: id, backend: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
+    reasons: [], skipped: [], omissions: [], last_refusal: [], ...over,
+  })
+  const omission = { code: 'codex-terminal-omitted', args: { items: ['team/a.md'] }, line: null, text: 'Notice: left out' }
+  const skipped = { kind: 'missing', item: 'team/gone.md', via: [], code: 'not-found', args: {} }
+  // jsdom lays nothing out — every tree counts as shown, so a person's `agentTree.select` puts the keyboard on its row.
+  let rects: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    rects = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(() => [{}] as unknown as DOMRectList)
+  })
+  afterEach(() => rects.mockRestore())
+  const focusRow = (id: string) =>
+    act(() => {
+      runAsHuman('agentTree.select', { agent: id })
+    })
+
+  it('the Menu key on the focused row opens the row menu (menu · menuitem) with the focus inside; Esc puts it back on the row', async () => {
+    useAgentStore.setState({ profiles: [profile(ID1, 'C:/r')] })
+    render(<AgentList />)
+    focusRow(ID1)
+    expect(document.activeElement).toBe(treeitemOf(ID1))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ContextMenu' })
+    const menu = screen.getByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([
+      'Activate (spawn)', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Delete',
+    ])
+    expect(useAgentStore.getState().selectedAgentId).toBe(ID1)
+    await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowDown' })
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(treeitemOf(ID1))
+  })
+
+  it('a running row keeps its omission ⚠ while a request on it is in flight (ADR-0503 d1 — always while running)', async () => {
+    let release = () => {}
+    clientMock.busCommand.mockImplementation(async (name: string) => {
+      if (name === 'agent.duplicate') {
+        return new Promise(resolve => {
+          release = () => resolve({ agent_id: 'p2', name: 'w(1)', state: 'reserved' })
+        })
+      }
+      return { agents: [summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] })] }
+    })
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    await flush()
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Duplicate'))
+    await flush()
+    expect(glyphOf('a1').dataset.agentGlyphShape).toBe('pending')
+    expect(omissionMarkOf('a1')?.getAttribute('aria-label')).toBe(launchNoticeText(omission))
+    act(() => release())
+    await flush()
+    expect(omissionMarkOf('a1')).not.toBeNull()
+  })
+
+  it('the keyboard menu opens under the focused row, not over it', () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 12, top: 34, width: 220, height: 28, x: 12, y: 34, right: 232, bottom: 62, toJSON: () => ({}),
+    } as DOMRect)
+    useAgentStore.setState({ agents: [agent(ID1, 'C:/w')] })
+    render(<AgentList />)
+    focusRow(ID1)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ContextMenu' })
+    expect(parseFloat(screen.getByRole('menu').style.top)).toBeGreaterThanOrEqual(62)
+    rect.mockRestore()
+  })
+
+  it('the keyboard menu of a row with no room below opens above the row, clear of it', () => {
+    const bottom = window.innerHeight
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return new DOMRect(12, bottom - 30, 220, 24)
+    })
+    useAgentStore.setState({ agents: [agent(ID1, 'C:/w')] })
+    render(<AgentList />)
+    focusRow(ID1)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'F10', shiftKey: true })
+    const menu = screen.getByRole('menu')
+    expect(parseFloat(menu.style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+    expect(parseFloat(menu.style.left)).toBe(12)
+    rect.mockRestore()
+  })
+
+  it('Shift+F10 opens it too; F10 alone does not', () => {
+    useAgentStore.setState({ agents: [agent(ID1, 'C:/w')] })
+    render(<AgentList />)
+    focusRow(ID1)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'F10' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'F10', shiftKey: true })
+    expect(within(screen.getByRole('menu')).getByText('Stop')).toBeTruthy()
+  })
+
+  it('Enter on a focused menu row runs it — the keyboard reaches the actions the mouse does', async () => {
+    useAgentStore.setState({ agents: [agent(ID1, 'C:/w')] })
+    render(<AgentList />)
+    focusRow(ID1)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ContextMenu' })
+    const stop = within(screen.getByRole('menu')).getByText('Stop')
+    act(() => stop.focus())
+    fireEvent.keyDown(stop, { key: 'Enter' })
+    expect(clientMock.killAgent).toHaveBeenCalledWith(ID1)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('a row without children carries no aria-expanded; a parent row does', () => {
+    useAgentStore.setState({ profiles: [profile(ID1, 'C:/r', 1), profile(ID2, 'C:/s', 2, null, ID1)] })
+    render(<AgentList />)
+    expect(treeitemOf(ID1).getAttribute('aria-expanded')).toBe('true')
+    expect(treeitemOf(ID2).hasAttribute('aria-expanded')).toBe(false)
+  })
+
+  it("ADR-0503 d1: a running row with omissions shows ⚠ after its status glyph, named by the omission lines; a running row's skipped rows stay hover-only", async () => {
+    clientMock.busCommand.mockImplementation(async () => ({
+      agents: [
+        summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] }),
+        summaryRow('a2', { severity: 'warning', skipped: [skipped] }),
+      ],
+    }))
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w'), agent('a2', 'C:/x')] })
+    render(<AgentList />)
+    await flush()
+
+    expect(glyphOf('a1').dataset.agentGlyphShape).toBe('filled-circle')
+    const mark = omissionMarkOf('a1') as HTMLElement
+    expect(glyphOf('a1').nextElementSibling).toBe(mark)
+    expect(mark.getAttribute('role')).toBe('img')
+    expect(mark.getAttribute('aria-label')).toBe(launchNoticeText(omission))
+    expect(mark.querySelector('svg.lucide-triangle-alert')).toBeTruthy()
+
+    expect(glyphOf('a2').dataset.agentGlyphShape).toBe('filled-circle')
+    expect(omissionMarkOf('a2')).toBeNull()
+    expect(rowOf('a2').getAttribute('title')).toBe(t('presetEditor.skippedLine', { reason: blockReasonText(skipped) }))
+  })
+
+  it('a row that is not up keeps one symbol: its omissions take the status glyph place as ⚠, with no second mark', async () => {
+    clientMock.busCommand.mockImplementation(async () => ({
+      agents: [summaryRow('p1', { backend: 'codex', severity: 'warning', omissions: [omission] })],
+    }))
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    await flush()
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('warning')
+    expect(omissionMarkOf('p1')).toBeNull()
+  })
+
+  it("a shell wrapper's failure shows its cause without the [command] tag; the row's treeitem is described by the full line", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    expect(treeitemOf('a1').hasAttribute('aria-describedby')).toBe(false)
+    showInReferenceGraphMock.mockRejectedValueOnce(new Error('[referenceGraph.show] no window could be read'))
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Show in reference graph'))
+    await flush()
+    expect(errorOf('a1')).toBe('no window could be read')
+    expect(descriptionOf('a1')).toBe(
+      t('graphLinks.graphFailed', { name: 'w', why: '[referenceGraph.show] no window could be read' }),
+    )
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it("a typed refusal's code never leads the row text (CommandFailure); a no-empty-area refusal writes its translated line (ADR-0503 d7)", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    showInReferenceGraphMock.mockRejectedValueOnce(new CommandFailure('NOT_FOUND', 'NOT_FOUND: no agent a1'))
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Show in reference graph'))
+    await flush()
+    expect(errorOf('a1')).toBe('no agent a1')
+
+    showInReferenceGraphMock.mockRejectedValueOnce(new CommandFailure('CONFLICT', 'no empty area', { reason: 'no-empty-slot' }))
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Show in reference graph'))
+    await flush()
+    expect(errorOf('a1')).toBe(t('graphLinks.noEmptySlot'))
+    expect(descriptionOf('a1')).toBe(t('graphLinks.noEmptySlot'))
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it('a refusal with no cause writes its whole line at the row, not an empty span', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    invokeMock.mockImplementation(async () => {
+      throw { code: 'CONFLICT', message: '' }
+    })
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(rowOf('p1'))
+    fireEvent.click(screen.getByText('Presets…'))
+    await flush()
+    expect(errorOf('p1')).toBe(t('agentTree.presetsFailed', { err: 'CONFLICT: ' }))
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it('Duplicate answered TIMEOUT says it may still finish and re-reads the profile list', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    clientMock.busCommand.mockImplementation(async (name: string) => {
+      if (name === 'agent.duplicate') throw new BusCommandError({ code: 'TIMEOUT', message: 'no outcome came back before the deadline' })
+      return { agents: [] }
+    })
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(rowOf('p1'))
+    fireEvent.click(screen.getByText('Duplicate'))
+    await flush()
+    expect(errorOf('p1')).toBe('Duplicate may still finish — check the tree.')
+    expect(descriptionOf('p1')).toBe('Duplicate may still finish — check the tree.')
+    expect(refreshProfilesMock).toHaveBeenCalledTimes(1)
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it("a running row's hover shows its working folder with the OS's separators (display only)", () => {
+    useAgentStore.setState({ agents: [agent('a1', 'I:/work/qa')] })
+    render(<AgentList />)
+    expect(rowOf('a1').getAttribute('title')).toBe('I:\\work\\qa')
   })
 })

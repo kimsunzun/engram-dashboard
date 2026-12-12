@@ -36,10 +36,11 @@ export interface LibraryScreenCommands {
   'libraryView.reveal': { args: { number?: number; path: string }; ok: unknown }
   /**
    * `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). `ReferenceGraph` = bring the graph
-   * viewer forward (`showInReferenceGraph`); `slot_id` = the area shown, null when none was found.
+   * viewer forward (`showInReferenceGraph`), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area
+   * shown, null when none was found.
    */
   'slot.focusLast': {
-    args: { kind: 'AgentPresets'; agent: string } | { kind: 'ReferenceGraph' }
+    args: { kind: 'AgentPresets'; agent: string } | { kind: 'ReferenceGraph'; slot_id?: string }
     ok: { found: boolean; slot_id?: string | null }
   }
   /**

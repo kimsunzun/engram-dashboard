@@ -606,8 +606,9 @@ pub enum AgentEvent {
         notices: Option<Vec<serde_json::Value>>,
         /// Present only for a popup-acknowledged activation — `SpawnByCwd` with [`SpawnDelivery::PopupAcknowledged`], and
         /// every `Spawn` and `SpawnProfile` — when this launch's notice set differs from the one the agent was last
-        /// recorded as shown: the screen sends it back in `agent.noticesShown` once the set is shown (an empty set
-        /// without a popup), and only then is it recorded. Opaque — compare nothing in it.
+        /// recorded as shown and the set is not empty: the screen sends it back in `agent.noticesShown` once the set is
+        /// shown, and only then is it recorded. A changed empty set gets no token — it is recorded at once (ADR-0503 d2).
+        /// Opaque — compare nothing in it.
         // ADR-0491
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -1822,10 +1823,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
     }
 
-    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v12, ADR-0491).
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v13, ADR-0503 d2).
     #[test]
     fn the_protocol_version_is_the_last_listed_bump() {
-        assert_eq!(crate::PROTOCOL_VERSION, 12);
+        assert_eq!(crate::PROTOCOL_VERSION, 13);
     }
 
     #[test]

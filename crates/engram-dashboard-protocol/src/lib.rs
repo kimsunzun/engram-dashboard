@@ -125,8 +125,12 @@ pub use secret::Secret;
 ///   and does not know the acknowledgement, so the screen shows nothing; a new daemon behind an old shell never hears an
 ///   acknowledgement, so it shows the set on every launch.
 ///
+/// - v13: a changed empty launch-notice set is recorded by the daemon at once and carries no `notice_token` (ADR-0503 d2). Silent
+///   with a v12 daemon: it still hands out a token for that set, which the new screen no longer sends back, so the empty set is
+///   never recorded and X → none → X does not show X again. No reader of v12 is kept (ADR-0398 — v12 never shipped).
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;

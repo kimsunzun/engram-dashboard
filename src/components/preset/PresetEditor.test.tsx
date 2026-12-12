@@ -12,7 +12,7 @@ vi.mock('../../api/clientFactory', () => ({
 import { BusCommandError } from '../../api/agentClient'
 import type { PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { installKeybindings } from '../../commands/keybindings'
-import { __resetRegistryForTest } from '../../commands/registry'
+import { __resetRegistryForTest, CommandFailure, register } from '../../commands/registry'
 import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, ROW_FLASH_MS, validSelection, type PresetEditorProps } from './PresetEditor'
 
@@ -147,9 +147,33 @@ describe('PresetEditor — the head and the sections drawn from preset.get', () 
     const skills = within(screen.getByRole('list', { name: 'Skills' })).getAllByRole('listitem')
     expect(skills.map(s => s.getAttribute('aria-label'))).toEqual(['alpha', 'zeta'])
     expect(skills[1].textContent).toContain('codex')
-    expect(row('D:/docs')).toBeTruthy()
+    expect(row('D:\\docs')).toBeTruthy()
     expect(unsaved()).toBeNull()
     expect(saveButton().disabled).toBe(true)
+  })
+
+  it('Graph sits at the head\'s right end before undo and shows the preset in the reference graph; its failure stays until the next edit', async () => {
+    const graphShow = vi.fn(async (_args: unknown) => {
+      throw new CommandFailure('NOT_FOUND', 'no node')
+    })
+    register({ id: 'referenceGraph.show', title: () => 'show', category: 'referenceGraph', run: args => graphShow(args) })
+    await mount()
+    const graph = screen.getByRole('button', { name: /Graph/ })
+    const undo = screen.getByRole('button', { name: /^Undo/ })
+    expect(graph.compareDocumentPosition(undo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(graph)
+    await advance()
+    expect(graphShow.mock.calls).toEqual([[{ item: ROOT }]])
+    expect(screen.getByRole('alert').textContent).toBe('Not in the reference graph')
+    fireEvent.click(within(row('rules.md')).getByRole('button', { name: 'Remove rules.md' }))
+    expect(screen.queryByText('Not in the reference graph')).toBeNull()
+  })
+
+  it('a read-only preset keeps Graph, with no undo, redo or Save', async () => {
+    await mount({ readOnly: true })
+    expect(screen.getByRole('button', { name: /Graph/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   })
 
   it('carries the preset editor focus scope on its root', async () => {
@@ -866,12 +890,12 @@ describe('PresetEditor — folder rows', () => {
       ],
     })
     await mount()
-    const gone = row('D:/gone')
-    expect(within(gone).getByText('Folder not found — D:/gone')).toBeTruthy()
+    const gone = row('D:\\gone')
+    expect(within(gone).getByText('Folder not found — D:\\gone')).toBeTruthy()
     expect(within(gone).queryByText('Not found')).toBeNull()
     expect(within(gone).queryByRole('button', { name: /Relink/ })).toBeNull()
     expect(gone.querySelector('[data-row-mark]')!.getAttribute('data-row-mark')).toBe('warning')
-    const locked = row('D:/locked')
+    const locked = row('D:\\locked')
     expect(within(locked).getByText('Cannot be read')).toBeTruthy()
     expect(locked.querySelector('[data-row-mark]')!.getAttribute('data-row-mark')).toBe('blocking')
   })

@@ -13,6 +13,7 @@ import { agentClient } from '../../api/clientFactory'
 import { pickFolder } from '../../api/localOs'
 import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
+import { displayOsPath } from '../../lib/osPath'
 import { reasonCode } from '../../lib/refusalCode'
 import { refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { failureText } from './presetWords'
@@ -139,7 +140,9 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
       (e: unknown) => setRefusal(t('agentPresets.pickFailed', { why: escapeControls(e instanceof Error ? e.message : String(e)) })),
     )
   }
-  const changed = typed !== null && typed.trim() !== '' && typed !== cwd
+  // The field shows the stored folder with the OS's separators; what is typed goes out as typed.
+  const shown = displayOsPath(cwd)
+  const changed = typed !== null && typed.trim() !== '' && typed !== cwd && typed !== shown
 
   return (
     <div className="flex flex-col gap-0.5 px-1 py-0.5" data-workspace-field="">
@@ -150,7 +153,7 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
           aria-label={t('agentPresets.folderPath')}
           className="min-w-0 flex-1 rounded px-1"
           style={{ background: 'var(--bg)', border: '1px solid var(--border)', color: 'var(--text)' }}
-          value={typed ?? cwd}
+          value={typed ?? shown}
           // Read-only, not disabled, while the change is out — a disabled field would drop the focus to <body>.
           readOnly={locked || busy}
           spellCheck={false}

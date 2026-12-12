@@ -160,7 +160,8 @@ pub const SORT_COLUMNS: [&str; 3] = ["kind", "name", "location"];
 /// The shell table commands the library screens send through their one invoke (`commands::library_view::library_screen_command`):
 /// the view-state writes (`agentPresets.setCollapse` — the agent preset slot's area fold — included), `libraryView.open` (the
 /// empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place), `slot.focusLast` (a link to an agent's preset
-/// slot) and `agentPresets.open` (the agent tree's "Presets…"). The invoke runs the table's own handler, so a click and a relayed
+/// slot, and the reference graph's link to the exact viewer it opened, by `slot_id` — ADR-0503 d8) and `agentPresets.open` (the
+/// agent tree's "Presets…"). The invoke runs the table's own handler, so a click and a relayed
 /// LLM call land on the same function (ADR-0081 decision 3 · ADR-0499); a name outside this list is refused there.
 /// ★`#[agent_ref]` fields must already be UUIDs here★ — the daemon's pre-relay steps (`resolve_agent_args`, ADR-0308) do not run on
 /// this path, so the invoke refuses `libraryView.open`'s and `agentPresets.open`'s `slot_of` (and every field the screen never

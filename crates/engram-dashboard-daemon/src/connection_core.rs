@@ -8457,9 +8457,11 @@ mod tests {
         }
 
         /// `SpawnProfile`'s success carries the launch notices as rows (absent when there are none), the changed flag
-        /// and a token (a first launch's empty set has changed too — nothing was stored), and records nothing by
-        /// itself: the agent's fingerprint is written only when the token comes back.
+        /// and a token, and records nothing by itself: the agent's fingerprint is written only when the token comes back.
+        /// A first launch's empty set has changed too (nothing was stored) but has nothing to show — it is recorded at
+        /// once, with no token.
         // ADR-0491
+        // ADR-0503 d2
         #[tokio::test]
         async fn a_ws_spawn_profile_success_carries_the_notices_and_a_token_and_records_only_on_the_acknowledgement(
         ) {
@@ -8504,7 +8506,7 @@ mod tests {
                         request_id,
                         agent,
                         notices,
-                        notice_token: Some(token),
+                        notice_token,
                         notices_changed: true,
                     }] => {
                         assert_eq!(*request_id, req);
@@ -8514,9 +8516,9 @@ mod tests {
                             expected,
                             "the notice rows"
                         );
-                        token.clone()
+                        notice_token.clone()
                     }
-                    other => panic!("one Spawned with a token expected: {other:?}"),
+                    other => panic!("one changed Spawned expected: {other:?}"),
                 };
                 let recorded = || {
                     core.manager
@@ -8524,9 +8526,19 @@ mod tests {
                         .expect("still registered")
                         .notice_fingerprint
                 };
-                assert_eq!(recorded(), None, "the WS reply records nothing by itself");
-                assert!(core.manager.notices_shown(stored.id, &token));
-                assert_eq!(recorded(), Some(fingerprint), "the acknowledgement records");
+                if expected.is_none() {
+                    assert_eq!(token, None, "an empty set has nothing to acknowledge");
+                    assert_eq!(
+                        recorded(),
+                        Some(fingerprint),
+                        "an empty set is recorded at once"
+                    );
+                } else {
+                    let token = token.expect("a set with notices has a token");
+                    assert_eq!(recorded(), None, "the WS reply records nothing by itself");
+                    assert!(core.manager.notices_shown(stored.id, &token));
+                    assert_eq!(recorded(), Some(fingerprint), "the acknowledgement records");
+                }
                 let _ = core.manager.kill_agent(stored.id);
             }
         }

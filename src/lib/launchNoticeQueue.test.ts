@@ -1,5 +1,5 @@
-// ADR-0491 decisions 1 · 5: a set is acknowledged once its popup is on screen in a visible window — never while it waits, never
-//   without a token; a changed empty set is acknowledged at once with nothing shown.
+// ADR-0491 decision 1: a set is acknowledged once its popup is on screen in a visible window — never while it waits, never
+//   without a token. ADR-0503 d2: an empty set acknowledges nothing (the daemon records a changed one itself).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -75,13 +75,32 @@ describe('queueLaunchNotices', () => {
     expect(shown()).toEqual(['a1'])
   })
 
-  it('a changed empty set is acknowledged at once, even in a hidden window, and drops a set still waiting for that agent', () => {
+  it('an empty set acknowledges nothing, even with a token, and drops a set still waiting for that agent', () => {
     visibility = 'hidden'
     queueLaunchNotices('a1', [ROW], 'old')
     queueLaunchNotices('a1', [], 'tok')
     expect(waiting()).toEqual([])
-    expect(busCommand).toHaveBeenCalledTimes(1)
-    expect(busCommand).toHaveBeenCalledWith('agent.noticesShown', { target: 'a1', token: 'tok' })
+    expect(busCommand).not.toHaveBeenCalled()
+  })
+
+  // ADR-0503 d2: rendered but never displayed (hidden by the fold or a modal) is as out of date as waiting; displayed may stay.
+  it("an empty set takes the agent's rendered popup off unless it was displayed; other agents' popups stay", () => {
+    queueLaunchNotices('a1', [ROW], 'tok-1')
+    queueLaunchNotices('a2', [ROW], 'tok-2')
+    queueLaunchNotices('a3', [OTHER], null)
+    expect(shown()).toEqual(['a1', 'a2', 'a3'])
+    acknowledgeShown(useLaunchNoticeQueue.getState().entries[1])
+    queueLaunchNotices('a1', [], null)
+    queueLaunchNotices('a2', [], null)
+    expect(shown()).toEqual(['a2', 'a3'])
+  })
+
+  it('a displayed popup replaced by a newer set that was not displayed is dropped by an empty set', () => {
+    queueLaunchNotices('a1', [ROW], 'tok-1')
+    acknowledgeShown(useLaunchNoticeQueue.getState().entries[0])
+    queueLaunchNotices('a1', [OTHER], 'tok-2')
+    queueLaunchNotices('a1', [], null)
+    expect(shown()).toEqual([])
   })
 
   it('no token, or a token that is not a string: nothing is acknowledged, and nothing at all happens for no rows', () => {
@@ -133,12 +152,14 @@ describe('acknowledgeShown', () => {
   it('the answer is only logged: a failure is a warning; NOT_FOUND and recorded false are info; nothing throws', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    for (const agent of ['a1', 'a2', 'a3']) queueLaunchNotices(agent, [ROW], 'tok')
+    const [a1, a2, a3] = useLaunchNoticeQueue.getState().entries
     busCommand.mockRejectedValueOnce(new Error('link down'))
-    queueLaunchNotices('a1', [], 'tok')
+    acknowledgeShown(a1)
     busCommand.mockRejectedValueOnce(new BusCommandError({ code: 'NOT_FOUND', message: 'no such agent' }))
-    queueLaunchNotices('a2', [], 'tok')
+    acknowledgeShown(a2)
     busCommand.mockResolvedValueOnce({ recorded: false })
-    queueLaunchNotices('a3', [], 'tok')
+    acknowledgeShown(a3)
     await settled()
     expect(warn).toHaveBeenCalledWith('[launchNotices] agent.noticesShown failed agent=a1 error=Error')
     expect(info).toHaveBeenCalledWith('[launchNotices] agent.noticesShown failed agent=a2 error=NOT_FOUND')

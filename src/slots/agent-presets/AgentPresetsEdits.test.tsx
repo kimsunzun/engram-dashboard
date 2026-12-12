@@ -37,6 +37,7 @@ globalThis.IntersectionObserver = class {
 import { BusCommandError } from '../../api/agentClient'
 import type { AgentPresetsOk, LibraryListOk, PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { __resetRegistryForTest } from '../../commands/registry'
+import { RESULT_CLEAR_MS } from '../../components/preset/AddItemsPopover'
 import { SEARCH_DELAY_MS, type SearchRow } from '../../components/preset/SearchList'
 import { clearLibraryQueriesForTest } from '../library/libraryQueries'
 import { resetLibraryViewStoreForTest } from '../library/libraryViewStore'
@@ -579,6 +580,31 @@ describe('reorder — ⋮⋮ / Alt+↑ / Alt+↓ (agent.reorderPresets)', () => 
     expect(calls('agent.reorderPresets')[1]).toEqual({ target: AGENT, order: [A, 'team/c.yaml', B], base_rev: 'rev-2', root_generation: 7 })
   })
 
+  it('a drag started before a queued move re-draws the list may drop on the row now at its start place', async () => {
+    answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml'] }))
+    const answers = [deferred<AgentPresetsOk>(), deferred<AgentPresetsOk>()]
+    answer('agent.reorderPresets', () => answers[calls('agent.reorderPresets').length - 1].promise)
+    await mount()
+    fireEvent.keyDown(row('a.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    const transfer = dataTransfer()
+    const handle = row('b.yaml').querySelector<HTMLElement>('[data-reorder-index]')!
+    fireEvent.dragStart(handle, { dataTransfer: transfer })
+    // The answer re-draws the list mid-drag: b is first, and a now sits where b was when the drag began.
+    answers[0].resolve(agentView({ presets: [B, A, 'team/c.yaml'], base_rev: 'rev-2' }))
+    await advance()
+    const target = row('a.yaml')
+    fireEvent.dragEnter(target, { dataTransfer: transfer })
+    fireEvent.dragOver(target, { dataTransfer: transfer })
+    await advance()
+    const shownEdge = target.querySelector('[data-drop-edge]')?.getAttribute('data-drop-edge')
+    fireEvent.drop(target, { dataTransfer: transfer })
+    fireEvent.dragEnd(handle, { dataTransfer: transfer })
+    await advance()
+    expect(shownEdge).toBe('bottom')
+    expect(calls('agent.reorderPresets')[1]).toEqual({ target: AGENT, order: [A, B, 'team/c.yaml'], base_rev: 'rev-2', root_generation: 7 })
+  })
+
   it('a stale base_rev: nothing moves, the line says the presets changed, and they are read again', async () => {
     answer('agent.reorderPresets', refusal('CONFLICT', 'rev-mismatch'))
     await mount()
@@ -615,5 +641,445 @@ describe('relink — [Relink] on a not-found attached preset (library.relink)', 
     expect(calls('agent.presets')).toHaveLength(2)
     expect(shownPresets()).toEqual(['built-in/default', 'team/new.yaml'])
     expect(document.activeElement).toBe(row('new.yaml'))
+  })
+})
+describe('one edit in flight per slot (ADR-0503 d9)', () => {
+  const missing: ProblemRow = { kind: 'missing', item: 'team/gone.yaml', via: [], code: 'not-found', args: {} }
+  const relinkedAnswer = { fixed: [{ from: 'team/gone.yaml', to: 'team/new.yaml' }], more: 0, written: [], skipped: [] }
+  async function pickRelink() {
+    fireEvent.click(within(row('gone.yaml')).getByRole('button', { name: 'Relink gone.yaml' }))
+    const popover = screen.getByRole('dialog', { name: 'Replace gone.yaml with…' })
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(within(popover).getAllByRole('option')[0])
+    await advance()
+  }
+  beforeEach(() => {
+    answer('library.list', (args: { query: string | null }) => ({
+      rows: args.query === null ? [] : [searchRow('team/new.yaml')],
+      folders: [],
+      unavailable: [],
+    }))
+  })
+
+  it('× pressed after a relink pick waits for that relink, though the mounts read it goes under is still out', async () => {
+    answer('agent.presets', agentView({ presets: ['team/gone.yaml', A], problems: [missing] }))
+    await mount()
+    const mounts = deferred<unknown>()
+    answer('library.status', () => mounts.promise)
+    answer('library.relink', relinkedAnswer)
+    answer('agent.detachPreset', agentView({ presets: ['team/new.yaml'] }))
+    await pickRelink()
+    pressRemove('a.yaml')
+    await advance()
+    expect(calls('library.relink')).toEqual([])
+    expect(calls('agent.detachPreset')).toEqual([])
+    answer('agent.presets', agentView({ presets: ['team/new.yaml', A] }))
+    mounts.resolve({ daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 7 })
+    await advance()
+    const order = daemon.busCommand.mock.calls.map(([name]) => name).filter(name => name === 'library.relink' || name === 'agent.detachPreset')
+    expect(order).toEqual(['library.relink', 'agent.detachPreset'])
+  })
+
+  it('when the read after a relink fails, the next edit reads the agent first: a row the relink re-pointed is stale', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    answer('agent.presets', agentView({ presets: ['team/gone.yaml'], problems: [missing] }))
+    await mount()
+    const relinked = deferred<unknown>()
+    answer('library.relink', () => relinked.promise)
+    answer('agent.detachPreset', agentView({ presets: [] }))
+    await pickRelink()
+    pressRemove('gone.yaml')
+    await advance()
+    let reads = 0
+    answer('agent.presets', () => {
+      reads += 1
+      if (reads === 1) throw new Error('daemon busy')
+      return agentView({ presets: ['team/new.yaml'] })
+    })
+    relinked.resolve(relinkedAnswer)
+    await advance()
+    expect(calls('agent.detachPreset')).toEqual([])
+    expect(alertText()).toContain('Not detached — the presets changed since they were read; they are shown as they are now.')
+    expect(shownPresets()).toEqual(['built-in/default', 'team/new.yaml'])
+    expect(error).toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it('Alt+↓ on the drawn last row while an Alt+↑ of it is pending moves it back when its turn comes', async () => {
+    answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml'] }))
+    const answers = [deferred<AgentPresetsOk>(), deferred<AgentPresetsOk>()]
+    answer('agent.reorderPresets', () => answers[calls('agent.reorderPresets').length - 1].promise)
+    await mount()
+    row('c.yaml').focus()
+    fireEvent.keyDown(row('c.yaml'), { key: 'ArrowUp', altKey: true })
+    fireEvent.keyDown(row('c.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    expect(calls('agent.reorderPresets')).toEqual([{ target: AGENT, order: [A, 'team/c.yaml', B], base_rev: 'rev-1', root_generation: 7 }])
+    answers[0].resolve(agentView({ presets: [A, 'team/c.yaml', B], base_rev: 'rev-2' }))
+    await advance()
+    expect(calls('agent.reorderPresets')[1]).toEqual({ target: AGENT, order: [A, B, 'team/c.yaml'], base_rev: 'rev-2', root_generation: 7 })
+  })
+
+  it('a drag down onto a row that is not the last lands right after that row', async () => {
+    answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml', 'team/d.yaml'] }))
+    answer('agent.reorderPresets', (args: { order: string[] }) => agentView({ presets: args.order, base_rev: 'rev-2' }))
+    await mount()
+    const transfer = dataTransfer()
+    const handle = row('a.yaml').querySelector<HTMLElement>('[data-reorder-index]')!
+    const target = row('c.yaml')
+    fireEvent.dragStart(handle, { dataTransfer: transfer })
+    fireEvent.dragEnter(target, { dataTransfer: transfer })
+    fireEvent.dragOver(target, { dataTransfer: transfer })
+    fireEvent.drop(target, { dataTransfer: transfer })
+    fireEvent.dragEnd(handle, { dataTransfer: transfer })
+    await advance()
+    expect(calls('agent.reorderPresets')).toEqual([{ target: AGENT, order: [B, 'team/c.yaml', A, 'team/d.yaml'], base_rev: 'rev-1', root_generation: 7 }])
+  })
+})
+
+describe('the pinned "Built in" group under "+"', () => {
+  it('while the Default slot is off, a pick of the pinned built-in/default attaches it; it then shows as already added, the focus kept in the search', async () => {
+    answer('agent.presets', agentView({ default_preset: false }))
+    answer('agent.attachPreset', { applied: ['built-in/default'], skipped: [], view: agentView({ default_preset: true }) })
+    await mount()
+    expect(shownPresets()).toEqual([A, B])
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add to Presets' }))
+    const popover = screen.getByRole('dialog', { name: 'Search presets' })
+    await advance()
+    const pinned = () => within(within(popover).getByRole('group', { name: 'Built in' })).getByRole('button', { name: /^Default \(built-in\)/ })
+    expect(pinned().getAttribute('aria-disabled')).toBeNull()
+    pinned().focus()
+    fireEvent.click(pinned())
+    await advance()
+    expect(calls('agent.attachPreset')).toEqual([{ target: AGENT, presets: ['built-in/default'], after: null, root_generation: 7 }])
+    expect(shownPresets()).toEqual(['built-in/default', A, B])
+    expect(pinned().getAttribute('aria-disabled')).toBe('true')
+    expect(pinned().textContent).toContain('Already added')
+    expect(document.activeElement).toBe(within(popover).getByRole('searchbox'))
+    // Already added: a second press sends nothing.
+    fireEvent.click(pinned())
+    await advance()
+    expect(calls('agent.attachPreset')).toHaveLength(1)
+  })
+
+  it('while the Default slot is on, the pinned row shows dimmed as already added, and the search does not list built-in/default again', async () => {
+    answer('library.list', (args: { query: string | null }) => ({
+      rows: args.query === null ? [] : [searchRow('built-in/default'), searchRow('team/c.yaml')],
+      folders: [],
+      unavailable: [],
+    }))
+    await mount()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add to Presets' }))
+    const popover = screen.getByRole('dialog', { name: 'Search presets' })
+    const pinned = within(within(popover).getByRole('group', { name: 'Built in' })).getByRole('button', { name: /^Default \(built-in\)/ })
+    expect(pinned.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(pinned)
+    fireEvent.change(within(popover).getByRole('searchbox'), { target: { value: 'default' } })
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    expect(within(popover).getAllByRole('option').map(o => o.getAttribute('data-search-path'))).toEqual(['team/c.yaml'])
+    expect(calls('agent.attachPreset')).toEqual([])
+  })
+})
+
+describe('FIX round — lines cleared at the press, picks queued at the pick', () => {
+  const missing: ProblemRow = { kind: 'missing', item: 'team/gone.yaml', via: [], code: 'not-found', args: {} }
+  async function pickRelink() {
+    fireEvent.click(within(row('gone.yaml')).getByRole('button', { name: 'Relink gone.yaml' }))
+    const popover = screen.getByRole('dialog', { name: 'Replace gone.yaml with…' })
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(within(popover).getAllByRole('option')[0])
+    await advance()
+  }
+  beforeEach(() => {
+    answer('library.list', (args: { query: string | null }) => ({
+      rows: args.query === null ? [] : [searchRow('team/new.yaml')],
+      folders: [],
+      unavailable: [],
+    }))
+  })
+
+  it("a relink's refusal stays shown when a × pressed before it answered takes its turn", async () => {
+    answer('agent.presets', agentView({ presets: ['team/gone.yaml', A], problems: [missing] }))
+    await mount()
+    const relinked = deferred<unknown>()
+    answer('library.relink', () => relinked.promise)
+    answer('agent.detachPreset', agentView({ presets: ['team/gone.yaml'], problems: [missing] }))
+    await pickRelink()
+    pressRemove('a.yaml')
+    await advance()
+    relinked.reject(refusal('NOT_FOUND', 'not-found'))
+    await advance()
+    expect(calls('agent.detachPreset')).toHaveLength(1)
+    expect(statusText().some(text => text?.startsWith('Not relinked'))).toBe(true)
+  })
+
+  it("a refused ×'s reason stays shown when an Alt+↓ pressed before it answered takes its turn", async () => {
+    answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml'] }))
+    const detached = deferred<unknown>()
+    answer('agent.detachPreset', () => detached.promise)
+    answer('agent.reorderPresets', (args: { order: string[] }) => agentView({ presets: args.order, base_rev: 'rev-2' }))
+    await mount()
+    pressRemove('a.yaml')
+    fireEvent.keyDown(row('b.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    detached.reject(refusal('CONFLICT', 'library-unavailable'))
+    await advance()
+    expect(calls('agent.reorderPresets')).toHaveLength(1)
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
+  })
+
+  it('picks made while an earlier pick is attaching, then Alt+↓, go in press order', async () => {
+    answer('library.list', (args: { query: string | null }) => ({
+      rows: args.query === null ? [] : [searchRow('team/c.yaml'), searchRow('team/d.yaml')],
+      folders: [],
+      unavailable: [],
+    }))
+    const first = deferred<unknown>()
+    let presets = [A, B]
+    const attachAnswer = (args: { presets: string[]; after: string | null }) => {
+      const at = args.after === null ? presets.length : presets.indexOf(args.after) + 1
+      presets = [...presets.slice(0, at), ...args.presets, ...presets.slice(at)]
+      return { applied: args.presets, skipped: [], view: agentView({ presets }) }
+    }
+    answer('agent.attachPreset', (args: { presets: string[]; after: string | null }) =>
+      calls('agent.attachPreset').length === 1 ? first.promise.then(() => attachAnswer(args)) : attachAnswer(args),
+    )
+    answer('agent.reorderPresets', (args: { order: string[] }) => {
+      presets = args.order
+      return agentView({ presets })
+    })
+    await mount()
+    fireEvent.click(row('a.yaml'))
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add to Presets' }))
+    const popover = screen.getByRole('dialog', { name: 'Search presets' })
+    fireEvent.change(within(popover).getByRole('searchbox'), { target: { value: 'yaml' } })
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    const pick = (path: string) => fireEvent.click(within(popover).getAllByRole('option').find(o => o.getAttribute('data-search-path') === path)!)
+    pick('team/c.yaml')
+    await advance()
+    pick('team/d.yaml')
+    fireEvent.keyDown(within(popover).getByRole('searchbox'), { key: 'Escape' })
+    fireEvent.keyDown(row('a.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    first.resolve(undefined)
+    await advance()
+    const order = daemon.busCommand.mock.calls.map(([name]) => name).filter(name => name === 'agent.attachPreset' || name === 'agent.reorderPresets')
+    expect(order).toEqual(['agent.attachPreset', 'agent.attachPreset', 'agent.reorderPresets'])
+    expect(calls('agent.attachPreset').map(a => (a as { after: string | null }).after)).toEqual([A, 'team/c.yaml'])
+    expect(presets).toEqual(['team/c.yaml', A, 'team/d.yaml', B])
+  })
+
+  it('a relink lost to a transport failure leaves the next edit to read the agent first', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    answer('agent.presets', agentView({ presets: ['team/gone.yaml'], problems: [missing] }))
+    await mount()
+    const relinked = deferred<unknown>()
+    answer('library.relink', () => relinked.promise)
+    answer('agent.detachPreset', agentView({ presets: [] }))
+    await pickRelink()
+    pressRemove('gone.yaml')
+    await advance()
+    // The link dropped after the daemon applied it: the agent now holds the new path.
+    answer('agent.presets', agentView({ presets: ['team/new.yaml'] }))
+    relinked.reject(new Error('link lost'))
+    await advance()
+    expect(calls('agent.detachPreset')).toEqual([])
+    expect(alertText()).toContain('Not detached — the presets changed since they were read; they are shown as they are now.')
+    error.mockRestore()
+  })
+
+  it('Alt+↑ on the first row moves nothing and leaves the lines as they are', async () => {
+    answer('agent.detachPreset', refusal('CONFLICT', 'library-unavailable'))
+    await mount()
+    pressRemove('b.yaml')
+    await advance()
+    const line = alertText().find(text => text?.startsWith('Not detached'))
+    expect(line).toBeDefined()
+    fireEvent.keyDown(row('a.yaml'), { key: 'ArrowUp', altKey: true })
+    await advance()
+    expect(calls('agent.reorderPresets')).toEqual([])
+    expect(alertText()).toContain(line)
+  })
+})
+
+describe('after a relink — the result line and the expanded rows', () => {
+  const missing: ProblemRow = { kind: 'missing', item: 'team/gone.yaml', via: [], code: 'not-found', args: {} }
+  async function relink(answerOf: unknown) {
+    answer('library.relink', answerOf)
+    answer('agent.presets', agentView({ presets: ['team/new.yaml', A] }))
+    fireEvent.click(within(row('gone.yaml')).getByRole('button', { name: 'Relink gone.yaml' }))
+    const popover = screen.getByRole('dialog', { name: 'Replace gone.yaml with…' })
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(within(popover).getAllByRole('option')[0])
+    await advance()
+  }
+  beforeEach(() => {
+    answer('agent.presets', agentView({ presets: ['team/gone.yaml', A], problems: [missing] }))
+    answer('preset.get team/new.yaml', preset('team/new.yaml'))
+    answer('library.list', (args: { query: string | null }) => ({
+      rows: args.query === null ? [] : [searchRow('team/new.yaml')],
+      folders: [],
+      unavailable: [],
+    }))
+  })
+  const fixed = { fixed: [{ from: 'team/gone.yaml', to: 'team/new.yaml' }], more: 0, written: [], skipped: [] }
+
+  it('"Relinked" goes after RESULT_CLEAR_MS', async () => {
+    await mount()
+    await relink(fixed)
+    expect(statusText()).toContain('Relinked')
+    await advance(RESULT_CLEAR_MS - 1)
+    expect(statusText()).toContain('Relinked')
+    await advance(1)
+    expect(statusText()).not.toContain('Relinked')
+  })
+
+  it('"Relinked" goes at the next edit', async () => {
+    answer('agent.detachPreset', agentView({ presets: ['team/new.yaml'] }))
+    await mount()
+    await relink(fixed)
+    expect(statusText()).toContain('Relinked')
+    pressRemove('a.yaml')
+    await advance()
+    expect(calls('agent.detachPreset')).toHaveLength(1)
+    expect(statusText()).not.toContain('Relinked')
+  })
+
+  it('a warning stays past RESULT_CLEAR_MS', async () => {
+    await mount()
+    await relink({ ...fixed, skipped: [{ path: 'team/q.yaml', code: 'library-unavailable', args: {} }] })
+    const line = statusText().find(text => text?.startsWith('Relinked'))
+    expect(line).toContain('1 file could not be rewritten')
+    await advance(RESULT_CLEAR_MS)
+    expect(statusText()).toContain(line)
+  })
+
+  it('an expanded row stays expanded under its new path', async () => {
+    await mount()
+    fireEvent.click(row('gone.yaml'))
+    await advance()
+    expect(row('gone.yaml').getAttribute('data-expanded')).toBe('true')
+    await relink(fixed)
+    expect(row('new.yaml').getAttribute('data-expanded')).toBe('true')
+    // Expanded, it reads what the preset now named holds and lists it. The fake clock moves a setTimeout(0) set inside one of its
+    //   ticks (TanStack's notify, after that read) 1 ms on, so 0 ms of virtual time does not reach it.
+    expect(calls('preset.get')).toContainEqual({ path: 'team/new.yaml' })
+    await advance(1)
+    expect(screen.getByRole('list', { name: 'new' })).toBeTruthy()
+  })
+})
+
+describe('round 3 — every edit enters the queue at its press', () => {
+  /** Holds the shell's `view_states` reads (⇐'s fresh read of the selection) until `release`. */
+  function holdSelectionRead() {
+    const original = shell.invoke.getMockImplementation()!
+    const gate = deferred<void>()
+    shell.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'view_states') await gate.promise
+      return original(cmd, args)
+    })
+    return { release: () => gate.resolve() }
+  }
+
+  it('⇐ then Alt+↓ pressed while ⇐ still reads the selection go in press order', async () => {
+    shell.selection = [[2, ['team/c.yaml'], ['preset']]]
+    let presets = [A, B]
+    answer('agent.attachPreset', (args: { presets: string[]; after: string | null }) => {
+      const at = args.after === null ? presets.length : presets.indexOf(args.after) + 1
+      presets = [...presets.slice(0, at), ...args.presets, ...presets.slice(at)]
+      return { applied: args.presets, skipped: [], view: agentView({ presets }) }
+    })
+    answer('agent.reorderPresets', (args: { order: string[] }) => {
+      presets = args.order
+      return agentView({ presets })
+    })
+    await mount()
+    fireEvent.click(row('a.yaml'))
+    const read = holdSelectionRead()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    fireEvent.keyDown(row('a.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    expect(calls('agent.reorderPresets')).toEqual([])
+    read.release()
+    await advance()
+    const order = daemon.busCommand.mock.calls.map(([name]) => name).filter(name => name === 'agent.attachPreset' || name === 'agent.reorderPresets')
+    expect(order).toEqual(['agent.attachPreset', 'agent.reorderPresets'])
+    expect(presets).toEqual(['team/c.yaml', A, B])
+  })
+
+  it("⇐ clears the lines at its click: a warning shown before it goes, a refused ×'s reason that comes while ⇐ reads stays", async () => {
+    shell.selection = [[2, ['team/c.yaml'], ['preset']]]
+    const detaches = [deferred<unknown>(), deferred<unknown>()]
+    answer('agent.detachPreset', () => detaches[calls('agent.detachPreset').length - 1].promise)
+    answer('agent.attachPreset', { applied: ['team/c.yaml'], skipped: [], view: agentView({ presets: [A, B, 'team/c.yaml'] }) })
+    await mount()
+    pressRemove('a.yaml')
+    pressRemove('b.yaml')
+    await advance()
+    detaches[0].reject(refusal('CONFLICT', 'library-unavailable'))
+    await advance()
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
+    const read = holdSelectionRead()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(false)
+    detaches[1].reject(refusal('CONFLICT', 'library-unavailable'))
+    await advance()
+    read.release()
+    await advance()
+    expect(calls('agent.attachPreset')).toHaveLength(1)
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
+  })
+
+  it('⇐ attaches the selection as it was at its click, though it changed while an earlier edit was out', async () => {
+    shell.selection = [[2, ['team/c.yaml'], ['preset']]]
+    const detached = deferred<unknown>()
+    answer('agent.detachPreset', () => detached.promise)
+    answer('agent.attachPreset', (args: { presets: string[] }) => ({ applied: args.presets, skipped: [], view: agentView({ presets: [A, ...args.presets] }) }))
+    await mount()
+    pressRemove('b.yaml')
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    await advance()
+    // The library slot's selection changes before the × answers (a newer view state revision).
+    shell.selection = [[2, ['team/d.yaml'], ['preset']]]
+    const original = shell.invoke.getMockImplementation()!
+    shell.invoke.mockImplementation(async (cmd, args) => {
+      const value = await original(cmd, args)
+      if (cmd !== 'view_states') return value
+      const states = value as { revision: number; libraries: { revision: number }[]; selection: { revision: number } }
+      return {
+        ...states,
+        revision: 2,
+        libraries: states.libraries.map(row => ({ ...row, revision: 2 })),
+        selection: { ...states.selection, revision: 2 },
+      }
+    })
+    detached.resolve(agentView({ presets: [A] }))
+    await advance()
+    expect(calls('agent.attachPreset').map(a => (a as { presets: string[] }).presets)).toEqual([['team/c.yaml']])
+  })
+
+  it('a double press on "Built in" attaches once and leaves no warning', async () => {
+    answer('agent.presets', agentView({ default_preset: false }))
+    const attached = deferred<unknown>()
+    answer('agent.attachPreset', () => attached.promise)
+    await mount()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add to Presets' }))
+    const popover = screen.getByRole('dialog', { name: 'Search presets' })
+    await advance()
+    const pinned = within(within(popover).getByRole('group', { name: 'Built in' })).getByRole('button', { name: /^Default \(built-in\)/ })
+    fireEvent.click(pinned)
+    fireEvent.click(pinned)
+    await advance()
+    attached.resolve({ applied: ['built-in/default'], skipped: [], view: agentView({ default_preset: true }) })
+    await advance()
+    expect(calls('agent.attachPreset')).toHaveLength(1)
+    // Only the search field's hint: no add result line.
+    expect(statusText()).toEqual(['Type to search'])
+    expect(alertText()).toEqual([])
   })
 })

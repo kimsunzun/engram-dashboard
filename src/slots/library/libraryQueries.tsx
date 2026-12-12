@@ -57,6 +57,16 @@ function view<T>(q: UseQueryResult<T, Error>): LibraryQuery<T> {
   return { data: q.data, error: q.error, isPending: q.isPending, isFetching: q.isFetching }
 }
 
+/**
+ * A read with the instant (`Date.now()` ms) its data was last set — by an answer, also one equal to the last (whose `data` keeps its
+ * identity), or by a put; 0 = never.
+ */
+export type DatedQuery<T> = LibraryQuery<T> & { dataUpdatedAt: number }
+
+function dated<T>(q: UseQueryResult<T, Error>): DatedQuery<T> {
+  return { ...view(q), dataUpdatedAt: q.dataUpdatedAt }
+}
+
 function useBus<N extends keyof BusCommands>(
   key: readonly unknown[],
   name: N,
@@ -114,12 +124,10 @@ const committedAt = new Map<string, number>()
 /**
  * `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch. A read
  * that started before the preset's last committed view was put answers that view instead of its own older one — the committed
- * view must not be replaced by a read that may predate the save. `dataUpdatedAt` moves with every answer, also one equal to the
- * last (whose `data` keeps its identity).
+ * view must not be replaced by a read that may predate the save.
  */
-export function usePresetGet(path: string | null): LibraryQuery<PresetGetOk> & { dataUpdatedAt: number } {
-  const q = useQuery({ queryKey: presetKey(path), queryFn: () => readPreset(path ?? ''), enabled: path !== null })
-  return { ...view(q), dataUpdatedAt: q.dataUpdatedAt }
+export function usePresetGet(path: string | null): DatedQuery<PresetGetOk> {
+  return dated(useQuery({ queryKey: presetKey(path), queryFn: () => readPreset(path ?? ''), enabled: path !== null }))
 }
 
 function presetKey(path: string | null): unknown[] {
@@ -191,14 +199,43 @@ export function putPresetView(answer: PresetSaveOk): void {
   libraryQueryClient.setQueryData<PresetGetOk>([ROOT, 'preset', answer.path], answer)
 }
 
-/** `agent.presets {target}` — an agent's attachments, working folder and its lock, and the rows of what it gets; `null` = no fetch. */
-export function useAgentPresetsView(agentId: string | null): LibraryQuery<AgentPresetsOk> {
-  return useBus(['agentPresets', agentId], 'agent.presets', { target: agentId ?? '' }, agentId !== null)
+/**
+ * `agent.presets {target}` — an agent's attachments, working folder and its lock, and the rows of what it gets; `null` = no fetch.
+ * A read that started before the agent's last edit answer was put (`putAgentPresetsView`) answers that view instead of its own —
+ * as `usePresetGet`.
+ */
+export function useAgentPresetsView(agentId: string | null): DatedQuery<AgentPresetsOk> {
+  return dated(
+    useQuery({ queryKey: agentPresetsKey(agentId), queryFn: () => readAgentPresets(agentId ?? ''), enabled: agentId !== null }),
+  )
+}
+
+/** Counts `agent.presets` starts and put edit answers together — orders a read against the last edit of its agent. */
+let agentClock = 0
+/** By agent id: the clock when an edit's answer was last put (`putAgentPresetsView`). */
+const agentCommittedAt = new Map<string, number>()
+
+function agentPresetsKey(agentId: string | null): unknown[] {
+  return [ROOT, 'agentPresets', agentId]
+}
+
+async function readAgentPresets(agentId: string): Promise<AgentPresetsOk> {
+  const started = ++agentClock
+  const answer = await agentClient.busCommand('agent.presets', { target: agentId })
+  const committed =
+    (agentCommittedAt.get(agentId) ?? 0) > started ? libraryQueryClient.getQueryData<AgentPresetsOk>(agentPresetsKey(agentId)) : undefined
+  return committed ?? answer
 }
 
 /** `agent.launchBlocks {target}` — the rows a launch of the agent would be refused with now; `null` = no fetch. */
-export function useAgentLaunchBlocks(agentId: string | null): LibraryQuery<AgentLaunchBlocksOk> {
-  return useBus(['agentLaunchBlocks', agentId], 'agent.launchBlocks', { target: agentId ?? '' }, agentId !== null)
+export function useAgentLaunchBlocks(agentId: string | null): DatedQuery<AgentLaunchBlocksOk> {
+  return dated(
+    useQuery({
+      queryKey: [ROOT, 'agentLaunchBlocks', agentId],
+      queryFn: () => agentClient.busCommand('agent.launchBlocks', { target: agentId ?? '' }),
+      enabled: agentId !== null,
+    }),
+  )
 }
 
 /** Reads in flight when a change signal came — each gets one more read once it settles. */
@@ -206,12 +243,14 @@ const followUps = new Set<string>()
 
 /**
  * Puts an agent preset edit's answer — the agent's view after the change — where `useAgentPresetsView(agentId)` reads it, without a
- * fetch. A read of it already in flight may predate the edit: it gets one more read once it settles.
+ * fetch. A read of it already in flight may predate the edit: it answers this view instead of its own, and gets one more read once
+ * it settles.
  */
 export function putAgentPresetsView(agentId: string, answer: AgentPresetsOk): void {
-  const key = [ROOT, 'agentPresets', agentId]
+  const key = agentPresetsKey(agentId)
   const query = libraryQueryClient.getQueryCache().find({ queryKey: key, exact: true })
   if (query !== undefined && query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
+  agentCommittedAt.set(agentId, ++agentClock)
   libraryQueryClient.setQueryData<AgentPresetsOk>(key, answer)
 }
 
@@ -291,5 +330,6 @@ export function refreshAgentPresets(agentId: string): Promise<void> {
 export function clearLibraryQueriesForTest(): void {
   followUps.clear()
   committedAt.clear()
+  agentCommittedAt.clear()
   libraryQueryClient.clear()
 }

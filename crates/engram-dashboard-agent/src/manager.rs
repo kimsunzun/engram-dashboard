@@ -115,10 +115,12 @@ impl SpawnOutcome {
 /// the set counts as shown.
 ///
 /// Notices are shown once per agent: only a set a reader was shown may be marked as seen, so only `Delivered` and an
-/// acknowledged `OnAcknowledgement` record the notice fingerprint ([`AgentProfile::notice_fingerprint`]). Either way
-/// the notices are returned and every launch logs them.
+/// acknowledged `OnAcknowledgement` record the notice fingerprint ([`AgentProfile::notice_fingerprint`]) — and an
+/// `OnAcknowledgement` of a changed empty set, which has nothing to show. Either way the notices are returned and every
+/// launch logs them.
 // ADR-0341
 // ADR-0491
+// ADR-0503 d2
 // TRD S25 §1-5 「Notices once per agent」
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeDelivery {
@@ -126,7 +128,7 @@ pub enum NoticeDelivery {
     Delivered,
     /// The caller shows them later (the screen's popup): a launch that started a process with a changed set answers a
     /// token ([`Activated::notice_token`]), and the set is recorded only when [`AgentManager::notices_shown`] gets it
-    /// back — a reply lost with its window records nothing.
+    /// back — a reply lost with its window records nothing. A changed empty set is recorded at once, with no token.
     OnAcknowledgement,
     /// The caller does not show them — nothing is recorded, so the next delivering caller still gets the set.
     Withheld,
@@ -157,8 +159,8 @@ pub struct Activated {
     /// this call launched nothing.
     // ADR-0491
     pub notices_changed: bool,
-    /// With [`NoticeDelivery::OnAcknowledgement`] and a changed set: what the caller hands back to
-    /// [`AgentManager::notices_shown`] once it showed the set. `None` otherwise.
+    /// With [`NoticeDelivery::OnAcknowledgement`] and a changed set that is not empty: what the caller hands back to
+    /// [`AgentManager::notices_shown`] once it showed the set. `None` otherwise, and when the agent was deleted meanwhile.
     // ADR-0491
     pub notice_token: Option<String>,
 }
@@ -773,8 +775,9 @@ pub struct AgentManager {
     early_exit_window: Duration,
 
     /// Per agent, the last notice set handed out with [`NoticeDelivery::OnAcknowledgement`] and not acknowledged yet. In
-    /// memory only: a daemon restart forgets it, so the set shows again on the next launch. ★A leaf★: nothing else is
-    /// locked while it is held.
+    /// memory only: a daemon restart forgets it, so the set shows again on the next launch. ★Lock order★: only the roster
+    /// lock ([`ProfileRegistry`]) may be taken while it is held ([`AgentManager::deliver_notices`] checks the profile under
+    /// it); it is never taken while the roster lock is held.
     // ADR-0491
     pending_notices: Mutex<HashMap<AgentId, PendingNotices>>,
 
@@ -1146,6 +1149,8 @@ impl AgentManager {
     // ADR-0491
     pub fn try_delete_agent(&self, id: AgentId) -> Result<(), PtyError> {
         self.profiles.try_remove(id).map_err(PtyError::Store)?;
+        // The profile goes before this lock is taken: `deliver_notices` inserts a token only while the profile exists,
+        //   under this lock, so a launch finishing around the delete leaves no token behind.
         sync::lock(&self.pending_notices).remove(&id);
         Ok(())
     }
@@ -1890,11 +1895,13 @@ impl AgentManager {
     /// `delivery` = whether the caller shows them. With [`NoticeDelivery::Delivered`] a success that started a process
     ///   (a fresh start, or a resume — incl. a resume request that opened a new conversation) records the notice
     ///   fingerprint; with [`NoticeDelivery::OnAcknowledgement`] such a success with a changed set answers a token
-    ///   ([`Activated::notice_token`]) and the set is recorded only when [`AgentManager::notices_shown`] gets it back. An
+    ///   ([`Activated::notice_token`]) and the set is recorded only when [`AgentManager::notices_shown`] gets it back —
+    ///   except a changed empty set, which gets no token and is recorded at once (ADR-0503 d2). An
     ///   activation that launched nothing (already running) or failed anywhere — before the process, or after it
     ///   (`EarlyVerdict::LinkFailed`, an early exit, a diagnosed resume failure) — records nothing and answers no token.
     // ADR-0341
     // ADR-0491
+    // ADR-0503 d2
     // TRD S25 §1-5 「Notices once per agent」
     /// `origin` = who asked ([`LaunchOrigin`]).
     pub fn activate_profile_reporting(
@@ -2026,12 +2033,14 @@ impl AgentManager {
     }
 
     /// The answer of a successful caller activation with its notices — and, by `delivery`, the record that this agent
-    /// has been shown this set (`Delivered`) or the token that records it later (`OnAcknowledgement` with a changed
-    /// set). A launch of the same agent replaces the token handed out before. `launched` is `None` when the activation
+    /// has been shown this set (`Delivered`, and `OnAcknowledgement` with a changed empty set — nothing to show) or the
+    /// token that records it later (`OnAcknowledgement` with another changed set). A launch of the same agent replaces
+    /// the token handed out before; an agent deleted meanwhile gets no token. `launched` is `None` when the activation
     /// launched nothing.
     /// ★Call only on a success the caller is answered with★ — a failure must not mark the set as seen.
     // ADR-0341
     // ADR-0491
+    // ADR-0503 d2
     fn deliver_notices(
         &self,
         info: AgentInfo,
@@ -2048,20 +2057,36 @@ impl AgentManager {
             baseline: launched.baseline,
             fingerprint: launched.fingerprint,
         };
+        // Run notices are outside the fingerprint, so a set with only run notices is the empty set too.
+        let empty = set.fingerprint == crate::launch::notice_fingerprint(&[]);
         let mut table = sync::lock(&self.pending_notices);
         let notice_token = match delivery {
-            NoticeDelivery::OnAcknowledgement if changed => {
-                let token = uuid::Uuid::new_v4().to_string();
-                table.insert(
-                    id,
-                    PendingNotices {
-                        token: token.clone(),
-                        set,
-                    },
-                );
-                Some(token)
+            NoticeDelivery::OnAcknowledgement if changed && !empty => {
+                // `try_delete_agent` removes the profile, then the token under this lock — checked under it, a token is
+                //   never inserted after that removal.
+                if self.profiles.get(id).is_some() {
+                    let token = uuid::Uuid::new_v4().to_string();
+                    table.insert(
+                        id,
+                        PendingNotices {
+                            token: token.clone(),
+                            set,
+                        },
+                    );
+                    Some(token)
+                } else {
+                    tracing::debug!(agent = %id, "notices pending: the agent is gone — no token");
+                    None
+                }
             }
             NoticeDelivery::Delivered => {
+                table.remove(&id);
+                drop(table);
+                self.record_shown(id, set);
+                None
+            }
+            // ADR-0503 d2: a changed empty set has nothing to show, so it counts as shown at once.
+            NoticeDelivery::OnAcknowledgement if changed => {
                 table.remove(&id);
                 drop(table);
                 self.record_shown(id, set);
@@ -4237,12 +4262,18 @@ mod tests {
 
     /// ★A launch that is not acknowledged drops the token handed out before★ — reply-recorded and withheld alike, in
     /// the same incarnation (no epoch bump, so the record's compare-and-set alone would not stop the old token), and
-    /// so does deleting the agent.
+    /// so does deleting the agent; a launch that finishes after the delete hands out none.
     // ADR-0491
     #[test]
     fn a_later_launch_or_a_delete_drops_the_unacknowledged_token() {
         let manager = bare_manager();
         let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
         let info = || manager.agent_info_by_id(id).expect("the fixture's session");
         for later in [NoticeDelivery::Delivered, NoticeDelivery::Withheld] {
             let token = manager
@@ -4271,6 +4302,60 @@ mod tests {
         assert_eq!(pending_token(&manager, id), Some(token));
         manager.try_delete_agent(id).expect("the delete saves");
         assert_eq!(pending_token(&manager, id), None, "the delete drops it");
+
+        // An activation that waited past the delete (the session is still in the roster) answers its notices but
+        //   leaves no token behind.
+        let late = manager.deliver_notices(
+            info(),
+            Some(changed_set(4, "z")),
+            NoticeDelivery::OnAcknowledgement,
+        );
+        assert_eq!(late.notice_token, None, "no token for a deleted agent");
+        assert_eq!(pending_token(&manager, id), None, "no orphan token");
+    }
+
+    /// A changed empty set has nothing to show, so an acknowledging caller gets no token and the set is recorded at
+    /// once — also when the launch carries run notices, which are outside the fingerprint.
+    // ADR-0503 d2
+    #[test]
+    fn a_changed_empty_set_is_recorded_at_once_without_a_token() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        profile.epoch = 4;
+        profile.notice_fingerprint = Some("x".to_string());
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let run = Notice {
+            code: crate::launch::CODEX_HOOKS_UNTRUSTED.to_string(),
+            args: serde_json::json!({}),
+            line: None,
+        };
+        let empty = LaunchNotices {
+            epoch: 4,
+            fingerprint: crate::launch::notice_fingerprint(&[]),
+            notices: vec![run.clone()],
+            baseline: Some("x".to_string()),
+        };
+        let info = manager.agent_info_by_id(id).expect("the fixture's session");
+        let answered =
+            manager.deliver_notices(info, Some(empty), NoticeDelivery::OnAcknowledgement);
+        assert!(answered.notices_changed);
+        assert_eq!(
+            answered.notices,
+            [run],
+            "the run notices are still answered"
+        );
+        assert_eq!(answered.notice_token, None);
+        assert_eq!(pending_token(&manager, id), None);
+        assert_eq!(
+            manager.profiles.get(id).and_then(|p| p.notice_fingerprint),
+            Some(String::new()),
+            "recorded at once"
+        );
     }
 
     /// ★A delivered `Ready` finishes the decision **on the spot**★ — no window wait. A large backstop is given and the elapsed time measured; a decision that waits for time again is caught here.

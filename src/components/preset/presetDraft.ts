@@ -30,6 +30,11 @@ export const TAGGED_SECTIONS: ReadonlySet<DraftSection> = new Set(['instructions
 export interface DraftEntry {
   path: string
   backend: string | null
+  /**
+   * A settings row's field names as `preset.get` read its file — the backends it has settings for (ADR-0503 d5); absent = not
+   * read (another list, a row added in this draft, or a file that did not read). Not part of the draft's edits or its save.
+   */
+  fields?: readonly string[]
 }
 
 export type DraftLists = Record<DraftSection, DraftEntry[]>
@@ -78,7 +83,8 @@ export type DraftEdit =
 
 /** The lists of a preset as `preset.get` / `preset.save` answer it. */
 export function listsOf(view: Pick<PresetGetOk, DraftSection>): DraftLists {
-  const entries = (rows: { path: string; backend?: string | null }[]) => rows.map(r => ({ path: r.path, backend: r.backend ?? null }))
+  const entries = (rows: { path: string; backend?: string | null; fields?: string[] | null }[]) =>
+    rows.map(r => ({ path: r.path, backend: r.backend ?? null, ...(r.fields != null ? { fields: r.fields } : {}) }))
   return {
     presets: entries(view.presets),
     instructions: entries(view.instructions),

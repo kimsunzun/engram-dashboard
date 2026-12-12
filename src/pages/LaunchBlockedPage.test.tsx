@@ -286,6 +286,20 @@ describe("LaunchBlockedPage — the shell's rows after a reuse", () => {
     expect(screen.getByRole('alert').textContent).toContain('daemon gone')
   })
 
+  it('drop once the re-reads answered, though they answered before the newer view was drawn', async () => {
+    await mount()
+    await advance()
+    expect(shellReasons()).toEqual([])
+    await act(async () => {
+      emitTo(LABEL, NEWER)
+      // The re-reads land while the push's render is still pending.
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await advance()
+    expect(calls('agent.presets')).toHaveLength(2)
+    expect(shellReasons()).toEqual([])
+  })
+
   it("take at most the problem list's share of the window and scroll past it", async () => {
     daemon.attach.mockImplementation(() => new Promise<void>(() => {}))
     await mount()
@@ -373,6 +387,14 @@ describe("LaunchBlockedPage — the editor's no-card mode", () => {
 
 describe('LaunchBlockedPage — closing', () => {
   const closes = () => shellCalls('close_launch_blocked').length
+
+  it("the editor's root takes the focus when it first shows — no re-read for it — and Esc there closes the window", async () => {
+    await mount()
+    expect(document.activeElement).toBe(editor())
+    expect(calls('agent.presets')).toHaveLength(1)
+    fireEvent.keyDown(editor()!, { key: 'Escape' })
+    expect(closes()).toBe(1)
+  })
 
   it('closes through the shell with × and with Esc; another key does not', async () => {
     await mount()

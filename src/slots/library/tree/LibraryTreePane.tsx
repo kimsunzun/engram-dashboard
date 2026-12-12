@@ -17,9 +17,10 @@ import { Tree, type NodeApi, type NodeRendererProps, type TreeApi } from 'react-
 
 import { pickFolder } from '../../../api/localOs'
 import { graphFailureText, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
-import ContextMenu, { type ContextMenuItem } from '../../../components/ui/ContextMenu'
+import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { useConfirm } from '../../../components/ui/ConfirmDialog'
 import { t } from '../../../i18n'
+import { isMenuKey } from '../../../lib/contextMenuKey'
 import { kindIcon } from '../kindIcon'
 import { useLibraryFolders } from '../libraryQueries'
 import { useLibraryCollapse } from '../libraryViewStore'
@@ -45,7 +46,7 @@ const ROW_HEIGHT = 24
 const INDENT = 14
 const ICON_BUTTON = 'rounded p-0.5 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
-type Menu = { x: number; y: number; items: ContextMenuItem[] }
+type Menu = { at: ContextMenuPlace; items: ContextMenuItem[] }
 type Prompt = { kind: 'add'; path: string } | { kind: 'rename'; mount: string }
 type Alert = { text: string; detail?: string }
 
@@ -195,11 +196,12 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
     )
   }
 
-  const openRowMenu = (e: ReactMouseEvent, row: TreeRow) => {
+  const openRowMenu = (row: TreeRow, at: ContextMenuPlace) => setMenu({ at, items: rowMenu(row) })
+  const onRowContextMenu = (e: ReactMouseEvent, row: TreeRow) => {
     e.preventDefault()
     // The row menu wins over the slot's own menu.
     e.stopPropagation()
-    setMenu({ x: e.clientX, y: e.clientY, items: rowMenu(row) })
+    openRowMenu(row, { x: e.clientX, y: e.clientY })
   }
 
   const title = t('slot.libraryTitle', { number: String(number) })
@@ -211,7 +213,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         onContextMenu={e => {
           e.preventDefault()
           e.stopPropagation()
-          setMenu({ x: e.clientX, y: e.clientY, items: [{ id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(null) }] })
+          setMenu({ at: { x: e.clientX, y: e.clientY }, items: [{ id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(null) }] })
         }}
       >
         <button
@@ -235,8 +237,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           onClick={e => {
             const r = e.currentTarget.getBoundingClientRect()
             setMenu({
-              x: r.left,
-              y: r.bottom,
+              at: { x: r.left, y: r.bottom },
               items: [
                 {
                   id: 'show-builtin',
@@ -271,12 +272,13 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
               </button>
             </div>
           )}
-          <RowContext.Provider value={{ folder: view.folder, onMenu: openRowMenu }}>
+          <RowContext.Provider value={{ folder: view.folder, onMenu: onRowContextMenu }}>
             <MountTree
               rows={rows}
               folder={view.folder}
               expanded={view.expanded}
               onNavigate={id => shown(actions.navigate(id))}
+              onRowMenu={openRowMenu}
               onExpanded={next => {
                 const write = actions.setLayout({ expanded: [...next] })
                 shown(write)
@@ -286,7 +288,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           </RowContext.Provider>
         </>
       )}
-      {menu !== null && <ContextMenu x={menu.x} y={menu.y} items={menu.items} markerPrefix="library-tree-menu" onClose={() => setMenu(null)} />}
+      {menu !== null && <ContextMenu {...menu.at} items={menu.items} markerPrefix="library-tree-menu" onClose={() => setMenu(null)} />}
       {prompt !== null && (
         <MountNamePrompt
           testId={prompt.kind === 'add' ? 'library-mount-add' : 'library-mount-rename-name'}
@@ -333,12 +335,15 @@ function MountTree({
   folder,
   expanded,
   onNavigate,
+  onRowMenu,
   onExpanded,
 }: {
   rows: TreeRow[]
   folder: string | null
   expanded: readonly string[]
   onNavigate: (id: string) => void
+  /** The Menu key or Shift+F10 on the focused row: its right-click menu, at `at`. */
+  onRowMenu: (row: TreeRow, at: ContextMenuPlace) => void
   /** Writes the whole open set; rejects when the shell refused it. */
   onExpanded: (next: readonly string[]) => Promise<void>
 }) {
@@ -421,10 +426,23 @@ function MountTree({
       ref={boxRef}
       className="min-h-0 flex-1"
       onKeyDown={e => {
-        // react-arborist's Enter renames and is off (no onRename); here it shows the focused folder.
-        if (e.key !== 'Enter') return
         const focused = treeRef.current?.focusedNode
-        if (focused) onNavigate(focused.id)
+        if (!focused) return
+        if (isMenuKey(e.key, e.shiftKey)) {
+          // Attached to the focused row's rectangle (under it, or above it clear of it); at the tree's top when that row is scrolled out
+          //   of the drawn window. The Menu key's contextmenu should land in the menu, which swallows it (`ContextMenu.tsx`) — read from
+          //   Chromium's code (sent on keyup) and the menu taking the focus in a requestAnimationFrame; unverified in WebView2 (QA, live).
+          const rowEl = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-library-tree-row]')].find(
+            r => r.dataset.libraryTreeRow === focused.id,
+          )
+          const box = (rowEl ?? e.currentTarget).getBoundingClientRect()
+          onRowMenu(focused.data, rowEl ? { rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } } : { x: box.left, y: box.top })
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+        // react-arborist's Enter renames and is off (no onRename); here it shows the focused folder.
+        if (e.key === 'Enter') onNavigate(focused.id)
       }}
     >
       <Tree<TreeRow>

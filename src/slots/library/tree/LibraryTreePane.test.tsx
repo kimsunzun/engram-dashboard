@@ -463,6 +463,47 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
   })
 })
 
+describe('LibraryTreePane — the row menu by keyboard (PRD R50)', () => {
+  const menuBox = () => document.querySelector<HTMLElement>('[role="menu"]')
+
+  it("the Menu key or Shift+F10 opens the focused row's menu under the row; Esc closes it and the focus goes back to the tree", async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/review')
+    fireEvent.click(row('team/review'))
+    const tree = document.activeElement as HTMLElement
+    expect(tree.contains(row('team/review'))).toBe(true)
+    vi.spyOn(row('team/review'), 'getBoundingClientRect').mockReturnValue(new DOMRect(14, 24, 200, 24))
+    fireEvent.keyDown(tree, { key: 'F10' })
+    expect(menuBox()).toBeNull()
+    fireEvent.keyDown(tree, { key: 'F10', shiftKey: true })
+    expect(menuIds()).toEqual(['show-in-graph', 'refresh'])
+    // Under the row (bottom 48), at its left edge.
+    expect(menuBox()!.style.left).toBe('14px')
+    expect(parseFloat(menuBox()!.style.top)).toBeGreaterThanOrEqual(48)
+    await waitFor(() => expect(document.activeElement).toBe(menuBox()))
+    fireEvent.keyDown(menuBox()!, { key: 'Escape' })
+    expect(menuBox()).toBeNull()
+    expect(document.activeElement).toBe(tree)
+    fireEvent.keyDown(tree, { key: 'ContextMenu' })
+    expect(menuIds()).toEqual(['show-in-graph', 'refresh'])
+  })
+
+  it('a row with no room below gets its keyboard menu above it, clear of the row', async () => {
+    daemon.folders = [{ path: 'team/review', name: 'review', skill: true, hook: false }]
+    await shown(viewOf({ expanded: ['team'] }), [mount('team')], 'team/review')
+    fireEvent.click(row('team/review'))
+    const tree = document.activeElement as HTMLElement
+    const bottom = window.innerHeight
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this.dataset.libraryTreeRow === 'team/review' ? new DOMRect(14, bottom - 30, 200, 24) : new DOMRect(0, 0, 300, bottom)
+    })
+    fireEvent.keyDown(tree, { key: 'F10', shiftKey: true })
+    expect(parseFloat(menuBox()!.style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+    rects.mockRestore()
+  })
+})
+
 describe('LibraryTreePane — "Show in reference graph" (OD6 · Q10 · Q11)', () => {
   const separatorBefore = (id: string) => menuItem(id)!.parentElement!.querySelector(':scope > [role="separator"]') !== null
 

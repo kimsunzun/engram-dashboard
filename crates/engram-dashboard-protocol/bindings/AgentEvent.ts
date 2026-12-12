@@ -54,8 +54,9 @@ notices?: Array<unknown>,
 /**
  * Present only for a popup-acknowledged activation — `SpawnByCwd` with [`SpawnDelivery::PopupAcknowledged`], and
  * every `Spawn` and `SpawnProfile` — when this launch's notice set differs from the one the agent was last
- * recorded as shown: the screen sends it back in `agent.noticesShown` once the set is shown (an empty set
- * without a popup), and only then is it recorded. Opaque — compare nothing in it.
+ * recorded as shown and the set is not empty: the screen sends it back in `agent.noticesShown` once the set is
+ * shown, and only then is it recorded. A changed empty set gets no token — it is recorded at once (ADR-0503 d2).
+ * Opaque — compare nothing in it.
  */
 notice_token?: string, 
 /**

@@ -6,6 +6,7 @@
 
 import type { LaunchNoticeRow, ProblemRow } from '../api/busTypes'
 import { t } from '../i18n'
+import { displayOsPath } from './osPath'
 
 /** Shown items before "and N more" in a long list — the daemon's own notice wording names three. */
 const LISTED_AT_MOST = 3
@@ -33,6 +34,12 @@ function record(args: unknown): Record<string, unknown> | null {
 function text(args: Record<string, unknown>, key: string): string | null {
   const v = args[key]
   return typeof v === 'string' ? escapeControls(v) : null
+}
+
+/** The OS path at `key` as shown (`displayOsPath`), escaped; `null` when absent or not a string. */
+function osPath(args: Record<string, unknown>, key: string): string | null {
+  const v = args[key]
+  return typeof v === 'string' ? escapeControls(displayOsPath(v)) : null
 }
 
 /** The strings of the list at `key`, escaped — `[]` when absent, `null` when it is not a list of strings (`null` included). */
@@ -141,7 +148,7 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
     }
     // ADR-0341
     case 'codex-terminal-folder-omitted': {
-      const folder = text(args, 'folder')
+      const folder = osPath(args, 'folder')
       const items = texts(args, 'items')
       if (folder === null || items === null) return null
       return items.length === 0
@@ -174,14 +181,14 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
       return hooksUntrusted(args)
     // ADR-0364
     case 'folder-listing-partial': {
-      const folder = text(args, 'folder')
+      const folder = osPath(args, 'folder')
       return folder === null
         ? null
         : t('launch.folderListingPartial', { folder, cap: FOLDER_LISTING_CAP.toLocaleString('en-US') })
     }
     // ADR-0364
     case 'folder-listing-skipped': {
-      const folder = text(args, 'folder')
+      const folder = osPath(args, 'folder')
       const paths = texts(args, 'paths')
       if (folder === null || paths === null || paths.length === 0) return null
       return t('launch.folderListingSkipped', { folder, paths: shortList(paths) })
@@ -205,7 +212,7 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
             ? t('launch.placeListedLine', { preset, line: String(row.line) })
             : t('launch.placeListed', { preset })
       return item.startsWith(FOLDER_ITEM_PREFIX)
-        ? t('launch.missingFolderSkipped', { folder: item.slice(FOLDER_ITEM_PREFIX.length), place })
+        ? t('launch.missingFolderSkipped', { folder: displayOsPath(item.slice(FOLDER_ITEM_PREFIX.length)), place })
         : t('launch.missingItemSkipped', { item, place })
     }
     // ADR-0387 · ADR-0400 decision 19
@@ -232,10 +239,13 @@ export function launchNoticeText(row: LaunchNoticeRow): string {
   return noticeOwnText(row) ?? escapeControls(row.text)
 }
 
+/** What a row is about; a folder entry's and the working folder's path are shown as OS paths (`displayOsPath`). */
 function itemSubject(item: string): string {
-  if (item.startsWith(FOLDER_ITEM_PREFIX)) return t('launch.subjectFolder', { path: item.slice(FOLDER_ITEM_PREFIX.length) })
+  if (item.startsWith(FOLDER_ITEM_PREFIX)) {
+    return t('launch.subjectFolder', { path: displayOsPath(item.slice(FOLDER_ITEM_PREFIX.length)) })
+  }
   if (item.startsWith(WORKING_FOLDER_PREFIX))
-    return t('launch.subjectWorkingFolder', { path: item.slice(WORKING_FOLDER_PREFIX.length) })
+    return t('launch.subjectWorkingFolder', { path: displayOsPath(item.slice(WORKING_FOLDER_PREFIX.length)) })
   if (item.startsWith(COMMAND_LINE_PREFIX))
     return t('launch.subjectCommandLine', { backend: item.slice(COMMAND_LINE_PREFIX.length) })
   return item

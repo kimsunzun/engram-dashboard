@@ -1320,6 +1320,7 @@ fn entry_row(row: PresetRow) -> PresetEntryRow {
         backend: row.backend,
         line: row.line,
         state: row.state.map(reason_row),
+        fields: row.fields,
     }
 }
 
@@ -2859,6 +2860,7 @@ mod tests {
                 backend: None,
                 line: 5,
                 state: None,
+                fields: None,
             }
         );
         let gone = &view.instructions[1];
@@ -2893,6 +2895,27 @@ mod tests {
             (view.problems.len(), view.conflicts.len()),
             (body.problems.len(), body.conflicts.len())
         );
+    }
+
+    /// A settings row says which backend fields its file has, in file order; a settings row whose file is not there and
+    /// a row of another list say nothing.
+    // ADR-0503 d5
+    #[test]
+    fn preset_get_names_the_backend_fields_of_a_settings_row() {
+        let w = World::new(Vec::new());
+        w.put("rules/a.md", "A");
+        w.put(
+            "s.yaml",
+            "kind: settings\nversion: 1\ncodex: {}\nclaude: {}\n",
+        );
+        w.put(
+            "p.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/rules/a.md\nsettings:\n  - library/s.yaml\n  - library/gone.yaml\n",
+        );
+        let view = w.port().preset_get("library/p.yaml").expect("view");
+        let fields: Vec<_> = view.settings.iter().map(|row| row.fields.clone()).collect();
+        assert_eq!(fields, [Some(strings(&["codex", "claude"])), None]);
+        assert_eq!(view.instructions[0].fields, None);
     }
 
     /// Every preset `path` that is not a library path refuses `InvalidArgument` · `item-path-invalid` before any body

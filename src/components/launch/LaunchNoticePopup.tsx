@@ -10,7 +10,7 @@
 //   command's result, so there is nothing for it to close.
 // The queue and the acknowledgement are `src/lib/launchNoticeQueue.ts`.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import { t } from '../../i18n'
 import { launchNoticeText } from '../../lib/launchText'
@@ -25,9 +25,13 @@ import {
 import { useAgentStore } from '../../store/agentStore'
 import { agentTreeName } from '../agent/mergeTreeNodes'
 import { BOTTOM_RIGHT_COLUMN_ATTR, registerColumnItem, useColumnViewport } from '../ui/BottomRightColumn'
+import { useModalOpen } from '../ui/modalStack'
 
 /** How long a popup stays while nothing holds it. */
 export const LAUNCH_NOTICE_HIDE_MS = 12_000
+
+/** The part of a popup that must be inside the column's viewport for it to count as in view. */
+const LAUNCH_NOTICE_IN_VIEW_RATIO = 0.5
 
 const POPUP_ATTR = 'data-launch-notice'
 const COLUMN = `[${BOTTOM_RIGHT_COLUMN_ATTR}]`
@@ -64,8 +68,11 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
   const viewport = useColumnViewport()
   const [hovered, setHovered] = useState(false)
   const [focusInside, setFocusInside] = useState(false)
+  /** Counts the times the focus left the popup — each one restarts the full 12 s. */
+  const [focusLeft, setFocusLeft] = useState(0)
   const [active, setActive] = useState(windowActive)
   const [inView, setInView] = useState(false)
+  const underModal = useModalOpen()
   /** The revision this popup acknowledged — once per entry, kept as long as the popup lives. */
   const acknowledgedRevision = useRef<number | null>(null)
   const name = useAgentStore((s) => agentTreeName(entry.agentId, s.agents, s.profiles)) ?? entry.agentId
@@ -73,7 +80,8 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
   // ADR-0491 decision 1: displayed to the person = rendered in a visible window that has the focus, inside the column's
   //   viewport. A minimized WebView2 window can still report `visibilityState` 'visible' (tauri-apps/tauri#10592), so the
   //   window focus is part of it; a popup below the column's fold is not displayed until it scrolls into view.
-  const displayed = active && inView
+  // ADR-0503 d3: in view = at least half of it inside the viewport, and not under an open modal (`modalStack.ts`).
+  const displayed = active && inView && !underModal
   const held = hovered || focusInside || !displayed
 
   // The newest popup comes in nearest the corner; scrolling it into view moves no focus.
@@ -86,7 +94,10 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
   useEffect(() => {
     const box = root.current
     if (viewport === null || box === null) return
-    const observer = new IntersectionObserver(([seen]) => setInView(seen.isIntersecting), { root: viewport })
+    const observer = new IntersectionObserver(
+      ([seen]) => setInView(seen.isIntersecting && seen.intersectionRatio >= LAUNCH_NOTICE_IN_VIEW_RATIO),
+      { root: viewport, threshold: [LAUNCH_NOTICE_IN_VIEW_RATIO] },
+    )
     observer.observe(box)
     return () => observer.disconnect()
   }, [viewport])
@@ -113,9 +124,23 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
 
   useEffect(() => {
     if (held) return
-    const timer = setTimeout(() => dismissLaunchNotice(entry.agentId), LAUNCH_NOTICE_HIDE_MS)
+    const timer = setTimeout(() => {
+      // React drops the focus event of a focus moved during its commit (another popup's removal — the layout cleanup below
+      //   sends the focus here), so `focusInside` can miss it: the focus is checked again before the popup goes.
+      if (root.current?.contains(document.activeElement)) setFocusInside(true)
+      else dismissLaunchNotice(entry.agentId)
+    }, LAUNCH_NOTICE_HIDE_MS)
     return () => clearTimeout(timer)
-  }, [held, entry.agentId, entry.revision])
+  }, [held, entry.agentId, entry.revision, focusLeft])
+
+  // A popup taken off without its close (the queue drops a set never displayed — `launchNoticeQueue.ts` `queueLaunchNotices`)
+  //   still puts the focus back, never on <body>. A layout cleanup runs while the popup is still in the document.
+  useLayoutEffect(() => {
+    const box = root.current
+    return () => {
+      if (box?.contains(document.activeElement)) returnFocusFrom(box)
+    }
+  }, [])
 
   const close = () => {
     const box = root.current
@@ -125,7 +150,13 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
 
   // Focus inside = where the document's focus is, not the last blur: the window losing the focus blurs the element but keeps it
   //   the document's active element, and the popup stays held. The check waits for the blur to finish moving the focus.
-  const recheckFocus = () => queueMicrotask(() => setFocusInside(root.current?.contains(document.activeElement) ?? false))
+  // A focus that leaves restarts the full 12 s even when `focusInside` never saw it arrive (a focus moved during a commit).
+  const recheckFocus = () =>
+    queueMicrotask(() => {
+      const inside = root.current?.contains(document.activeElement) ?? false
+      setFocusInside(inside)
+      if (!inside) setFocusLeft((n) => n + 1)
+    })
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape') return

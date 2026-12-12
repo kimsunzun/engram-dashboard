@@ -22,10 +22,12 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 
+use engram_dashboard_command::ErrorCode;
 use engram_dashboard_protocol::AgentBackendKind;
 use uuid::Uuid;
 
 use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
+use engram_dashboard_lib::commands::reference_graph::open_refusal;
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
     MoveStep, NewWindow, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync, TabBarSpot,
@@ -1680,6 +1682,8 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
         apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
             .unwrap_err();
 
+    assert_eq!(open_refusal(err.clone()).code(), ErrorCode::Internal);
+    let err = err.to_string();
     assert!(err.contains("deadline"), "err={err}");
     assert_eq!(
         tree::find_slot(&w.snapshot(view).layout, slot),
@@ -1688,14 +1692,27 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
     assert_eq!(w.layout_events(), 0);
 }
 
-/// No empty slot in main's active tab: refused with the way out (`layout.setSlotContent` into an occupied area).
+/// No empty slot in main's active tab: a typed refusal (ADR-0503 d7) with the way out (`layout.setSlotContent` into an occupied
+/// area); the Tauri adapter answers it as CONFLICT with the reason the screen words, the text unchanged.
 #[test]
 fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
     let w = World::new();
     let (_view, _slot, _content) = w.view_with_filled_slot();
 
-    let err = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+    let refused = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
 
+    assert!(
+        matches!(refused, apply::OpenGraphError::NoEmptySlot(_)),
+        "{refused:?}"
+    );
+    let err = refused.to_string();
+    let answer = open_refusal(refused);
+    assert_eq!(answer.code(), ErrorCode::Conflict);
+    assert_eq!(answer.message(), err);
+    assert_eq!(
+        answer.args().and_then(|args| args.get("reason")),
+        Some(&serde_json::json!("no-empty-slot"))
+    );
     assert!(err.contains("no empty slot"), "err={err}");
     assert!(
         err.contains("layout.setSlotContent <area> --content ReferenceGraph"),

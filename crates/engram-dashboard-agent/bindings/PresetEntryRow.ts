@@ -20,4 +20,10 @@ line: number,
  * `hook-shape-invalid`, `wrong-kind`, `builtin-in-library-preset`, `preset-cycle`; `null` = it reads. What an
  * inner preset reaches is in `problems`.
  */
-state?: ReasonRow | null, };
+state?: ReasonRow | null, 
+/**
+ * A settings entry's top-level field names in file order (`kind` · `version` · `description` aside) — a backend's
+ * word names its settings (an agent of another backend loads nothing of those), and a name no backend knows is listed
+ * too; `null` = not a settings entry, or its file was not read.
+ */
+fields?: Array<string> | null, };

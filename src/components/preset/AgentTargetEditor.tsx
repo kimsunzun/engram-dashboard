@@ -6,8 +6,8 @@
 //   bus command (`useAgentPresetEdits`) — the host turns them on (`AgentTargetEdits`); one left off draws no control.
 // The problem list = `agent.presets` `conflicts` + `problems`, the agent-level rows of `agent.launchBlocks` (working folder ·
 //   command line — the launch check alone runs them) and the codex terminal omission notices as ⚠ lines (SD19, with ⚠ on the rows
-//   they name and on a folded preset row holding one). Rows tagged for another backend are dimmed with the reason in a tooltip, no
-//   mark (SD24).
+//   they name and on a folded preset row holding one). Rows not loaded for this agent are dimmed with the reason in a tooltip, no
+//   mark (SD24): rows tagged for another backend, and settings rows with fields for other backends only (ADR-0503 d5).
 // The two areas fold through one set shared by every agent preset slot (`agentPresets.setCollapse` — the LLM's command; the head
 //   follows the shell's `agent-presets:collapse` notice); a folded area's content stays mounted, hidden. A detail card attaches
 //   outside the host slot's right edge (PRD L186) and a double-click goes through the shell's find-and-focus (`DetailFlyout` `agent`).
@@ -133,6 +133,7 @@ export default function AgentTargetEditor({
   const { view: read, blocks, rootGeneration } = useAgentPresets(agentId)
   const [note, setNote] = useState<string | null>(null)
   const [selected, setSelected] = useState<SelectedRow | null>(null)
+  const { expanded, toggle, focusKey, flashKey, onFocused, goTo, renameKeys } = useRowFocus()
   const presetEdits = useAgentPresetEdits({
     agentId,
     rootRef,
@@ -141,6 +142,7 @@ export default function AgentTargetEditor({
     edits: agentEdits,
     selected,
     say: setNote,
+    onRelinked: renameKeys,
   })
   const view = presetEdits.view
   const collapse = useAgentPresetsCollapse()
@@ -176,7 +178,6 @@ export default function AgentTargetEditor({
   )
   const noticeInside = useCallback((key: string) => [...omitted.keys()].some(k => isInside(k, key)), [omitted])
 
-  const { expanded, toggle, focusKey, flashKey, onFocused, goTo } = useRowFocus()
   const [fieldFocus, setFieldFocus] = useState(false)
   const onFieldFocused = useCallback(() => setFieldFocus(false), [])
 

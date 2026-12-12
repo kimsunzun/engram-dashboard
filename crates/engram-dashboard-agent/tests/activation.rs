@@ -1474,8 +1474,10 @@ fn acknowledging(manager: &AgentManager, profile: &AgentProfile) -> Activated {
 
 /// An acknowledging caller's set is recorded only when its token comes back (`notices_shown`): a wrong token, a
 /// repeat, a token a later launch replaced, and one a reply-recorded launch overtook record nothing; a changed empty
-/// set has a token too (X → none → X shows X again); an unchanged set has none.
+/// set has nothing to show and is recorded at once, with no token (X → none → X shows X again); an unchanged set has
+/// none.
 // ADR-0491
+// ADR-0503 d2
 #[test]
 fn an_acknowledged_activation_records_only_when_its_latest_token_comes_back() {
     let (manager, kits, profiles) = noticing_manager("notices-ack");
@@ -1520,12 +1522,15 @@ fn an_acknowledged_activation_records_only_when_its_latest_token_comes_back() {
     kits.set(Vec::new());
     let emptied = acknowledging(&manager, &profile);
     assert!(emptied.notices.is_empty() && emptied.notices_changed);
-    let token = emptied
-        .notice_token
-        .expect("a changed empty set has a token");
-    assert_eq!(recorded(&profiles, id), Some(notice_fingerprint(&x)));
-    assert!(manager.notices_shown(id, &token));
-    assert_eq!(recorded(&profiles, id), Some(String::new()));
+    assert_eq!(
+        emptied.notice_token, None,
+        "a changed empty set has nothing to acknowledge"
+    );
+    assert_eq!(
+        recorded(&profiles, id),
+        Some(String::new()),
+        "a changed empty set is recorded at once"
+    );
     kill_and_reap(&manager, id);
 
     kits.set(x.clone());

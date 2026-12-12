@@ -1,6 +1,9 @@
 // ADR-0491 decision 7 · PRD R58 · SD46: the launch-notice popup — its rows, the acknowledgement once on screen, the 12 s timer
 //   held by hover, focus and an inactive window, × and Esc, and where the focus goes when it closes.
+// ADR-0503 d3: on screen = at least half of it in the column's view and not under an open modal.
 
+import { useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,10 +13,12 @@ vi.mock('../../api/clientFactory', () => ({ agentClient: { busCommand } }))
 import type { LaunchNoticeRow } from '../../api/busTypes'
 import type { AgentInfo } from '../../api/types'
 import { setLanguage } from '../../i18n'
+import { ko } from '../../i18n/ko'
 import { queueLaunchNotices, useLaunchNoticeQueue } from '../../lib/launchNoticeQueue'
 import { launchNoticeText } from '../../lib/launchText'
 import { useAgentStore } from '../../store/agentStore'
 import { BottomRightColumn } from '../ui/BottomRightColumn'
+import { useModalLayer } from '../ui/modalStack'
 import { LAUNCH_NOTICE_HIDE_MS } from './LaunchNoticePopup'
 
 const ROW = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: a skipped' }
@@ -25,33 +30,56 @@ let windowFocused = true
 /** Whether a newly observed popup reports itself inside the column's viewport at once. */
 let observedInView = true
 
+interface FakeEntry {
+  isIntersecting: boolean
+  intersectionRatio: number
+  target: Element
+}
+
 /** Stands in for the browser's IntersectionObserver (jsdom has none): the test says what is in view. */
 class FakeIntersectionObserver {
   static all: FakeIntersectionObserver[] = []
   readonly targets: Element[] = []
   constructor(
-    readonly callback: (entries: { isIntersecting: boolean; target: Element }[]) => void,
-    readonly options: { root?: Element | null },
+    readonly callback: (entries: FakeEntry[]) => void,
+    readonly options: { root?: Element | null; threshold?: number | number[] },
   ) {
     FakeIntersectionObserver.all.push(this)
   }
   observe(target: Element): void {
     this.targets.push(target)
-    if (observedInView) this.callback([{ isIntersecting: true, target }])
+    if (observedInView) this.callback([{ isIntersecting: true, intersectionRatio: 1, target }])
   }
   disconnect(): void {
     this.targets.length = 0
   }
 }
 
-/** The popup of `agentId` scrolls in or out of the column's viewport. */
-function inView(agentId: string, on: boolean): void {
+/** `ratio` of the popup of `agentId` is now inside the column's viewport (0 = none of it). */
+function visiblePart(agentId: string, ratio: number): void {
   const popup = popupOf(agentId)!
   act(() => {
     for (const observer of FakeIntersectionObserver.all) {
-      if (observer.targets.includes(popup)) observer.callback([{ isIntersecting: on, target: popup }])
+      if (observer.targets.includes(popup)) observer.callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, target: popup }])
     }
   })
+}
+
+/** The popup of `agentId` scrolls wholly in or out of the column's viewport. */
+function inView(agentId: string, on: boolean): void {
+  visiblePart(agentId, on ? 1 : 0)
+}
+
+/** A modal overlay on the window's modal stack while mounted — the overlay a portal into the body, as `Modal` renders it. */
+function FakeModal() {
+  const overlay = useRef<HTMLDivElement>(null)
+  useModalLayer(overlay)
+  return createPortal(
+    <div ref={overlay}>
+      <button type="button">in the modal</button>
+    </div>,
+    document.body,
+  )
 }
 
 const scrollIntoView = vi.fn()
@@ -148,7 +176,7 @@ describe('LaunchNoticePopup — content and acknowledgement', () => {
     setLanguage('ko')
     mount()
     show('a1')
-    expect(popupOf('a1')!.getAttribute('aria-label')).toBe('실행 알림 - alpha')
+    expect(popupOf('a1')!.getAttribute('aria-label')).toBe(ko.launchNotice.title.replace('{agent}', 'alpha'))
   })
 
   it('an agent the tree does not know is titled by its id', () => {
@@ -214,11 +242,141 @@ describe('LaunchNoticePopup — content and acknowledgement', () => {
     expect(popupOf('a1')).toBeNull()
   })
 
+  it('a sliver in view does not count: no acknowledgement and no timer until at least half of it is in view', () => {
+    observedInView = false
+    mount()
+    show('a1', [ROW], 'tok')
+    const observers = FakeIntersectionObserver.all
+    // ADR-0503 d3 pins half — literal values, not the constant, so moving the cutoff fails here.
+    expect(observers[observers.length - 1].options.threshold).toEqual([0.5])
+    visiblePart('a1', 0.01)
+    visiblePart('a1', 0.49)
+    advance(LAUNCH_NOTICE_HIDE_MS * 3)
+    expect(popupOf('a1')).not.toBeNull()
+    expect(busCommand).not.toHaveBeenCalled()
+    visiblePart('a1', 0.5)
+    expect(busCommand).toHaveBeenCalledWith('agent.noticesShown', { target: 'a1', token: 'tok' })
+    advance(LAUNCH_NOTICE_HIDE_MS)
+    expect(popupOf('a1')).toBeNull()
+  })
+
+  // ADR-0503 d2: a changed empty set makes a set the person has not seen out of date.
+  it('an empty set for the agent takes off its popup that was never displayed; a displayed one stays', () => {
+    observedInView = false
+    mount()
+    show('a1', [ROW], 'tok-1')
+    show('a2', [ROW], 'tok-2')
+    inView('a2', true)
+    expect(busCommand).toHaveBeenCalledTimes(1)
+    show('a1', [])
+    show('a2', [])
+    expect(popupOf('a1')).toBeNull()
+    expect(popupOf('a2')).not.toBeNull()
+    expect(busCommand).toHaveBeenCalledTimes(1)
+  })
+
+  // Project rule: a popup taken off while it holds the focus puts it back where it came from, never on <body>.
+  it('a never-displayed popup holding the focus, dropped by an empty set, puts the focus back outside the column', () => {
+    observedInView = false
+    const behind = mount()
+    behind.focus()
+    show('a1', [ROW], 'tok-1')
+    act(() => popupOf('a1')!.focus())
+    expect(document.activeElement).toBe(popupOf('a1'))
+    show('a1', [])
+    expect(popupOf('a1')).toBeNull()
+    expect(document.activeElement).toBe(behind)
+  })
+
+  // The focus a removal sends to another popup moves during React's commit, which drops that popup's focus event.
+  it('a popup that gets the focus from a dropped one is not hidden by its timer while it holds the focus', async () => {
+    observedInView = false
+    mount()
+    const transient = document.createElement('button')
+    document.body.append(transient)
+    transient.focus()
+    show('a1', [ROW], 'tok-1')
+    show('a2', [ROW], 'tok-2')
+    inView('a2', true)
+    act(() => popupOf('a1')!.focus())
+    transient.remove()
+    show('a1', [])
+    expect(popupOf('a1')).toBeNull()
+    expect(document.activeElement).toBe(popupOf('a2'))
+    advance(LAUNCH_NOTICE_HIDE_MS * 3)
+    expect(popupOf('a2')).not.toBeNull()
+    expect(document.activeElement).toBe(popupOf('a2'))
+    // Once the focus leaves it, it counts the full 12 s again.
+    act(() => popupOf('a2')!.blur())
+    await act(async () => {})
+    advance(LAUNCH_NOTICE_HIDE_MS - 1)
+    expect(popupOf('a2')).not.toBeNull()
+    advance(1)
+    expect(popupOf('a2')).toBeNull()
+  })
+
+  it('a popup that got the focus from a dropped one counts the full 12 s from a blur before its first deadline', async () => {
+    observedInView = false
+    mount()
+    const transient = document.createElement('button')
+    document.body.append(transient)
+    transient.focus()
+    show('a1', [ROW], 'tok-1')
+    show('a2', [ROW], 'tok-2')
+    inView('a2', true)
+    advance(LAUNCH_NOTICE_HIDE_MS - 4000)
+    act(() => popupOf('a1')!.focus())
+    transient.remove()
+    show('a1', [])
+    expect(document.activeElement).toBe(popupOf('a2'))
+    advance(1000)
+    act(() => popupOf('a2')!.blur())
+    await act(async () => {})
+    advance(3000)
+    expect(popupOf('a2')).not.toBeNull()
+    advance(LAUNCH_NOTICE_HIDE_MS - 3000 - 1)
+    expect(popupOf('a2')).not.toBeNull()
+    advance(1)
+    expect(popupOf('a2')).toBeNull()
+  })
+
+  it('under an open modal: no acknowledgement and no timer until the modal closes', () => {
+    mount()
+    const modal = render(<FakeModal />)
+    show('a1', [ROW], 'tok')
+    expect(popupOf('a1')).not.toBeNull()
+    advance(LAUNCH_NOTICE_HIDE_MS * 3)
+    expect(popupOf('a1')).not.toBeNull()
+    expect(busCommand).not.toHaveBeenCalled()
+    modal.unmount()
+    expect(busCommand).toHaveBeenCalledWith('agent.noticesShown', { target: 'a1', token: 'tok' })
+    advance(LAUNCH_NOTICE_HIDE_MS - 1)
+    expect(popupOf('a1')).not.toBeNull()
+    advance(1)
+    expect(popupOf('a1')).toBeNull()
+  })
+
+  it('a modal opening over a displayed popup holds its timer; it counts the full 12 s again after the modal closes', () => {
+    mount()
+    show('a1')
+    advance(LAUNCH_NOTICE_HIDE_MS - 1000)
+    const modal = render(<FakeModal />)
+    advance(LAUNCH_NOTICE_HIDE_MS * 3)
+    expect(popupOf('a1')).not.toBeNull()
+    modal.unmount()
+    advance(LAUNCH_NOTICE_HIDE_MS - 1)
+    expect(popupOf('a1')).not.toBeNull()
+    advance(1)
+    expect(popupOf('a1')).toBeNull()
+  })
+
   it('the newest popup is scrolled into view when it arrives — measured against the column, without moving the focus', () => {
     const behind = mount()
     behind.focus()
     show('a1')
     show('a2')
+    // Newest last: the column's corner is its bottom, so the newest popup is its last.
+    expect(popups().map((popup) => popup.getAttribute('data-launch-notice'))).toEqual(['a1', 'a2'])
     expect(scrollIntoView.mock.contexts[scrollIntoView.mock.contexts.length - 1]).toBe(popupOf('a2'))
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' })
     const observers = FakeIntersectionObserver.all
