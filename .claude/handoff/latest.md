@@ -1,4 +1,4 @@
-# Handoff: S25 step 13 ④ committed (rough, decision pending); next = step 15a (edition 1 docs)
+# Handoff: S25 edition 1 done through step 15a (rough, decisions pending); stopped at the TRD's *Stop (after)* — next = the user's held decisions
 
 ## Know first
 - The user went to sleep ("나 자러갈건데 쭉쭉 해 다시 일어나면 묵힌 결정해야되는 사항들 다 결정할게") — away mode; on return, raise the held decisions in one batch.
@@ -7,11 +7,11 @@
 - T-number collision: this branch's T-215/216/217 differ from master's, and master has T-218 — renumber at the master merge (T-219 item 12).
 
 ## One-line state · next first action
-**Next: step 15a (edition 1 docs — step-log · tracking · CLAUDE.md remaining share; load-bearing → /engram-review doc) per docs/process/S25-preset-library/trd.md §5-4 item 15a.** Then edition 2 (file operations) and 15b.
+**Next: when the user is back, raise the held decisions one at a time (scene first): T-219 H1–H11, the 15a CLAUDE.md line (.review/s25-code/15a-claude-md-proposal.md — Option A recommended: a T-77 bullet instead of a CLAUDE.md line), T-220 권장, the rough-screen list below, then the older open items.** The TRD stops after 15a (*Stop (after)*). Edition 2 (file operations) depends on ADR-0452 / T-164 on v0.5.0/feat/agent-harness-plugins being merged first.
 
 ## Repo state (measured 20261212-103902)
-- Branch v0.5.0/feat/library-screen, HEAD 85a3e71c (+ this handoff commit); vs origin/master (behind ahead): 43	106.
-- Commits since the last handoff: 3a0ecec0 (ADR-0502 number) · b6b91d96 (ADR-0502 body + links) · 85a3e71c (step 13 ④, 132 files).
+- Branch v0.5.0/feat/library-screen, HEAD 6f69d730 (+ this handoff commit); vs origin/master (behind ahead): 43	106.
+- Commits this session: 3a0ecec0 + b6b91d96 (ADR-0502) · 85a3e71c (step 13 ④) · 8c7cf8ea (handoff) · 6f69d730 (step 15a docs — tracking T-77/T-109/T-110/T-104/T-56, S25 README, TRD 15a/15b step-log notes; light doc review FIX applied).
 - Uncommitted: none of ours (old line-ending-only src-tauri/bindings noise; untracked .claude/explain/*.html not ours).
 
 ## Verification state
