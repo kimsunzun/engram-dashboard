@@ -4,9 +4,12 @@ User-rebindable keyboard shortcuts on top of the command registry: a default key
 
 ## Status
 
-- 2026-12-13 — topic claimed. User-facing behaviour and the internal direction were settled in conversation with the user (2026-12-06 … 12-13); PRD next.
+- 2026-12-13 — topic claimed; PRD and TRD written; PRD+TRD review passed (deep). Canonical ADR: ADR-0505. Implementation waits for the user on TRD §12 "Ask before implementing" (A1–A5).
 
 ## Files
+
+- `prd.md` — PRD (R1–R13, AC1–AC9), provisional until the closing report.
+- `trd.md` — version 5 · review passed 2026-12-13 · not implemented.
 
 - `structure.html` — design discussion page (Korean, for the user): overall structure, how the keymap is layered, how one key is resolved, decided and open items.
 - Research: `../../research/terminal-focus-shortcuts-2026-12-06.md` — app shortcuts while a terminal pane or a text input has focus (peer practice).

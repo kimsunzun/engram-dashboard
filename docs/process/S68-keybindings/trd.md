@@ -321,3 +321,5 @@ Before coding, the decisions later work relies on are written as ADRs after PRD+
 Reference: none — the file and its two Tauri commands stay inside the app process, the new bus names are webview commands on the existing bridge, and the daemon learns nothing (`docs/reference/architecture.md` unchanged).
 
 ## Review record
+
+PRD+TRD review passed · 2026-12-13 · deep (lead · input-routing lens · cross-family codex gpt-6.2-sol, effort high) · PASS after 5 rounds · reviewed version eec145513ee0cf366da9d8767a8f3c191f973f65
