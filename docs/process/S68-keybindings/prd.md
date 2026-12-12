@@ -12,7 +12,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 
 **In scope**
 - Keymap model, resolution, storage of user changes, LLM commands, live update of every window.
-- Moving today's keys into the keymap with unchanged behaviour: Ctrl+Tab, chat Esc interrupt, chat Enter send, tab/agent rename Enter/Esc, monitoring-picker keys, the Esc close that popups and menus have today, reference-graph node keys. Keys of modal dialogs stay with the shared `Modal`; listeners that only observe keys (scroll follow) stay as they are.
+- Moving today's keys into the keymap with unchanged behaviour: Ctrl+Tab, chat Esc interrupt, chat Enter send, tab/agent rename Enter/Esc, monitoring-picker keys, the Esc close that popups and menus have today, reference-graph node keys. Two changes are intended and recorded in the TRD (§1, §4-7): Ctrl+Tab now also switches tabs while focus is in a terminal or a text input (ADR-0505 decision 3 — xterm.js 6.0.0 sends those panes only a plain Tab for it), and rarely typed modifier combinations of these keys (several of Ctrl/Alt/Win together) stop working. Keys of modal dialogs stay with the shared `Modal`; listeners that only observe keys (scroll follow) stay as they are.
 - Menus that do not take focus or close on Esc today (the slot right-click menu) start doing both — new behaviour, following WAI-ARIA (conv D16).
 - Showing bound keys next to commands in right-click menus and tooltips.
 
@@ -50,7 +50,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 - **AC6** User bindings survive an app restart; the settings file is unchanged by any keybinding command.
 - **AC7** The list command returns the effective bindings, filterable by area, key and command, and marks which rows are user changes.
 - **AC8** Right-click menus show the bound key next to each command that has one.
-- **AC9** Every key listed in R13 still does what it did before this topic.
+- **AC9** Every key listed in R13 still does what it did before this topic, apart from the two intended changes in §2 (Ctrl+Tab also inside terminals and inputs; the dropped modifier combinations the TRD lists).
 
 ## 5. Open decisions
 
