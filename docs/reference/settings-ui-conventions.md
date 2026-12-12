@@ -15,47 +15,49 @@ A switch takes effect when clicked. A text field applies on Enter or when it los
 
 Basis: NN/g "Toggle switches should take immediate effect and should not require the user to click Save or Submit" (https://www.nngroup.com/articles/toggle-switch-guidelines/ *(page)*) · KDE HIG "Use a Switch for 'instant apply' controls" (https://develop.kde.org/hig/getting_input/ *(page)*) · GNOME HIG text fields "apply any changes when Return is pressed or when the field loses focus" (https://developer.gnome.org/hig/patterns/controls/text-fields.html *(page)*). Research 2026-12-09 findings 1 and 6.
 
-### 2. A batched Apply only where values must go in together
+### 2. A batched card only where values must go in together
 
-A batched Apply is allowed only for a group of values that must be valid together, where a half-typed value would break something, or where applying reconnects or restarts something. Network, relay, proxy and discovery settings are the reference case.
+A batched card is allowed only for a group of values that must be valid together, where a half-typed value would break something, or where applying reconnects or restarts something. Network, relay, proxy and discovery settings are the reference case.
 
 Basis: research 2026-12-09 finding 4 — Syncthing settings modal (discovery and relay checkboxes and the discovery-server field under one Save, `settingsModalView.html`), Windows 11 proxy "Edit proxy server" dialog with Save, qBittorrent proxy settings under one Apply (`optionsdialog.cpp` `enableApplyButton`).
 
 ### 3. The batched group is one bordered card with its own buttons
 
-The batched group sits in one bordered card with its own [Reset] [Apply] inside the card at its bottom-right (Apply primary, last). Never a page-wide Apply on a page that also has instant controls; never one Apply across tabs.
+The batched group sits in one bordered card (a "batched card") with its own [Discard] [Save] inside the card at its bottom-right (Save primary, last). [Discard] drops the card's unsaved edits back to the last saved values and stays on the page. Never a page-wide save button on a page that also has instant controls; never one save across tabs.
 
 Basis: Primer saving pattern "never mix save patterns in a single form" and segment-scoped save (https://primer.style/product/ui-patterns/saving/ *(page)*) · NN/g "Separate controls that produce instant results from those that require clicking a command button" (research 2026-12-09 finding 2) · research 2026-12-11 §1 (no app found with a lone page-wide Apply beside instant controls) and §3 option (c) · user decision 2026-12-12 (Option 1).
 
-### 4. Inside an Apply card, on/off values are checkboxes
+Button names [Discard] [Save]: user decision 2026-12-12 「save discard가 좀더 명확하지 않아?」 · Shopify save bar with save and discard, which stays on the page (https://shopify.dev/docs/api/app-home/apis/save-bar *(page)*; research 2026-12-11 §1, §4) · GNOME Settings 50 Network Proxy page "_Save" (https://raw.githubusercontent.com/GNOME/gnome-control-center/50.0/panels/network/cc-net-proxy-page.blp; research 2026-12-11 §1) · this app's existing label `src/i18n/en.ts` `save: 'Save'`.
 
-Inside an Apply card an on/off value is a checkbox, not a switch, because it waits for Apply.
+### 4. Inside a batched card, on/off values are checkboxes
+
+Inside a batched card an on/off value is a checkbox, not a switch, because it waits for Save.
 
 Basis: KDE HIG "Switches take effect the moment they're clicked. CheckBoxes only take effect when the user clicks 'OK' or 'Apply'." (https://develop.kde.org/hig/getting_input/ *(page)*) · Microsoft Fluent toggles "Use a checkbox when the user has to perform extra steps for changes to be effective" (https://learn.microsoft.com/en-us/windows/apps/design/controls/toggles *(page)*). Research 2026-12-09 finding 1.
 
-### 5. Apply and Reset are always visible, enabled only while there is a change
+### 5. Save and Discard are always visible, enabled only while there is a change
 
-[Apply] and [Reset] are always visible and enabled only while the card holds a change. There is no per-field "changed" marker — an enabled Apply is the only signal.
+[Save] and [Discard] are always visible and enabled only while the card holds a change. There is no per-field "changed" marker — an enabled Save is the only signal.
 
-Basis: KDE System Settings `app/ModuleView.cpp` — `mApply->setEnabled(change)`, `mReset->setEnabled(change)` (https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp; research 2026-12-10 table 1.1 · 2026-12-11 §1) · user decisions 2026-12-11 and 2026-12-12.
+Basis: KDE System Settings `app/ModuleView.cpp` (its Apply / Reset) — `mApply->setEnabled(change)`, `mReset->setEnabled(change)` (https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp; research 2026-12-10 table 1.1 · 2026-12-11 §1) · user decisions 2026-12-11 and 2026-12-12.
 
 ### 6. Waiting for the daemon: off at once, "<Verb>ing…" after 1 s, bounded by the deadline
 
-This rule is app-wide, not only for Apply cards.
+This rule is app-wide, not only for batched cards.
 
-- Any button whose action waits for the daemon is turned off at once (no double send). If no answer has come after about 1 s, its label changes to "<Verb>ing…" with a spinner (for Apply: "Applying…"). Under 1 s nothing else changes, so a fast answer shows no flicker. In an Apply card both [Apply] and [Reset] are off while it waits.
+- Any button whose action waits for the daemon is turned off at once (no double send). If no answer has come after about 1 s, its label changes to "<Verb>ing…" with a spinner (for Save: "Saving…"). Under 1 s nothing else changes, so a fast answer shows no flicker. In a batched card both [Save] and [Discard] are off while it waits.
 - The wait is bounded by the command deadline: the UI waits 10 s = the daemon's 7 s seat + one 3 s hop margin (`docs/reference/llm-command-conventions.md` — shared 7 s / 10 s; ADR-0369 decision 2 for the 3 s margin and decision 4 for outer ≥ inner + margin; the 7 s seat and 10 s wait are named in its Consequences).
-- No answer within the deadline: show "Engram did not answer in time. The changes may have been applied.", keep the edits, turn the buttons back on.
+- No answer within the deadline: show "Engram did not answer in time. The changes may have been saved.", keep the edits, turn the buttons back on.
 - A failure answer: show the error, keep the edits, turn the buttons back on.
 - One shared frontend piece implements this behaviour; every button that waits for the daemon uses it instead of its own busy state. Status labels that are not buttons (an agent slot's "Connecting…", chat "Interrupting…") are out of scope. Existing buttons not yet on it (`ConnectionNotice.tsx` Reconnect, `RestoreModal.tsx`) are tracked to move (user 2026-12-12: 「공용기능으로 다른곳도 쓸때 같이 쓰면 될것같은데」).
 
 Basis: NN/g response-time limits 0.1 s / 1 s / 10 s — indicate work after 1 s; "10 seconds is about the limit for keeping the user's attention" (https://www.nngroup.com/articles/response-times-3-important-limits/ *(page, likely)*; research 2026-12-10 §5) · gRPC deadlines guide "you should always explicitly set a realistic deadline in your clients" (https://grpc.io/docs/guides/deadlines/ *(page)*; research 2026-12-10 §5) · this app already uses the "<Verb>ing…" label form: `src/i18n/en.ts` 'Interrupting…', 'Connecting…', 'Reconnecting…', 'Working…'. **The value 10 s is a project rule, not an industry number** — neither gRPC nor NN/g gives a deadline value (research 2026-12-10: "No number is given by either").
 
-### 7. Leaving with unapplied changes asks Apply / Discard / Cancel
+### 7. Leaving with unsaved changes asks Save / Discard / Cancel
 
-Leaving the tab from inside the app while the card holds a change asks: [Apply] [Discard] [Cancel]. Apply applies and leaves, Discard drops the edits and leaves, Cancel stays. Edits already sent ("Applying…") are not pending and do not trigger the prompt.
+Leaving the tab from inside the app while the card holds a change asks: [Save] [Discard] [Cancel]. Save saves and leaves, Discard drops the edits and leaves, Cancel stays. Edits already sent ("Saving…") are not pending and do not trigger the prompt.
 
-Basis: KDE System Settings `ModuleView.cpp` L360-395 — "The current page has unsaved changes. Apply the changes or discard them?" with Apply / Discard / Cancel, asked on window close, module switch and page change (research 2026-12-10 table 1.1 and §1.2) · user decision 2026-12-11 「그냥 3개 다 두는방향으로 하자.」
+Basis: KDE System Settings `ModuleView.cpp` L360-395 — "The current page has unsaved changes. Apply the changes or discard them?" with Apply / Discard / Cancel, asked on window close, module switch and page change (research 2026-12-10 table 1.1 and §1.2) · user decision 2026-12-11 「그냥 3개 다 두는방향으로 하자.」 · KDE's "Apply" is named "Save" to match the card's button (rule 3, user 2026-12-12).
 
 ### 8. Every setting row shows its description, always visible
 
@@ -65,16 +67,16 @@ Basis: Windows Community Toolkit SettingsCard — "Windows 11 style settings exp
 
 ### 9. Order on a page
 
-From the top: the feature's master on/off switch; this device's own identity; items that need the person's action (requests); lists; the Apply card (advanced settings) last.
+From the top: the feature's master on/off switch; this device's own identity; items that need the person's action (requests); lists; the batched card (advanced settings) last.
 
-Basis: Syncthing `gui/default/index.html` — "This Device" (L678-681) above "Remote Devices" (L783-784); pending-device notices with Add / Ignore near the top (L200; research 2026-12-10 §2.1). Syncthing puts pending requests even above This Device; we deliberately put identity first (user 2026-12-12). Windows 11 Settings "Bluetooth & devices" puts the on/off at the top *(likely, not re-checked)*. Syncthing keeps connection settings off the main screen, in the settings modal (`gui/default/syncthing/settings/settingsModalView.html`) — hence the Apply card goes last.
+Basis: Syncthing `gui/default/index.html` — "This Device" (L678-681) above "Remote Devices" (L783-784); pending-device notices with Add / Ignore near the top (L200; research 2026-12-10 §2.1). Syncthing puts pending requests even above This Device; we deliberately put identity first (user 2026-12-12). Windows 11 Settings "Bluetooth & devices" puts the on/off at the top *(likely, not re-checked)*. Syncthing keeps connection settings off the main screen, in the settings modal (`gui/default/syncthing/settings/settingsModalView.html`) — hence the batched card goes last.
 
-### 10. Actions act at once and stay outside the Apply card
+### 10. Actions act at once and stay outside the batched card
 
-Actions (Add, Edit, Ignore, Copy, Make a new key…) act at once and are never held by Apply; they stay outside the Apply card.
+Actions (Add, Edit, Ignore, Copy, Make a new key…) act at once and are never held by Save; they stay outside the batched card.
 
 Basis: rules 1 and 3 — an action is an instant control, and instant and batched controls are kept apart (NN/g, Primer; research 2026-12-11 §3 option (a): action buttons stay instant even when a page is batched).
 
 ## Open
 
-- **Label of the revert button** — default in use: **Reset** (KDE System Settings, `KStandardGuiItem::reset()`, tooltip "Reset all current changes to previous values"; research 2026-12-11 §4). "Undo" has no app found for this meaning (research 2026-12-10 §1.2). Not yet decided by the user.
+- None. (The revert-button label was decided 2026-12-12: [Discard] beside [Save] — rule 3.)

@@ -41,6 +41,7 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-173 | Cross-PC fan-out address `name@*` (send to every trusted PC's agent of that name) | Main | Deferred after S37 (Claude, user left the timing to Claude 2026-11-20) |
 | T-172 | Slots as plugins — the daemon does all behaviour, client slots only refine and present | Main | Not started — revisit with the UI structure work (user 2026-11-19) |
 | T-171 | Agent input layer — urgent vs deferred system inputs (deferred ones ride the next input, no extra turn) | Main | Not started — separate topic (user 2026-11-19) |
+| T-219 | Move the two remaining daemon-waiting buttons onto the shared waiting piece (`src/components/ui/daemonWait.tsx`, settings-ui rule 6): `ConnectionNotice.tsx` [Reconnect] and `RestoreModal.tsx` keep their own busy state, without the 1 s label rule or a deadline | Minor feature · cleanup | Not started — after the S37 follow-ups land the piece (user 2026-12-12 「공용기능으로 다른곳도 쓸때 같이 쓰면 될것같은데」) |
 | T-218 | `v0.5.0/chore/misc` is stale — 3 process/binding commits (last 2026-11-17), 1059 behind master; a master merge now conflicts in `CLAUDE.md`, `docs/handbook/documentation-system.md`, `scripts/git-hooks/pre-commit` and the implement · qa · qa-verify · review bindings | Minor feature · cleanup | Not started — decide whether to carry its rules onto master by hand or retire the branch (measured 2026-12-11) |
 | T-217 | `.claude/skill-bindings/qa.md` and `qa-verify.md` are English on master since S66; `v0.5.0/feat/agent-harness-plugins` still edits the Korean versions, so its master merge conflicts in both | Minor feature · cleanup | Trigger wait (트리거 대기) — the master merge of `v0.5.0/feat/agent-harness-plugins`: take master's English files and re-apply the branch's own edits in English (qa.md +12/−7, qa-verify.md +6/−3 at 2d3626d9 — S52 commits f4b29786 · 12bdd668 · 02d473f7 · e0f1f160). Korean section names it cites resolve through each file's "Former section names" line |
 | T-216 | Whole-repo doc cleanup (S64 "doc fold") — two unmerged branches from the Engram skill-factory session; redo as its own TRD topic with code context | Minor feature · cleanup | Not started — its own topic (user 2026-12-11 「데시보드 전체 문서정리를 요 안건에서 왜 꺼네는데 이건 trd 하나의 주제인데」 · 「코드 내용도 알아야되는거잖아 이건」) |
@@ -785,6 +786,12 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Next:** revisit one when a real case shows; otherwise none.
 
 ## Minor feature · cleanup
+
+### T-219. Move `ConnectionNotice.tsx` [Reconnect] and `RestoreModal.tsx` onto the shared waiting piece
+- **Status:** not started — recorded 2026-12-13 with S37 follow-ups draft 9 (user 2026-12-12: 「공용기능으로 다른곳도 쓸때 같이 쓰면 될것같은데」).
+- **Rule:** `docs/reference/settings-ui-conventions.md` rule 6 — every button that waits for the daemon uses one shared frontend piece: off at once, "<Verb>ing…" with a spinner only after about 1 s, a 10 s deadline, then "Engram did not answer in time. …" with the edits kept and the buttons back on; a failure shows the error.
+- **Today:** `src/components/layout/ConnectionNotice.tsx` keeps its own `busy` (label "Reconnecting…" at once, no deadline); `src/components/layout/RestoreModal.tsx` keeps its own `busy` (both buttons off, "Working…" beside them, no deadline).
+- **Next:** once the S37 follow-ups land the piece (`src/components/ui/daemonWait.tsx` — `docs/process/S37-multi-daemon/trd-pc-link-followups.md` §4-8), move both onto it and update their tests.
 
 ### T-216. Whole-repo doc cleanup (S64 "doc fold") — branches left unmerged; redo as its own TRD topic
 - **Status:** not started — recorded 2026-12-11 at the user's request. The Engram skill-factory session started this cleanup from a skill feedback row; the user stopped it there: it is this repo's own TRD topic and needs the code context (quotes in the table row). Nothing of it is on master.

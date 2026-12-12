@@ -6,7 +6,7 @@
 <title>PC 연결 탭 후속 · 화면 컨트롤별 정리 (A–D)</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
-/* Layout: overview (full PC tab mock + Add PC dialog, red letter markers A-D, one per on-screen control) on top. Mock order: master switch (instant), This PC, PCs that tried to connect, Other PCs, PCs nearby, and last a bordered "Connection methods" card whose checkboxes and fields wait for the [Reset] [Apply] inside it; everything outside that card acts at once. Then a section on the layout order and switch-vs-checkbox, one card per control (each aspect decided or awaiting a decision, with its basis), and a status table. Each connection method and the Name field show their one-line description always visible under the row, as the current app does (PcConnectionTab.tsx). Pending values are shown only by Reset/Apply being enabled, never by per-field styling. Dark only, matching the earlier PC-link mocks. */
+/* Layout: overview (full PC tab mock + Add PC dialog, red letter markers A-D, one per on-screen control) on top. Mock order: master switch (instant), This PC, PCs that tried to connect, Other PCs, PCs nearby, and last a bordered "Connection methods" card whose checkboxes and fields wait for the [Discard] [Save] inside it; everything outside that card acts at once. Then a section on the layout order and switch-vs-checkbox, one card per control (each aspect decided or awaiting a decision, with its basis), and a status table. Each connection method and the Name field show their one-line description always visible under the row, as the current app does (PcConnectionTab.tsx). Pending values are shown only by Reset/Apply being enabled, never by per-field styling. Dark only, matching the earlier PC-link mocks. */
 :root{
   --bg:#121419; --win:#1b1e25; --panel:#20242c; --line:#2f3540; --fg:#dde1e8; --muted:#8a93a3;
   --accent:#6fa8ff; --ok:#4fbf7f; --warn:#e0b25a; --bad:#e06a6a; --mark:#e5484d; --rec:#9fe0b8;
@@ -188,7 +188,7 @@ td.nw{white-space:nowrap}
           <div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 80px">47121</span><span class="mdesc">Connects straight to IP:port with no server. The receiving PC’s router must open this port.</span></div>
           <div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">Default (n0)</span><span class="mdesc">When on, registers this PC’s ID and IP with the lookup server, so PCs on other relays can find it too.</span></div>
           <div class="dim" style="font-size:11.5px;margin-top:4px">With Address lookup server off, both PCs must use the same relay server.</div>
-          <div class="bar"><span class="mk" title="A: Connection methods 카드의 Reset / Apply">A</span><span class="btn">Reset</span><span class="btn ok">Apply</span></div>
+          <div class="bar"><span class="mk" title="A: Connection methods 카드의 Discard / Save">A</span><span class="btn">Discard</span><span class="btn ok">Save</span></div>
         </div>
       </div>
     </div>
@@ -205,12 +205,12 @@ td.nw{white-space:nowrap}
     </div>
     <div class="cap">[Add another PC]로 연 대화상자에서 [Add]를 눌렀는데 Engram이 제때 답을 안 한 장면입니다.</div>
     <div class="cap" style="display:grid;gap:3px;margin-top:6px">
-      <div><span class="mk" style="width:16px;height:16px;font-size:10px">A</span> Connection methods 카드의 [Reset] [Apply]</div>
-      <div><span class="mk" style="width:16px;height:16px;font-size:10px">B</span> Connection methods를 적용 안 한 채 탭을 닫을 때 묻는 창</div>
+      <div><span class="mk" style="width:16px;height:16px;font-size:10px">A</span> Connection methods 카드의 [Discard] [Save]</div>
+      <div><span class="mk" style="width:16px;height:16px;font-size:10px">B</span> Connection methods를 저장 안 한 채 탭을 닫을 때 묻는 창</div>
       <div><span class="mk" style="width:16px;height:16px;font-size:10px">C</span> "PCs that tried to connect"의 [Ignore]</div>
       <div><span class="mk" style="width:16px;height:16px;font-size:10px">D</span> PC 추가 대화상자 — 답이 늦을 때</div>
     </div>
-    <div class="cap" style="margin-top:6px">맨 아래 테두리 친 Connection methods 카드 안의 값만 카드 안 [Apply]를 눌러야 반영됩니다. 나머지는 모두 즉시 동작합니다(맨 위 스위치는 누르는 즉시, Name은 Enter를 누르거나 다른 곳으로 넘어갈 때). 이 그림은 Relay server 주소를 바꾼 상태입니다. 바뀐 칸에 따로 표시는 없고, [Reset] [Apply]가 눌리는 상태가 되는 것만으로 알립니다.</div>
+    <div class="cap" style="margin-top:6px">맨 아래 테두리 친 Connection methods 카드 안의 값만 카드 안 [Save]를 눌러야 반영됩니다. 나머지는 모두 즉시 동작합니다(맨 위 스위치는 누르는 즉시, Name은 Enter를 누르거나 다른 곳으로 넘어갈 때). 이 그림은 Relay server 주소를 바꾼 상태입니다. 바뀐 칸에 따로 표시는 없고, [Discard] [Save]가 눌리는 상태가 되는 것만으로 알립니다.</div>
   </div>
 </section>
 
@@ -227,13 +227,13 @@ td.nw{white-space:nowrap}
       <li><b>PCs that tried to connect</b> — 답이 필요한 요청이라 목록보다 위.
         <div class="basis"><div>Syncthing은 연결을 시도한 기기를 메인 화면 맨 위에 Add / Ignore와 함께 보여 줌 (<a href="https://raw.githubusercontent.com/syncthing/syncthing/main/gui/default/index.html">index.html</a> L200, L219-222). 차이: Syncthing은 요청을 "This Device"보다도 위에 둡니다.</div></div></li>
       <li><b>Other PCs</b>, 그다음 <b>PCs nearby</b> — 목록.</li>
-      <li><b>맨 아래: Connection methods 카드</b> — 자주 안 바꾸는 고급 설정이라 마지막. 이 카드만 [Apply]로 묶임(카드 A).
+      <li><b>맨 아래: Connection methods 카드</b> — 자주 안 바꾸는 고급 설정이라 마지막. 이 카드만 [Save]로 묶임(카드 A).
         <div class="basis"><div>Syncthing은 Local / Global Discovery · Enable Relaying 같은 연결 설정을 메인 화면에 두지 않고 Settings 창에 모아 둠 (<a href="https://raw.githubusercontent.com/syncthing/syncthing/main/gui/default/syncthing/settings/settingsModalView.html">settingsModalView.html</a> L238-268).</div></div></li>
     </ol>
   </div>
   <div class="asp">
     <div class="ah"><h3>스위치 vs 체크박스</h3><span class="stt done">관례로 정함</span></div>
-    <p class="val">누르는 즉시 되는 것 → <b>스위치</b>(맨 위 하나). [Apply]를 기다리는 것 → <b>체크박스</b>(Connection methods 카드 안 네 개).</p>
+    <p class="val">누르는 즉시 되는 것 → <b>스위치</b>(맨 위 하나). [Save]를 기다리는 것 → <b>체크박스</b>(Connection methods 카드 안 네 개).</p>
     <p class="val" style="font-size:13px">설명은 칸 아래 한 줄로 항상 보임 — 지금 앱 화면 그대로 (<code>src/slots/settings/pcLink/PcConnectionTab.tsx</code> MethodRow, 문구는 <code>src/i18n/en.ts</code> pcLink.descLan / descRelay / descDirect / descLookup · nameHint). "?" 아이콘은 쓰지 않습니다.</p>
     <div class="basis">
       <div>KDE HIG: "Switches take effect the moment they're clicked. CheckBoxes only take effect when the user clicks "OK" or "Apply"." — <a href="https://develop.kde.org/hig/getting_input/">Getting input</a></div>
@@ -244,14 +244,14 @@ td.nw{white-space:nowrap}
 
 <!-- ============ A ============ -->
 <section class="q" id="a">
-  <h2><span class="mk">A</span>Connection methods 카드의 [Reset] [Apply]</h2>
-  <p class="scene"><b>Connection methods 카드 안의 값</b>(체크박스 네 개와 Relay server · Port · Address lookup server 칸)은 바꿔도 바로 반영되지 않고 카드 오른쪽 아래 [Apply]를 눌러야 반영됩니다. 적용하면 이 PC가 다시 연결됩니다. 아래 네 가지가 모두 이 두 버튼 이야기입니다.</p>
+  <h2><span class="mk">A</span>Connection methods 카드의 [Discard] [Save]</h2>
+  <p class="scene"><b>Connection methods 카드 안의 값</b>(체크박스 네 개와 Relay server · Port · Address lookup server 칸)은 바꿔도 바로 반영되지 않고 카드 오른쪽 아래 [Save]를 눌러야 반영됩니다. 저장하면 이 PC가 다시 연결됩니다. 아래 네 가지가 모두 이 두 버튼 이야기입니다.</p>
 
   <div class="asp">
     <div class="ah"><h3>범위 — 무엇이 묶이나</h3><span class="stt done">관례로 정함</span></div>
-    <p class="val"><b>이 카드 안의 값만.</b> [Apply]는 카드 안에서 바꾼 값을 한꺼번에 적용하고, [Reset]은 카드 안의 적용 안 한 값을 모두 마지막으로 적용한 값으로 돌립니다. 카드 테두리가 그 범위를 보여 줍니다.</p>
+    <p class="val"><b>이 카드 안의 값만.</b> [Save]는 카드 안에서 바꾼 값을 한꺼번에 저장하고, [Discard]은 카드 안의 저장 안 한 값을 모두 마지막으로 저장한 값으로 돌립니다. 카드 테두리가 그 범위를 보여 줍니다.</p>
     <div class="cols">
-      <div class="st"><span class="lbl">[Apply]를 기다리는 것 — 카드 안</span>
+      <div class="st"><span class="lbl">[Save]를 기다리는 것 — 카드 안</span>
         <div class="mini"><div class="card" aria-label="Connection methods card">
           <div class="cardh">Connection methods</div>
           <div class="dim" style="font-size:11.5px;margin-bottom:2px">Changes reconnect this PC.</div>
@@ -260,9 +260,9 @@ td.nw{white-space:nowrap}
           <div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 80px">47121</span><span class="mdesc">Connects straight to IP:port with no server. The receiving PC’s router must open this port.</span></div>
           <div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">Default (n0)</span><span class="mdesc">When on, registers this PC’s ID and IP with the lookup server, so PCs on other relays can find it too.</span></div>
           <div class="dim" style="font-size:11.5px;margin-top:4px">With Address lookup server off, both PCs must use the same relay server.</div>
-          <div class="bar"><span class="btn">Reset</span><span class="btn ok">Apply</span></div>
+          <div class="bar"><span class="btn">Discard</span><span class="btn ok">Save</span></div>
         </div></div></div>
-      <div class="st"><span class="lbl">즉시 되는 것 — 카드 밖, [Apply]와 상관없음</span>
+      <div class="st"><span class="lbl">즉시 되는 것 — 카드 밖, [Save]와 상관없음</span>
         <div class="mini">
         <ul class="tight">
           <li>"Connect with other PCs" 스위치 <span class="sw on" style="vertical-align:middle"></span> — 누르는 즉시</li>
@@ -273,7 +273,7 @@ td.nw{white-space:nowrap}
           <li>PCs nearby <span class="btn">Add</span></li>
         </ul></div></div>
     </div>
-    <p class="muted">사용자 선택: 연결 방법 묶음만 [Apply]로 묶는 안(Option 1).</p>
+    <p class="muted">사용자 선택: 연결 방법 묶음만 [Save]로 묶는 안(Option 1).</p>
     <div class="basis">
       <div>근거 — 같은 기능을 가진 앱들이 바로 이 설정들을 한 번의 저장으로 묶음 (<code>docs/research/settings-instant-switch-vs-apply-field-2026-12-09.md</code> 발견 4):</div>
       <div>· Syncthing: Local / Global Discovery · Enable Relaying 체크박스와 발견 서버 칸을 Save 한 번으로 — <a href="https://raw.githubusercontent.com/syncthing/syncthing/main/gui/default/syncthing/settings/settingsModalView.html">settingsModalView.html</a></div>
@@ -288,75 +288,69 @@ td.nw{white-space:nowrap}
     <p class="val"><b>항상 보임 · 바꾼 것이 있을 때만 눌림.</b> 버튼 자리가 늘 그대로라 화면이 안 움직이고, 바뀐 것이 있다는 표시는 버튼이 켜지는 것뿐입니다.</p>
     <div class="states" style="max-width:640px">
       <div class="st"><span class="lbl">바꾼 것이 없을 때</span>
-        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp ph">Default (n0)</span><span class="mdesc">Connects by ID alone from anywhere, even behind a router. The relay operator sees IDs and IPs but not the content. You can switch to a server you run.</span></div><div class="bar"><span class="btn off">Reset</span><span class="btn ok off">Apply</span></div></div></div>
+        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp ph">Default (n0)</span><span class="mdesc">Connects by ID alone from anywhere, even behind a router. The relay operator sees IDs and IPs but not the content. You can switch to a server you run.</span></div><div class="bar"><span class="btn off">Discard</span><span class="btn ok off">Save</span></div></div></div>
       <div class="st"><span class="lbl">바꿨을 때</span>
-        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span><span class="mdesc">Connects by ID alone from anywhere, even behind a router. The relay operator sees IDs and IPs but not the content. You can switch to a server you run.</span></div><div class="bar"><span class="btn">Reset</span><span class="btn ok">Apply</span></div></div></div>
+        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span><span class="mdesc">Connects by ID alone from anywhere, even behind a router. The relay operator sees IDs and IPs but not the content. You can switch to a server you run.</span></div><div class="bar"><span class="btn">Discard</span><span class="btn ok">Save</span></div></div></div>
     </div>
     <div class="basis"><div>근거 — KDE 시스템 설정: 항상 보이고 바꿨을 때만 켜짐 (<a href="https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp">ModuleView.cpp</a>; <code>docs/research/pc-link-followups-conventions-2026-12-10.md</code> §1). 사용자 결정.</div></div>
   </div>
 
   <div class="asp">
-    <div class="ah"><h3>[Apply]를 누른 직후 — 기다리는 동안</h3><span class="stt done">정함</span></div>
-    <p class="val">누르자마자 [Apply]와 [Reset]이 <b>바로 꺼집니다</b>. 1초 안에 답이 오면 다른 변화는 없습니다(보통 이렇게 끝남). <b>1초쯤 지나도 답이 없을 때만</b> 버튼 글자가 "Applying…"으로 바뀌고 작은 회전 표시가 붙습니다.</p>
+    <div class="ah"><h3>[Save]를 누른 직후 — 기다리는 동안</h3><span class="stt done">정함</span></div>
+    <p class="val">누르자마자 [Save]와 [Discard]이 <b>바로 꺼집니다</b>. 1초 안에 답이 오면 다른 변화는 없습니다(보통 이렇게 끝남). <b>1초쯤 지나도 답이 없을 때만</b> 버튼 글자가 "Saving…"으로 바뀌고 작은 회전 표시가 붙습니다.</p>
     <div class="states" style="max-width:720px">
       <div class="st"><span class="lbl">누른 순간 ~ 1초</span>
-        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span></div><div class="bar"><span class="btn off">Reset</span><span class="btn ok off">Apply</span></div></div></div>
+        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span></div><div class="bar"><span class="btn off">Discard</span><span class="btn ok off">Save</span></div></div></div>
       <div class="st"><span class="lbl">1초가 지나도 답이 없으면</span>
-        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span></div><div class="bar"><span class="btn off">Reset</span><span class="btn ok off"><span class="spin"></span>Applying…</span></div></div></div>
+        <div class="mini"><div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span></div><div class="bar"><span class="btn off">Discard</span><span class="btn ok off"><span class="spin"></span>Saving…</span></div></div></div>
     </div>
     <div class="basis"><div>근거 — NN/g: 1초가 넘으면 일하는 중이라는 표시를 보여 줌 — <a href="https://www.nngroup.com/articles/response-times-3-important-limits/">Response Times: The 3 Important Limits</a>. 이 앱은 이미 "…ing…" 꼴을 씀 (<code>src/i18n/en.ts</code> 'Interrupting…', 'Connecting…', 'Reconnecting…', 'Working…'). 사용자 결정.</div><div>이 동작은 데몬을 기다리는 모든 버튼이 함께 쓰는 공용 부품 하나입니다 (<code>docs/reference/settings-ui-conventions.md</code> 규칙 6).</div></div>
   </div>
 
   <div class="asp">
-    <div class="ah"><h3>[Apply] 뒤 몇 초까지 기다리나</h3><span class="stt done">정함</span></div>
+    <div class="ah"><h3>[Save] 뒤 몇 초까지 기다리나</h3><span class="stt done">정함</span></div>
     <p class="val"><b>10초.</b> 그 안에 Engram(데몬)이 답을 안 하면 카드 안 버튼 줄 위에 아래 문구가 뜹니다.</p>
     <div class="mini" style="max-width:560px">
       <div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">https://relay.my-home.net</span><span class="mdesc">Connects by ID alone from anywhere, even behind a router. The relay operator sees IDs and IPs but not the content. You can switch to a server you run.</span></div>
-      <div class="sayline">Engram did not answer in time. The changes may have been applied.</div>
-      <div class="bar"><span class="btn">Reset</span><span class="btn ok">Apply</span></div>
+      <div class="sayline">Engram did not answer in time. The changes may have been saved.</div>
+      <div class="bar"><span class="btn">Discard</span><span class="btn ok">Save</span></div>
     </div>
-    <ul class="tight"><li>바꾼 값은 그대로 남고 [Apply]를 다시 누를 수 있습니다.</li><li>실제로 적용됐으면 다음 상태 갱신 때 화면이 맞춰집니다.</li><li>같은 10초가 대화상자의 [Add]에도 걸립니다 → 카드 D.</li></ul>
+    <ul class="tight"><li>바꾼 값은 그대로 남고 [Save]를 다시 누를 수 있습니다.</li><li>실제로 저장됐으면 다음 상태 갱신 때 화면이 맞춰집니다.</li><li>같은 10초가 대화상자의 [Add]에도 걸립니다 → 카드 D.</li></ul>
     <div class="basis"><div>근거 — 제한 시간을 두는 것은 관례: gRPC deadlines guide ("always explicitly set a realistic deadline", <a href="https://grpc.io/docs/guides/deadlines/">grpc.io</a>), AbortSignal.timeout (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static">MDN</a>). 숫자 10은 관례가 아니라 프로젝트 규칙 — 데몬이 명령을 7초까지 처리하고 직접 실패를 답하므로, 화면은 7초 + 여유 3초 = 10초 기다림 (<code>docs/reference/llm-command-conventions.md</code> 7 s / 10 s, ADR-0369 결정 4 outer ≥ inner + margin).</div><div>사용자 결정 2026-12-12: 「10초는 유지하되 안내하는 쪽으로」.</div></div>
   </div>
 
   <div class="asp">
-    <div class="ah"><h3>되돌리기 버튼 이름</h3><span class="stt wait">결정 대기 · 추천안으로 진행</span></div>
-    <p class="scene">카드 안의 바꾼 값을 <b>마지막으로 적용한 값으로 돌리는 버튼</b>([Apply] 왼쪽 버튼)에 어떤 단어를 쓸까.</p>
-    <div class="opts">
-      <div class="opt rec">
-        <div class="oh"><span class="badge">★ 추천</span><b>Reset</b><span class="who">KDE 시스템 설정</span></div>
-        <div class="mini"><div class="bar" style="border:none;margin:0;padding:0"><span class="btn">Reset</span><span class="btn ok">Apply</span></div></div>
-        <div class="basis"><div>KDE는 Apply 옆에 "Reset"을 둡니다. 툴팁 "Reset all current changes to previous values" — <a href="https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp">ModuleView.cpp</a>, 문구 <a href="https://raw.githubusercontent.com/KDE/kwidgetsaddons/master/src/kstandardguiitem.cpp">kstandardguiitem.cpp</a>.</div></div>
-      </div>
-      <div class="opt">
-        <div class="oh"><span class="badge">Undo</span><span class="who">지금 쓰는 이름 · 쓰는 앱을 못 찾음</span></div>
-        <div class="mini"><div class="bar" style="border:none;margin:0;padding:0"><span class="btn">Undo</span><span class="btn ok">Apply</span></div></div>
-        <div class="basis"><div><code>docs/research/settings-mixed-apply-scope-2026-12-11.md</code> §4: 선례 없음.</div></div>
-      </div>
+    <div class="ah"><h3>버튼 이름</h3><span class="stt done">정함</span></div>
+    <p class="val"><b>[Discard] [Save]</b> — [Save]가 주 버튼(오른쪽). [Discard]는 카드 안의 저장 안 한 값을 버리고 마지막으로 저장한 값으로 돌립니다(페이지는 그대로). 기다리는 동안 글자는 "Saving…", 시간이 넘으면 "…may have been saved."</p>
+    <div class="mini" style="max-width:360px"><div class="bar" style="border:none;margin:0;padding:0"><span class="btn">Discard</span><span class="btn ok">Save</span></div></div>
+    <p class="muted">사용자 결정 2026-12-12: <span class="quote">「save discard가 좀더 명확하지 않아?」</span></p>
+    <div class="basis">
+      <div>· Shopify 저장 바: 폼에 걸린 바에 save / discard, 버리면 페이지에 그대로 머묾 — <a href="https://shopify.dev/docs/api/app-home/apis/save-bar">Save bar</a> (<code>docs/research/settings-mixed-apply-scope-2026-12-11.md</code> §1, §4)</div>
+      <div>· GNOME 설정 50 Network Proxy 페이지: 바꾼 동안만 "_Save" (옆은 "_Cancel") — <a href="https://raw.githubusercontent.com/GNOME/gnome-control-center/50.0/panels/network/cc-net-proxy-page.blp">cc-net-proxy-page.blp</a> (<code>docs/research/settings-mixed-apply-scope-2026-12-11.md</code> §1)</div>
+      <div>· 이 앱이 이미 쓰는 이름: <code>src/i18n/en.ts</code> <code>save: 'Save'</code></div>
     </div>
-    <p class="trade"><b>차이:</b> Reset은 선례가 있지만 "기본값으로 초기화"로 읽힐 수 있습니다. 이 버튼은 기본값이 아니라 마지막으로 적용한 값으로 돌립니다(KDE의 Reset도 같은 뜻이고, 기본값은 따로 Defaults 버튼).</p>
-    <p class="muted">Revert는 뺐습니다 — 옛 macOS 네트워크 설정에서 봤다는 기억뿐이고 출처를 확인하지 못했습니다 (<code>docs/research/settings-mixed-apply-scope-2026-12-11.md</code> §4).</p>
+    <p class="muted">이전 후보 Reset(KDE)과 Undo(쓰는 앱 없음)는 이 결정으로 뺐습니다.</p>
   </div>
 </section>
 
 <!-- ============ B ============ -->
 <section class="q" id="b">
-  <h2><span class="mk">B</span>Connection methods에 적용 안 한 값이 있는데 탭을 닫을 때 묻는 창</h2>
-  <p class="scene">Connection methods 카드의 값을 바꾸고 [Apply]를 <b>안 누른 채</b> 탭의 ✕(또는 설정 목록의 다른 항목, 칸 메뉴 Close / Empty / Pop out, 팝아웃 제목줄 ✕)를 누르면 → 아래 창이 뜹니다.</p>
+  <h2><span class="mk">B</span>Connection methods에 저장 안 한 값이 있는데 탭을 닫을 때 묻는 창</h2>
+  <p class="scene">Connection methods 카드의 값을 바꾸고 [Save]를 <b>안 누른 채</b> 탭의 ✕(또는 설정 목록의 다른 항목, 칸 메뉴 Close / Empty / Pop out, 팝아웃 제목줄 ✕)를 누르면 → 아래 창이 뜹니다.</p>
   <div class="asp">
     <div class="ah"><h3>창의 버튼</h3><span class="stt done">정함</span></div>
-    <p class="val"><b>[Apply] [Discard] [Cancel]</b> 세 개.</p>
+    <p class="val"><b>[Save] [Discard] [Cancel]</b> 세 개.</p>
     <div class="backdrop" style="max-width:560px"><div class="dlg" style="max-width:380px;width:100%">
-      <div>You have changes in Connection methods that are not applied. Apply them or discard them?</div>
-      <div class="foot"><span class="btn ok">Apply</span><span class="btn">Discard</span><span class="btn focus">Cancel</span></div>
+      <div>You have changes in Connection methods that are not saved. Save them or discard them?</div>
+      <div class="foot"><span class="btn ok">Save</span><span class="btn">Discard</span><span class="btn focus">Cancel</span></div>
     </div></div>
     <ul class="tight">
-      <li>[Apply] = Connection methods의 바꾼 값을 모두 적용한 뒤 탭이 닫힘.</li>
+      <li>[Save] = Connection methods의 바꾼 값을 모두 저장한 뒤 탭이 닫힘.</li>
       <li>[Discard] = Connection methods의 바꾼 값을 모두 버리고 탭이 닫힘.</li>
       <li>[Cancel] = 닫지 않고 그대로. 처음 눌려 있는 버튼이고 Esc도 같음.</li>
     </ul>
     <p class="muted">사용자 결정: <span class="quote">「그냥 3개 다 두는방향으로 하자.」</span> 창 안의 문장은 예시입니다.</p>
-    <div class="basis"><div>근거 — KDE 시스템 설정의 Apply / Discard / Cancel: <a href="https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp">ModuleView.cpp</a>, 문구 <a href="https://raw.githubusercontent.com/KDE/kwidgetsaddons/master/src/kstandardguiitem.cpp">kstandardguiitem.cpp</a> (<code>docs/research/pc-link-followups-conventions-2026-12-10.md</code> §1).</div></div>
+    <div class="basis"><div>근거 — KDE 시스템 설정의 Apply / Discard / Cancel 세 버튼 구성(이름 Apply는 카드 버튼과 맞춰 Save로 — 사용자 결정 2026-12-12): <a href="https://invent.kde.org/plasma/systemsettings/-/raw/master/app/ModuleView.cpp">ModuleView.cpp</a>, 문구 <a href="https://raw.githubusercontent.com/KDE/kwidgetsaddons/master/src/kstandardguiitem.cpp">kstandardguiitem.cpp</a> (<code>docs/research/pc-link-followups-conventions-2026-12-10.md</code> §1).</div></div>
   </div>
   <div class="asp">
     <div class="ah"><h3>언제 뜨나</h3><span class="stt done">정함</span></div>
@@ -368,7 +362,7 @@ td.nw{white-space:nowrap}
 <!-- ============ C ============ -->
 <section class="q" id="c">
   <h2><span class="mk">C</span>"PCs that tried to connect" 줄의 [Ignore]</h2>
-  <p class="scene">모르는 PC가 계속 연결을 시도해서 줄이 떠 있습니다. <b>[Ignore]를 누르면</b> → 줄이 바로 사라집니다([Apply]와 상관없음).</p>
+  <p class="scene">모르는 PC가 계속 연결을 시도해서 줄이 떠 있습니다. <b>[Ignore]를 누르면</b> → 줄이 바로 사라집니다([Save]와 상관없음).</p>
   <div class="mini" style="max-width:560px"><span class="lbl dim" style="font-size:11.5px">누르기 전</span>
     <div class="r"><span class="n">unknown-pc <span class="dim">…a91f · 3 tries · last try: 1 min ago</span></span><span class="btn">Add</span><span class="btn focus">Ignore</span></div></div>
 
@@ -488,13 +482,13 @@ td.nw{white-space:nowrap}
     <thead><tr><th>컨트롤</th><th>항목</th><th>상태</th><th>값</th></tr></thead>
     <tbody>
       <tr><td class="num">전체</td><td>배치 순서</td><td class="nw"><span class="stt done">관례로 정함 · 추천안으로 진행</span></td><td>스위치 → This PC → PCs that tried to connect → Other PCs → PCs nearby → Connection methods 카드</td></tr>
-      <tr><td class="num">전체</td><td>스위치 vs 체크박스</td><td class="nw"><span class="stt done">관례로 정함</span></td><td>즉시 = 스위치, [Apply] 대기 = 체크박스</td></tr>
+      <tr><td class="num">전체</td><td>스위치 vs 체크박스</td><td class="nw"><span class="stt done">관례로 정함</span></td><td>즉시 = 스위치, [Save] 대기 = 체크박스</td></tr>
       <tr><td class="num"><span class="mk">A</span></td><td>범위</td><td class="nw"><span class="stt done">관례로 정함</span></td><td>Connection methods 카드 안만 (Option 1). 나머지는 즉시 — Name은 Enter / 포커스 이동 때</td></tr>
       <tr><td class="num"><span class="mk">A</span></td><td>언제 보이나</td><td class="nw"><span class="stt done">정함</span></td><td>항상 보임, 바꿨을 때만 눌림</td></tr>
-      <tr><td class="num"><span class="mk">A</span></td><td>누른 직후 기다리는 동안</td><td class="nw"><span class="stt done">정함</span></td><td>누르면 [Apply] [Reset] 바로 꺼짐, 1초 지나도 답이 없을 때만 "Applying…" + 회전 표시 (공용 부품, settings-ui-conventions 규칙 6)</td></tr>
-      <tr><td class="num"><span class="mk">A</span></td><td>[Apply] 대기 시간</td><td class="nw"><span class="stt done">정함</span></td><td>10초, 넘으면 "The changes may have been applied."</td></tr>
-      <tr><td class="num"><span class="mk">A</span></td><td>되돌리기 버튼 이름</td><td class="nw"><span class="stt wait">결정 대기 · 추천안으로 진행</span></td><td>Reset (KDE)</td></tr>
-      <tr><td class="num"><span class="mk">B</span></td><td>창의 버튼</td><td class="nw"><span class="stt done">정함</span></td><td>[Apply] [Discard] [Cancel] (KDE)</td></tr>
+      <tr><td class="num"><span class="mk">A</span></td><td>누른 직후 기다리는 동안</td><td class="nw"><span class="stt done">정함</span></td><td>누르면 [Save] [Discard] 바로 꺼짐, 1초 지나도 답이 없을 때만 "Saving…" + 회전 표시 (공용 부품, settings-ui-conventions 규칙 6)</td></tr>
+      <tr><td class="num"><span class="mk">A</span></td><td>[Save] 대기 시간</td><td class="nw"><span class="stt done">정함</span></td><td>10초, 넘으면 "The changes may have been saved."</td></tr>
+      <tr><td class="num"><span class="mk">A</span></td><td>버튼 이름</td><td class="nw"><span class="stt done">정함</span></td><td>[Discard] [Save] (Save 주 버튼) · "Saving…" · "may have been saved." — 사용자 결정, Shopify · GNOME · 앱의 Save</td></tr>
+      <tr><td class="num"><span class="mk">B</span></td><td>창의 버튼</td><td class="nw"><span class="stt done">정함</span></td><td>[Save] [Discard] [Cancel] (KDE의 세 버튼 구성, 이름은 카드 버튼과 같게)</td></tr>
       <tr><td class="num"><span class="mk">B</span></td><td>언제 뜨나</td><td class="nw"><span class="stt done">정함</span></td><td>페이지 안에서 떠날 때만</td></tr>
       <tr><td class="num"><span class="mk">C</span></td><td>얼마나 오래 가나</td><td class="nw"><span class="stt wait">결정 대기 · 추천안으로 진행</span></td><td>Engram 다시 켤 때까지, 최대 256개, 목록 화면 없음</td></tr>
       <tr><td class="num"><span class="mk">C</span></td><td>에이전트도 누를 수 있나</td><td class="nw"><span class="stt wait">결정 대기 · 추천안으로 진행</span></td><td>된다, 누가 했는지 로그에 남김</td></tr>
