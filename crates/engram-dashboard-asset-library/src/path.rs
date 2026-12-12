@@ -46,7 +46,7 @@ pub enum PathError {
     /// `engram:/<id>` — the payload is the spelling to write instead (`engram/<id>`).
     #[error("'engram:/' is the old built-in spelling; write {0:?}")]
     OldBuiltinSpelling(String),
-    #[error("path is not under the library root")]
+    #[error("path is not under the mount folder")]
     NotUnderRoot,
     #[error("path is not valid UTF-8")]
     NotUtf8,

@@ -92,7 +92,7 @@ const REAP_POLL: Duration = Duration::from_millis(10);
 ///   descendants spawned after adoption
 ///   via the group and the direct child again via this guard (harmless if already ended). Descendants spawned before adoption (Windows) ·
 ///   a failed adoption end only the direct child (module doc).
-/// ★Do not find and end descendants by pid★ — `taskkill /T` (platform `process::kill_tree`) builds the tree from parent pids alone without
+/// ★Do not find and end descendants by pid★ — `taskkill /T` builds the tree from parent pids alone without
 ///   start time, so where processes carrying a dead parent's pid are common (measured 2026-10-10 · U7 review) it kills even a stranger's
 ///   tree under a reused
 ///   `cmd.exe` pid; snapshotting identities (platform `process::subtree`) and re-reading start times also kills a stranger if the pid is

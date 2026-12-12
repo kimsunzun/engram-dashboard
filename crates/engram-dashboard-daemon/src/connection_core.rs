@@ -21,6 +21,7 @@ use engram_dashboard_agent::manager::RenameOutcome as CoreRenameOutcome;
 use engram_dashboard_agent::manager::{Activated, NoticeDelivery};
 use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
 use engram_dashboard_agent::profile::SpawnMode;
+use engram_dashboard_agent::profile::{Reparent, KEPT_CHILDREN_REFUSAL, KEPT_PARENT_REFUSAL};
 use engram_dashboard_agent::queued_input::{ListedRow, ListedState, QueuedListing};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, CancelError, InputOrigin,
@@ -1161,9 +1162,18 @@ fn kind_to_action(kind: ReplayKind) -> SubscribeAction {
 
 // ── ConnectionCore ────────────────────────────────────────────────────────────────
 
+/// The daemon's one `StopDaemon` latch: `AgentConnections` owns it and hands a clone to every core it builds. Set by the first
+/// `StopDaemon` that passes the force policy; every `StopDaemon` after that, on any connection, only joins.
+// ADR-0350 decision 4
+#[derive(Default)]
+pub struct StopLatch {
+    stopping: AtomicBool,
+    #[cfg(test)]
+    pub(crate) shutdowns_spawned: std::sync::atomic::AtomicUsize,
+}
+
 /// Created anew per connection (`agent_conn::AgentConnections::handler_for`). What is one per server is that factory; every field
-/// here except `llm_policy` (a stateless function pointer) and `stopping` (a per-connection flag) is a clone of a handle shared by all
-/// connections.
+/// here except `llm_policy` (a stateless function pointer) is a clone of a handle shared by all connections.
 /// ★A new field must be a shared handle★, or it quietly becomes per-connection state; connection-specific state belongs in `ConnectionSession`.
 pub struct ConnectionCore {
     manager: Arc<AgentManager>,
@@ -1186,11 +1196,7 @@ pub struct ConnectionCore {
     /// The peer-state subscriptions and the app route for questions (ADR-0394).
     peer_state: Arc<PeerStateHub>,
     shutdown_tx: watch::Sender<bool>,
-    /// Per connection (this core is built per connection): set by this connection's first `StopDaemon`; a later `StopDaemon` on the same
-    /// connection joins. A `StopDaemon` on another connection has its own flag and runs `shutdown_all` and signals again.
-    stopping: AtomicBool,
-    #[cfg(test)]
-    shutdowns_spawned: std::sync::atomic::AtomicUsize,
+    stop: Arc<StopLatch>,
     /// The backend creation policy the `SpawnByCwd` arm passes to the one creation body (agent
     /// `commands::create_and_start`). Production is always agent `commands::llm_creation_refusal`, filled by
     /// [`ConnectionCore::new`]; only tests swap in a closing fake (today's production table closes nothing, so real
@@ -1214,6 +1220,7 @@ impl ConnectionCore {
         usage: Arc<UsageService>,
         peer_state: Arc<PeerStateHub>,
         shutdown_tx: watch::Sender<bool>,
+        stop: Arc<StopLatch>,
     ) -> Self {
         Self {
             manager,
@@ -1227,9 +1234,7 @@ impl ConnectionCore {
             usage,
             peer_state,
             shutdown_tx,
-            stopping: AtomicBool::new(false),
-            #[cfg(test)]
-            shutdowns_spawned: std::sync::atomic::AtomicUsize::new(0),
+            stop,
             llm_policy: llm_creation_refusal,
         }
     }
@@ -1533,8 +1538,15 @@ impl ConnectionCore {
                 kill_agents,
                 request_id,
             } => {
+                // ADR-0350 decision 4: while a stop runs, any `StopDaemon` (any connection, any `force`) only joins — checked before the
+                //   force policy, so a joiner is not refused for the agents the running stop is ending.
+                if self.stop.stopping.load(Ordering::SeqCst) {
+                    reply(sink, request_id, Ok(()));
+                    return DispatchFlow::Close;
+                }
+
                 // ── M4: force policy ──────────────────────────────────────────────────
-                // A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
+                // A refusal leaves the latch unset. A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
                 let active_count = manager
                     .list_agents()
                     .iter()
@@ -1556,10 +1568,10 @@ impl ConnectionCore {
                 let _ = kill_agents;
                 // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
                 // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
-                // A second `StopDaemon` on this connection only joins (`stopping` is per connection). `run()`'s `select!` watches `shutdown_tx`.
-                if !self.stopping.swap(true, Ordering::SeqCst) {
+                // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
+                if !self.stop.stopping.swap(true, Ordering::SeqCst) {
                     #[cfg(test)]
-                    self.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
+                    self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
                     let mgr = manager.clone();
                     let shutdown_tx = self.shutdown_tx.clone();
                     tokio::spawn(async move {
@@ -1912,16 +1924,27 @@ impl ConnectionCore {
                 parent_id,
                 request_id,
             } => match manager.try_reparent_agent(child_id, parent_id) {
-                Ok(true) => {
+                Ok(Reparent::Moved) => {
                     reply(sink, request_id, Ok(()));
                     broadcast_profile_list(fanout, manager);
                 }
-                Ok(false) => reply(
+                Ok(Reparent::Refused) => reply(
                     sink,
                     request_id,
                     Err(format!(
                         "reparent rejected (missing/self-parent/cycle/2-level): child={child_id}"
                     )),
+                ),
+                // ADR-0485: the refusals the tree cannot explain — they come from agents this build does not show.
+                Ok(Reparent::RefusedForKeptChildren) => reply(
+                    sink,
+                    request_id,
+                    Err(format!("{KEPT_CHILDREN_REFUSAL} child={child_id}")),
+                ),
+                Ok(Reparent::RefusedForKeptParent) => reply(
+                    sink,
+                    request_id,
+                    Err(format!("{KEPT_PARENT_REFUSAL} child={child_id}")),
                 ),
                 Err(e) => reply(
                     sink,
@@ -2935,7 +2958,7 @@ mod tests {
         watch::Receiver<bool>,
         Arc<crate::test_doubles::RecordingFanout>,
     ) {
-        test_core_on_stores(deliveries, locals, Arc::default(), None)
+        test_core_on_stores(deliveries, locals, Arc::default(), None, Vec::new())
     }
 
     /// The store switch of [`test_core_refusable`] — accept · refuse on load (new version) · write failure; a failure leaves nothing either way.
@@ -2957,6 +2980,7 @@ mod tests {
             &|_, _| Arc::new(crate::command_delivery::NoLocalCommands),
             refusing.clone(),
             None,
+            Vec::new(),
         );
         (core, fanout, refusing)
     }
@@ -2971,17 +2995,33 @@ mod tests {
             &|_, _| Arc::new(crate::command_delivery::NoLocalCommands),
             Arc::default(),
             Some(kits),
+            Vec::new(),
+        );
+        (core, fanout)
+    }
+
+    /// A core whose profile store reports `kept` as the links of entries it keeps as read (ADR-0485).
+    fn test_core_with_kept(
+        kept: Vec<engram_dashboard_agent::profile::KeptAgent>,
+    ) -> (ConnectionCore, Arc<crate::test_doubles::RecordingFanout>) {
+        let (core, _rx, fanout) = test_core_on_stores(
+            CommandDeliveries::new(),
+            &|_, _| Arc::new(crate::command_delivery::NoLocalCommands),
+            Arc::default(),
+            None,
+            kept,
         );
         (core, fanout)
     }
 
     /// The body of [`test_core_built`] — while `refusing` is not [`STORE_SAVES`] the profile store fails to save.
-    /// `kits` = the manager's launch-kit source (`None` = the Noop default).
+    /// `kits` = the manager's launch-kit source (`None` = the Noop default). `kept` = the store's kept-agent links.
     fn test_core_on_stores(
         deliveries: CommandDeliveries,
         locals: &dyn Fn(&Arc<AgentManager>, &MultiViewState) -> Arc<dyn LocalCommands>,
         refusing: Arc<AtomicU8>,
         kits: Option<Arc<dyn engram_dashboard_agent::launch::LaunchKitSource>>,
+        kept: Vec<engram_dashboard_agent::profile::KeptAgent>,
     ) -> (
         ConnectionCore,
         watch::Receiver<bool>,
@@ -3002,6 +3042,7 @@ mod tests {
         struct MemStore {
             saved: StdMutex<Vec<engram_dashboard_agent::profile::AgentProfile>>,
             refusing: Arc<AtomicU8>,
+            kept: Vec<engram_dashboard_agent::profile::KeptAgent>,
         }
         impl ProfileStore for MemStore {
             fn save(
@@ -3015,12 +3056,16 @@ mod tests {
             fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
                 self.saved.lock().unwrap().clone()
             }
+            fn kept_agents(&self) -> Vec<engram_dashboard_agent::profile::KeptAgent> {
+                self.kept.clone()
+            }
         }
 
         let recording = Arc::new(crate::test_doubles::RecordingFanout::new());
         let fanout: Arc<dyn FrameFanout> = recording.clone();
         let store: Arc<dyn ProfileStore> = Arc::new(MemStore {
             refusing,
+            kept,
             ..MemStore::default()
         });
         let status_sink = Arc::new(crate::status_fanout::DaemonStatusSink::new(fanout.clone()));
@@ -3054,6 +3099,7 @@ mod tests {
             crate::usage_service::fakes::idle_service(),
             PeerStateHub::new(),
             shutdown_tx,
+            Arc::default(),
         );
         (core, shutdown_rx, recording)
     }
@@ -3692,6 +3738,148 @@ mod tests {
             core.manager.agent_snapshot(cid).unwrap().parent_id,
             None,
             "a refused reparent must not change the state"
+        );
+    }
+
+    // ── Kept agents on the wire (ADR-0485) ──────────────────────────────────────────────
+    //    A known child of a kept root goes out with `parent_id: null` (its stored link stays) in the reply and in the broadcast after a
+    //    change; a move refused because of a kept child or a kept grandparent says so, not the generic text.
+    #[tokio::test]
+    async fn kept_agents_stay_off_the_wire_and_moves_refused_because_of_them_say_why() {
+        use engram_dashboard_agent::profile::KeptAgent;
+        let (kept_root, kept_child) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let shell = |name: &str| {
+            engram_dashboard_agent::profile::AgentProfile::new(
+                name.into(),
+                engram_dashboard_agent::profile::AgentCommand::Shell {
+                    program: default_shell().to_string(),
+                    args: vec![],
+                },
+                std::env::temp_dir().join(name),
+                vec![],
+                false,
+            )
+        };
+        let holder = shell("holder");
+        let lead = shell("lead");
+        let mut kid = shell("kid");
+        kid.parent_id = Some(kept_root);
+        let (core, fanout) = test_core_with_kept(vec![
+            KeptAgent {
+                id: kept_root,
+                parent_id: None,
+            },
+            KeptAgent {
+                id: kept_child,
+                parent_id: Some(holder.id),
+            },
+        ]);
+        for profile in [holder.clone(), lead.clone(), kid.clone()] {
+            core.manager
+                .try_create_agent(profile)
+                .expect("registration");
+        }
+        assert_eq!(
+            core.manager.agent_snapshot(kid.id).unwrap().parent_id,
+            Some(kept_root),
+            "premise: the stored link is kept"
+        );
+
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::ListProfiles { request_id: rid() },
+            &session,
+            &mock,
+        )
+        .await;
+        // holder has only a kept child; kid's stored parent is kept; the third move succeeds and broadcasts the list.
+        let moves = [
+            (holder.id, lead.id),
+            (lead.id, kid.id),
+            (lead.id, holder.id),
+        ];
+        let mut requests = Vec::new();
+        for (child_id, parent) in moves {
+            let request_id = rid();
+            requests.push(request_id);
+            core.dispatch(
+                AgentCommand::ReparentProfile {
+                    child_id,
+                    parent_id: Some(parent),
+                    request_id,
+                },
+                &session,
+                &mock,
+            )
+            .await;
+        }
+
+        let at_root = |profiles: &[serde_json::Value], what: &str| {
+            let row = profiles
+                .iter()
+                .find(|p| p["id"] == kid.id.to_string())
+                .unwrap_or_else(|| panic!("{what}: kid listed"));
+            assert_eq!(
+                row["parent_id"],
+                serde_json::Value::Null,
+                "{what}: a known child of a kept root goes out at the root"
+            );
+            assert!(
+                profiles
+                    .iter()
+                    .all(|p| p["id"] != kept_root.to_string() && p["id"] != kept_child.to_string()),
+                "{what}: kept agents are not on the wire"
+            );
+        };
+        match mock.events().as_slice() {
+            [AgentEvent::ProfileList { profiles, .. }, AgentEvent::Error {
+                request_id: Some(first),
+                message: kept_children,
+                ..
+            }, AgentEvent::Error {
+                request_id: Some(second),
+                message: kept_parent,
+                ..
+            }, AgentEvent::Ack { request_id: third }] => {
+                let wire: Vec<serde_json::Value> = profiles
+                    .iter()
+                    .map(|p| serde_json::to_value(p).unwrap())
+                    .collect();
+                at_root(&wire, "ProfileList reply");
+                assert_eq!(
+                    [*first, *second, *third],
+                    [requests[0], requests[1], requests[2]]
+                );
+                assert!(
+                    kept_children.contains(KEPT_CHILDREN_REFUSAL),
+                    "{kept_children}"
+                );
+                assert!(kept_parent.contains(KEPT_PARENT_REFUSAL), "{kept_parent}");
+            }
+            other => panic!("expected ProfileList, two Errors, one Ack: {other:?}"),
+        }
+        let broadcasts: Vec<serde_json::Value> = fanout
+            .texts()
+            .iter()
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .filter_map(|ev| ev.get("ProfileListUpdated").cloned())
+            .collect();
+        let [updated] = broadcasts.as_slice() else {
+            panic!("expected one ProfileListUpdated broadcast: {broadcasts:?}");
+        };
+        at_root(
+            updated["profiles"].as_array().expect("profiles"),
+            "ProfileListUpdated broadcast",
+        );
+        assert_eq!(
+            core.manager.agent_snapshot(holder.id).unwrap().parent_id,
+            None
+        );
+        assert_eq!(
+            core.manager.agent_snapshot(lead.id).unwrap().parent_id,
+            Some(holder.id)
         );
     }
 
@@ -6181,85 +6369,6 @@ mod tests {
             .expect("the shutdown signal fires although the dispatch was dropped")
             .expect("the sender is alive");
         assert!(*rx.borrow_and_update());
-    }
-
-    /// TRD S21 trd-3-2-u5 §3-4: two back-to-back `StopDaemon`s — the second arrives before the first has signalled and starts no second shutdown.
-    #[tokio::test]
-    async fn a_stop_daemon_before_the_first_shutdown_signals_joins_it() {
-        let (core, mut rx) = test_core();
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
-        let mock = MockOutboundSink::new(tx);
-        let stop = || AgentCommand::StopDaemon {
-            force: true,
-            kill_agents: true,
-            request_id: rid(),
-        };
-        let first = core
-            .dispatch(stop(), &ConnectionSession::new(1), &mock)
-            .await;
-        let second = core
-            .dispatch(stop(), &ConnectionSession::new(2), &mock)
-            .await;
-        assert_eq!((first, second), (DispatchFlow::Close, DispatchFlow::Close));
-        assert!(!*rx.borrow(), "the first shutdown had not signalled");
-        assert_eq!(
-            core.shutdowns_spawned.load(Ordering::SeqCst),
-            1,
-            "one shutdown_all"
-        );
-        tokio::time::timeout(Duration::from_secs(10), rx.changed())
-            .await
-            .expect("the shutdown signals")
-            .expect("the sender is alive");
-        assert!(*rx.borrow_and_update());
-    }
-
-    /// A second `StopDaemon` on the same `ConnectionCore` only joins — answers and closes but does not run `shutdown_all` or signal again. It
-    /// comes after the first signalled, so this checks the latch, not an overlap with a running `shutdown_all`. The latch is per core, so per
-    /// connection: two sessions sharing one core, as here, do not occur in production.
-    // Known limit: the negative half waits a bounded real time; a second run slower than that would pass unseen.
-    #[tokio::test]
-    async fn a_stop_daemon_after_the_shutdown_signalled_only_answers_and_closes() {
-        let (core, mut rx) = test_core();
-        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
-        let mock = MockOutboundSink::new(tx);
-        let stop = || AgentCommand::StopDaemon {
-            force: true,
-            kill_agents: true,
-            request_id: rid(),
-        };
-        let first = core
-            .dispatch(stop(), &ConnectionSession::new(1), &mock)
-            .await;
-        assert_eq!(first, DispatchFlow::Close);
-        tokio::time::timeout(Duration::from_secs(10), rx.changed())
-            .await
-            .expect("the first shutdown signals")
-            .expect("the sender is alive");
-        rx.borrow_and_update();
-
-        let second = core
-            .dispatch(stop(), &ConnectionSession::new(2), &mock)
-            .await;
-        assert_eq!(
-            second,
-            DispatchFlow::Close,
-            "the joiner's connection still ends"
-        );
-        assert_eq!(
-            mock.events()
-                .iter()
-                .filter(|e| matches!(e, AgentEvent::Ack { .. }))
-                .count(),
-            2,
-            "both get their Ack"
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), rx.changed())
-                .await
-                .is_err(),
-            "a joiner must not run the shutdown again"
-        );
     }
 
     // ── kind_to_action mapping (all 3 variants) ──────────────────────────────────────

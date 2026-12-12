@@ -58,7 +58,7 @@
 //! 3. **Unix branches are real implementations where a decision lists them; the rest are placeholders** (ADR-0430, which
 //!    ends ADR-0266 decision 7's "no implementation for another OS"). Placeholders are the branches that existed when moved (an
 //!    empty answer, a `bash`/`HOME` one-liner) — window, input, snap overlay, `file_holders`, the process table and child pids,
-//!    `kill_tree`, and `group`'s weak handle, member pins and birth watching. Implemented on unix (ADR-0430): the instance lock
+//!    and `group`'s weak handle, member pins and birth watching. Implemented on unix (ADR-0430): the instance lock
 //!    (`fs::open_deny_write` — an exclusive `flock`, owner-only file); process identity and liveness (`process::process_start` ·
 //!    `presence` · `pid_alive*` · `terminate_if_same` — `kill(pid, 0)`, `/proc` or `proc_pidinfo`, a pidfd on Linux); the group owner
 //!    (`group::GroupOwner` — the child's process group, guarded `killpg`); `spawn::spawn_outside_job` (`setsid`) and

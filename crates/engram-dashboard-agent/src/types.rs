@@ -1425,4 +1425,24 @@ mod tests {
         );
         assert_eq!(ack.state(), DeliveryAckState::Unavailable);
     }
+
+    // ── PtyEvent — the embedded output frame's JSON, read by the frontend's `PtyEvent` (`src/api/types.ts`) ──
+    #[test]
+    fn pty_event_serializes_to_the_shape_the_frontend_reads() {
+        let event = PtyEvent {
+            agent_id: uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+            seq: 7,
+            epoch: 2,
+            data_b64: "aGk=".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "agent_id": "01234567-89ab-cdef-0123-456789abcdef",
+                "seq": 7,
+                "epoch": 2,
+                "data_b64": "aGk=",
+            })
+        );
+    }
 }

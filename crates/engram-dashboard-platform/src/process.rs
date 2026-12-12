@@ -1,6 +1,6 @@
 //! PID liveness · process start time (creation time) query and its three outcomes (known, gone, unreadable) · one process table (pid,
 //!   ppid) · child PID enumeration · identities of live processes under one root
-//! ([`subtree`]) · killing one process tree ([`kill_tree`]) · whether one identity is still running ([`presence`]) and ending it only if
+//! ([`subtree`]) · whether one identity is still running ([`presence`]) and ending it only if
 //!   it is ([`terminate_if_same`]).
 //!
 //! "Is that PID still that process" is decided in several crates (`daemon` portfile stale decision and its own start time in daemon.json,
@@ -15,8 +15,8 @@
 //! Unix (ADR-0430): existence is `kill(pid, 0)` (`ESRCH` = gone, `EPERM` = exists); the start time is Linux `/proc/<pid>/stat`
 //!   (folded with the boot id) or macOS `proc_pidinfo`, read only after `kill` said the pid exists. A zombie (exited, not yet
 //!   reaped) reads gone for liveness ([`pid_alive`], [`presence`], [`terminate_if_same`]) but [`process_start`] still reads its
-//!   start time — as Windows reads an exited process whose object someone holds. The process table, [`child_pids`] and
-//!   [`kill_tree`] are placeholders there.
+//!   start time — as Windows reads an exited process whose object someone holds. The process table and [`child_pids`] are
+//!   placeholders there.
 
 // ADR-0266
 
@@ -484,32 +484,6 @@ fn walk(
         }
     }
     out
-}
-
-/// Forcibly ends `pid` and all its descendants — Windows = `taskkill /PID <pid> /F /T`; it only hands off the ending and does not wait.
-///   The taskkill exit code is not looked at (an already-ended process answers non-zero, 128), so
-/// `Ok` means "taskkill was run", not "it ended". `Err` = taskkill could not be launched (kind `Other`, reason in the message). Outside
-///   Windows = `Unsupported` — the caller uses that kind to tell "cannot do this on this OS";
-/// ★on Windows `Unsupported` does not occur★.
-// ADR-0266
-pub fn kill_tree(pid: u32) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new("taskkill");
-        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        crate::spawn::hide_console_window(&mut cmd);
-        cmd.status()
-            .map(drop)
-            .map_err(|e| std::io::Error::other(format!("failed to run taskkill: {e}")))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = pid;
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
 }
 
 /// Ends that PID if it is still the very process born at `start_time` (start time on the scale of [`process_creation_time`]) and still

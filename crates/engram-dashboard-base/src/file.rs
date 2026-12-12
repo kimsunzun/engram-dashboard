@@ -356,8 +356,10 @@ pub enum WriteOutcome {
     Skipped,
 }
 
-/// Writes to a temp file in the same folder and **swaps it in by rename** — dying mid-write leaves no half file. On failure the temp
-/// file is removed and the target is unchanged. If rename hits a lock, it retries via [`OsHooks::retry`].
+/// Writes to a temp file in the same folder and **swaps it in by rename** — dying mid-write leaves no half file. The temp is created
+/// new; a temp name that is already taken is left alone and another is drawn, and when every draw is taken the write fails with
+/// [`io::ErrorKind::Other`] naming the folder. On failure the temp this call created is removed and the target is unchanged. If
+/// rename hits a lock, it retries via [`OsHooks::retry`].
 ///
 /// If the target folder is missing, it creates the missing folders above it too — created folders stay even if the write fails. After the
 ///   swap it
@@ -402,6 +404,7 @@ fn write_atomic_with(
 
     replace_with(
         path,
+        temp_path,
         |file| file.write_all(bytes),
         skip,
         |from, to| std::fs::rename(from, to),
@@ -436,6 +439,7 @@ fn copy_atomic_with(
     let mut source = retrying(&mut *retry, || std::fs::File::open(from))?;
     replace_with(
         to,
+        temp_path,
         |file| io::copy(&mut source, file).map(drop),
         || false,
         |from, to| std::fs::rename(from, to),
@@ -450,21 +454,32 @@ fn copy_atomic_with(
 pub type RenameNew = fn(&Path, &Path) -> io::Result<()>;
 
 /// [`write_atomic`] that ★never replaces★: the filled temp file is moved into place with `rename_new`, so a file already at `path` (or one
-///   that appears before the rename) fails the write with `AlreadyExists` and stays as it is. The temp file is created new — a file
-///   already at its name fails the write too and is left alone. The temp file is removed on any failure;
-///   folders are created and synced as for [`write_atomic`]; a rename that hits a lock is retried via [`OsHooks::retry`].
+///   that appears before the rename) fails the write with `AlreadyExists` and stays as it is. The temp file follows every atomic write
+///   here: created new, a taken name redrawn and left alone, removed on any failure; folders are created and synced as for
+///   [`write_atomic`]; a rename that hits a lock is retried via [`OsHooks::retry`].
 // ADR-0291 R10 · R11 · R12: same temp name, folder creation and folder sync as every atomic write here.
+// ADR-0486
 pub fn write_atomic_new(
     path: &Path,
     bytes: &[u8],
     os: OsHooks,
     rename_new: RenameNew,
 ) -> io::Result<()> {
+    write_atomic_new_with(path, bytes, os, rename_new, temp_path)
+}
+
+fn write_atomic_new_with(
+    path: &Path,
+    bytes: &[u8],
+    os: OsHooks,
+    rename_new: RenameNew,
+    next_temp: impl FnMut(&Path) -> io::Result<PathBuf>,
+) -> io::Result<()> {
     use std::io::Write;
 
-    replace_with_temp(
+    replace_with(
         path,
-        TempOpen::CreateNew,
+        next_temp,
         |file| file.write_all(bytes),
         || false,
         rename_new,
@@ -484,9 +499,9 @@ pub fn copy_atomic_new(
 ) -> io::Result<()> {
     let mut retry = |attempt: &mut dyn FnMut() -> io::Result<()>| (os.retry)(attempt);
     let mut source = retrying(&mut retry, || std::fs::File::open(from))?;
-    replace_with_temp(
+    replace_with(
         to,
-        TempOpen::CreateNew,
+        temp_path,
         |file| io::copy(&mut source, file).map(drop),
         || false,
         rename_new,
@@ -509,82 +524,48 @@ pub fn copy_aside(path: &Path, os: OsHooks) -> io::Result<PathBuf> {
     Ok(to)
 }
 
-/// Fills a temp file in the same folder with `stage`, `sync_all`s it, then **swaps `path` in by rename**. `skip` is asked before every
+/// Fills a fresh temp file in the same folder with `stage`, `sync_all`s it, then **swaps `path` in by rename**. `skip` is asked before every
 ///   rename ([`write_atomic_unless`]).
 ///
-/// ★The temp file is made in the same folder★ — rename is a swap only within one volume. The name is `temp_path`: two calls sharing a temp
-///   name would let the later create empty the earlier temp file and the earlier rename swap that half file in as `Ok`.
+/// ★The temp file is made in the same folder★ — rename is a swap only within one volume. Its name comes from `next_temp` (production
+///   [`temp_path`]) and it is created new: a name already taken (a file, or a link planted there) is never opened, emptied or removed —
+///   another name is drawn, up to [`TEMP_DRAWS`] names. When every draw is taken the write fails before anything is made, with an error
+///   of kind `Other` naming the folder — not `AlreadyExists`, which callers read as 「the target is taken」 (`rename_new`'s answer).
 ///
-/// If not `Written` (failure · skipped) the temp file is removed and `path` is left as is (else garbage piles up in the data folder). If
-///   `Written`, `sync_dir` that folder — rename changes a folder entry, and the file's `sync_all` alone does not guarantee that lands on
-///   disk (POSIX).
+/// If not `Written` (failure · skipped) the temp file this call made is removed and `path` is left as is (else garbage piles up in the data
+///   folder). If `Written`, `sync_dir` that folder — rename changes a folder entry, and the file's `sync_all` alone does not guarantee
+///   that lands on disk (POSIX).
 ///
 /// ★If rename fails on a lock, retry with `retry`★ — an antivirus · indexer briefly holding the target makes Windows rename fail that way.
 ///
-/// `rename` · `retry` · `sync_dir` are test seams — production is `std::fs::rename` · the caller's [`OsHooks`].
+/// `next_temp` · `rename` · `retry` · `sync_dir` are test seams — production is [`temp_path`] · `std::fs::rename` (or the caller's
+///   [`RenameNew`]) · the caller's [`OsHooks`].
 // ADR-0265 decision 4: if rename hits a lock, retry briefly.
 // ADR-0291 R10 · R11
+// ADR-0486: temp created new, a taken name redrawn, exhaustion is its own error kind.
 fn replace_with(
     path: &Path,
-    stage: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
-    skip: impl Fn() -> bool,
-    rename: impl FnMut(&Path, &Path) -> io::Result<()>,
-    retry: RetryHook,
-    sync_dir: SyncDirHook,
-) -> io::Result<WriteOutcome> {
-    replace_with_temp(
-        path,
-        TempOpen::Truncate,
-        stage,
-        skip,
-        rename,
-        retry,
-        sync_dir,
-    )
-}
-
-/// How [`replace_with_temp`] opens its temp file.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TempOpen {
-    /// `File::create` — a file already at the temp name is emptied and reused.
-    Truncate,
-    /// Create-new — a file already at the temp name fails the write with `AlreadyExists` and is left alone (the no-replace writers: a
-    ///   pre-placed temp must not become the content swapped in).
-    CreateNew,
-}
-
-/// [`replace_with`] with the temp file's open chosen.
-fn replace_with_temp(
-    path: &Path,
-    open: TempOpen,
+    next_temp: impl FnMut(&Path) -> io::Result<PathBuf>,
     stage: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
     skip: impl Fn() -> bool,
     mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
     retry: RetryHook,
     sync_dir: SyncDirHook,
 ) -> io::Result<WriteOutcome> {
-    let tmp = temp_path(path)?;
     let dir = folder_of(path);
 
-    // Whether the temp file is ours to remove — not a file that was already at the name when create-new refused it.
-    let mut created = false;
+    // The temp file this call created — the only one it may remove.
+    let mut made = None;
     let staged = (|| {
-        // Loading does not create the folder, so the first write creates it — a folder deleted during the run is set up again here too.
-        std::fs::create_dir_all(dir)?;
-        let mut file = match open {
-            TempOpen::Truncate => std::fs::File::create(&tmp)?,
-            TempOpen::CreateNew => std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?,
-        };
-        created = true;
+        let (tmp, mut file) = create_temp(path, dir, next_temp)?;
+        made = Some(tmp.clone());
         stage(&mut file)?;
         // ★flush is not enough★ — it only empties the process buffer. The content that rename will point to must actually be
         //   on disk for 「no half file is left」 to hold.
-        file.sync_all()
+        file.sync_all()?;
+        Ok(tmp)
     })();
-    let outcome = staged.and_then(|()| {
+    let outcome = staged.and_then(|tmp| {
         retrying(retry, || {
             if skip() {
                 return Ok(WriteOutcome::Skipped);
@@ -594,10 +575,44 @@ fn replace_with_temp(
     });
     if matches!(outcome, Ok(WriteOutcome::Written)) {
         let _ = sync_dir(dir);
-    } else if created || open == TempOpen::Truncate {
-        let _ = std::fs::remove_file(&tmp);
+    } else if let Some(tmp) = &made {
+        let _ = std::fs::remove_file(tmp);
     }
     outcome
+}
+
+/// How many temp names [`replace_with`] draws before it gives up.
+// ADR-0486
+const TEMP_DRAWS: usize = 16;
+
+/// Creates `path`'s temp file new in `dir`, drawing names from `next_temp` until one is free (see [`replace_with`]). The first name is
+///   drawn before `dir` is created, so a path with no file name fails before any folder is made.
+fn create_temp(
+    path: &Path,
+    dir: &Path,
+    mut next_temp: impl FnMut(&Path) -> io::Result<PathBuf>,
+) -> io::Result<(PathBuf, std::fs::File)> {
+    let mut tmp = next_temp(path)?;
+    // Loading does not create the folder, so the first write creates it — a folder deleted during the run is set up again here too.
+    std::fs::create_dir_all(dir)?;
+    for draw in 1..=TEMP_DRAWS {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && draw < TEMP_DRAWS => {
+                tmp = next_temp(path)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!(
+        "every temp name drawn in {} was taken ({TEMP_DRAWS} draws)",
+        dir.display()
+    )))
 }
 
 /// The folder that holds `path` — a path given as a bare name without a folder (`a.json`) is the current folder (`.`). If an empty path is
@@ -794,30 +809,170 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A file pre-placed at the next temp name is neither reused nor removed — the write fails.
+    /// A temp-name source for the seam: hands out `names` in order and panics past the end, so a test sees every draw.
+    fn scripted(names: Vec<PathBuf>) -> impl FnMut(&Path) -> io::Result<PathBuf> {
+        let mut names = names.into_iter();
+        move |_| {
+            Ok(names
+                .next()
+                .expect("drew more temp names than the test planned"))
+        }
+    }
+
+    /// `count` temp names next to `path` in `temp_path`'s shape, numbered from the top of the range the process-wide counter never
+    /// reaches in a test run — so a test plans its names without reading that counter.
+    fn planned_temps(path: &Path, count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|k| {
+                sibling(
+                    path,
+                    &format!("{TEMP_MARK}{}.{}", std::process::id(), u64::MAX - k as u64),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// A file pre-placed at the next temp name is neither reused nor removed — the write draws another name and succeeds.
     #[test]
     fn write_atomic_new_does_not_reuse_a_pre_placed_temp_file() {
         let dir = temp_dir("write-new-temp");
         let path = dir.join("key");
-        // The next number `temp_path` hands out is not known in advance, so pre-place a run of them.
-        let first = temp_path(&path).unwrap();
-        let (stem, n) = first
-            .to_str()
-            .unwrap()
-            .rsplit_once('.')
-            .map(|(s, n)| (s.to_string(), n.parse::<u64>().unwrap()))
-            .unwrap();
-        for k in n + 1..n + 1000 {
-            std::fs::write(format!("{stem}.{k}"), b"planted").unwrap();
-        }
-        let outcome = write_atomic_new(&path, b"real", ONCE, rename_new_fake);
-        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert!(!path.exists());
-        assert_eq!(
-            std::fs::read(format!("{stem}.{}", n + 1)).unwrap(),
-            b"planted"
-        );
+        let temps = planned_temps(&path, 2);
+        std::fs::write(&temps[0], b"planted").unwrap();
+
+        write_atomic_new_with(
+            &path,
+            b"real",
+            ONCE,
+            rename_new_fake,
+            scripted(temps.clone()),
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"real");
+        assert_eq!(std::fs::read(&temps[0]).unwrap(), b"planted");
+        assert!(!temps[1].exists(), "the drawn temp was renamed away");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The replacing writers draw the same way — a planted file at the temp name is skipped and left as it was.
+    #[test]
+    fn a_replacing_write_draws_past_a_planted_temp_file_and_leaves_it() {
+        let dir = temp_dir("write-planted");
+        let path = dir.join("state.json");
+        std::fs::write(&path, "old").unwrap();
+        // Every name but the last is taken, so the write lands on the last draw allowed — a loop that stops one draw early fails here.
+        let temps = planned_temps(&path, TEMP_DRAWS);
+        for planted in &temps[..TEMP_DRAWS - 1] {
+            std::fs::write(planted, b"planted").unwrap();
+        }
+
+        let outcome = replace_with(
+            &path,
+            scripted(temps.clone()),
+            |file| file.write_all(b"new"),
+            || false,
+            |from, to| std::fs::rename(from, to),
+            &mut |attempt| attempt(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        for planted in &temps[..TEMP_DRAWS - 1] {
+            assert_eq!(std::fs::read(planted).unwrap(), b"planted");
+        }
+        assert!(!temps[TEMP_DRAWS - 1].exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A link planted at the temp name is not followed — its target keeps its content, and the link stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_at_the_temp_name_is_never_followed() {
+        let dir = temp_dir("write-planted-link");
+        let path = dir.join("state.json");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        let temps = planned_temps(&path, 2);
+        std::os::unix::fs::symlink(&victim, &temps[0]).unwrap();
+
+        let outcome = replace_with(
+            &path,
+            scripted(temps.clone()),
+            |file| file.write_all(b"new"),
+            || false,
+            |from, to| std::fs::rename(from, to),
+            &mut |attempt| attempt(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(std::fs::symlink_metadata(&temps[0])
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every draw taken: the write fails with `Other` naming the folder — never `AlreadyExists`, which callers read as a taken
+    /// target — draws exactly [`TEMP_DRAWS`] names, and leaves the target and every planted file as they were. Both kinds of writer.
+    #[test]
+    fn running_out_of_temp_draws_is_its_own_error_and_touches_nothing() {
+        let dir = temp_dir("write-exhausted");
+        let path = dir.join("state.json");
+        std::fs::write(&path, "old").unwrap();
+        let temps = planned_temps(&path, TEMP_DRAWS);
+        for planted in &temps {
+            std::fs::write(planted, b"planted").unwrap();
+        }
+        let check = |e: io::Error| {
+            assert_eq!(e.kind(), io::ErrorKind::Other);
+            assert!(e.to_string().contains(&dir.display().to_string()), "{e}");
+        };
+
+        // `scripted` panics past its last name, so more than TEMP_DRAWS draws fail; the count catches fewer.
+        let drawn = Cell::new(0);
+        let mut source = scripted(temps.clone());
+        let replacing = replace_with(
+            &path,
+            |p: &Path| {
+                drawn.set(drawn.get() + 1);
+                source(p)
+            },
+            |_| panic!("no temp was made, so nothing is filled"),
+            || panic!("no temp was made, so it does not ask"),
+            |_, _| panic!("no temp was made, so it does not rename"),
+            &mut |_| panic!("no temp was made, so it does not retry"),
+            &mut |_| panic!("no temp was made, so it does not sync"),
+        );
+        check(replacing.unwrap_err());
+        assert_eq!(drawn.get(), TEMP_DRAWS);
+        let key = dir.join("key");
+        let key_temps = planned_temps(&key, TEMP_DRAWS);
+        for planted in &key_temps {
+            std::fs::write(planted, b"planted").unwrap();
+        }
+        let no_replace = write_atomic_new_with(
+            &key,
+            b"real",
+            ONCE,
+            rename_new_fake,
+            scripted(key_temps.clone()),
+        );
+        check(no_replace.unwrap_err());
+        assert!(!key.exists());
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        for planted in temps.iter().chain(&key_temps) {
+            assert_eq!(std::fs::read(planted).unwrap(), b"planted");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1085,6 +1240,7 @@ mod tests {
 
         let outcome = replace_with(
             &path,
+            temp_path,
             |file| file.write_all(b"new"),
             || {
                 asked.set(asked.get() + 1);
@@ -1115,6 +1271,7 @@ mod tests {
 
         let outcome = replace_with(
             &path,
+            temp_path,
             |file| file.write_all(b"new"),
             || false,
             |_, _| Err(io::Error::other("fake rename failure")),
@@ -1137,6 +1294,7 @@ mod tests {
 
         let outcome = replace_with(
             &path,
+            temp_path,
             |_| Err(io::Error::other("fake write failure")),
             || panic!("if filling fails, it does not ask"),
             |_, _| panic!("if filling fails, it does not rename"),

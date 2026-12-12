@@ -39,7 +39,10 @@ use crate::persistence::PROFILES_FILE;
 use crate::queued_input::{ListedState, QueuedListing};
 // An alias telling the core enum apart from the declaration vocabulary of the same name below.
 use crate::profile::AgentOutputFormat as CoreAgentOutputFormat;
-use crate::profile::{AgentCommand, AgentProfile, Refusal, SpawnMode, StoreError, StoreStatus};
+use crate::profile::{
+    AgentCommand, AgentProfile, Refusal, Reparent, SpawnMode, StoreError, StoreStatus,
+    KEPT_CHILDREN_REFUSAL, KEPT_PARENT_REFUSAL,
+};
 use crate::types::{
     AgentId, AgentStatus, CancelError, CancelOutcome, PtyError, AGENT_STATE_LIVE,
     AGENT_STATE_SLEEPING, RENAME_OUTCOME_RENAMED, RENAME_OUTCOME_UNCHANGED,
@@ -2129,9 +2132,10 @@ pub trait AgentCommandHost: Send + Sync {
         id: AgentId,
         display_name: Option<String>,
     ) -> Result<RenameOutcome, PtyError>;
-    /// ★`Ok(false)` does not tell the reason★ — the manager gives only one bool (`ProfileRegistry::try_reparent`).
-    /// Absence and a structural conflict are told apart by the handler **by re-querying the roster** (`verb_move`).
-    fn reparent_agent(&self, child: AgentId, parent: Option<AgentId>) -> Result<bool, PtyError>;
+    /// ★`Reparent::Refused` does not tell absence from a structural conflict★ — the handler tells them apart **by re-querying the
+    /// roster** (`verb_move`). The two refusals that come from kept agents have their own values (`ProfileRegistry::try_reparent`).
+    fn reparent_agent(&self, child: AgentId, parent: Option<AgentId>)
+        -> Result<Reparent, PtyError>;
     /// `agent.setWorkspace` ([`AgentManager::try_set_workspace`]) — `cwd` as typed; the manager normalizes and stats it.
     // ADR-0386
     fn set_workspace(&self, id: AgentId, cwd: &str) -> Result<WorkspaceSet, WorkspaceRefusal>;
@@ -2283,7 +2287,11 @@ impl AgentCommandHost for AgentManager {
         AgentManager::try_rename_agent(self, id, display_name)
     }
 
-    fn reparent_agent(&self, child: AgentId, parent: Option<AgentId>) -> Result<bool, PtyError> {
+    fn reparent_agent(
+        &self,
+        child: AgentId,
+        parent: Option<AgentId>,
+    ) -> Result<Reparent, PtyError> {
         AgentManager::try_reparent_agent(self, child, parent)
     }
 
@@ -3277,8 +3285,20 @@ fn verb_move(
         ),
         other => CommandError::internal(format!("could not move '{token}': {other}")),
     })?;
-    if !moved {
-        // ★`false` alone does not tell the reason★: the resolved target may have vanished in between (NOT_FOUND) or the tree structure
+    // ADR-0485: the two refusals the roster cannot explain — they come from agents this build does not show.
+    let unseen = match moved {
+        Reparent::RefusedForKeptChildren => Some(KEPT_CHILDREN_REFUSAL),
+        Reparent::RefusedForKeptParent => Some(KEPT_PARENT_REFUSAL),
+        Reparent::Moved | Reparent::Refused => None,
+    };
+    if let Some(why) = unseen {
+        return Err(CommandError::of(
+            ErrorCode::Conflict,
+            format!("'{token}' cannot go there. {why}"),
+        ));
+    }
+    if moved != Reparent::Moved {
+        // ★`Refused` alone does not tell the reason★: the resolved target may have vanished in between (NOT_FOUND) or the tree structure
         //   refused it (CONFLICT) — different remedies, so the roster is looked at again (the reason list corresponds line by line to the
         //   refusal
         //   conditions of `ProfileRegistry::try_reparent`).
@@ -4170,7 +4190,7 @@ mod tests {
             &self,
             child: AgentId,
             _parent: Option<AgentId>,
-        ) -> Result<bool, PtyError> {
+        ) -> Result<Reparent, PtyError> {
             self.refuse_if_set()?;
             let ok = *self.reparent_ok.lock().unwrap();
             // ★It vanishes regardless of apply success★: the window vanishing **after** success is the only path that exercises the
@@ -4187,7 +4207,11 @@ mod tests {
                     }
                 }
             }
-            Ok(ok)
+            Ok(if ok {
+                Reparent::Moved
+            } else {
+                Reparent::Refused
+            })
         }
 
         fn set_workspace(&self, id: AgentId, cwd: &str) -> Result<WorkspaceSet, WorkspaceRefusal> {
@@ -5441,7 +5465,7 @@ mod tests {
                 &self,
                 child: AgentId,
                 parent: Option<AgentId>,
-            ) -> Result<bool, PtyError> {
+            ) -> Result<Reparent, PtyError> {
                 self.0.reparent_agent(child, parent)
             }
             fn set_workspace(
@@ -6305,7 +6329,7 @@ mod tests {
                 &self,
                 child: AgentId,
                 parent: Option<AgentId>,
-            ) -> Result<bool, PtyError> {
+            ) -> Result<Reparent, PtyError> {
                 self.0.reparent_agent(child, parent)
             }
             fn set_workspace(
@@ -6508,6 +6532,148 @@ mod tests {
                 "{failure:?}: recorded as 'other', not as a launch failure"
             );
         }
+    }
+
+    /// AC1 · AC2 through the bus with the real manager over a seeded profile file: entries of a kind this build does not read are not
+    ///   listed; a known child of a kept root is listed at the root (its `parent` exactly as `AgentRow` emits `None`); moving a root whose
+    ///   only children are kept agents is a `CONFLICT` that says why.
+    // ADR-0485
+    #[test]
+    fn the_bus_hides_kept_agents_lists_their_known_children_at_the_root_and_says_why_a_move_is_refused(
+    ) {
+        use crate::persistence::FileProfileStore;
+        use crate::profile::ProfileRegistry;
+        use crate::session_tracker::{SessionTracker, TrackerConfig};
+        use crate::types::{AgentInfo, StatusSink};
+
+        struct NoStatus;
+        impl StatusSink for NoStatus {
+            fn status_changed(&self, _id: AgentId, _s: AgentStatus, _e: u32) {}
+            fn agent_list_updated(&self, _a: Vec<AgentInfo>) {}
+        }
+        let shell = |name: &str| {
+            let cwd = format!("C:/bus-kept/{name}");
+            let mut profile = AgentProfile::new(
+                cwd.clone(),
+                AgentCommand::Shell {
+                    program: "cmd.exe".into(),
+                    args: vec![],
+                },
+                PathBuf::from(cwd),
+                vec![],
+                false,
+            );
+            profile.display_name = Some(name.to_string());
+            profile
+        };
+        let future = |id: AgentId, parent: Option<AgentId>| {
+            json!({
+                "id": id, "name": "future", "parent_id": parent,
+                "command": { "kind": "NoSuchBackend" }, "cwd": "C:/bus-kept/future"
+            })
+        };
+        let (kept_root, kept_child) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let lead = shell("lead");
+        let holder = shell("holder");
+        let mut kid = shell("kid");
+        kid.parent_id = Some(kept_root);
+        let dir = std::env::temp_dir().join(format!(
+            "engram-bus-kept-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = json!({
+            "schema_version": 1,
+            "profiles": [
+                lead, holder, kid,
+                future(kept_root, None),
+                future(kept_child, Some(holder.id)),
+            ]
+        });
+        std::fs::write(dir.join(PROFILES_FILE), file.to_string()).unwrap();
+
+        let manager = Arc::new(AgentManager::new(
+            Arc::new(NoStatus),
+            Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
+                dir.clone(),
+            )))),
+            Arc::new(SessionTracker::new(
+                TrackerConfig {
+                    enabled: false,
+                    poll_interval: std::time::Duration::from_secs(1),
+                },
+                Arc::new(|_, _| {}),
+            )),
+        ));
+        let table = make_table(
+            manager.clone() as Arc<dyn AgentCommandHost>,
+            Arc::new(FakeNotify::default()) as Arc<dyn RosterChanged>,
+            Arc::new(FakeUsage::default()) as Arc<dyn UsageCommandHost>,
+            crate::library_commands::fake::FakeLibrary::unplugged(),
+        );
+
+        let listed = call(&table, "agent.list", json!({})).expect("agent.list");
+        let rows = listed["agents"].as_array().expect("rows");
+        let mut ids: Vec<String> = rows
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        let mut expected: Vec<String> = [lead.id, holder.id, kid.id]
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(ids, expected, "kept agents are not listed: {listed}");
+        let root_row = serde_json::to_value(AgentRow {
+            id: String::new(),
+            name: String::new(),
+            state: String::new(),
+            cwd: String::new(),
+            parent: None,
+        })
+        .unwrap();
+        let kid_row = rows.iter().find(|r| r["id"] == kid.id.to_string()).unwrap();
+        assert_eq!(
+            kid_row.get("parent"),
+            root_row.get("parent"),
+            "a known child of a kept root is listed at the root: {kid_row}"
+        );
+
+        let err = call(
+            &table,
+            "agent.move",
+            json!({ "target": holder.id.to_string(), "parent": lead.id.to_string() }),
+        )
+        .expect_err("a root with kept children cannot become a child");
+        assert_eq!(err.code(), ErrorCode::Conflict);
+        assert!(
+            err.message().contains(KEPT_CHILDREN_REFUSAL),
+            "{}",
+            err.message()
+        );
+        assert_eq!(
+            manager.agent_snapshot(holder.id).unwrap().parent_id,
+            None,
+            "nothing moved"
+        );
+
+        // kid is listed at the root, but its stored parent is kept — moving under it says so.
+        let err = call(
+            &table,
+            "agent.move",
+            json!({ "target": lead.id.to_string(), "parent": kid.id.to_string() }),
+        )
+        .expect_err("a parent under a kept agent takes no child");
+        assert_eq!(err.code(), ErrorCode::Conflict);
+        assert!(
+            err.message().contains(KEPT_PARENT_REFUSAL),
+            "{}",
+            err.message()
+        );
+        assert_eq!(manager.agent_snapshot(lead.id).unwrap().parent_id, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// ★Pins **the value itself** of [`NEW_AGENT_OUTPUT_FORMAT`] as a literal★ — every reader of the constant compares relatively (`assert_eq!(…, NEW_AGENT_OUTPUT_FORMAT)`), so flipping it to `Terminal` moves those assertions along and **the whole workspace stays green**
