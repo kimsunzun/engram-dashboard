@@ -32,7 +32,7 @@ pub enum DemandLock {
         /// into a folder GC was not told to keep.
         lock_hash: LockHash,
     },
-    /// The plugin has no `runtime.lock.toml` — a release built before the packager ships one.
+    /// The plugin has no `runtime.lock.toml` — a release packaged without it.
     Missing,
     /// The lock or the adapter's npm files could not be read or are not valid, or the lock names no such adapter; the
     /// text is shown.

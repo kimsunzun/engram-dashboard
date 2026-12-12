@@ -1,8 +1,7 @@
 //! The daemon's agent harness registry (ADR-0439 · ADR-0441): which folders the plugin host scans, the background module
 //! load after `daemon.json` is published, and the one registry the stack reaches harnesses through ([`HarnessLookup`]) —
-//! the built-in plugin's harnesses first (terminal mode from the plugin, chat mode from the native chat path its manifest
-//! names — plugin-host `RoutedHarness`), then the other scanned plugins, listed but never loaded or launched — none of
-//! their code runs — until the user can trust them (ADR-0453). Also the secret rule's live-bearer source
+//! the built-in plugin's harnesses first (both modes from the plugin, chat over ACP), then the other scanned plugins,
+//! listed but never loaded or launched — none of their code runs — until the user can trust them (ADR-0453). Also the secret rule's live-bearer source
 //! ([`DaemonBearers`]) and the usage probers of the registry's harnesses ([`usage_probes`]).
 // ADR-0436
 // ADR-0439
@@ -393,13 +392,12 @@ mod tests {
         }))
     }
 
-    /// A manifest-only built-in plugin with the two built-in ids, each with a terminal table and a chat table naming its
-    /// native chat path.
+    /// A manifest-only built-in plugin with the two built-in ids, each with a terminal table and a chat table.
     fn write_builtin(root: &std::path::Path, extra: &str) {
-        let harness = |id: &str, legacy: &str| {
+        let harness = |id: &str| {
             format!(
                 "[[agent_harnesses]]\nid = \"{id}\"\nname = \"{id}\"\ncli = \"{id}\"\n[agent_harnesses.terminal]\nargs = []\n\
-                 [agent_harnesses.chat]\nadapter = \"{id}-acp\"\nlegacy = \"{legacy}\"\n"
+                 [agent_harnesses.chat]\nadapter = \"{id}-acp\"\n"
             )
         };
         write_in(
@@ -407,8 +405,8 @@ mod tests {
             engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER,
             &format!(
                 "id = \"builtin-agent-harnesses\"\nversion = \"1\"\napi = \"0.1.0\"\n{extra}{}{}",
-                harness("claude", "claude-stream-json"),
-                harness("codex", "codex-app-server")
+                harness("claude"),
+                harness("codex")
             ),
         );
     }
@@ -510,10 +508,15 @@ mod tests {
         assert_eq!(claude.id(), "claude");
         let chat = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new());
         let terminal = AgentLaunch::harness("claude", AgentOutputFormat::Terminal, Vec::new());
-        assert_ne!(
+        assert_eq!(
             claude.harness().transport_shape(&chat),
+            engram_dashboard_agent::backend::TransportShape::Acp,
+            "the handle serves chat over ACP"
+        );
+        assert_ne!(
             claude.harness().transport_shape(&terminal),
-            "the handle serves chat from the native chat path and terminal from the plugin"
+            engram_dashboard_agent::backend::TransportShape::Acp,
+            "and terminal from the plugin's terminal launch"
         );
         assert_eq!(harnesses.known("CODEX"), Ok(()));
         assert_eq!(

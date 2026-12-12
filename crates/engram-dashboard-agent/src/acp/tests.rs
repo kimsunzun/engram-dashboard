@@ -25,7 +25,7 @@ use super::link::{
     adapter_reaped, open, terminal_teardown, AcpLaunch, AcpLink, ChatLaunch, LinkPorts,
     McpAttachWatch, McpHttp, Phase, State, INTERNAL_ERROR,
 };
-use super::map::{classify_turn, InputTokens};
+use super::map::{classify_turn, InputTokens, MAX_PROMPT_CALLS};
 use super::schema::RequestPermissionRequest;
 use super::session::ACP_HANDSHAKE_BUDGET;
 use super::sweep::LaunchRoles;
@@ -939,6 +939,14 @@ fn a_startup_failure_report_before_ready_fails_the_start() {
     );
 }
 
+/// The refusal when `opened_by` answered and no binding carrying the nonce was seen by the budget's end.
+fn never_bound(opened_by: &str) -> String {
+    format!(
+        "the mail channel did not attach: {opened_by} answered, but no binding of our MCP server was seen within the {} s handshake budget",
+        ACP_HANDSHAKE_BUDGET.as_secs()
+    )
+}
+
 #[test]
 fn without_a_binding_that_carries_its_nonce_the_start_fails_at_the_budget() {
     let dir = Scratch::new();
@@ -950,7 +958,7 @@ fn without_a_binding_that_carries_its_nonce_the_start_fails_at_the_budget() {
         "the attach wait starts"
     );
     h.clock.advance(ACP_HANDSHAKE_BUDGET);
-    assert_eq!(h.failed(), "the mail channel did not attach");
+    assert_eq!(h.failed(), never_bound("session/new"));
 
     let entry = &h.sent("session/new")[0]["params"]["mcpServers"][0];
     assert_eq!(entry["type"], "http");
@@ -969,6 +977,54 @@ fn without_a_binding_that_carries_its_nonce_the_start_fails_at_the_budget() {
         "one nonce per link generation"
     );
     assert!(uuid::Uuid::parse_str(&asked[0]).is_ok(), "{}", asked[0]);
+}
+
+#[test]
+fn an_attach_wait_that_begins_past_the_budget_says_the_budget_ran_out_first() {
+    let dir = Scratch::new();
+    let h = Harness::start_with(
+        dir,
+        Script::new().handshake(caps_load(), "s"),
+        true,
+        |l| l.chat.mcp = mcp("tok-1"),
+        |link, _, clock| {
+            let clock = clock.clone();
+            *sync::lock(&link.inner().seams.before_attach_wait) =
+                Some(Box::new(move || clock.advance(ACP_HANDSHAKE_BUDGET)));
+        },
+    );
+    assert_eq!(
+        h.failed(),
+        format!(
+            "the mail channel did not attach: the {} s handshake budget ran out before the attach wait began",
+            ACP_HANDSHAKE_BUDGET.as_secs()
+        )
+    );
+}
+
+#[test]
+fn a_recorded_startup_failure_wins_over_a_budget_already_spent_at_the_attach_wait() {
+    let dir = Scratch::new();
+    let h = Harness::start_with(
+        dir,
+        Script::new().handshake(caps_load(), "s"),
+        true,
+        |l| l.chat.mcp = mcp("tok-1"),
+        |link, _, clock| {
+            let clock = clock.clone();
+            let inner = Arc::downgrade(link.inner());
+            *sync::lock(&link.inner().seams.before_attach_wait) = Some(Box::new(move || {
+                if let Some(inner) = inner.upgrade() {
+                    sync::lock(&inner.state).attach.failed = Some("startup failed".to_owned());
+                }
+                clock.advance(ACP_HANDSHAKE_BUDGET);
+            }));
+        },
+    );
+    assert_eq!(
+        h.failed(),
+        "the mail channel did not attach: startup failed"
+    );
 }
 
 #[test]
@@ -1771,6 +1827,238 @@ fn tool_content_reaches_the_ring_as_the_whole_current_output() {
     );
 }
 
+/// codex-acp streams a command's output only as `_meta.terminal_output_delta` chunks; the ring gets it once, joined, as the
+///   call's `ToolOutput` at its end — before a message chunk the adapter sends after that end, not at the prompt reply.
+#[test]
+fn streamed_command_output_reaches_the_ring_once_at_the_calls_end() {
+    let dir = Scratch::new();
+    let chunk = |data: &str| {
+        let mut update = tool_call_update("call-1", "in_progress");
+        update["_meta"] =
+            json!({ "terminal_output_delta": { "data": data, "terminal_id": "call-1" } });
+        update
+    };
+    let script = Script::new().handshake(caps_load(), "s").on(
+        "session/prompt",
+        vec![
+            update(tool_call("call-1", "Run", "execute")),
+            update(chunk("QAOUT-7742")),
+            update(chunk("\r\n")),
+            update(tool_call_update("call-1", "completed")),
+            update(message_chunk(json!("after the call"))),
+            respond(prompt_result("end_turn", Some((1, 1)))),
+        ],
+    );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("go");
+    let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    let outputs: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            OutputEvent::ToolOutput { id, text } => Some((id.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs, [("call-1", "QAOUT-7742\r\n")]);
+    let output = position(&events, |e| matches!(e, OutputEvent::ToolOutput { .. }));
+    let after = position(
+        &events,
+        |e| matches!(e, OutputEvent::TextDelta { text, .. } if text == "after the call"),
+    );
+    assert!(output < after, "drawn at the call's end: {events:?}");
+}
+
+/// A cold wake's `session/load` replays a long session: more than the per-prompt bound of command calls over several
+///   replayed prompts. Each replayed prompt's calls are tracked on their own, so every call's streamed output is drawn once —
+///   the last one too.
+#[test]
+fn a_replay_draws_streamed_output_past_the_prompt_bound_over_several_prompts() {
+    let dir = Scratch::new();
+    let per_prompt = MAX_PROMPT_CALLS / 2 + 100;
+    let total = 3 * per_prompt;
+    let mut replay = Vec::new();
+    for n in 0..total {
+        if n % per_prompt == 0 {
+            replay.push(update(user_chunk("again")));
+        }
+        let id = format!("call-{n}");
+        let mut chunk = tool_call_update(&id, "in_progress");
+        chunk["_meta"] =
+            json!({ "terminal_output_delta": { "data": format!("out-{n}"), "terminal_id": id } });
+        replay.extend([
+            update(tool_call(&id, "Run", "execute")),
+            update(chunk),
+            update(tool_call_update(&id, "completed")),
+        ]);
+    }
+    replay.push(respond(Value::Null));
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .on("session/load", replay);
+    let h = Harness::start(dir, script, true, |l| {
+        l.resume = Some(SessionId::parse("stored-1").unwrap());
+    });
+    h.ready_and_idle();
+    let events = h.events();
+    let outputs: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            OutputEvent::ToolOutput { id, text } => Some((id.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs.len(), total, "every replayed call's output, once");
+    let last = total - 1;
+    let (id, text) = (format!("call-{last}"), format!("out-{last}"));
+    assert_eq!(outputs.last(), Some(&(id.as_str(), text.as_str())));
+}
+
+/// A cancelled command with no end status: the synthetic end draws none of its output; the late response draws it with
+///   the chunk that came after the synthetic end, once; the next prompt's turn does not draw it again.
+#[test]
+fn a_cancelled_calls_output_is_drawn_once_at_the_late_response() {
+    let dir = Scratch::new();
+    let gate = dir.path("gate");
+    let chunk = |data: &str| {
+        let mut update = tool_call_update("call-1", "in_progress");
+        update["_meta"] =
+            json!({ "terminal_output_delta": { "data": data, "terminal_id": "call-1" } });
+        update
+    };
+    let script = Script::new()
+        .handshake(caps_load(), "s")
+        .on_nth(
+            "session/prompt",
+            1,
+            vec![
+                update(tool_call("call-1", "Run", "execute")),
+                update(chunk("head ")),
+                wait_for("session/cancel", 1),
+                wait_file(&gate),
+                update(chunk("tail")),
+                respond_to("session/prompt", prompt_result("cancelled", Some((4, 2)))),
+            ],
+        )
+        .on("session/prompt", ok_turn());
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    h.user("A");
+    h.wait_sent("session/prompt", 1);
+    h.link.interrupt().unwrap();
+    h.wait_sent("session/cancel", 1);
+    h.clock.advance(Duration::from_secs(5));
+    let events = h.wait_events("the synthetic end", |e| {
+        turn_ends(e) == vec![TurnOutcome::Interrupted]
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, OutputEvent::ToolOutput { .. })),
+        "the synthetic end draws no output: {events:?}"
+    );
+
+    h.open_gate(&gate);
+    let events = h.wait_events("the late response", |e| {
+        e.iter().any(|e| {
+            matches!(
+                e,
+                OutputEvent::Usage {
+                    input_tokens: 4,
+                    ..
+                }
+            )
+        })
+    });
+    let tool_outputs = |events: &[OutputEvent]| -> Vec<(String, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                OutputEvent::ToolOutput { id, text } => Some((id.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        tool_outputs(&events),
+        [("call-1".to_owned(), "head tail".to_owned())]
+    );
+    h.user("B");
+    let events = h.wait_events("B's turn ends", |e| turn_ends(e).len() == 2);
+    assert_eq!(
+        tool_outputs(&events),
+        [("call-1".to_owned(), "head tail".to_owned())],
+        "not drawn again at the next prompt"
+    );
+}
+
+/// A prompt's write that outlasts the held bound maps the spilled updates before its hand-over; a command whose
+///   announcement and first chunk are among them keeps streaming after the hand-over, and its end draws its whole output.
+#[test]
+fn a_command_chunk_spilled_before_the_hand_over_joins_the_rest_of_its_output() {
+    let dir = Scratch::new();
+    let gate = dir.path("big");
+    let big = |tag: &str| format!("{tag}{}", "x".repeat(600 * 1024));
+    let chunk = |data: &str| {
+        let mut update = tool_call_update("call-1", "in_progress");
+        update["_meta"] =
+            json!({ "terminal_output_delta": { "data": data, "terminal_id": "call-1" } });
+        update
+    };
+    let script = Script::new()
+        .on("initialize", vec![respond(initialize_result(caps_load()))])
+        .on(
+            "session/new",
+            vec![
+                respond(new_session_result("s")),
+                wait_file(&gate),
+                update(tool_call("call-1", "Run", "execute")),
+                update(chunk("head ")),
+                update(message_chunk(json!(big("big-1:")))),
+                update(message_chunk(json!(big("big-2:")))),
+            ],
+        )
+        .on(
+            "session/prompt",
+            vec![
+                update(chunk("tail")),
+                update(tool_call_update("call-1", "completed")),
+                respond(prompt_result("end_turn", None)),
+            ],
+        );
+    let h = Harness::start(dir, script, true, |_| {});
+    h.ready_and_idle();
+    let events = h.events.clone();
+    *sync::lock(&h.link.inner().seams.before_prompt_write) = Some(Box::new(move || {
+        std::fs::write(&gate, b"").unwrap();
+        let spilled = || {
+            texts(&events.0.lock().unwrap())
+                .iter()
+                .any(|t| t.starts_with("big-2:"))
+        };
+        assert!(wait_until(GUARD, spilled));
+        Ok(())
+    }));
+    let a = h.user("A");
+    let events = h.wait_events("the turn ends", |e| turn_ends(e).len() == 1);
+    let outputs: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            OutputEvent::ToolOutput { id, text } => Some((id.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs, [("call-1", "head tail")]);
+    let spilled = position(
+        &events,
+        |e| matches!(e, OutputEvent::TextDelta { text, .. } if text.starts_with("big-2:")),
+    );
+    assert!(
+        spilled < bubble_of(&events, &a),
+        "the first chunk was mapped before the hand-over"
+    );
+}
+
 /// ADR-0475 decision 4: a launch with no MCP entry still hands the child its bearer in `ENGRAM_TOKEN`; a tool that echoes it —
 ///   bare, with no `Bearer` prefix for the pattern masker — reaches the ring as `***`.
 #[test]
@@ -2231,7 +2519,7 @@ fn a_binding_seen_after_the_budget_does_not_start_the_link() {
         },
     );
     let reason = h.failed();
-    assert_eq!(reason, "the mail channel did not attach");
+    assert_eq!(reason, never_bound("session/new"));
 }
 
 #[test]
@@ -4017,7 +4305,7 @@ fn a_restart_whose_adapter_never_binds_the_mail_channel_ends_the_link() {
     h.clock.advance(ACP_HANDSHAKE_BUDGET);
     assert_eq!(
         h.failed_status(),
-        "the link restart failed: the mail channel did not attach"
+        format!("the link restart failed: {}", never_bound("session/resume"))
     );
     assert_ne!(nonces()[0], nonces()[1]);
 }

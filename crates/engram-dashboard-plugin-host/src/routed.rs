@@ -1,15 +1,11 @@
-//! `RoutedHarness` — a built-in harness whose two modes live in two places until the ACP chat lands: terminal mode is the
-//! plugin harness, chat mode the native chat path the manifest's chat table names (`legacy`). One id, one place per
-//! concern (ADR-0441): a method that takes the launch goes by its mode — the two mail axes included, which are per launch
-//! (ADR-0475 decision 4), so the native chat path keeps its own file axis; every mode-independent answer — the control
-//! channel and mail-use axes, the resume-failure classification, the session-id source, the settings view, the usage
-//! probe — comes from the plugin. Taking the whole id down (chat included) when the built-in plugin is disabled or not loaded is the daemon
-//! lookup's job (`DaemonHarnesses::get` answers by the plugin state); a chat handle resolved before a disable keeps running.
-//!
-//! The mode-independent answers equal the native chat path's for both built-in ids today (the manifest declares the same
-//! control and mail axes; the guest reproduces the native goldens) — the spy test below and `tests/builtin.rs` pin them. The turn classifier and
-//! the input wrapping are the chat path's: only that path's structured streams carry what they read (a terminal session
-//! has no decoder, so a classifier sees no signal there).
+//! `RoutedHarness` — a harness whose terminal mode is the plugin harness and whose chat mode is a native chat path. No
+//! production caller since S52.5 U5b-2: the registry hands out the plugin harness for both modes (built-in chat runs over
+//! ACP), and the manifest's `chat.legacy` key that named the native path is gone. Removed with the native chat paths in U7
+//! (TRD §14.1). One id, one place per concern (ADR-0441): a method that takes the launch goes by its mode — the two mail axes
+//! included, which are per launch (ADR-0475 decision 4); every mode-independent answer — the control channel and mail-use
+//! axes, the resume-failure classification, the session-id source, the settings view, the usage probe — comes from the
+//! plugin. The turn classifier and the input wrapping are the chat path's (a terminal session has no decoder, so a classifier
+//! sees no signal there).
 // ADR-0436
 // ADR-0441
 
@@ -40,6 +36,8 @@ pub struct RoutedHarness {
 }
 
 impl RoutedHarness {
+    // Only the unit test below builds one since S52.5 U5b-2; U7 removes this type with the native chat paths (TRD §14.1).
+    #[allow(dead_code)]
     pub(crate) fn new(plugin: PluginHarness, chat: Arc<dyn AgentHarness>) -> Self {
         Self { plugin, chat }
     }

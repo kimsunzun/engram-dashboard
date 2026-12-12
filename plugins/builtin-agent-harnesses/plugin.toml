@@ -1,7 +1,7 @@
 # The built-in plugin's manifest (ADR-0436 · ADR-0438). The plugin-host manifest parser (`manifest.rs`) is canonical:
 #   an unknown key is a load error.
 # The guest answers only what `overrides()` lists (`src/lib.rs`); every other call is answered from this file.
-# `chat` = the adapter for ACP chat (S52.5) plus `legacy`, the native chat path that serves chat mode until then.
+# `chat` = the adapter chat mode runs over ACP (ADR-0475).
 # `new_session_args` / `resume_args` must agree with the args the guest's `terminal-launch` writes for an overridden
 #   harness (claude: `src/claude/launch.rs`, `--session-id <sid>` / `--resume <sid>`; codex: `src/codex/launch.rs`,
 #   nothing / `resume <sid>` first): the host reads `{sid}` in `new_session_args` to decide that Engram assigns the
@@ -41,7 +41,6 @@ adapter = "claude-agent-acp"
 cli_env = "CLAUDE_CODE_EXECUTABLE"
 env_remove = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_AGENT_ACP_PROTOCOL", "CLAUDE_AGENT_LOGS", "CLAUDE_MODEL_CONFIG"]
 config_options = { mode = "bypassPermissions" }
-legacy = "claude-stream-json"
 
 [[agent_harnesses]]
 id = "codex"
@@ -72,4 +71,3 @@ extra_args = false
 input_tokens = "with-cache"
 env_remove = ["MODEL_PROVIDER", "CODEX_CONFIG", "DEFAULT_AUTH_REQUEST", "ComSpec"]
 config_options = { mode = "agent-full-access" }
-legacy = "codex-app-server"

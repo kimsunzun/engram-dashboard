@@ -1108,10 +1108,10 @@ pub async fn start_test_server_with_store(
     start_test_server_inner(store, KeepaliveConfig::default()).await
 }
 
-/// The test server's harness port: the native harnesses answer every handle (their chat paths; a terminal launch is refused
-///   when it is built — agent `backend::refuse_native_terminal`), and the rows list terminal and chat as the daemon's
-///   registry lists the built-in ids (the built-in plugin serves their terminal mode), so the creation doors accept what
-///   production accepts without loading the plugin module.
+/// The test server's harness port: the native harnesses answer every handle — chat runs on their native chat paths, unlike
+///   production, where the built-in plugin serves chat over ACP and terminal mode; a terminal launch is refused when it is
+///   built (agent `backend::refuse_native_terminal`) — and the rows list terminal and chat as the daemon's registry lists the
+///   built-in ids, so the creation doors accept what production accepts without loading the plugin module.
 #[cfg(feature = "test-support")]
 pub struct TestServerHarnesses;
 
@@ -2044,7 +2044,8 @@ mod tests {
     }
 
     /// ★The production manager launches through the very library service the wiring keeps★ (the Noop kits, or a
-    /// second service, would pass every other non-ignored test): a claude agent with a library preset whose mount is
+    /// second service, would pass every other non-ignored test): a claude terminal agent (chat would first need the ACP
+    /// adapter runtime, which this wiring does not prefetch) with a library preset whose mount is
     /// not registered (a corrupt `library.json` leaves the mounts unknown) is not refused by the library — the preset
     /// is skipped (ADR-0387 · ADR-0400 decision 19) and the launch gets as far as the spawn, which fails on the working
     /// folder; once the kept service registers the mounts `team` and then `library` (`addMount`), a preset in
@@ -2076,7 +2077,7 @@ mod tests {
         let profile = || {
             let mut profile = AgentProfile::new(
                 "wired-preset".into(),
-                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
+                AgentLaunch::harness("claude", AgentOutputFormat::Terminal, Vec::new()),
                 temp.join("no-such-folder"),
                 Vec::new(),
                 false,

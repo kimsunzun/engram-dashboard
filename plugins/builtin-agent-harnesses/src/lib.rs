@@ -9,9 +9,8 @@
 //! which `wit` routes to the host `log` import and host tests collect.
 //!
 //! Both harnesses answer the launch, settings and usage exports (`claude::OVERRIDES`, `codex::OVERRIDES`), `chat-launch`
-//! included; `permission-answer` stays with the host's default, and so does codex's `usage-from-meta`. The built-in chat
-//! still runs through `chat.legacy` in the host until the ACP switch, so `chat-launch` serves only an ACP launch of
-//! these harnesses.
+//! included; `permission-answer` stays with the host's default, and so does codex's `usage-from-meta`. Built-in chat runs
+//! over ACP (since S52.5 U5b-2), so `chat-launch` serves every chat launch of these harnesses.
 // ADR-0436
 // ADR-0438
 // ADR-0441

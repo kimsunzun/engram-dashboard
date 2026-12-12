@@ -110,6 +110,23 @@ impl Opened {
             Self::Resumed => "resume",
         }
     }
+
+    /// The ACP method that opened the session.
+    fn method(self) -> &'static str {
+        match self {
+            Self::New => method::SESSION_NEW,
+            Self::Loaded => method::SESSION_LOAD,
+            Self::Resumed => method::SESSION_RESUME,
+        }
+    }
+}
+
+/// When each handshake step finished, counted from the handshake's start — fields of the failed start's warn.
+#[derive(Default)]
+struct Steps {
+    initialize: Option<Duration>,
+    opened: Option<(&'static str, Duration)>,
+    bound: Option<Duration>,
 }
 
 /// Runs the handshake and reports the link outcome. `true` = ready.
@@ -117,7 +134,8 @@ pub(super) fn run(inner: &Arc<Inner>) -> bool {
     let started = inner.clock.now();
     let deadline = started + ACP_HANDSHAKE_BUDGET;
     let agent = inner.core().id();
-    match handshake(inner, inner.plan.clone(), deadline, Mode::Start) {
+    let mut steps = Steps::default();
+    match handshake(inner, inner.plan.clone(), deadline, Mode::Start, &mut steps) {
         Ok((opened, notices)) => {
             let ms = inner
                 .clock
@@ -137,13 +155,14 @@ pub(super) fn run(inner: &Arc<Inner>) -> bool {
                 Err(NotReady::Attach(text)) => {
                     fail_start(
                         inner,
+                        &steps,
                         "mcp attach",
                         format!("the mail channel did not attach: {text}"),
                     );
                     return false;
                 }
                 Err(NotReady::OverBudget) => {
-                    fail_start(inner, "ready", over_budget());
+                    fail_start(inner, &steps, "ready", over_budget());
                     return false;
                 }
             }
@@ -153,7 +172,7 @@ pub(super) fn run(inner: &Arc<Inner>) -> bool {
             turn::finish_ready(inner)
         }
         Err(Failure { step, reason }) => {
-            fail_start(inner, step, reason);
+            fail_start(inner, &steps, step, reason);
             false
         }
     }
@@ -174,8 +193,18 @@ pub(super) fn over_budget() -> String {
     )
 }
 
-fn fail_start(inner: &Inner, step: &'static str, reason: String) {
-    tracing::warn!(agent = %inner.core().id(), step, "acp: handshake failed: {reason}");
+/// Ends a start that did not reach ready: one warn with where the budget went (`steps`), then the link outcome.
+fn fail_start(inner: &Inner, steps: &Steps, step: &'static str, reason: String) {
+    let ms = |at: Option<Duration>| at.map(|d| d.as_millis() as u64);
+    tracing::warn!(
+        agent = %inner.core().id(),
+        step,
+        initialize_ms = ?ms(steps.initialize),
+        open = steps.opened.map_or("-", |(method, _)| method),
+        open_ms = ?ms(steps.opened.map(|(_, at)| at)),
+        bound_ms = ?ms(steps.bound),
+        "acp: handshake failed: {reason}"
+    );
     inner.deliver_link(LinkResolution::Failed { reason });
     let mut st = sync::lock(&inner.state);
     st.closed = true;
@@ -187,7 +216,9 @@ fn handshake(
     plan: Plan,
     deadline: Instant,
     mode: Mode,
+    steps: &mut Steps,
 ) -> Result<(Opened, Vec<Notice>), Failure> {
+    let started = inner.clock.now();
     let init: InitializeResponse = typed(
         method::INITIALIZE,
         request(
@@ -203,6 +234,7 @@ fn handshake(
             format!("the agent speaks ACP v{}", init.protocol_version),
         );
     }
+    steps.initialize = Some(inner.clock.now().saturating_duration_since(started));
     let caps = init.agent_capabilities;
     let session_caps = &caps.session_capabilities;
 
@@ -313,6 +345,9 @@ fn handshake(
                 additional_directories,
                 meta,
             };
+            if opened == Opened::Loaded && mode == Mode::Start {
+                sync::lock(&inner.lane).mapper.begin_replay();
+            }
             let answer = request_marked(inner, method_name, &params, deadline, drop_replay)?;
             let _: Option<ReopenSessionResponse> = typed(method_name, answer)?;
             if opened == Opened::Loaded && mode == Mode::Start {
@@ -329,6 +364,10 @@ fn handshake(
             (stored, opened)
         }
     };
+    steps.opened = Some((
+        opened.method(),
+        inner.clock.now().saturating_duration_since(started),
+    ));
     if mode == Mode::Start {
         if opened == Opened::Resumed {
             notices.push(notice(ACP_RESUMED_WITHOUT_HISTORY));
@@ -396,7 +435,12 @@ fn handshake(
     }
 
     if let Some(attach) = &attach {
-        wait_attach(inner, attach, deadline)?;
+        #[cfg(test)]
+        if let Some(seam) = sync::lock(&inner.seams.before_attach_wait).as_ref() {
+            seam();
+        }
+        wait_attach(inner, attach, deadline, opened.method())?;
+        steps.bound = Some(inner.clock.now().saturating_duration_since(started));
     }
     Ok((opened, notices))
 }
@@ -524,10 +568,30 @@ fn request_marked<P: Serialize>(
 }
 
 /// MCP attach evidence (b): the control plane bound a new MCP session carrying `attach`; a failure report (a) ends the wait.
-///   The port is asked with no link lock held.
-fn wait_attach(inner: &Inner, attach: &str, deadline: Instant) -> Result<(), Failure> {
+///   The port is asked with no link lock held. `opened_by` = the method whose answer came before this wait, named in the
+///   refusal when no binding was seen by the deadline.
+fn wait_attach(
+    inner: &Inner,
+    attach: &str,
+    deadline: Instant,
+    opened_by: &str,
+) -> Result<(), Failure> {
     let core = inner.core();
     let (agent, epoch) = (core.id(), core.epoch());
+    let too_late = || {
+        format!(
+            "the mail channel did not attach: the {} s handshake budget ran out before the attach wait began",
+            ACP_HANDSHAKE_BUDGET.as_secs()
+        )
+    };
+    let never_bound = || {
+        format!(
+            "the mail channel did not attach: {opened_by} answered, but no binding of our MCP server was seen within the {} s handshake budget",
+            ACP_HANDSHAKE_BUDGET.as_secs()
+        )
+    };
+    // A recorded failure report or the output's end wins over the deadline, even on the first pass.
+    let mut asked = false;
     loop {
         {
             let st = sync::lock(&inner.state);
@@ -543,11 +607,12 @@ fn wait_attach(inner: &Inner, attach: &str, deadline: Instant) -> Result<(), Fai
         }
         // The deadline before and after asking: a binding observed after it does not start the link late.
         if inner.clock.now() >= deadline {
-            return fail("mcp attach", "the mail channel did not attach");
+            return fail("mcp attach", if asked { never_bound() } else { too_late() });
         }
+        asked = true;
         if inner.attach.bound(agent, epoch, attach) {
             if inner.clock.now() >= deadline {
-                return fail("mcp attach", "the mail channel did not attach");
+                return fail("mcp attach", never_bound());
             }
             return Ok(());
         }
@@ -715,7 +780,14 @@ fn restart_steps(
     sweep::open_current(inner, root_pid);
     // Step 6.
     let deadline = inner.clock.now() + ACP_HANDSHAKE_BUDGET;
-    handshake(inner, inner.plan.clone(), deadline, Mode::Restart).map_err(|f| f.reason)?;
+    handshake(
+        inner,
+        inner.plan.clone(),
+        deadline,
+        Mode::Restart,
+        &mut Steps::default(),
+    )
+    .map_err(|f| f.reason)?;
     sweep::exempt_at_ready(inner);
     #[cfg(test)]
     if let Some(seam) = sync::lock(&inner.seams.before_restart_ready).as_ref() {

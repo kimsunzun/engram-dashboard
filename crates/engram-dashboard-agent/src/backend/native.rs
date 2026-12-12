@@ -1,8 +1,8 @@
-//! The native harness registrations — the claude and codex chat paths (`chat.legacy`) behind [`AgentHarness`] — and the
-//! native implementation of `Program` launches. The daemon serves these ids from the built-in plugin and reaches the native
-//! code as the plugin manifest's chat mechanism ([`legacy_chat`]), through `harness_for_encoder` and through the usage
-//! wire's word mapping. Terminal mode of these ids is the built-in plugin's since S52.3b: a native harness refuses a
-//! terminal launch ([`super::refuse_native_terminal`]). A native harness has no settings view either: the built-in ids'
+//! The native harness registrations — the claude and codex chat paths behind [`AgentHarness`] — and the native
+//! implementation of `Program` launches. The daemon serves these ids from the built-in plugin, both modes (chat over ACP
+//! since S52.5 U5b-2, when the manifest key `chat.legacy` that named these chat paths went) and reaches the native code
+//! through `harness_for_encoder` and the usage wire's word mapping. The chat paths leave in U7 (TRD §14.1). Terminal mode
+//! of these ids is the built-in plugin's since S52.3b: a native harness refuses a terminal launch ([`super::refuse_native_terminal`]). A native harness has no settings view either: the built-in ids'
 //! views are the built-in plugin's since S52.3b chunk 7c. The ids no plugin but the built-in one may claim are the
 //! daemon's (`harnesses::RESERVED_IDS`).
 //! [`NativeHarnesses`] is the native-only port for assemblies that scan no plugin folder — chat mode only, no settings view.
@@ -74,8 +74,8 @@ pub fn native_harness(launch: &AgentLaunch) -> Option<&'static dyn AgentHarness>
     }
 }
 
-/// The native chat path a built-in plugin manifest names in its chat table's `legacy` key — the mechanism that serves that
-///   id's chat mode until the ACP chat lands; `None` = no native chat path has this name.
+/// The native chat path by the mechanism name the removed manifest key `chat.legacy` used — no production caller since
+///   S52.5 U5b-2 (tests compare the plugin with it until U7); `None` = no native chat path has this name.
 // ADR-0441
 pub fn legacy_chat(mechanism: &str) -> Option<Arc<dyn AgentHarness>> {
     match mechanism {

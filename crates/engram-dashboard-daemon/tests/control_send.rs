@@ -1,11 +1,15 @@
 //! ADR-0086 step 2 integration test — dual-entrance A→B message send (the eg_send MCP tool + the /control/send HTTP route).
 //!
-//! The relay is observed with a live json agent really spawned: the input echo that write_input emits synchronously right after send_input succeeds is caught with an
-//! OutputSink. It is published before the claude round trip, so it is deterministic regardless of claude latency or authentication.
+//! The relay is observed with a live chat agent really spawned — built-in claude over ACP as production runs it since S52.5
+//! U5b-2 ([`wire_live`]: the built-in plugin registry, the shared adapter runtime of `support/acp_live.rs`, the MCP attach
+//! watch): the user bubble the ACP link emits when it writes the prompt is caught with an OutputSink. It is published before
+//! the claude round trip, so it is deterministic regardless of claude latency.
 //!
 //! The real-claude axis does not run in CI (the `--skip` list of `ci.yml` — no claude on the runner), so locally an observation failure is a failure, not a pass: passing it
 //! through would leave nowhere that checks this axis (user decision 2026-10-02 · T-46). Exception: `c1_park_then_spawn_auto_delivers` is `#[ignore]` (reason = that attribute).
-//! `require_claude` cannot catch claude's absence — the spawn succeeds and the process dies later, so the assertions after it fail.
+//! `require_claude` cannot catch claude's absence. The live cases need `node scripts/build-plugins.mjs` first; the first one
+//! fills the shared runtime folder if it is empty (a download). Each one leaves its claude session under the real
+//! `~/.claude/projects/`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,7 +31,13 @@ use engram_dashboard_daemon::control::mcp_server::{
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
 use engram_dashboard_daemon::control::DaemonControlChannel;
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_daemon::runtime_wiring::DaemonRuntime;
 use engram_dashboard_messaging::service::MessagingService;
+
+#[allow(dead_code)]
+#[path = "support/acp_live.rs"]
+mod acp_live;
 
 struct NoopSink;
 impl StatusSink for NoopSink {
@@ -70,14 +80,59 @@ impl OutputSink for EventCapture {
 /// It catches only "the agent is not on the list" — claude's absence itself cannot be told apart.
 fn require_claude(test: &str) -> ! {
     panic!(
-        "[{test}]: the claude (stream-json) agent is not on the list (claude may be absent or authentication failed) — \
+        "[{test}]: the claude chat agent is not on the list (claude may be absent or authentication failed) — \
          this axis does not run in CI, so it is reported as a failure locally."
     );
 }
 
-/// Wiring that mirrors the assembly order of production `run()`.
+/// The runtime store the live cases share in this process: one store over the shared live data folder, as one daemon has
+///   one. Its handle is kept for the process — the cases run in parallel, each on its own tokio runtime, and the store's
+///   own threads end with the process.
+fn process_runtime(registry: &engram_dashboard_plugin_host::HarnessRegistry) -> Arc<DaemonRuntime> {
+    static RUNTIME: Mutex<Option<Arc<DaemonRuntime>>> = Mutex::new(None);
+    let mut slot = RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    slot.get_or_insert_with(|| {
+        let (port, handle) = acp_live::shared_runtime(registry);
+        std::mem::forget(handle);
+        port
+    })
+    .clone()
+}
+
+/// Wiring that mirrors the assembly order of production `run()`, with the manager's default harness port.
 async fn wire(
     tag: &str,
+) -> (
+    Arc<AgentManager>,
+    Arc<ControlRegistry>,
+    String,
+    std::path::PathBuf,
+    McpServerHandle,
+    Arc<MessagingService>,
+    Arc<engram_dashboard_messaging::busy::BusyPolicy>,
+) {
+    wire_with(tag, false).await
+}
+
+/// [`wire`] with production's harnesses: the built-in plugin registry, the shared adapter runtime and the MCP attach watch —
+///   built-in claude chat runs over ACP. For the cases that spawn a real agent ([`spawn_json_agent`]).
+async fn wire_live(
+    tag: &str,
+) -> (
+    Arc<AgentManager>,
+    Arc<ControlRegistry>,
+    String,
+    std::path::PathBuf,
+    McpServerHandle,
+    Arc<MessagingService>,
+    Arc<engram_dashboard_messaging::busy::BusyPolicy>,
+) {
+    wire_with(tag, true).await
+}
+
+async fn wire_with(
+    tag: &str,
+    acp: bool,
 ) -> (
     Arc<AgentManager>,
     Arc<ControlRegistry>,
@@ -134,9 +189,15 @@ async fn wire(
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = Arc::new(AgentManager::new_with_control(
-        sink, profiles, tracker, control,
-    ));
+    let mut manager = AgentManager::new_with_control(sink, profiles, tracker, control);
+    if acp {
+        let harnesses = acp_live::builtin_registry(&data_dir, &registry);
+        manager = manager
+            .with_runtime(process_runtime(&harnesses))
+            .with_harnesses(Arc::new(DaemonHarnesses(harnesses)))
+            .with_attach_watch(registry.clone());
+    }
+    let manager = Arc::new(manager);
     slot.set(manager.clone());
     let idle_notifier = Arc::new(
         engram_dashboard_daemon::messaging_host::ChannelIdleNotifier::new(
@@ -192,32 +253,56 @@ async fn post_send(
     (status, text)
 }
 
-/// Returns once the agent is listed **and its appearance flush has returned** — the first send after this does not
-///   race that appearance drain.
+/// Starts a built-in claude chat agent over ACP (a manager from [`wire_live`]) working in `data_dir`'s `work` folder. Returns
+///   once the agent is listed, its ACP link is ready **and its appearance flush has returned** — the first send after this
+///   neither parks behind the handshake nor races that appearance drain.
 async fn spawn_json_agent(
     manager: &Arc<AgentManager>,
     registry: &Arc<ControlRegistry>,
     messaging: &Arc<MessagingService>,
     name: &str,
+    data_dir: &std::path::Path,
 ) -> Option<(AgentInfo, String)> {
+    let work = data_dir.join("work");
+    std::fs::create_dir_all(&work).expect("the work folder");
     let mut profile = AgentProfile::new(
         name.to_string(),
         AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
-        std::path::PathBuf::from("."),
+        work,
         vec![],
         false,
     );
-    // ADR-0101 (WYSIWYA): the canonical name used by routing/roster is display_name ?? cwd basename. The test targets by `name`, so it is planted in display_name to make "visible name = address" hold (the basename of cwd="." is ".").
+    // ADR-0101 (WYSIWYA): the canonical name used by routing/roster is display_name ?? cwd basename. The test targets by `name`, so it is planted in display_name to make "visible name = address" hold.
     profile.display_name = Some(name.to_string());
-    let info = manager
-        .spawn_agent(&profile, SpawnMode::Fresh)
-        .ok()?
-        .into_started()?;
+    let info = match manager.spawn_agent(&profile, SpawnMode::Fresh) {
+        Ok(spawned) => spawned.into_started()?,
+        Err(e) => {
+            eprintln!("[{name}] spawn_agent: {e}");
+            return None;
+        }
+    };
     if !wait_until(Duration::from_secs(5), || {
         manager.list_agents().iter().any(|a| a.id == info.id)
     }) {
         return None;
     }
+    // ADR-0475 decision 12: the ACP link holds its handshake inside a turn (the turn table shows the publication in one), so
+    //   mail sent before the link is ready parks; the first send waits for that turn to fold.
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        while manager
+            .turns()
+            .in_turn_snapshot()
+            .iter()
+            .any(|(id, _, _)| *id == info.id)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "[{name}] the ACP link of the spawned agent was not ready within 30s"
+    );
     // The spawn's appearance flush can take the first send's letter into its batch, and that send then answers `pending` (spec §6 ㉯).
     // Async wait: on a current-thread runtime the flush lane is polled only while this test awaits.
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
@@ -427,12 +512,14 @@ async fn roster_excludes_a_terminal_session_still_in_the_map() {
     handle.shutdown().await;
 }
 
-// ── relay happy path: sending to a json agent shows the wrapped line as a stdin input echo ────────────────
-#[tokio::test]
+// ── relay happy path: sending to a chat agent shows the wrapped line as the prompt's user bubble ──────────
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_send_relays_wrapped_line_to_json_agent() {
-    let (manager, registry, base, data_dir, handle, messaging, _busy) = wire("relay").await;
+    let (manager, registry, base, data_dir, handle, messaging, _busy) = wire_live("relay").await;
 
-    let Some((b_info, _b_tok)) = spawn_json_agent(&manager, &registry, &messaging, "bee").await
+    let Some((b_info, _b_tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, "bee", &data_dir).await
     else {
         require_claude("control_send_relays_wrapped_line_to_json_agent");
     };
@@ -460,7 +547,7 @@ async fn control_send_relays_wrapped_line_to_json_agent() {
     );
     assert!(v["id"].is_string(), "msg-id is attached");
 
-    // Exact-match assertion (no loose substring — review finding): the `j` the observation sink catches is the whole JSON of the user echo (`{"type":"text","text":"<envelope>","uuid":"X"}`). A substring `contains` let truncation or corruption appended after `</message>` pass, so `j` is parsed, the `text` field extracted and compared
+    // Exact-match assertion (no loose substring — review finding): the `j` the observation sink catches is the whole JSON of the user bubble the ACP link emits at the prompt write (`{"type":"text","text":"<envelope>","uuid":"X"}`). A substring `contains` let truncation or corruption appended after `</message>` pass, so `j` is parsed, the `text` field extracted and compared
     //   exactly with the expected envelope — framing is outside the field, only the envelope's own integrity is looked at.
     let sender_display = &sender.to_string()[..8];
     let expected_envelope = obs_seam::expected_default_envelope(sender_display, "ping-body-XYZ");
@@ -474,7 +561,7 @@ async fn control_send_relays_wrapped_line_to_json_agent() {
     });
     assert!(
         observed,
-        "the relay injected the wrapped line into B's stdin (the text field of the input echo = an exact match of the expected envelope): expect={:?} seen={:?}",
+        "the relay handed the wrapped line to B as its prompt (the text field of the user bubble = an exact match of the expected envelope): expect={:?} seen={:?}",
         expected_envelope,
         seen.lock().unwrap()
     );
@@ -489,18 +576,19 @@ async fn control_send_relays_wrapped_line_to_json_agent() {
 // User decision 2026-07-19: a message's validity holds by authentication at composition time (entrance auth); a later death or rotation (token revoked) does not invalidate it — "send the result and exit" (last-words) is a core multi-agent pattern and consistent with future mailbox commit semantics.
 //   is_identity_live does not block delivery and only leaves a forensic log.
 // handle_send directly, not HTTP: the middleware (bearer_auth) validates first and blocks a revoke with 401 before the commit point, and a mid-flight injection between revoke and send cannot be made deterministic in one synchronous request. So: make the sender
-//   live, revoke just before the relay, call handle_send → observe delivered. A reachable recipient needs a json claude spawn (fails if claude is absent).
-#[tokio::test]
+//   live, revoke just before the relay, call handle_send → observe delivered. A reachable recipient needs a claude chat spawn (fails if claude is absent).
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_send_revoked_sender_still_delivers_observation() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
     let (manager, registry, _base, data_dir, handle, messaging, _busy) =
-        wire("revoked-delivers").await;
+        wire_live("revoked-delivers").await;
 
     let Some((b_info, _b_tok)) =
-        spawn_json_agent(&manager, &registry, &messaging, "target-b").await
+        spawn_json_agent(&manager, &registry, &messaging, "target-b", &data_dir).await
     else {
         require_claude("control_send_revoked_sender_still_delivers_observation");
     };
@@ -538,7 +626,7 @@ async fn control_send_revoked_sender_still_delivers_observation() {
     );
     assert!(v["id"].is_string(), "msg-id is attached");
 
-    // Anchor assertion (no loose substring): `j` is the whole JSON of the user echo, so a `"` inside the envelope is `\"` — `"text":"<message from=\"sender\">` pins the sender at the envelope start (a render padding the sender fails).
+    // Anchor assertion (no loose substring): `j` is the whole JSON of the user bubble, so a `"` inside the envelope is `\"` — `"text":"<message from=\"sender\">` pins the sender at the envelope start (a render padding the sender fails).
     let sender_display = &sender.to_string()[..8];
     let anchored_envelope =
         format!(r#""text":"<message from=\"{sender_display}\">revoked-but-DELIVERED</message>"#);
@@ -550,7 +638,7 @@ async fn control_send_revoked_sender_still_delivers_observation() {
     });
     assert!(
         delivered,
-        "the wrapped line must be injected into B's stdin even from a discarded sender (delivered): {:?}",
+        "the wrapped line must reach B as its prompt even from a discarded sender (delivered): {:?}",
         seen.lock().unwrap()
     );
 
@@ -1026,16 +1114,18 @@ async fn control_send_delivery_failure_observation_records_error_not_success() {
     handle.shutdown().await;
 }
 
-#[tokio::test]
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_send_delivery_observation_records_bytes_and_correlated_ids() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
-    let (manager, registry, _base, data_dir, handle, messaging, _busy) = wire("delivery-obs").await;
+    let (manager, registry, _base, data_dir, handle, messaging, _busy) =
+        wire_live("delivery-obs").await;
 
     let Some((b_info, _b_tok)) =
-        spawn_json_agent(&manager, &registry, &messaging, "obs-target").await
+        spawn_json_agent(&manager, &registry, &messaging, "obs-target", &data_dir).await
     else {
         require_claude("control_send_delivery_observation_records_bytes_and_correlated_ids");
     };
@@ -1561,7 +1651,8 @@ async fn c1_park_then_spawn_auto_delivers() {
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
-    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire("c1-park-spawn").await;
+    let (manager, registry, _base, data_dir, handle, messaging, busy) =
+        wire_live("c1-park-spawn").await;
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
@@ -1583,7 +1674,8 @@ async fn c1_park_then_spawn_auto_delivers() {
     //   daemon-level test that parks for a live recipient and then swaps its epoch (reactivation) to make an appearance
     //   diff (backlog).
     let target_name = "late-recv";
-    let Some((info, _tok)) = spawn_json_agent(&manager, &registry, &messaging, target_name).await
+    let Some((info, _tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, target_name, &data_dir).await
     else {
         require_claude("c1_park_then_spawn_auto_delivers");
     };
@@ -1894,15 +1986,15 @@ async fn c2_a_recipient_that_dies_mid_turn_leaves_no_busy_ghost() {
 }
 
 // ── C2 real-path axis (claude-gated): is a send during a real claude turn parked ────────────────────────────────
-// Adds: busy observation from events produced by the real claude decoder (not a synthetic emit) — measures whether the "capability proxy (structured = turn events exist)" really holds.
-// Asymmetric assertions: "a send mid-turn → pending" is a hard assert; delivery after the turn ends needs claude to emit a `result` line (authentication · network · model latency) and is reported as a failure if it does not arrive within 90s (module header).
+// Adds: busy observation from events the real ACP link maps (not a synthetic emit) — measures whether the "capability proxy (structured = turn events exist)" really holds.
+// Asymmetric assertions: "a send mid-turn → pending" is a hard assert; delivery after the turn ends needs the prompt response (authentication · network · model latency) and is reported as a failure if it does not arrive within 90s (module header).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
 
-    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire("c2-live").await;
+    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire_live("c2-live").await;
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
@@ -1915,11 +2007,13 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
     };
 
     let target = "c2-live-recv";
-    let Some((info, _tok)) = spawn_json_agent(&manager, &registry, &messaging, target).await else {
+    let Some((info, _tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, target, &data_dir).await
+    else {
         require_claude("c2_live_mid_turn_send_parks_and_delivers_after_turn_end");
     };
 
-    // Before input claude is quiet — system/init is passed by the decoder. This assertion alone is weak (indistinguishable from "no gate at all"); the evidence that the observation wiring is alive is the `is_busy` hard assert after the first injection.
+    // Before input claude is quiet — the session setup emits no turn event. This assertion alone is weak (indistinguishable from "no gate at all"); the evidence that the observation wiring is alive is the `is_busy` hard assert after the first injection.
     assert!(
         wait_until(Duration::from_secs(5), || !busy
             .is_busy(info.id, info.epoch)),
@@ -1943,9 +2037,11 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
         v1["results"][0]["status"], "delivered",
         "an immediate injection to an idle recipient: {v1}"
     );
+    // The ACP link writes the prompt on its own thread after the hand-over `delivered` answers, emitting the user bubble at
+    //   that write — so the turn start is polled for, not read at once.
     assert!(
-        busy.is_busy(info.id, info.epoch),
-        "injection = turn start — the input-time user echo (Structured) must enter the table through the real emit path"
+        wait_until(Duration::from_secs(5), || busy.is_busy(info.id, info.epoch)),
+        "injection = turn start — the prompt write's user bubble (Structured) must enter the table through the real emit path"
     );
 
     let v2 = handle_send(
@@ -2476,7 +2572,8 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
 }
 
 // ── MCP eg_send tool: happy path + corrective errors (rmcp client) ─────────────────────────────
-#[tokio::test]
+// multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_send_message_tool_happy_and_error() {
     use rmcp::model::CallToolRequestParams;
     use rmcp::transport::streamable_http_client::{
@@ -2484,9 +2581,11 @@ async fn mcp_send_message_tool_happy_and_error() {
     };
     use rmcp::ServiceExt;
 
-    let (manager, registry, _base, data_dir, handle, messaging, _busy) = wire("mcp-tool").await;
+    let (manager, registry, _base, data_dir, handle, messaging, _busy) =
+        wire_live("mcp-tool").await;
 
-    let Some((b_info, _b_tok)) = spawn_json_agent(&manager, &registry, &messaging, "recv").await
+    let Some((b_info, _b_tok)) =
+        spawn_json_agent(&manager, &registry, &messaging, "recv", &data_dir).await
     else {
         require_claude("mcp_send_message_tool_happy_and_error");
     };

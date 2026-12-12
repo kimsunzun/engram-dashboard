@@ -1,9 +1,9 @@
 //! The codex policy — launch materials (the preset `-c` lines, the hook assembly, the priming), the terminal command line
 //! and its budget, the ACP chat launch, the resume-failure word, the settings checks and the usage query. The terminal side
 //! is ported from the agent crate's `backend/codex` and guarded by its goldens
-//! (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by `tests/golden.rs`); the native copy stays only
-//! where `chat.legacy` still calls it, so a change to one side that is not a change to the goldens is drift. The chat side
-//! (`chat.rs`) serves the ACP bridge (ADR-0475).
+//! (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by `tests/golden.rs`); the native copy stays,
+//! unreached in production since S52.5 U5b-2, until U7 removes it, so a change to one side that is not a change to the
+//! goldens is drift. The chat side (`chat.rs`) serves the ACP bridge (ADR-0475).
 //!
 //! codex takes no file Engram writes for its settings: in terminal mode everything rides on the command line as
 //! `-c key=value` overrides, which share one `cmd.exe` line of 8191 UTF-16 units with the pass-through and the priming — so
@@ -97,11 +97,12 @@ pub(crate) const CMD_LINE_LIMIT_UTF16: usize = 8191;
 // ADR-0337
 pub(crate) const MCP_URL_BUDGET: usize = 128;
 
-/// Whether built-in codex chat runs over ACP — the chat line [`cmdline::assembled`] counts. False while the manifest's
-/// `chat.legacy` routes codex chat to the native app-server path, whose line it counts; flipped in the change that drops
-/// `legacy` (`tests::the_chat_route_switch_follows_the_manifests_legacy_key` fails until both agree).
+/// Whether built-in codex chat runs over ACP — the chat line [`cmdline::assembled`] counts. True since S52.5 U5b-2 dropped the
+/// manifest's `chat.legacy` key that routed codex chat to the native app-server path
+/// (`tests::the_chat_route_switch_follows_the_manifests_legacy_key` pins the two together); the native chat count goes
+/// with that path in U7.
 // ADR-0483
-pub(crate) const CHAT_OVER_ACP: bool = false;
+pub(crate) const CHAT_OVER_ACP: bool = true;
 
 /// The subcommand of the resident JSON server and its transport — the JSON mode and the usage query.
 pub(crate) const APP_SERVER_SUBCOMMAND: &str = "app-server";

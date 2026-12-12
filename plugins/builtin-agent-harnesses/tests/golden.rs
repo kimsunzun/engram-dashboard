@@ -1348,8 +1348,8 @@ fn codex_usage_parse_matches_the_golden() {
     replay("usage-parse.json", CODEX, &|case| usage_answer(case, CODEX));
 }
 
-/// Only chat cases (native `chat.legacy` until S52.5) stay unreplayed, every id a fixture lists as native-only names one
-/// of its cases, and the counts are pinned per harness: a case added to or dropped from a fixture, or a terminal case
+/// Only chat cases (recorded from the native chat path, which U7 removes) stay unreplayed, every id a fixture lists as
+/// native-only names one of its cases, and the counts are pinned per harness: a case added to or dropped from a fixture, or a terminal case
 /// moved to the native-only list, fails here until this table is updated on purpose.
 #[test]
 fn only_chat_cases_are_skipped_and_the_counts_are_pinned() {
@@ -1361,7 +1361,7 @@ fn only_chat_cases_are_skipped_and_the_counts_are_pinned() {
         ("usage-parse.json", CLAUDE, 43, 0),
         ("materialize.json", CODEX, 45, 35),
         ("resume-failure-kind.json", CODEX, 11, 0),
-        ("settings.json", CODEX, 190, 0),
+        ("settings.json", CODEX, 188, 2),
         ("usage-parse.json", CODEX, 23, 0),
     ];
     let mut totals = [(CLAUDE, 0, 0), (CODEX, 0, 0)];
@@ -1370,7 +1370,7 @@ fn only_chat_cases_are_skipped_and_the_counts_are_pinned() {
         let (replay, skipped) = cases_of(&golden, harness);
         for id in &skipped {
             assert!(
-                id.starts_with(&format!("{harness}/chat/")),
+                id.contains("/chat/"),
                 "{name}: the terminal case {id} is listed native-only"
             );
         }
@@ -1400,7 +1400,7 @@ fn only_chat_cases_are_skipped_and_the_counts_are_pinned() {
     }
     assert_eq!(
         totals,
-        [(CLAUDE, 144, 4), (CODEX, 269, 35)],
+        [(CLAUDE, 144, 4), (CODEX, 267, 37)],
         "totals (harness, replayed, skipped)"
     );
 }

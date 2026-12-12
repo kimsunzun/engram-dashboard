@@ -5,7 +5,8 @@
 //! swapped. The surfaces that leave this folder are the [`crate::backend::AgentHarness`] impl (no settings view — the
 //! codex view is the built-in plugin's since S52.3b chunk 7c) and the usage vendor key [`USAGE_VENDOR`] (why it is not a trait slot is in that header too). Terminal mode —
 //! its argv and its session-id recovery by the writer lock the child holds (ADR-0218) — is the built-in plugin's since
-//! S52.3b; this folder serves the app-server chat path (`chat.legacy`) until S52.5.
+//! S52.3b, and chat mode runs over ACP since S52.5 U5b-2; this folder keeps the app-server chat path, unreached in
+//! production, until U7 removes it.
 //!
 //! ★The codex facts here were measured on codex-cli 0.153.4 (this PC, authenticated, 2026-09-08)★; later measurements carry their own version at their spot.
 //! `tests/backend_contract.rs` launches the argv `build_spec` emits as is — but that lane is `#[ignore]` (not CI), so it runs only when called.
@@ -619,7 +620,7 @@ impl AgentHarness for CodexBackend {
             } => {
                 let mut args = Vec::with_capacity(8 + extra_args.len());
                 match output_format {
-                    // Unreachable since S52.3b chunk 7; removed with chat.legacy in S52.5.
+                    // Unreachable since S52.3b chunk 7; removed with the native chat path in S52.5 U7.
                     AgentOutputFormat::Terminal => {
                         unreachable!("a terminal launch is refused above (refuse_native_terminal)")
                     }
@@ -652,7 +653,7 @@ impl AgentHarness for CodexBackend {
                 // ADR-0337
                 args.extend(artifacts.config_args.iter().cloned());
                 // Terminal hook lines (`hook_args`): empty in app-server mode — the thread config carries the hooks — and for
-                //   Noop materials; kept until chat.legacy goes in S52.5.
+                //   Noop materials; kept until the native chat path goes in S52.5 U7.
                 // ADR-0420
                 args.extend(artifacts.hook_args.iter().cloned());
 
@@ -829,7 +830,7 @@ impl AgentHarness for CodexBackend {
             (Box::new(t), pid, MidTurnPolicy::TransportOwned, ack)
         } else {
             // Unreachable since S52.3b chunk 7 (`build_spec` refuses a terminal launch — `refuse_native_terminal`); removed
-            //   with chat.legacy in S52.5.
+            //   with the native chat path in S52.5 U7.
             let _ = (cols, rows, first_turn_sink, sid_sink);
             return Err(PtyError::SpawnFailed(
                 "terminal mode is served by the built-in plugin, not by the native chat path"

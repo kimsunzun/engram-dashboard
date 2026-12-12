@@ -6,8 +6,8 @@
 //! creation) produce the same argv is checked against this golden by the manager-level Noop regression (`src/manager/prelaunch.rs` tests) (TRD S25 §5-2 4).
 //!
 //! ★The terminal cases are fixed answers since S52.3b★ — the native harnesses refuse a terminal launch, and plugin-host
-//! `tests/builtin.rs` replays those cases against the built-in plugin. This file keeps pinning the chat cases (native
-//! chat.legacy until S52.5) and the program launch; regeneration keeps the recorded terminal cases.
+//! `tests/builtin.rs` replays those cases against the built-in plugin. This file keeps pinning the chat cases (the native
+//! chat path, unreached in production since S52.5 U5b-2 and removed in U7) and the program launch; regeneration keeps the recorded terminal cases.
 //!
 //! The two things the OS decides are written OS-neutral in the golden — console wrapping (the `console` field · re-wrapped with platform
 //! `console_command` when comparing) and the PATH separator (written as `;`). Fixed paths use only `/`, the same text on both OSes. So

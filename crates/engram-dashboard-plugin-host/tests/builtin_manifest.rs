@@ -50,7 +50,7 @@ fn the_builtin_manifest_parses_and_names_its_module() {
             harness.id
         );
         let chat = harness.chat.as_ref().expect("a chat table");
-        assert!(chat.legacy.is_some(), "{}: chat.legacy", harness.id);
+        assert!(chat.adapter.is_some(), "{}: chat.adapter", harness.id);
     }
 }
 

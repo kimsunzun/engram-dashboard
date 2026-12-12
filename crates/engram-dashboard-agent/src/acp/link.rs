@@ -473,6 +473,8 @@ pub(super) struct TestSeams {
     pub(super) before_restart_ready: Mutex<Option<Seam>>,
     /// Runs on the hold thread right after a restart's reopen request was answered.
     pub(super) after_reopen: Mutex<Option<Seam>>,
+    /// Runs on the hold thread right before the handshake's attach wait.
+    pub(super) before_attach_wait: Mutex<Option<Seam>>,
 }
 
 /// How an event batch reaches the core.

@@ -10,9 +10,8 @@
 //! Folders: `<install>/plugins/` first — its built-in plugin ([`BUILTIN_PLUGIN_FOLDER`]) before anything else — then
 //! `<data>/plugins/`, each in name order. A plugin whose plugin id or one of whose harness ids an earlier plugin already
 //! holds is an error for that plugin — so the built-in plugin's ids win, and the install folder wins over the data folder.
-//! Only the built-in plugin may hold the ids the host reserves; it alone serves chat mode through the native chat path its
-//! manifest names (`routed`). The registry is fixed after the scan (only plugin states change), so a lookup takes no lock and hands
-//! out an owned [`PluginHarness`].
+//! Only the built-in plugin may hold the ids the host reserves. The registry is fixed after the scan (only plugin states
+//! change), so a lookup takes no lock and hands out an owned [`PluginHarness`].
 //!
 //! Trust ([`Trust`], ADR-0453): a scan that trusts only the built-in plugin admits every other plugin `Disabled`
 //! ([`NOT_TRUSTED`]) — its module is never compiled, started or asked anything, `overrides()` included.
@@ -35,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use engram_dashboard_agent::backend::{native, AgentHarness};
+use engram_dashboard_agent::backend::AgentHarness;
 use engram_dashboard_agent::runtime::demand::RuntimeDemand;
 use engram_dashboard_agent::runtime::layout::LockHash;
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
@@ -44,7 +43,6 @@ use crate::demand::{self, LockIssue, LockProblem, RuntimeScan};
 use crate::harness::PluginHarness;
 use crate::imports::PluginImports;
 use crate::manifest::{self, Manifest};
-use crate::routed::RoutedHarness;
 use crate::runtime::{
     self, one_line, CallError, HostEngine, PluginShared, PluginState, StateSignal,
 };
@@ -488,42 +486,21 @@ impl HarnessRegistry {
         self.builtin_ids.contains(id)
     }
 
-    /// Harness `id` as the agent crate's harness: a built-in harness whose manifest names a native chat path serves its chat
-    /// mode there and every other answer from the plugin ([`crate::RoutedHarness`]); any other harness is the plugin
-    /// harness alone. `None` = no admitted harness has this id.
+    /// Harness `id` as the agent crate's harness — the plugin harness, both modes, the built-in ones included (chat over
+    /// ACP since S52.5 U5b-2). `None` = no admitted harness has this id.
     // ADR-0441
+    // ADR-0475
     pub fn agent_harness(&self, id: &str) -> Option<Arc<dyn AgentHarness>> {
-        let plugin = self.get(id)?;
-        Some(match self.legacy_chat(id) {
-            Some(chat) => Arc::new(RoutedHarness::new(plugin, chat)),
-            None => Arc::new(plugin),
-        })
+        Some(Arc::new(self.get(id)?))
     }
 
     /// The modes harness `id` launches in through [`HarnessRegistry::agent_harness`]: `terminal` when its manifest has a
-    /// terminal table, `chat` when it has a chat table — served by the native chat path a built-in manifest names, or else
-    /// over ACP by the plugin harness (ADR-0475).
+    /// terminal table, `chat` (over ACP, ADR-0475) when it has a chat table.
     pub fn launch_modes(&self, id: &str) -> Vec<&'static str> {
         self.harnesses
             .get(id)
             .map(|harness| harness.manifest().modes())
             .unwrap_or_default()
-    }
-
-    /// The native chat path of built-in harness `id`, by the `legacy` key of its manifest's chat table.
-    fn legacy_chat(&self, id: &str) -> Option<Arc<dyn AgentHarness>> {
-        if !self.is_builtin(id) {
-            return None;
-        }
-        let mechanism = self
-            .harnesses
-            .get(id)?
-            .manifest()
-            .chat
-            .as_ref()?
-            .legacy
-            .as_deref()?;
-        native::legacy_chat(mechanism)
     }
 
     /// The state of harness `id` once it is no longer `Loading`, or `Loading` when `until` comes first; `None` = no admitted

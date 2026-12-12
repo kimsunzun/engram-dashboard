@@ -1,7 +1,8 @@
 //! The pure mapping from ACP session updates and prompt responses to the core's output events, and the ACP turn classifier.
 //!
 //! No I/O, clock or threads — the link feeds updates in arrival order. The only state here is the open thinking block, the
-//!   tool calls held for their input (bounded) and the exact secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
+//!   tool calls held for their input (bounded), the command output codex-acp streams in `_meta` (bounded) and the exact
+//!   secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
 //!   whether a cancel hold is on) and what the link acts on goes back raw (the usage `_meta`, the word of a dropped update
 //!   kind, a tool's text output, a count of ids replaced for length).
 //! Every text and JSON payload is capped and every peer id is bounded in length before it becomes an event: the replay
@@ -47,6 +48,23 @@ const MCP_TOOL_PREFIX: &str = "mcp__";
 /// The most tool calls held for their input at once ([`Mapper::held`]); one more emits the oldest as it is.
 const MAX_HELD_CALLS: usize = 64;
 
+/// The most calls whose streamed output is buffered at once ([`Mapper::streamed`]); one more closes the oldest.
+const MAX_STREAMED_CALLS: usize = 64;
+
+/// The most bytes one streamed output keeps — the thinking block's bound (a character is at most 4 bytes; the character
+///   cap applies when it is drawn).
+const MAX_OUTPUT_BYTES: usize = MAX_TEXT_CHARS * 4;
+
+/// The most calls one prompt tracks for their streamed output ([`Mapper::calls`]); a call announced past it streams
+///   nothing.
+pub(crate) const MAX_PROMPT_CALLS: usize = 1024;
+
+/// The `_meta` key codex-acp 2.13.0 sends a command's output under, as chunks to append, to a client that declares neither
+///   `terminal_output` nor `terminal_output_delta` in its capabilities (this link): the call's `content` then carries no
+///   output, and no whole output follows at the end. Zed declares `terminal_output` and appends that key's chunks the same
+///   way (`crates/agent_servers/src/acp.rs`); declaring it would change what claude-agent-acp sends too.
+const TERMINAL_OUTPUT_DELTA: &str = "terminal_output_delta";
+
 /// How a prompt response's `usage` becomes [`OutputEvent::Usage`]`.input_tokens` — the harness declares it.
 // ADR-0475: token parity — the shown input number keeps its meaning per harness when its chat moves to ACP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +95,8 @@ pub(crate) struct Mapped {
     pub(crate) dropped: Option<String>,
     /// Peer ids in this update carried as their [`surrogate_id`] — over [`MAX_ID_BYTES`], or in the surrogate namespace.
     pub(crate) oversized_ids: usize,
+    /// This update announced the first call of its prompt past [`MAX_PROMPT_CALLS`]: from it on, calls stream nothing.
+    pub(crate) calls_untracked: bool,
 }
 
 /// A tool call announced without its input, as it will be drawn: its carried id, title and kind as of the latest update.
@@ -102,6 +122,40 @@ pub(crate) struct Mapper {
     ended: bool,
     /// Exact values the link issued (its bearers), replaced in the agent text the mapper masks (error and tool text).
     secrets: Secrets,
+    /// Each running call's output streamed as [`TERMINAL_OUTPUT_DELTA`] chunks, oldest call first, at most
+    ///   [`MAX_STREAMED_CALLS`], each at most [`MAX_OUTPUT_BYTES`]. A call's output is drawn once, as its whole text — not
+    ///   per chunk: each `ToolOutput` carries the whole text, so one per chunk would fill the replay ring with copies. It is
+    ///   drawn at the call's end status, when one more call's buffer evicts it, or at its prompt's final end
+    ///   ([`Self::close_outputs`]); the cancel's synthetic end draws nothing, so the late chunks before the prompt's late
+    ///   response still join it. Drawing marks the call drawn in [`Self::calls`].
+    streamed: Vec<OpenOutput>,
+    /// The calls announced (`tool_call`) in the current prompt, at most [`MAX_PROMPT_CALLS`] — the only calls whose chunks
+    ///   open a buffer. Fail-closed: a drawn call stays here, drawn, until its prompt's final end ([`Self::close_outputs`]),
+    ///   which first draws every open buffer and then clears the list; a chunk of a call not listed — drawn, from an earlier
+    ///   prompt, or announced past the bound — is dropped. So no buffer reopens for a call whose output was drawn: the drawn
+    ///   text is never replaced by a tail, and the rest of an issued value cut at a draw never reaches the ring. Past the
+    ///   bound a call streams nothing, logged once per prompt ([`Mapped::calls_untracked`]).
+    calls: Vec<PromptCall>,
+    /// The current prompt already reported [`Mapped::calls_untracked`].
+    calls_untracked: bool,
+    /// A `session/load` history replay is mapping ([`Self::begin_replay`] to [`Self::finish_replay`]): each replayed user
+    ///   message ends the replayed prompt before it, so [`Self::calls`]' bound is per replayed prompt, as it is live.
+    replaying: bool,
+}
+
+/// A call announced in the current prompt.
+struct PromptCall {
+    id: String,
+    /// Its streamed output was drawn: its later chunks are dropped and its end draws nothing.
+    drawn: bool,
+}
+
+/// One running call's streamed output.
+struct OpenOutput {
+    id: String,
+    text: String,
+    /// A chunk did not fit whole: the text stops at the byte bound, possibly inside an issued value.
+    cut: bool,
 }
 
 impl Mapper {
@@ -117,6 +171,10 @@ impl Mapper {
             held: Vec::new(),
             ended: false,
             secrets,
+            streamed: Vec::new(),
+            calls: Vec::new(),
+            calls_untracked: false,
+            replaying: false,
         }
     }
 
@@ -150,12 +208,21 @@ impl Mapper {
                 }
                 ContentBlock::Other => out.dropped = Some(update.kind().to_owned()),
             },
-            SessionUpdate::UserMessageChunk(chunk) => match &chunk.content {
-                ContentBlock::Text { text } => out.events.push(user_bubble(text, None)),
-                ContentBlock::Other => out.dropped = Some(update.kind().to_owned()),
-            },
+            SessionUpdate::UserMessageChunk(chunk) => {
+                // A replayed user message starts the next replayed prompt: the one before it reached its final end. Its
+                //   further chunks find nothing left to close.
+                if self.replaying {
+                    out.events.extend(self.close_outputs());
+                }
+                match &chunk.content {
+                    ContentBlock::Text { text } => out.events.push(user_bubble(text, None)),
+                    ContentBlock::Other => out.dropped = Some(update.kind().to_owned()),
+                }
+            }
             SessionUpdate::ToolCall(call) => {
                 let id = carried_id(&call.tool_call_id, &mut out);
+                self.announce(&id, &mut out);
+                self.take_chunk(&id, call.meta.as_ref(), &mut out);
                 // ACP: a call announced without a status is pending.
                 let pending = matches!(call.status, None | Some(ToolCallStatus::Pending));
                 if pending
@@ -183,9 +250,11 @@ impl Mapper {
                 let content = (!call.content.is_empty()).then_some(call.content.as_slice());
                 let refused = refused(&id);
                 tool_progress(&id, call.status, content, refused, &self.secrets, &mut out);
+                self.settle_output(&id, call.status, &mut out);
             }
             SessionUpdate::ToolCallUpdate(change) => {
                 let id = carried_id(&change.tool_call_id, &mut out);
+                self.take_chunk(&id, change.meta.as_ref(), &mut out);
                 if let Some(at) = self.held.iter().position(|held| held.id == id) {
                     let held = &mut self.held[at];
                     if let Some(title) = &change.title {
@@ -210,6 +279,7 @@ impl Mapper {
                     &self.secrets,
                     &mut out,
                 );
+                self.settle_output(&id, change.status, &mut out);
             }
             SessionUpdate::Plan(plan) => {
                 let mut json = Map::new();
@@ -240,7 +310,8 @@ impl Mapper {
     }
 
     /// What a turn's end draws first: every held call as it stands, then the open thinking block — a call is held only
-    ///   while nothing else of it arrived, and a thought before it was already drawn when it was announced.
+    ///   while nothing else of it arrived, and a thought before it was already drawn when it was announced. Streamed outputs
+    ///   are not drawn here: only a prompt's final end closes them ([`Self::close_outputs`]).
     fn flush_open(&mut self) -> Vec<OutputEvent> {
         let mut events: Vec<OutputEvent> = self
             .held
@@ -251,32 +322,195 @@ impl Mapper {
         events
     }
 
+    /// Joins an update's [`TERMINAL_OUTPUT_DELTA`] chunk to call `id`'s buffer, clipped at a character boundary to the
+    ///   room left under [`MAX_OUTPUT_BYTES`]; a chunk that does not fit whole cuts the buffer, and later chunks add nothing.
+    ///   A chunk of a call not listed in [`Self::calls`], or drawn there, is dropped. A new buffer past
+    ///   [`MAX_STREAMED_CALLS`] closes the oldest. The chunk is keyed by the update's call: codex-acp names the call's own id
+    ///   as its `terminal_id`.
+    fn take_chunk(&mut self, id: &str, meta: Option<&Value>, out: &mut Mapped) {
+        let Some(chunk) = meta
+            .and_then(|meta| meta.get(TERMINAL_OUTPUT_DELTA))
+            .and_then(|delta| delta.get("data"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        if !self.calls.iter().any(|call| call.id == id && !call.drawn) {
+            return;
+        }
+        let at = match self.streamed.iter().position(|open| open.id == id) {
+            Some(at) => at,
+            None => {
+                if self.streamed.len() == MAX_STREAMED_CALLS {
+                    let oldest = self.streamed.remove(0);
+                    out.events.push(self.close_output(oldest));
+                }
+                self.streamed.push(OpenOutput {
+                    id: id.to_owned(),
+                    text: String::new(),
+                    cut: false,
+                });
+                self.streamed.len() - 1
+            }
+        };
+        let open = &mut self.streamed[at];
+        if open.cut {
+            return;
+        }
+        let room = MAX_OUTPUT_BYTES - open.text.len();
+        if chunk.len() <= room {
+            open.text.push_str(chunk);
+        } else {
+            let mut end = room;
+            while !chunk.is_char_boundary(end) {
+                end -= 1;
+            }
+            open.text.push_str(&chunk[..end]);
+            open.cut = true;
+        }
+    }
+
+    /// Settles call `id`'s text after its update was mapped (`out.tool_text` holds the content's text, if any). Content
+    ///   with text wins, and at an end status it closes the call's buffer unshown. Content without text (`[]`, a terminal
+    ///   or another non-text piece) does not replace streamed output: at an end status the buffer is drawn as the call's
+    ///   text, and a call whose output was already drawn keeps it.
+    // ADR-0476 decision 5
+    fn settle_output(&mut self, id: &str, status: Option<ToolCallStatus>, out: &mut Mapped) {
+        let ended = matches!(
+            status,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        );
+        let open = self.streamed.iter().position(|open| open.id == id);
+        if out
+            .tool_text
+            .as_ref()
+            .is_some_and(|text| !text.text.is_empty())
+        {
+            if let Some(at) = open.filter(|_| ended) {
+                let open = self.streamed.remove(at);
+                self.close(open.id);
+            }
+            return;
+        }
+        match open {
+            Some(at) if ended => {
+                let open = self.streamed.remove(at);
+                let text = self.output_text(&open.id, &open.text, open.cut);
+                self.close(open.id);
+                out.tool_text = Some(text);
+            }
+            Some(_) => out.tool_text = None,
+            None if self.calls.iter().any(|call| call.id == id && call.drawn) => {
+                out.tool_text = None
+            }
+            None => {}
+        }
+    }
+
+    /// Lists call `id` in [`Self::calls`] when it is announced; past [`MAX_PROMPT_CALLS`] it is not, reported once per
+    ///   prompt.
+    fn announce(&mut self, id: &str, out: &mut Mapped) {
+        if self.calls.iter().any(|call| call.id == id) {
+            return;
+        }
+        if self.calls.len() < MAX_PROMPT_CALLS {
+            self.calls.push(PromptCall {
+                id: id.to_owned(),
+                drawn: false,
+            });
+        } else if !self.calls_untracked {
+            self.calls_untracked = true;
+            out.calls_untracked = true;
+        }
+    }
+
+    /// A prompt's final end — its response, its late response after a cancel, the next replayed user message or the end of
+    ///   a history replay, or the link restart that lost it: every open output drawn as it stands, then the prompt's calls forgotten
+    ///   ([`Self::calls`]). Every prompt reaches one before the next prompt is written, so a prompt's hand-over closes
+    ///   nothing — the updates spilled while its line is written already belong to it.
+    pub(crate) fn close_outputs(&mut self) -> Vec<OutputEvent> {
+        let open = std::mem::take(&mut self.streamed);
+        let events = open
+            .into_iter()
+            .map(|open| self.close_output(open))
+            .collect();
+        self.calls.clear();
+        self.calls_untracked = false;
+        events
+    }
+
+    /// Draws an output whose call has not ended — more of it may still come, so it is masked as a cut text — and closes
+    ///   the call.
+    fn close_output(&mut self, open: OpenOutput) -> OutputEvent {
+        let text = self.output_text(&open.id, &open.text, true);
+        self.close(open.id);
+        OutputEvent::ToolOutput {
+            id: text.id,
+            text: text.text,
+        }
+    }
+
+    /// A streamed output as a call's text: masked, then capped, as the content's text is. A `cut` text can stop inside an
+    ///   issued value, so its trailing start of one is masked too ([`Secrets::mask_cut`]); the call is closed after it, so
+    ///   the rest of that value never follows.
+    // ADR-0476 decision 3
+    fn output_text(&self, id: &str, text: &str, cut: bool) -> ToolText {
+        let masked = if cut {
+            self.secrets.mask_cut(text)
+        } else {
+            self.secrets.mask(text)
+        };
+        ToolText {
+            id: id.to_owned(),
+            text: clip(&masked, MAX_TEXT_CHARS),
+        }
+    }
+
+    /// Call `id`'s output was drawn: its later chunks and its end add nothing until its prompt's final end.
+    fn close(&mut self, id: String) {
+        if let Some(call) = self.calls.iter_mut().find(|call| call.id == id) {
+            call.drawn = true;
+        }
+    }
+
     /// The user bubble of a live input, written by the link at the prompt write — after the thinking block still open, so
     ///   that block stays in the turn it came from. `uuid` = the queued input's id, so the frontend places the bubble where
-    ///   the input's `Delivered` ack puts it and draws it once.
+    ///   the input's `Delivered` ack puts it and draws it once. Streamed outputs are left alone: the earlier prompt's final
+    ///   end closed its own ([`Self::close_outputs`]).
     // ADR-0231
     // ADR-0475
     pub(crate) fn live_user_bubble(&mut self, text: &str, input_id: &str) -> Vec<OutputEvent> {
         self.ended = false;
+        self.replaying = false;
         let mut events: Vec<OutputEvent> = self.flush_thinking().into_iter().collect();
         events.push(user_bubble(text, Some(input_id)));
         events
     }
 
-    /// The end of a `session/load` history replay (its response arrived): the calls and the thinking block the history left
-    ///   open.
-    pub(crate) fn finish_replay(&mut self) -> Vec<OutputEvent> {
-        self.flush_open()
+    /// The start of a `session/load` history replay, before its request is written: from now until [`Self::finish_replay`]
+    ///   (or a live prompt's write) each replayed user message is a replayed prompt's final end ([`Self::close_outputs`]).
+    pub(crate) fn begin_replay(&mut self) {
+        self.replaying = true;
     }
 
-    /// Maps the response to `session/prompt`: the held calls and the open thinking block, the turn's usage when readable, then
-    ///   its end.
+    /// The end of a `session/load` history replay (its response arrived): the calls, the thinking block and the outputs the
+    ///   history left open.
+    pub(crate) fn finish_replay(&mut self) -> Vec<OutputEvent> {
+        self.replaying = false;
+        let mut events = self.flush_open();
+        events.extend(self.close_outputs());
+        events
+    }
+
+    /// Maps the response to `session/prompt`: the held calls, the open thinking block and the outputs still open, the turn's
+    ///   usage when readable, then its end.
     pub(crate) fn prompt_response(
         &mut self,
         response: Result<&PromptResponse, &RpcError>,
         tokens: InputTokens,
     ) -> Vec<OutputEvent> {
         let mut events = self.flush_open();
+        events.extend(self.close_outputs());
         match response {
             Ok(response) => {
                 events.extend(usage(response, tokens));
@@ -298,8 +532,9 @@ impl Mapper {
 
     /// The end the link shows at once when the user cancels: the held calls and the open thinking block, then an interrupted
     ///   end. The adapter's own response comes later and maps through [`Self::late_prompt_response`]; a call it announces
-    ///   until the next prompt is drawn at once, not held — no end of the cancelled turn is left to draw it at.
-    // ADR-0475: the cancelled turn ends for the UI now; its late response may only add usage.
+    ///   until the next prompt is drawn at once, not held — no end of the cancelled turn is left to draw it at. Streamed
+    ///   outputs stay open: the late response closes them, with the chunks that came before it.
+    // ADR-0475: the cancelled turn ends for the UI now; its late response may only add usage and close its outputs.
     pub(crate) fn synthetic_end(&mut self) -> Vec<OutputEvent> {
         self.ended = true;
         let mut events = self.flush_open();
@@ -310,8 +545,9 @@ impl Mapper {
         events
     }
 
-    /// Maps a prompt response that arrives after [`Self::synthetic_end`]: usage only, whatever the stop reason or error —
-    ///   the turn has already ended. A thinking block opened after the cancel is discarded, not drawn.
+    /// Maps a prompt response that arrives after [`Self::synthetic_end`]: the outputs still open, closed, then usage only,
+    ///   whatever the stop reason or error — the turn has already ended. A thinking block opened after the cancel is
+    ///   discarded, not drawn.
     // ADR-0475
     pub(crate) fn late_prompt_response(
         &mut self,
@@ -319,10 +555,11 @@ impl Mapper {
         tokens: InputTokens,
     ) -> Vec<OutputEvent> {
         self.thinking = None;
-        match response {
-            Ok(response) => usage(response, tokens).into_iter().collect(),
-            Err(_) => Vec::new(),
+        let mut events = self.close_outputs();
+        if let Ok(response) = response {
+            events.extend(usage(response, tokens));
         }
+        events
     }
 
     /// The buffer is bounded in bytes (a character is at most 4 bytes); the character cap applies at the flush.
@@ -624,11 +861,13 @@ impl fmt::Debug for Mapped {
                 &self.dropped.as_ref().map(|kind| Len(kind.len())),
             )
             .field("oversized_ids", &self.oversized_ids)
+            .field("calls_untracked", &self.calls_untracked)
             .finish()
     }
 }
 
-/// The open thinking block prints as its length, the held calls and the secrets as counts.
+/// The open thinking block prints as its length, the held calls, the secrets, the streamed outputs and the prompt's calls
+///   as counts.
 impl fmt::Debug for Mapper {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Mapper")
@@ -638,6 +877,8 @@ impl fmt::Debug for Mapper {
             )
             .field("held", &self.held.len())
             .field("secrets", &self.secrets.len())
+            .field("streamed", &self.streamed.len())
+            .field("calls", &self.calls.len())
             .finish()
     }
 }
@@ -1341,7 +1582,8 @@ mod tests {
         }
     }
 
-    /// codex-acp 2.13.0: a read announced without its input is drawn when it runs; our MCP server's failed start is a failed
+    /// codex-acp 2.13.0: a read announced without its input is drawn when it runs, and the output it streams in
+    ///   `_meta.terminal_output_delta` becomes its text at its end; our MCP server's failed start is a failed
     ///   `mcp__engram__startup` call with the forwarded error as its text.
     #[test]
     fn codex_tools_text_and_the_mcp_startup_failure_map() {
@@ -1374,10 +1616,15 @@ mod tests {
         ));
         expected.extend([usage_of(19_670 + 34_304, 60), end(TurnOutcome::Completed)]);
         assert_events(&replay.events, &expected);
-        assert_eq!(replay.tool_text.len(), 1, "{:?}", replay.tool_text);
-        assert_eq!(replay.tool_text[0].id, mcp);
+        assert_eq!(replay.tool_text.len(), 2, "{:?}", replay.tool_text);
+        assert_eq!(
+            replay.tool_text[0],
+            tool_text(read, "Pineapple is the first word.\r\n"),
+            "the two chunks joined, drawn once at the completed update"
+        );
+        assert_eq!(replay.tool_text[1].id, mcp);
         assert!(
-            replay.tool_text[0].text.starts_with(
+            replay.tool_text[1].text.starts_with(
                 "[codex-acp forwarded startup error] MCP server `engram` failed to start"
             ),
             "{:?}",
@@ -1823,6 +2070,455 @@ mod tests {
         assert_eq!(omitted.tool_text, None);
     }
 
+    /// One `_meta.terminal_output_delta` chunk of call `id`, with the rest of the update's fields from `extra`.
+    fn output_chunk(id: &str, data: &str, extra: Value) -> SessionUpdate {
+        let mut update = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id,
+            "_meta": { "terminal_output_delta": { "data": data, "terminal_id": id } }
+        });
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        update_of(update)
+    }
+
+    /// Announces call `id` (`tool_call`, running): a call's chunks open a buffer only once its prompt announced it.
+    fn announce_one(mapper: &mut Mapper, id: &str) -> Mapped {
+        mapper.update(
+            &update_of(json!({
+                "sessionUpdate": "tool_call", "toolCallId": id, "title": "Run", "kind": "execute",
+                "status": "in_progress"
+            })),
+            |_| false,
+        )
+    }
+
+    fn announce(mapper: &mut Mapper, ids: &[&str]) {
+        for id in ids {
+            announce_one(mapper, id);
+        }
+    }
+
+    /// Every output text an update or a turn's end published.
+    fn published(events: &[OutputEvent], text: Option<&ToolText>) -> Vec<String> {
+        let mut all: Vec<String> = outputs(events).iter().map(|(_, t)| t.to_string()).collect();
+        all.extend(text.map(|t| t.text.clone()));
+        all
+    }
+
+    /// No text holds either half of `secret` split at 9, or its prefix.
+    fn assert_no_piece(texts: &[String], secret: &str) {
+        let (head, tail) = secret.split_at(9);
+        for text in texts {
+            assert!(!text.contains(head) && !text.contains(tail), "{text:?}");
+            assert!(!text.contains("tok_"), "{text:?}");
+        }
+    }
+
+    fn end_of(id: &str, status: &str) -> SessionUpdate {
+        update_of(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status }),
+        )
+    }
+
+    fn outputs(events: &[OutputEvent]) -> Vec<(&str, &str)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                OutputEvent::ToolOutput { id, text } => Some((id.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ended_with_content(id: &str, content: Value) -> SessionUpdate {
+        update_of(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": content
+        }))
+    }
+
+    /// Opens 64 other calls' buffers, so the next new one evicts the oldest open call.
+    fn fill_other_buffers(mapper: &mut Mapper) -> Vec<OutputEvent> {
+        let mut events = Vec::new();
+        for n in 0..MAX_STREAMED_CALLS {
+            let id = format!("other-{n}");
+            announce_one(mapper, &id);
+            let chunk = output_chunk(&id, "x", json!({}));
+            events.extend(mapper.update(&chunk, |_| false).events);
+        }
+        events
+    }
+
+    /// The chunks are joined and drawn once, masked, at the call's end — no text per chunk; the call is closed after it.
+    ///   Content with text wins over the buffer; content without text (`[]`, a terminal) does not replace streamed output,
+    ///   and does not clear an output already drawn; an end with nothing streamed draws nothing.
+    #[test]
+    fn streamed_command_output_is_drawn_once_at_the_calls_end() {
+        let mut mapper = Mapper::with_secrets(Secrets::new(vec!["tok_streamed_secret".to_owned()]));
+        announce(&mut mapper, &["c", "d", "e", "g", "h"]);
+        let first = mapper.update(&output_chunk("c", "line 1\r\n", json!({})), |_| false);
+        assert_eq!(first.tool_text, None);
+        assert!(first.events.is_empty(), "{:?}", first.events.len());
+        let second = mapper.update(
+            &output_chunk("c", "tok_streamed_secret\r\n", json!({})),
+            |_| false,
+        );
+        assert_eq!(second.tool_text, None);
+        let end = mapper.update(&end_of("c", "completed"), |_| false);
+        assert_eq!(end.tool_text, Some(tool_text("c", "line 1\r\n***\r\n")));
+        let again = mapper.update(
+            &output_chunk("c", "late", json!({ "status": "completed" })),
+            |_| false,
+        );
+        assert_eq!(
+            again.tool_text, None,
+            "closed: a later chunk and end add nothing"
+        );
+
+        mapper.update(&output_chunk("d", "streamed", json!({})), |_| false);
+        let with_text = mapper.update(
+            &ended_with_content(
+                "d",
+                json!([{ "type": "content", "content": { "type": "text", "text": "whole" } }]),
+            ),
+            |_| false,
+        );
+        assert_eq!(with_text.tool_text, Some(tool_text("d", "whole")));
+        assert!(mapper.streamed.is_empty());
+
+        mapper.update(&output_chunk("e", "kept", json!({})), |_| false);
+        let empty = mapper.update(&ended_with_content("e", json!([])), |_| false);
+        assert_eq!(
+            empty.tool_text,
+            Some(tool_text("e", "kept")),
+            "empty content"
+        );
+        mapper.update(&output_chunk("g", "kept too", json!({})), |_| false);
+        let terminal = mapper.update(
+            &ended_with_content("g", json!([{ "type": "terminal", "terminalId": "g" }])),
+            |_| false,
+        );
+        assert_eq!(
+            terminal.tool_text,
+            Some(tool_text("g", "kept too")),
+            "non-text content"
+        );
+        let cleared = mapper.update(
+            &update_of(
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "g", "content": [] }),
+            ),
+            |_| false,
+        );
+        assert_eq!(
+            cleared.tool_text, None,
+            "an empty content does not clear a drawn output"
+        );
+
+        let last = mapper.update(
+            &output_chunk("h", "last", json!({ "status": "completed" })),
+            |_| false,
+        );
+        assert_eq!(
+            last.tool_text,
+            Some(tool_text("h", "last")),
+            "a chunk on the end update itself joins before the draw"
+        );
+        assert_eq!(
+            mapper
+                .update(&end_of("f", "completed"), |_| false)
+                .tool_text,
+            None
+        );
+    }
+
+    /// The cancel's synthetic end draws no output; the late response draws the cancelled call's output with the chunks
+    ///   that came before it and closes the call, so its later chunks and end add nothing. A prompt response closes the
+    ///   outputs still open the same way. A prompt write closes nothing: a chunk of the new prompt mapped before its
+    ///   hand-over joins the chunks after it.
+    #[test]
+    fn a_prompts_final_end_closes_its_open_outputs_and_the_synthetic_end_does_not() {
+        let mut mapper = Mapper::new();
+        announce(&mut mapper, &["c"]);
+        mapper.update(&output_chunk("c", "before ", json!({})), |_| false);
+        assert_eq!(outputs(&mapper.synthetic_end()), []);
+        mapper.update(&output_chunk("c", "after", json!({})), |_| false);
+        let response = PromptResponse {
+            stop_reason: StopReason::Cancelled,
+            usage: None,
+            meta: None,
+        };
+        let late = mapper.late_prompt_response(Ok(&response), InputTokens::AsSent);
+        assert_eq!(outputs(&late), [("c", "before after")]);
+        mapper.update(&output_chunk("c", "more", json!({})), |_| false);
+        let failed = mapper.update(&end_of("c", "failed"), |_| false);
+        assert_eq!(
+            failed.tool_text, None,
+            "the drawn text is not replaced by the tail"
+        );
+        assert_events(&failed.events, &[result("c", ToolOutcome::Failed)]);
+
+        announce(&mut mapper, &["d"]);
+        mapper.update(&output_chunk("d", "open", json!({})), |_| false);
+        let ended = mapper.prompt_response(Ok(&response), InputTokens::AsSent);
+        assert_eq!(outputs(&ended), [("d", "open")]);
+        mapper.update(&output_chunk("d", "tail", json!({})), |_| false);
+        assert_eq!(
+            mapper.update(&end_of("d", "failed"), |_| false).tool_text,
+            None
+        );
+
+        announce(&mut mapper, &["e"]);
+        mapper.update(&output_chunk("e", "spilled ", json!({})), |_| false);
+        let written = mapper.live_user_bubble("next", "q-2");
+        assert_eq!(outputs(&written), []);
+        assert_eq!(written.len(), 1, "only the bubble");
+        let end = mapper.update(
+            &output_chunk("e", "rest", json!({ "status": "completed" })),
+            |_| false,
+        );
+        assert_eq!(end.tool_text, Some(tool_text("e", "spilled rest")));
+    }
+
+    /// Each chunk, the first included, is clipped at a character boundary to the room left under the byte bound; a cut
+    ///   buffer takes nothing more. Past [`MAX_STREAMED_CALLS`] calls the oldest is drawn as it stands and closed: its later
+    ///   chunks and end add nothing, so the drawn head is not replaced by a tail.
+    #[test]
+    fn the_streamed_output_buffers_are_bounded_and_an_evicted_call_keeps_its_drawn_head() {
+        let mut mapper = Mapper::new();
+        announce(&mut mapper, &["c", "a"]);
+        let euro = "€".repeat(MAX_OUTPUT_BYTES);
+        mapper.update(&output_chunk("c", &euro, json!({})), |_| false);
+        let held = &mapper.streamed[0];
+        assert!(held.cut);
+        assert_eq!(held.text.len(), MAX_OUTPUT_BYTES - MAX_OUTPUT_BYTES % 3);
+        mapper.update(&output_chunk("c", "more", json!({})), |_| false);
+        assert_eq!(
+            mapper.streamed[0].text.len(),
+            MAX_OUTPUT_BYTES - MAX_OUTPUT_BYTES % 3
+        );
+        let end = mapper.update(&end_of("c", "completed"), |_| false);
+        assert_eq!(
+            end.tool_text.map(|t| t.text.chars().count()),
+            Some(MAX_TEXT_CHARS + 1),
+            "the cap plus the ellipsis"
+        );
+
+        mapper.update(&output_chunk("a", "head ", json!({})), |_| false);
+        let evicted = fill_other_buffers(&mut mapper);
+        assert_eq!(outputs(&evicted), [("a", "head ")]);
+        assert_eq!(mapper.streamed.len(), MAX_STREAMED_CALLS);
+        let tail = mapper.update(&output_chunk("a", "tail", json!({})), |_| false);
+        assert!(tail.events.is_empty());
+        assert_eq!(
+            mapper.streamed.len(),
+            MAX_STREAMED_CALLS,
+            "no new buffer for a closed call"
+        );
+        assert_eq!(
+            mapper
+                .update(&end_of("a", "completed"), |_| false)
+                .tool_text,
+            None
+        );
+    }
+
+    /// An issued value split across two chunks never reaches the ring in pieces: an eviction between them draws the head
+    ///   with the value's start masked and drops the rest; across the synthetic end of a cancel nothing is drawn until the
+    ///   end, which masks the joined value whole.
+    #[test]
+    fn a_secret_split_across_chunks_reaches_the_ring_in_no_piece() {
+        let secret = "tok_streamed_secret_123";
+        let (head, tail) = secret.split_at(9);
+        let no_piece = |texts: &[String]| assert_no_piece(texts, secret);
+
+        let mut mapper = Mapper::with_secrets(Secrets::new(vec![secret.to_owned()]));
+        let mut texts = Vec::new();
+        announce(&mut mapper, &["a"]);
+        let first = mapper.update(
+            &output_chunk("a", &format!("key={head}"), json!({})),
+            |_| false,
+        );
+        texts.extend(published(&first.events, first.tool_text.as_ref()));
+        let evicted = fill_other_buffers(&mut mapper);
+        assert_eq!(outputs(&evicted), [("a", "key=***")]);
+        texts.extend(published(&evicted, None));
+        for update in [output_chunk("a", tail, json!({})), end_of("a", "completed")] {
+            let mapped = mapper.update(&update, |_| false);
+            texts.extend(published(&mapped.events, mapped.tool_text.as_ref()));
+        }
+        no_piece(&texts);
+
+        let mut mapper = Mapper::with_secrets(Secrets::new(vec![secret.to_owned()]));
+        let mut texts = Vec::new();
+        announce(&mut mapper, &["b"]);
+        mapper.update(
+            &output_chunk("b", &format!("key={head}"), json!({})),
+            |_| false,
+        );
+        texts.extend(published(&mapper.synthetic_end(), None));
+        assert!(texts.is_empty(), "{texts:?}");
+        mapper.update(&output_chunk("b", tail, json!({})), |_| false);
+        let failed = mapper.update(&end_of("b", "failed"), |_| false);
+        assert_eq!(failed.tool_text, Some(tool_text("b", "key=***")));
+        texts.extend(published(&failed.events, failed.tool_text.as_ref()));
+        no_piece(&texts);
+    }
+
+    /// Fail-closed however many calls follow: after an eviction drew call `a`'s head, more than [`MAX_PROMPT_CALLS`] other
+    ///   calls of the same prompt run and end; `a`'s tail and end still add nothing, and the rest of an issued value split at
+    ///   the eviction never reaches the ring. Calls announced past the bound stream nothing, reported once. The prompt's
+    ///   final end forgets its calls, so the next prompt's calls stream again.
+    #[test]
+    fn a_drawn_call_never_reopens_however_many_calls_follow_in_its_prompt() {
+        let secret = "tok_rollover_secret_456";
+        let (head, tail) = secret.split_at(9);
+        let mut mapper = Mapper::with_secrets(Secrets::new(vec![secret.to_owned()]));
+        let mut texts = Vec::new();
+        announce(&mut mapper, &["a"]);
+        mapper.update(
+            &output_chunk("a", &format!("head key={head}"), json!({})),
+            |_| false,
+        );
+        let evicted = fill_other_buffers(&mut mapper);
+        assert_eq!(outputs(&evicted), [("a", "head key=***")]);
+        texts.extend(published(&evicted, None));
+        let mut reported = 0;
+        for n in 0..MAX_PROMPT_CALLS {
+            let id = format!("more-{n}");
+            reported += usize::from(announce_one(&mut mapper, &id).calls_untracked);
+            for update in [output_chunk(&id, "y", json!({})), end_of(&id, "completed")] {
+                let mapped = mapper.update(&update, |_| false);
+                texts.extend(published(&mapped.events, mapped.tool_text.as_ref()));
+            }
+        }
+        assert_eq!(reported, 1, "the bound is reported once per prompt");
+        let past = format!("more-{}", MAX_PROMPT_CALLS - 1);
+        assert_eq!(
+            texts.iter().filter(|t| *t == "y").count(),
+            MAX_PROMPT_CALLS - 1 - MAX_STREAMED_CALLS,
+            "only the calls within the bound draw their output"
+        );
+        for update in [output_chunk("a", tail, json!({})), end_of("a", "completed")] {
+            let mapped = mapper.update(&update, |_| false);
+            assert_eq!(mapped.tool_text, None, "the drawn head stays");
+            assert_eq!(outputs(&mapped.events), []);
+            texts.extend(published(&mapped.events, mapped.tool_text.as_ref()));
+        }
+        assert!(!mapper.streamed.iter().any(|o| o.id == "a"));
+        let response = PromptResponse {
+            stop_reason: StopReason::EndTurn,
+            usage: None,
+            meta: None,
+        };
+        texts.extend(published(
+            &mapper.prompt_response(Ok(&response), InputTokens::AsSent),
+            None,
+        ));
+        assert_no_piece(&texts, secret);
+
+        let late = mapper.update(&output_chunk("a", "after the end", json!({})), |_| false);
+        assert!(
+            late.events.is_empty() && mapper.streamed.is_empty(),
+            "a call of an ended prompt"
+        );
+        let fresh = announce_one(&mut mapper, &past);
+        assert!(!fresh.calls_untracked);
+        let end = mapper.update(
+            &output_chunk(&past, "z", json!({ "status": "completed" })),
+            |_| false,
+        );
+        assert_eq!(
+            end.tool_text,
+            Some(tool_text(&past, "z")),
+            "the next prompt tracks again"
+        );
+    }
+
+    fn user_chunk(text: &str) -> SessionUpdate {
+        update_of(json!({
+            "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text }
+        }))
+    }
+
+    /// One replayed prompt: its user message, then `calls` calls numbered from `first`, each announced, chunked and ended —
+    ///   the drawn outputs, and how many updates reported the bound.
+    fn replay_prompt(
+        mapper: &mut Mapper,
+        first: usize,
+        calls: usize,
+    ) -> (Vec<(String, String)>, usize) {
+        let mut drawn = Vec::new();
+        let mut reported = 0;
+        let mut take = |mapped: Mapped, drawn: &mut Vec<(String, String)>| {
+            reported += usize::from(mapped.calls_untracked);
+            drawn.extend(
+                outputs(&mapped.events)
+                    .iter()
+                    .map(|(i, t)| (i.to_string(), t.to_string())),
+            );
+            drawn.extend(mapped.tool_text.map(|t| (t.id, t.text)));
+        };
+        take(mapper.update(&user_chunk("again"), |_| false), &mut drawn);
+        for n in first..first + calls {
+            let id = format!("call-{n}");
+            take(announce_one(mapper, &id), &mut drawn);
+            take(
+                mapper.update(&output_chunk(&id, &format!("out-{n}"), json!({})), |_| {
+                    false
+                }),
+                &mut drawn,
+            );
+            take(
+                mapper.update(&end_of(&id, "completed"), |_| false),
+                &mut drawn,
+            );
+        }
+        (drawn, reported)
+    }
+
+    /// A `session/load` replay of a long session: more than [`MAX_PROMPT_CALLS`] calls over several replayed prompts each
+    ///   draw their output — the last one too — since each replayed user message ends the prompt before it; a late chunk of
+    ///   an earlier replayed prompt's call stays dropped. Live, a user message ends nothing: the bound stays per prompt.
+    #[test]
+    fn a_replay_bounds_its_calls_per_replayed_prompt() {
+        let per_prompt = MAX_PROMPT_CALLS / 2 + 100;
+        let mut mapper = Mapper::new();
+        mapper.begin_replay();
+        let mut drawn = Vec::new();
+        let mut reported = 0;
+        for prompt in 0..3 {
+            let (out, bound) = replay_prompt(&mut mapper, prompt * per_prompt, per_prompt);
+            drawn.extend(out);
+            reported += bound;
+        }
+        let total = 3 * per_prompt;
+        assert!(total > MAX_PROMPT_CALLS);
+        assert_eq!(reported, 0, "no replayed prompt reached the bound");
+        assert_eq!(drawn.len(), total, "every call's output drawn once");
+        let last = total - 1;
+        assert_eq!(
+            drawn.last(),
+            Some(&(format!("call-{last}"), format!("out-{last}")))
+        );
+        let late = mapper.update(&output_chunk("call-0", "late", json!({})), |_| false);
+        assert!(
+            late.events.is_empty() && mapper.streamed.is_empty(),
+            "drawn once"
+        );
+        assert!(outputs(&mapper.finish_replay()).is_empty());
+
+        let mut live = Mapper::new();
+        let (_, live_bound) = replay_prompt(&mut live, 0, per_prompt);
+        let (second, more) = replay_prompt(&mut live, per_prompt, per_prompt);
+        assert_eq!(
+            live_bound + more,
+            1,
+            "live, the user message is no prompt end"
+        );
+        assert_eq!(second.len(), MAX_PROMPT_CALLS - per_prompt);
+    }
+
     #[test]
     fn the_live_bubble_and_the_replay_end_close_an_open_thinking_block() {
         let mut mapper = Mapper::new();
@@ -1856,6 +2552,8 @@ mod tests {
 
     fn marked_mapper() -> Mapper {
         let mut mapper = Mapper::with_secrets(Secrets::new(vec![MARKER.to_owned()]));
+        announce(&mut mapper, &[MARKER]);
+        mapper.update(&output_chunk(MARKER, MARKER, json!({})), |_| false);
         mapper.update(&thought(MARKER), |_| false);
         mapper
     }
@@ -1868,6 +2566,7 @@ mod tests {
             usage_meta: Some(json!({ MARKER: MARKER })),
             dropped: Some(MARKER.to_owned()),
             oversized_ids: 0,
+            calls_untracked: false,
         };
         debug_hides_tool_text: tool_text(MARKER, MARKER);
     }
@@ -1877,7 +2576,7 @@ mod tests {
         assert_eq!(
             format!("{:?}", marked_mapper()),
             format!(
-                "Mapper {{ thinking: Some(len={}), held: 0, secrets: 1 }}",
+                "Mapper {{ thinking: Some(len={}), held: 0, secrets: 1, streamed: 1, calls: 1 }}",
                 MARKER.len()
             )
         );

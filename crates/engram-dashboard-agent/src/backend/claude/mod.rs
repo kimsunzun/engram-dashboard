@@ -201,7 +201,7 @@ impl AgentHarness for ClaudeBackend {
                     env.push((key.to_string(), value.to_string()));
                 }
                 match output_format {
-                    // Unreachable since S52.3b chunk 7; removed with chat.legacy in S52.5.
+                    // Unreachable since S52.3b chunk 7; removed with the native chat path in S52.5 U7.
                     AgentOutputFormat::Terminal => {
                         unreachable!("a terminal launch is refused above (refuse_native_terminal)")
                     }
@@ -447,7 +447,7 @@ impl AgentHarness for ClaudeBackend {
                 (Box::new(t.with_interrupt(interrupt_line(gate))), pid)
             } else {
                 // Unreachable since S52.3b chunk 7 (`build_spec` refuses a terminal launch — `refuse_native_terminal`);
-                //   removed with chat.legacy in S52.5.
+                //   removed with the native chat path in S52.5 U7.
                 let _ = (cols, rows);
                 return Err(PtyError::SpawnFailed(
                     "terminal mode is served by the built-in plugin, not by the native chat path"

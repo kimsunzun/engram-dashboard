@@ -1,20 +1,22 @@
 //! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `builtin\`,
 //! with real claude and codex (scenes L1–L8). Both reach the harnesses through the daemon's registry over the repo
-//! `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`): terminal launches run through the
-//! built-in plugin, JSON launches through the native chat path, as in production (ADR-0441).
+//! `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`) as in production (ADR-0441): terminal
+//! launches as the plugin builds them, chat launches over ACP on the adapters of the shared runtime folder
+//! (`support/acp_live.rs`; the first lane that needs it fills it). The chat scenes are TRD S52.5 §9.4's launch-materials
+//! checklist: each material reaches the adapter or the launch is refused naming it.
 //!
 //! ★Every scene is `#[ignore]`★ — the claude and codex lanes run them (`.claude/skill-bindings/qa.md`). L1, L2, L4,
 //!   claude L5, claude L6 and L7 spend **one real claude turn each** (claude L5 also spawns claude a second time, with no
-//!   turn); L3 and codex L5 each spawn codex twice (JSON and terminal) and spend **one real model turn** on the JSON
-//!   one; codex L6 spawns codex JSON once and spends one real model turn; claude L8 spawns claude terminal once with no
-//!   turn. Auth needed.
+//!   turn); L3 and codex L5 each spawn codex twice (chat and terminal) and spend **one real model turn** on the chat
+//!   one; codex L6 is a refused codex chat start with no turn; claude L8 spawns claude terminal once with no turn. Auth
+//!   needed.
 //! ★The service is built here, not through the daemon assembly★ — the same values as production (the repo built-in
 //!   folder, the production folder waits), but a temporary launch root, home and profile store under one scene root
 //!   (removed on drop), so the launch writes nothing outside it and codex's own skill roots under the home are empty.
 //!   L4, L5 and L7 register one temporary library mount, L6 two. A real MCP server and control channel stand behind the
 //!   agents, so claude's engram tools are really attached.
 //! ★The CLIs still keep their own records outside it★ — each claude turn leaves a session transcript under the real
-//!   `~/.claude/projects/`, and each codex JSON turn (L3, codex L5, codex L6) leaves one thread in the real `~/.codex`
+//!   `~/.claude/projects/`, and each codex chat turn (L3, codex L5) leaves one thread in the real `~/.codex`
 //!   (its id is printed). Removing them is the user's call.
 //!
 //! Run: `cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture`
@@ -27,6 +29,11 @@
 // ADR-0341
 // ADR-0387
 // ADR-0420
+// ADR-0475
+
+#[allow(dead_code)]
+#[path = "support/acp_live.rs"]
+mod acp_live;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -60,8 +67,12 @@ use engram_dashboard_daemon::control::mcp_server::{
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
 use engram_dashboard_daemon::control::DaemonControlChannel;
-use engram_dashboard_daemon::harnesses::{DaemonBearers, DaemonHarnesses, RESERVED_IDS};
-use engram_dashboard_plugin_host::{HarnessRegistry, HostEngine, PluginFolders, PluginState};
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_daemon::runtime_wiring::{DaemonRuntime, RuntimeHandle};
+use engram_dashboard_plugin_host::HarnessRegistry;
+
+/// The runtime keys of the chat adapters (the manifest's `chat.adapter`).
+const CLAUDE_ADAPTER: &str = "claude-agent-acp";
 
 /// How long a real model turn may take before the scene gives up.
 const TURN_DEADLINE: Duration = Duration::from_secs(240);
@@ -98,8 +109,8 @@ impl Events {
         self.seen.lock().unwrap().len()
     }
 
-    /// A turn ended after event `from` — codex ends one with `TurnEnd`, claude with `MessageDone` (an interrupted
-    /// claude turn with `TurnEnd`).
+    /// A turn ended after event `from` — a chat turn over ACP ends with `TurnEnd` (`MessageDone` is the native claude
+    /// decoder's end, kept as an end too).
     fn turn_ended_after(&self, from: usize) -> bool {
         self.seen.lock().unwrap()[from..].iter().any(|e| {
             matches!(
@@ -240,32 +251,6 @@ fn repo_builtin() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin")
 }
 
-/// The daemon's harness registry over the repo's `plugins\`, its modules loaded — as production builds it, with `control`'s
-/// live tokens as the secret check's source. The wasm cache lives under the temp folder across runs: a module compiles
-/// cold once (slow in a debug build), then loads from the cache.
-fn builtin_harnesses(root: &Path, control: &Arc<ControlRegistry>) -> Arc<dyn HarnessLookup> {
-    let registry = Arc::new(HarnessRegistry::scan_reserving(
-        &PluginFolders {
-            install: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")),
-            data: root.join("plugins"),
-            data_root: root.to_path_buf(),
-        },
-        &RESERVED_IDS,
-        engram_dashboard_plugin_host::Trust::All,
-    ));
-    registry.set_live_bearers(Arc::new(DaemonBearers::new(control.clone(), String::new())));
-    let cache = std::env::temp_dir().join("engram-launch-kits-live-wasm-cache");
-    registry.load_modules(&HostEngine::new(Some(&cache)).expect("the wasm engine"));
-    for id in ["claude", "codex"] {
-        assert_eq!(
-            registry.get(id).map(|h| h.state()),
-            Some(PluginState::Ready),
-            "the built-in {id} harness — run: node scripts/build-plugins.mjs"
-        );
-    }
-    Arc::new(DaemonHarnesses(registry))
-}
-
 /// The built-in default preset's (`engram/default`) instructions file as a launch writes it: the shipped priming, merged on its own.
 fn merged_priming() -> String {
     let priming = std::fs::read_to_string(repo_builtin().join("instructions/priming.md"))
@@ -275,12 +260,15 @@ fn merged_priming() -> String {
 
 /// One scene's manager: the library service (production values over the scene root; its mounts as [`live_mounts`]
 /// registers them) plugged in as the launch-kit source, a real MCP server and control channel, a profile store in the
-/// scene root.
+/// scene root, the harness registry and the runtime store chat runs on ([`acp_live`]).
 struct Live {
     manager: Arc<AgentManager>,
     profiles: Arc<ProfileRegistry>,
     control: Arc<ControlRegistry>,
     mcp: McpServerHandle,
+    registry: Arc<HarnessRegistry>,
+    port: Arc<DaemonRuntime>,
+    _runtime: RuntimeHandle,
 }
 
 /// [`live_mounts`] with `library` as the one mount `library`, or with no mount.
@@ -329,7 +317,9 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
         let config = serde_json::json!({ "schema_version": 2, "mounts": mounts });
         std::fs::write(state.join("library.json"), config.to_string()).expect("write library.json");
     }
-    let harnesses = builtin_harnesses(root, &control_registry);
+    let registry = acp_live::builtin_registry(root, &control_registry);
+    let (port, runtime) = acp_live::shared_runtime(&registry);
+    let harnesses: Arc<dyn HarnessLookup> = Arc::new(DaemonHarnesses(registry.clone()));
     let library = Arc::new(LibraryService::new(
         LibraryValues {
             registry: profiles.clone(),
@@ -362,6 +352,8 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
     let manager = Arc::new(
         AgentManager::new_with_control(Arc::new(NoopStatus), profiles.clone(), tracker, control)
             .with_harnesses(harnesses)
+            .with_runtime(port.clone())
+            .with_attach_watch(control_registry.clone())
             .with_launch_ports(LaunchPorts {
                 kits: library,
                 fs: Arc::new(StdLaunchFs),
@@ -373,10 +365,48 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
         profiles,
         control: control_registry,
         mcp,
+        registry,
+        port,
+        _runtime: runtime,
     }
 }
 
 impl Live {
+    /// The command line of the scene's one claude chat CLI in the tree of the newest claude adapter root: a `claude.exe`, or
+    ///   the adapter's Node running a `cli.js` from outside the adapter's install — the guest runs a script CLI (an npm shim
+    ///   that leads to `cli.js`) under the adapter's Node (ADR-0483 decision 6).
+    fn claude_cli_line(&self) -> String {
+        let launch = acp_live::adapter_launch(&self.port, &self.registry, CLAUDE_ADAPTER);
+        let members = acp_live::tree_of(&launch);
+        let lower = |path: &Path| path.to_string_lossy().to_ascii_lowercase();
+        let node = lower(&launch.node);
+        // The adapter's install folder: the parent of the first `node_modules` above its script.
+        let install = launch
+            .script
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
+            .and_then(Path::parent)
+            .map(lower)
+            .expect("the adapter script sits under node_modules");
+        let runs_cli_script = |p: &acp_live::Proc| {
+            let line = p.cmdline.to_ascii_lowercase().replace('/', "\\");
+            p.name.eq_ignore_ascii_case("node.exe")
+                && line.contains(&node)
+                && line.contains("\\cli.js")
+                && !line.contains(&install)
+        };
+        let found: Vec<&acp_live::Proc> = members
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case("claude.exe") || runs_cli_script(p))
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "one claude CLI (claude.exe or Node + cli.js) under {CLAUDE_ADAPTER}: {members:?}"
+        );
+        found[0].cmdline.clone()
+    }
+
     /// Saves `profile` and starts it fresh — the launch folder of that incarnation.
     fn start(&self, profile: &AgentProfile) -> (AgentInfo, Events) {
         self.profiles
@@ -479,7 +509,7 @@ fn codex(output_format: AgentOutputFormat) -> AgentLaunch {
 }
 
 /// The command line of the live process whose line holds the full path `needle` — a `cmd.exe` first (the console
-/// wrapper of a script shim, or of a native chat launch), else the program itself (a directly started CLI). The whole
+/// wrapper of a script shim), else the program itself (a directly started CLI). The whole
 /// path, so a process left by an aborted earlier run (another scene root) cannot answer.
 #[cfg(windows)]
 fn command_line_holding(needle: &Path) -> Option<String> {
@@ -558,13 +588,13 @@ fn assert_engram_tools(live: &Live, id: AgentId, events: &Events, scene: &str) {
 
 // ── L1 · L2 — claude: the `engram/default` materials, and the `allowedMcpServers` merge ─────────────────────
 
-/// L1 — a fresh claude (stream-json) launch with real kits and no library root: the volatile folder holds the merged
-///   priming as `instructions.md` and the merged built-in settings as `settings.json`; the command line loads them
-///   (`--append-system-prompt-file <vol>\instructions.md` · `--system-prompt-snapshot off` · one
-///   `--settings <vol>\settings.json`); one turn lists the engram MCP tools (the launch did not die on the snapshot
-///   flag — K3).
+/// L1 — a fresh claude chat launch over ACP with real kits and no library root: the volatile folder holds the merged
+///   priming as `instructions.md` and the merged built-in settings as `settings.json`; the CLI the adapter starts takes
+///   the settings file in the SDK's initialize request (`--initialize-fields=settings`, no `--settings`) with the
+///   project and local setting sources, and no instructions file flag — the host sends the instructions as the session's
+///   system prompt (their arrival is L5's answer); one turn lists the engram MCP tools.
 /// L2 — the same in a working folder whose project `.claude/settings.json` holds `allowedMcpServers: []`: the engram
-///   tools are still listed (the merged `--settings` layer allows our server).
+///   tools are still listed (the merged settings layer allows our server).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real claude — 2 model turns"]
 async fn claude_l1_l2_real_kits_load_the_builtin_materials() {
@@ -601,18 +631,28 @@ async fn claude_l1_l2_real_kits_load_the_builtin_materials() {
     );
     #[cfg(windows)]
     {
-        let line = command_line_holding(&vol).expect("L1: the claude command line was not found");
-        println!("L1 command line: {line}");
-        let instructions = vol.join("instructions.md").to_string_lossy().into_owned();
-        let settings_file = vol.join("settings.json").to_string_lossy().into_owned();
+        let line = live.claude_cli_line();
+        println!("L1 command line: {}", acp_live::masked(&line));
         assert!(
-            line.contains(&format!("--append-system-prompt-file {instructions}"))
-                || line.contains(&format!("--append-system-prompt-file \"{instructions}\"")),
-            "L1: {line}"
+            line.contains("--initialize-fields=settings"),
+            "L1: {}",
+            acp_live::masked(&line)
         );
-        assert!(line.contains("--system-prompt-snapshot off"), "L1: {line}");
-        assert_eq!(line.matches("--settings ").count(), 1, "L1: {line}");
-        assert!(line.contains(&settings_file), "L1: {line}");
+        assert!(
+            !line.contains("--settings "),
+            "L1: {}",
+            acp_live::masked(&line)
+        );
+        assert!(
+            line.contains("--setting-sources=project,local"),
+            "L1: {}",
+            acp_live::masked(&line)
+        );
+        assert!(
+            !line.contains("--append-system-prompt-file"),
+            "L1: {}",
+            acp_live::masked(&line)
+        );
     }
     assert_engram_tools(&live, id, &events, "L1");
     live.kill_and_reap(id);
@@ -642,7 +682,11 @@ async fn claude_l1_l2_real_kits_load_the_builtin_materials() {
 #[cfg(windows)]
 fn assert_console_wrapping(line: &str, scene: &str) {
     if line.to_ascii_lowercase().contains("cmd.exe") {
-        assert!(line.contains("/d /v:off /s /c \""), "{scene}: {line}");
+        assert!(
+            line.contains("/d /v:off /s /c \""),
+            "{scene}: {}",
+            acp_live::masked(line)
+        );
     }
 }
 
@@ -686,12 +730,29 @@ async fn claude_l8_terminal_launch_goes_through_the_builtin_plugin() {
     #[cfg(windows)]
     {
         let line = line.expect("L8: the claude command line was not found");
-        println!("L8 command line: {line}");
+        println!("L8 command line: {}", acp_live::masked(&line));
         let instructions = vol.join("instructions.md").to_string_lossy().into_owned();
-        assert!(line.contains("--append-system-prompt-file"), "L8: {line}");
-        assert!(line.contains(&instructions), "L8: {line}");
-        assert_eq!(line.matches("--settings ").count(), 1, "L8: {line}");
-        assert!(line.contains("--session-id"), "L8: {line}");
+        assert!(
+            line.contains("--append-system-prompt-file"),
+            "L8: {}",
+            acp_live::masked(&line)
+        );
+        assert!(
+            line.contains(&instructions),
+            "L8: {}",
+            acp_live::masked(&line)
+        );
+        assert_eq!(
+            line.matches("--settings ").count(),
+            1,
+            "L8: {}",
+            acp_live::masked(&line)
+        );
+        assert!(
+            line.contains("--session-id"),
+            "L8: {}",
+            acp_live::masked(&line)
+        );
         assert_console_wrapping(&line, "L8");
     }
     assert!(
@@ -1343,9 +1404,10 @@ fn tree_gone(tree: &engram_dashboard_platform::spawn::TreeRoot, pgid: u32) -> bo
 // ── L4 — claude: folder entries and a library skill ───────────────────────────────────────────
 
 /// L4 — a library root with a preset that attaches a library skill and two folder entries: folder A holds a
-///   `CLAUDE.md` and a rule, folder B a skill. The command line repeats `--add-dir` for both folders and carries the
-///   plugin folder (the skill junction); one turn prints the markers of A's `CLAUDE.md` and rule and lists the skills
-///   of the library and of folder B.
+///   `CLAUDE.md` and a rule, folder B a skill. Over ACP the folders go as the session's additional directories and the
+///   library skill as a local plugin: the CLI's command line repeats `--add-dir` for both folders and carries the plugin
+///   folder (the skill junction); one turn prints the markers of A's `CLAUDE.md` and rule and lists the skills of the
+///   library and of folder B.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real claude — 1 model turn"]
 async fn claude_l4_folder_entries_and_a_library_skill_load() {
@@ -1390,15 +1452,9 @@ async fn claude_l4_folder_entries_and_a_library_skill_load() {
         path: "library/P.yaml".to_string(),
     }];
     let id = profile.id;
-    let (info, events) = live.start(&profile);
-    let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
+    let (_info, events) = live.start(&profile);
     #[cfg(windows)]
-    {
-        let line = command_line_holding(&vol).expect("L4: the claude command line was not found");
-        println!("L4 command line: {line}");
-        assert_eq!(line.matches("--add-dir ").count(), 2, "L4: {line}");
-        assert!(line.contains("--plugin-dir "), "L4: {line}");
-    }
+    let line = live.claude_cli_line();
     let from = live.one_turn(
         id,
         &events,
@@ -1408,6 +1464,22 @@ async fn claude_l4_folder_entries_and_a_library_skill_load() {
     println!("L4 answer: {answer}");
     live.kill_and_reap(id);
     live.end().await;
+
+    #[cfg(windows)]
+    {
+        println!("L4 command line: {}", acp_live::masked(&line));
+        assert_eq!(
+            line.matches("--add-dir=").count(),
+            2,
+            "L4: {}",
+            acp_live::masked(&line)
+        );
+        assert!(
+            line.contains("--plugin-dir="),
+            "L4: {}",
+            acp_live::masked(&line)
+        );
+    }
 
     assert!(answer.contains(&memory_marker), "L4: CLAUDE.md: {answer}");
     assert!(answer.contains(&rule_marker), "L4: the rule: {answer}");
@@ -1476,8 +1548,8 @@ fn assert_skip_notices(notices: &[Notice], gone: &str, absent: &str, scene: &str
 
 /// Claude L5 — a library preset lists an instruction and a folder entry that are both missing: the launch starts
 ///   (not blocked), the start's notices name both (`missing-item-skipped`), `instructions.md` is the merged priming
-///   followed by the named launch note, the command line carries no `--add-dir`, and one turn has the model repeat
-///   what was left out. A second start of the same agent shows no notices (once per agent) and still writes the note.
+///   followed by the named launch note, the CLI's command line carries no `--add-dir`, and one turn has the model repeat
+///   what was left out — the instructions reached claude as the session's system prompt. A second start of the same agent shows no notices (once per agent) and still writes the note.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real claude — 1 model turn, 2 spawns"]
 async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
@@ -1507,14 +1579,7 @@ async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
     );
     assert!(instructions.contains(&absent), "L5: {instructions}");
     #[cfg(windows)]
-    {
-        let line = command_line_holding(&vol).expect("L5: the claude command line was not found");
-        println!("L5 command line: {line}");
-        assert!(
-            !line.contains("--add-dir "),
-            "L5: a skipped folder was passed: {line}"
-        );
-    }
+    let line = live.claude_cli_line();
     let from = live.one_turn(
         id,
         &events,
@@ -1531,6 +1596,15 @@ async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
     live.kill_and_reap(id);
     live.end().await;
 
+    #[cfg(windows)]
+    {
+        println!("L5 command line: {}", acp_live::masked(&line));
+        assert!(
+            !line.contains("--add-dir"),
+            "L5: a skipped folder was passed: {}",
+            acp_live::masked(&line)
+        );
+    }
     assert!(
         answer.contains(&gone),
         "L5: the missing instruction: {answer}"
@@ -1589,7 +1663,7 @@ fn assert_skill_linked_from(vol: &Path, b: &Path, skill: &str, notices: &[Notice
 
 /// Claude L6 — mounts `team-a` and `team-b` ([`two_mounts_library`]); the agent attaches `team-a/P.yaml`, whose skill
 ///   lives in `team-b` (ADR-0396 decision 3): the start leaves nothing out, the volatile folder links the skill from
-///   mount B, the command line carries the plugin folder, and one turn lists the skill.
+///   mount B, the CLI's command line carries the plugin folder, and one turn lists the skill.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real claude — 1 model turn"]
 async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
@@ -1607,11 +1681,7 @@ async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     assert_skill_linked_from(&vol, &b, &skill, &notices, "L6");
     #[cfg(windows)]
-    {
-        let line = command_line_holding(&vol).expect("L6: the claude command line was not found");
-        println!("L6 command line: {line}");
-        assert!(line.contains("--plugin-dir "), "L6: {line}");
-    }
+    let line = live.claude_cli_line();
     let from = live.one_turn(
         id,
         &events,
@@ -1621,6 +1691,16 @@ async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
     println!("L6 answer: {answer}");
     live.kill_and_reap(id);
     live.end().await;
+
+    #[cfg(windows)]
+    {
+        println!("L6 command line: {}", acp_live::masked(&line));
+        assert!(
+            line.contains("--plugin-dir="),
+            "L6: {}",
+            acp_live::masked(&line)
+        );
+    }
 
     assert!(
         answer.contains(&skill),
@@ -1703,11 +1783,11 @@ async fn claude_l7_a_hook_component_writes_its_markers() {
 
 // ── L3 — codex JSON and terminal ──────────────────────────────────────────────────────────────
 
-/// L3 — codex JSON and codex terminal, one fresh launch each with real kits and no library root: each comes up (a
-///   JSON turn ends · the TUI's OSC 7501 idle signal), the volatile folder's `instructions.md` is the merged priming,
-///   the instructions codex received are that text — JSON: a `developer` message of the thread's rollout
-///   ([`rollout_developer_texts`]) · terminal: `-c developer_instructions=…` on the command line — and nothing appears
-///   in the working folder. One model turn (JSON): codex writes the rollout from the first turn on.
+/// L3 — codex chat (over ACP) and codex terminal, one fresh launch each with real kits and no library root: each comes up (a
+///   chat turn ends · the TUI's OSC 7501 idle signal), the volatile folder's `instructions.md` is the merged priming,
+///   the instructions codex received are that text — chat: the session's system prompt, a `developer` message of the
+///   thread's rollout ([`rollout_developer_texts`]) · terminal: `-c developer_instructions=…` on the command line — and
+///   nothing appears in the working folder. One model turn (chat): codex writes the rollout from the first turn on.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real codex — 1 model turn, one thread left in ~/.codex"]
 async fn codex_l3_real_kits_carry_the_builtin_priming() {
@@ -1756,7 +1836,11 @@ async fn codex_l3_real_kits_carry_the_builtin_priming() {
             #[cfg(windows)]
             {
                 let line = line.expect("L3 terminal: the codex command line was not found");
-                assert!(line.contains("developer_instructions="), "{scene}: {line}");
+                assert!(
+                    line.contains("developer_instructions="),
+                    "{scene}: {}",
+                    acp_live::masked(&line)
+                );
                 assert_console_wrapping(&line, scene);
             }
         } else {
@@ -1843,11 +1927,23 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
             #[cfg(windows)]
             {
                 let line = line.expect("L5 terminal: the codex command line was not found");
-                println!("{scene} command line: {line}");
+                println!("{scene} command line: {}", acp_live::masked(&line));
                 assert_console_wrapping(&line, scene);
-                assert!(line.contains("developer_instructions="), "{scene}: {line}");
-                assert!(line.contains(COUNT_NOTE_TWO), "{scene}: {line}");
-                assert!(!line.contains(&gone), "{scene}: {line}");
+                assert!(
+                    line.contains("developer_instructions="),
+                    "{scene}: {}",
+                    acp_live::masked(&line)
+                );
+                assert!(
+                    line.contains(COUNT_NOTE_TWO),
+                    "{scene}: {}",
+                    acp_live::masked(&line)
+                );
+                assert!(
+                    !line.contains(&gone),
+                    "{scene}: {}",
+                    acp_live::masked(&line)
+                );
             }
         } else {
             assert!(instructions.contains(NAMED_NOTE), "{scene}: {instructions}");
@@ -1884,14 +1980,15 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
     live.end().await;
 }
 
-/// Codex L6 — the claude L6 mounts on codex JSON, one fresh launch: the start leaves nothing out, the volatile folder
-///   links the skill from mount B, and codex received it — the skills list of the thread's rollout developer
-///   messages ([`rollout_developer_texts`]) names it (one model turn: codex writes the rollout from the first turn on).
+/// Codex L6 — the claude L6 mounts on codex chat: the preset's skill (in mount B) gives the launch a skill root, which codex
+///   chat has no channel for (codex-acp takes no extra skill roots), so the start is refused naming the material
+///   (`skill-roots`) — the default until the user decides otherwise (ADR-0483; `docs/tracking.md` T-172). No model turn.
+// ADR-0483
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "real codex — 1 model turn, one thread left in ~/.codex"]
-async fn codex_l6_a_preset_in_one_mount_reaches_codex_with_a_skill_from_another() {
+#[ignore = "real codex — no model turn"]
+async fn codex_l6_a_chat_with_a_skill_from_another_mount_is_refused_naming_the_skill_roots() {
     let root = scene_root("codex-mounts");
-    let (a, b, skill) = two_mounts_library(&root);
+    let (a, b, _skill) = two_mounts_library(&root);
     let live = live_mounts(&root, &[("team-a", a.as_path()), ("team-b", b.as_path())]).await;
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -1903,35 +2000,26 @@ async fn codex_l6_a_preset_in_one_mount_reaches_codex_with_a_skill_from_another(
     profile.presets = vec![AttachedPreset {
         path: "team-a/P.yaml".to_string(),
     }];
-    let id = profile.id;
-    let (info, notices, events) = live.start_reporting(&profile);
-    let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
-    assert_skill_linked_from(&vol, &b, &skill, &notices, "L6 codex");
-    let from = live.one_turn(
-        id,
-        &events,
-        "Without using a tool: list the names of the skills whose names contain live-, and nothing else.",
-    );
-    println!("L6 codex answer: {}", events.text_after(from));
-    let thread = live
-        .profiles
-        .get(id)
-        .and_then(|p| p.backend_session_id)
-        .expect("L6 codex: the codex thread id was not recorded");
-    println!(
-        "L6 codex created codex thread {} in ~/.codex — removing it is the user's call",
-        thread.as_str()
-    );
-    live.kill_and_reap(id);
+    live.profiles
+        .try_upsert(profile.clone())
+        .expect("save the profile");
+    let refused = live
+        .manager
+        .activate_profile(&profile, SpawnMode::Fresh)
+        .expect_err("L6 codex: a codex chat with a skill root started");
+    println!("L6 codex refusal: {refused}");
+    let running = live
+        .manager
+        .list_agents()
+        .iter()
+        .any(|a| a.id == profile.id && a.status.is_live());
     live.end().await;
 
-    let developer = rollout_developer_texts(thread.as_str());
     assert!(
-        developer.iter().any(|text| text.contains(&skill)),
-        "L6 codex: codex did not list the skill of mount B — the developer texts begin: {:?}",
-        developer
-            .iter()
-            .map(|text| text.chars().take(120).collect::<String>())
-            .collect::<Vec<_>>()
+        refused
+            .to_string()
+            .contains("codex chat cannot carry the launch material skill-roots"),
+        "L6 codex: {refused}"
     );
+    assert!(!running, "L6 codex: the refused agent runs");
 }

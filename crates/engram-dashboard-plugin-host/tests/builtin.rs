@@ -1,7 +1,6 @@
 //! The built-in plugin's real module (`plugins/builtin-agent-harnesses`, built by `node scripts/build-plugins.mjs`) in a
-//! registry laid out as the daemon lays it out: its load time with an empty and a filled module cache, its harnesses'
-//! routing (terminal mode → the plugin, chat mode → the native chat path its manifest names, every mode-independent
-//! answer → the plugin; `RoutedHarness`'s own unit test covers every routed method with a spy), its guest's budgets —
+//! registry laid out as the daemon lays it out: its load time with an empty and a filled module cache, its harnesses (the
+//! plugin harness in both modes, chat over ACP), its guest's budgets —
 //! fuel and the store limits (runtime `FUEL_PER_CALL`, `MEMORY_LIMIT`, `MAX_*`) — on the largest inputs one call can
 //! get (folder listings at the 8 MiB cap, a full probe output whose upstream text the guest masks, a large real kit,
 //! every settings export), the terminal argv golden and the settings golden replayed, codex's session-id capture on a
@@ -22,7 +21,9 @@ use engram_dashboard_agent::backend::settings_check::{
     CommandLine, FolderEntry, FrontMatterError, FrontMatterParser, NativePlaces, PathsFrontMatter,
     SkillFrontMatter, SubagentFrontMatter, UnsureWhy,
 };
-use engram_dashboard_agent::backend::{AgentHarness, CallCtx, HarnessCallError, SessionIdSink};
+use engram_dashboard_agent::backend::{
+    AgentHarness, CallCtx, HarnessCallError, SessionIdSink, TransportShape,
+};
 use engram_dashboard_agent::launch::{
     LaunchArtifacts, LaunchKit, LaunchPlan, RawSetting, SkillRef, StdLaunchFs,
 };
@@ -50,7 +51,8 @@ fn reserved_ids() -> Vec<&'static str> {
         .collect()
 }
 
-/// The two built-in ids and the chat mechanism each one's manifest names.
+/// The two built-in ids and the native chat path each one ran before ACP — the oracle some checks still compare with
+///   until U7 removes it.
 const BUILTIN: [(&str, &str); 2] = [
     ("claude", "claude-stream-json"),
     ("codex", "codex-app-server"),
@@ -210,16 +212,18 @@ fn the_builtin_plugin_loads_cold_and_warm() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// A built-in harness serves chat mode from the native chat path its manifest names and terminal mode from the plugin:
-/// each launch-shaped answer is the serving side's, chat launches (which the plugin refuses) are the native ones, and the
-/// mode-independent answers are the plugin's — equal to the native chat path's today (ADR-0441).
+/// A built-in harness is the plugin harness in both modes (S52.5 U5b-2): every launch-shaped and mode-independent answer is
+/// the plugin's, chat goes over ACP with the ACP mail axes (no token file), and the guest still places a chat launch's
+/// materials as the native chat path did. Once the plugin's queue is shut, chat fails like terminal — no native path answers.
+// ADR-0441
+// ADR-0475
 #[test]
-fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin() {
+fn a_builtin_harness_serves_both_modes_from_the_plugin() {
     let (builtin, _) = Builtin::load(None);
     let cwd = builtin.root.join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
     for (id, word) in BUILTIN {
-        let routed = builtin.registry.agent_harness(id).expect("admitted");
+        let harness = builtin.registry.agent_harness(id).expect("admitted");
         let plugin = builtin.registry.get(id).expect("admitted");
         let native = legacy_chat(word).expect(word);
         assert_eq!(
@@ -229,82 +233,70 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
         );
         let chat = launch(id, AgentOutputFormat::StreamJson);
         let terminal = launch(id, AgentOutputFormat::Terminal);
-        for (command, serving) in [
-            (&chat, native.as_ref()),
-            (&terminal, &plugin as &dyn AgentHarness),
-        ] {
+        for command in [&chat, &terminal] {
             let at = format!("{id} {:?}", command.mode());
             assert_eq!(
-                routed.transport_shape(command),
-                serving.transport_shape(command),
+                harness.transport_shape(command),
+                plugin.transport_shape(command),
                 "{at}"
             );
             assert_eq!(
-                routed.input_encoder(command),
-                serving.input_encoder(command),
+                harness.input_encoder(command),
+                plugin.input_encoder(command),
                 "{at}"
             );
             assert_eq!(
-                routed.declares_link(command),
-                serving.declares_link(command),
+                harness.declares_link(command),
+                plugin.declares_link(command),
                 "{at}"
             );
             assert_eq!(
-                routed.output_decoder(command).is_some(),
-                serving.output_decoder(command).is_some(),
+                harness.output_decoder(command).is_some(),
+                plugin.output_decoder(command).is_some(),
                 "{at}"
             );
             assert_eq!(
-                routed.assigns_session_id(command),
-                serving.assigns_session_id(command),
+                harness.assigns_session_id(command),
+                plugin.assigns_session_id(command),
                 "{at}"
             );
             assert_eq!(
-                routed.can_resume_stored_session(command),
-                serving.can_resume_stored_session(command),
+                harness.can_resume_stored_session(command),
+                plugin.can_resume_stored_session(command),
                 "{at}"
             );
             assert_eq!(
-                format!("{:?}", routed.capabilities(command)),
-                format!("{:?}", serving.capabilities(command)),
+                format!("{:?}", harness.capabilities(command)),
+                format!("{:?}", plugin.capabilities(command)),
                 "{at}"
             );
         }
-        // Premise: the two modes differ for this id, so the answers above tell the two sides apart.
-        assert_ne!(
-            routed.transport_shape(&chat),
-            routed.transport_shape(&terminal),
-            "{id}"
-        );
-
-        // The plugin builds no terminal spawn for chat (its chat mode goes over ACP); the routed harness launches and
-        //   materializes it the native way.
-        let refused = spec_of(&plugin, &chat, &cwd).expect_err("no terminal spawn for chat");
-        assert!(refused.reason().contains("chat mode"), "{id}: {refused}");
-        match (
-            spec_of(routed.as_ref(), &chat, &cwd),
-            spec_of(native.as_ref(), &chat, &cwd),
-        ) {
-            (Ok(routed), Ok(native)) => assert_eq!(routed, native, "{id}"),
-            (Err(routed), Err(native)) => assert_eq!(routed, native, "{id}"),
-            other => panic!("{id}: the routed chat launch is not the native one: {other:?}"),
-        }
-        let kit = empty_kit(id);
-        // ADR-0475: the plugin's materialize is mode-aware — its guest places a chat launch's materials too, as the native
-        //   chat path does.
         assert_eq!(
-            AgentHarness::materialize(&plugin, &chat, &kit, &cwd, &StdLaunchFs, &ctx()),
+            harness.transport_shape(&chat),
+            TransportShape::Acp,
+            "{id}: chat runs over ACP"
+        );
+        assert_ne!(
+            native.transport_shape(&chat),
+            TransportShape::Acp,
+            "{id}: premise — the native chat path is told apart by its shape"
+        );
+        // ADR-0475 decision 4: the mail axes are per launch — chat's are the ACP ones (`mcp_chat`, never a token file).
+        let mail =
+            |h: &dyn AgentHarness| (h.accepts_mcp_config(&chat), h.writes_mcp_config_file(&chat));
+        assert_eq!(mail(harness.as_ref()), (true, false), "{id}");
+
+        // The plugin builds no terminal spawn for chat (its chat mode goes over ACP).
+        let refused =
+            spec_of(harness.as_ref(), &chat, &cwd).expect_err("no terminal spawn for chat");
+        assert!(refused.reason().contains("chat mode"), "{id}: {refused}");
+        let kit = empty_kit(id);
+        // ADR-0475: the plugin's materialize is mode-aware — its guest places a chat launch's materials as the native chat
+        //   path does (kept as the oracle until U7 removes that path).
+        assert_eq!(
+            harness.materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx()),
             native.materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx()),
             "{id}: the plugin's chat materialize"
-        );
-        assert_eq!(
-            routed
-                .materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx())
-                .map(|a| a.real),
-            native
-                .materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx())
-                .map(|a| a.real),
-            "{id}"
         );
 
         // Mode-independent answers: the plugin's, which equal the native chat path's.
@@ -315,34 +307,28 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
                 h.uses_mail(),
             )
         };
-        assert_eq!(axes(routed.as_ref()), axes(&plugin), "{id}");
-        assert_eq!(axes(routed.as_ref()), axes(native.as_ref()), "{id}");
-        // ADR-0475 decision 4: the mail axes are per launch — a chat launch's are the native chat path's while it serves
-        //   it; the plugin's own are the ACP ones (`mcp_chat`, never a token file).
-        let mail =
-            |h: &dyn AgentHarness| (h.accepts_mcp_config(&chat), h.writes_mcp_config_file(&chat));
-        assert_eq!(mail(routed.as_ref()), mail(native.as_ref()), "{id}");
-        assert_eq!(mail(&plugin), (true, false), "{id}");
+        assert_eq!(axes(harness.as_ref()), axes(&plugin), "{id}");
+        assert_eq!(axes(harness.as_ref()), axes(native.as_ref()), "{id}");
         let evidence =
             "No conversation found with session ID: 8b1c — no rollout found for thread id";
         assert_eq!(
-            routed.resume_failure_kind(evidence, &ctx()),
+            harness.resume_failure_kind(evidence, &ctx()),
             AgentHarness::resume_failure_kind(&plugin, evidence, &ctx()),
             "{id}"
         );
         assert_eq!(
-            routed.resume_failure_kind(evidence, &ctx()),
+            harness.resume_failure_kind(evidence, &ctx()),
             native.resume_failure_kind(evidence, &ctx()),
             "{id}"
         );
-        let view = routed
+        let view = harness
             .settings_view(&ctx())
             .expect("answered")
             .expect("a view");
         assert_eq!(view.backend(), id);
         // The guest's prober reports the policy the usage golden pins (the daemon's default usage policy is tied to the
         //   same values — daemon `harnesses` tests) and the key the usage wire maps this id's word to (S52.6).
-        let probe = routed
+        let probe = harness
             .usage_probe(&ctx())
             .expect("answered")
             .expect("a prober");
@@ -362,52 +348,39 @@ fn a_builtin_harness_routes_chat_to_the_native_path_and_terminal_to_the_plugin()
             "{id}"
         );
 
-        // Terminal mode: the routed launch and materialize are the plugin's.
+        // Terminal mode: the launch and materialize are the plugin's.
         assert_eq!(
-            spec_of(routed.as_ref(), &terminal, &cwd),
+            spec_of(harness.as_ref(), &terminal, &cwd),
             spec_of(&plugin, &terminal, &cwd),
             "{id}"
         );
         assert_eq!(
-            routed.materialize(&terminal, &kit, &cwd, &StdLaunchFs, &ctx()),
+            harness.materialize(&terminal, &kit, &cwd, &StdLaunchFs, &ctx()),
             AgentHarness::materialize(&plugin, &terminal, &kit, &cwd, &StdLaunchFs, &ctx()),
             "{id}"
         );
     }
 
-    // With the plugin's queue shut every guest call fails: a terminal launch and materialize still reaching the plugin
-    //   fail, while the chat ones — the native path's — answer as before.
+    // With the plugin's queue shut every guest call fails — the chat materialize too: no native path stands behind it.
     builtin.registry.shutdown();
-    for (id, word) in BUILTIN {
-        let routed = builtin.registry.agent_harness(id).expect("admitted");
-        let native = legacy_chat(word).expect(word);
+    for (id, _) in BUILTIN {
+        let harness = builtin.registry.agent_harness(id).expect("admitted");
         let chat = launch(id, AgentOutputFormat::StreamJson);
         let terminal = launch(id, AgentOutputFormat::Terminal);
         let kit = empty_kit(id);
         assert!(
-            spec_of(routed.as_ref(), &terminal, &cwd).is_err(),
+            spec_of(harness.as_ref(), &terminal, &cwd).is_err(),
             "{id}: the terminal launch did not reach the plugin"
         );
-        assert!(
-            routed
-                .materialize(&terminal, &kit, &cwd, &StdLaunchFs, &ctx())
-                .is_err(),
-            "{id}: the terminal materialize did not reach the plugin"
-        );
-        assert_eq!(
-            spec_of(routed.as_ref(), &chat, &cwd),
-            spec_of(native.as_ref(), &chat, &cwd),
-            "{id}"
-        );
-        assert_eq!(
-            routed
-                .materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx())
-                .map(|a| a.real),
-            native
-                .materialize(&chat, &kit, &cwd, &StdLaunchFs, &ctx())
-                .map(|a| a.real),
-            "{id}"
-        );
+        for command in [&terminal, &chat] {
+            assert!(
+                harness
+                    .materialize(command, &kit, &cwd, &StdLaunchFs, &ctx())
+                    .is_err(),
+                "{id} {:?}: the materialize did not reach the plugin",
+                command.mode()
+            );
+        }
     }
 }
 
@@ -1509,7 +1482,7 @@ fn a_non_hyphenated_nil_on_the_builtin_codex_terminal_launches_fresh_and_is_capt
 // ── codex's working-folder check against its materialize (S52.3b chunk 7) ─────────────────────────────────────────
 
 /// The built-in codex harness's working-folder check and its materialize agree: fed the same folder, its settings view
-///   blocks a mode exactly when that mode's materialize — terminal the plugin's, chat the native chat path's — fails on
+///   blocks a mode exactly when that mode's materialize (the plugin's, both modes) fails on
 ///   the working folder, on every folder of the table. In the guest both call `cmdline::cwd_reaches_codex_unchanged`. A
 ///   folder whose path is not Unicode reaches no guest call (the host refuses it first), so the table has none.
 // ADR-0353
@@ -1633,8 +1606,7 @@ fn the_shipped_priming_fits_the_builtin_codex_terminal_command_line() {
 ///   checks after it): the adapter's Node runs its script, claude gets its CLI — on Windows the package entry its npm shim
 ///   names, run under the adapter's Node — in `CLAUDE_CODE_EXECUTABLE` with project and local settings and the manifest's
 ///   removals of what the adapter reads at startup, codex gets `CODEX_PATH`, the system `ComSpec` on
-///   Windows and the `app-server` CLI identity, and the manifest's removals join. The built-in chat still runs its native
-///   path through `RoutedHarness` (`legacy`); this is the ACP launch it switches to.
+///   Windows and the `app-server` CLI identity, and the manifest's removals join.
 // ADR-0475 decision 20
 // ADR-0475 decision 36
 // ADR-0482 decision 5
@@ -1749,10 +1721,10 @@ fn the_builtin_guest_answers_both_chat_launches_through_the_module() {
     ] {
         assert!(codex.spec.env_remove.iter().any(|n| n == name), "{name}");
     }
-    // Fork F7: a codex chat profile with extra args is refused before the launch.
+    // Fork F7: a codex chat profile with extra args is refused before the launch — by the harness production launches with.
     let refused = builtin
         .registry
-        .get("codex")
+        .agent_harness("codex")
         .expect("admitted")
         .chat_precheck(
             &AgentLaunch::harness(
@@ -1774,7 +1746,7 @@ fn the_builtin_guest_answers_both_chat_launches_through_the_module() {
 
 /// ★Tripwire — every built-in harness with a settings view is MCP-capable and uses mail★. Real launch materials add the
 ///   built-in priming whenever 「Default」 is attached, and that priming teaches the Engram MCP tools and mail — what the
-///   priming teaches must be what the spawn has (the routed harness answers these from its chat path).
+///   priming teaches must be what the spawn has.
 // ADR-0126
 // ADR-0133
 #[test]
@@ -1839,7 +1811,8 @@ mod settings_golden {
     //! records, their conversion both ways and the guest's export glue.
     //!
     //! Not replayed here: the few cases whose answer hangs on the stand-in parser the recording used ([`PARSER_DEPENDENT`]
-    //! — the guest parses with its own); the guest crate runs those with the recorded parser answers.
+    //! — the guest parses with its own); the guest crate runs those with the recorded parser answers. Neither replays the
+    //! fixture's `native_cases` (the native app-server chat line, counted over ACP since S52.5 U5b-2).
     // ADR-0436
     // ADR-0441
 
@@ -2305,7 +2278,7 @@ mod settings_golden {
         answer
     }
 
-    /// Every case of the settings golden but [`PARSER_DEPENDENT`], answered by the built-in plugin's real module, equals
+    /// Every case of the settings golden but [`PARSER_DEPENDENT`] and the fixture's `native_cases`, answered by the built-in plugin's real module, equals
     ///   the recording — and every one of the 13 exports is replayed for each built-in harness.
     #[test]
     fn the_builtin_settings_answers_reproduce_the_settings_golden() {
@@ -2338,7 +2311,7 @@ mod settings_golden {
                     "{}: listed as parser-dependent but asks no parser",
                     case.id
                 );
-                !dependent
+                !dependent && !golden.native_cases.ids.contains(&case.id)
             })
             .map(|case| {
                 let (_, view) = views

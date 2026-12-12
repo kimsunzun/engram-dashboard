@@ -44,7 +44,7 @@ use super::npm::{NpmError, NpmJob, NpmSeams, NpmTool};
 use super::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot, SnapshotCell};
 use super::unpack::{unpack, ArchiveFormat, UnpackError};
 
-/// Why an entry is `Unavailable` when the build ships no lock for it (a release before the packager ships them).
+/// Why an entry is `Unavailable` when the build ships no lock for it (a release packaged without its locks).
 pub const NO_LOCK: &str = "no runtime.lock.toml in this build";
 
 /// Why every entry is `Unavailable` when the store was told to install nothing.

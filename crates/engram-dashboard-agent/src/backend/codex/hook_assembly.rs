@@ -246,7 +246,7 @@ pub(super) fn hook_assembly(line: &CommandLine<'_>) -> Result<HookAssembly, Reas
     let (mut hook_args, mut hook_config) = (Vec::new(), None);
     if !built.events.is_empty() || !carried.is_empty() {
         match line.mode {
-            // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with chat.legacy in S52.5
+            // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with the native chat path in S52.5 U7
             AgentOutputFormat::Terminal => {
                 hook_args = terminal_lines(&built, &expected, &carried)?;
             }

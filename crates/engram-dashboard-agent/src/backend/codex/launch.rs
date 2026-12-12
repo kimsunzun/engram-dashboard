@@ -77,7 +77,7 @@ pub(super) fn materialize(
     let text = instructions_text(kit, read)?;
     match output_format {
         // Unreachable since S52.3b chunk 7 (the harness refuses a terminal launch — `refuse_native_terminal`); removed with
-        //   chat.legacy in S52.5.
+        //   the native chat path in S52.5 U7.
         AgentOutputFormat::Terminal => {
             unreachable!("a terminal launch is refused before the launch translation")
         }

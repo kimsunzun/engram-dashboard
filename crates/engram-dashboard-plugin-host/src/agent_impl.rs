@@ -2,7 +2,7 @@
 //! overrides the matching export (ADR-0438 decision 1). Terminal mode spawns a PTY through `build_spec`; a chat launch of a
 //! harness whose manifest has a chat table is served over ACP — it reports `TransportShape::Acp`, and the manager opens the
 //! link from `chat_launch` (ADR-0475 decision 2). A chat launch of a harness with no chat table gets a typed refusal, never a
-//! panic. The built-in harnesses' chat mode still goes to the native chat path their manifest names (`RoutedHarness`).
+//! panic.
 //!
 //! **The launch path**
 //! - `materialize` (both modes): the launch request from the kit, checked against the live bearers, then the guest's

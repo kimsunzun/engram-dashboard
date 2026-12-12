@@ -1,7 +1,8 @@
 //! The secrets one link issued (the MCP bearer and the `ENGRAM_TOKEN` value of its spawn env): their exact-value
 //!   redaction — the one implementation behind the mapper's error and tool text and the link's log lines (a bare token has
 //!   no `Bearer` prefix or key shape for the pattern masker, `mask_secrets`, to find) — and the guest-input screen ([`Secrets::appears_in`]), which keeps a live payload holding one
-//!   away from the guest. Both find a value's exact text only, not an encoded or split one.
+//!   away from the guest. Both find a value's exact text only, not an encoded or split one; a text cut at its end can also
+//!   lose a trailing start of a value ([`Secrets::mask_cut`]), so the part before a cut is never published.
 // ADR-0475
 // ADR-0476
 
@@ -49,6 +50,27 @@ impl Secrets {
     ///   prefix), after which the exact value is no longer there to find and its rest would stay in the text.
     pub(crate) fn mask(&self, text: &str) -> String {
         mask_secrets(&self.redact(text))
+    }
+
+    /// [`Self::mask`] for a text cut at its end, whose rest may come later or never: a trailing part that is the start of an
+    ///   issued value is replaced by `***` too, so the text holds no piece of one. Only for a cut text — a whole text often
+    ///   ends in a character that also starts a value.
+    pub(crate) fn mask_cut(&self, text: &str) -> String {
+        let mut redacted = self.redact(text);
+        let partial = self
+            .values
+            .iter()
+            .filter_map(|value| {
+                (1..value.len())
+                    .rev()
+                    .find(|&n| value.is_char_boundary(n) && redacted.ends_with(&value[..n]))
+            })
+            .max();
+        if let Some(n) = partial {
+            redacted.truncate(redacted.len() - n);
+            redacted.push_str(REDACTED);
+        }
+        mask_secrets(&redacted)
     }
 
     /// Whether any string or object key in `value` holds an issued value — the screen before a live payload (a permission
@@ -116,6 +138,20 @@ mod tests {
         assert_eq!(
             secrets.mask("tok_issued_1234 then Bearer abcdefghijklmnop"),
             "*** then Bearer ***"
+        );
+    }
+
+    #[test]
+    fn a_cut_text_loses_a_trailing_start_of_an_issued_value_and_a_whole_one() {
+        let secrets = Secrets::new(vec!["tok_9f8e7d6c5b4a".to_owned(), "zz".to_owned()]);
+        assert_eq!(secrets.mask_cut("out tok_9f8e"), "out ***");
+        assert_eq!(secrets.mask_cut("a tok_9f8e7d6c5b4a b t"), "a *** b ***");
+        assert_eq!(secrets.mask_cut("ends in z"), "ends in ***");
+        assert_eq!(secrets.mask_cut("plain"), "plain");
+        assert_eq!(
+            secrets.mask("out tok_9f8e"),
+            "out tok_9f8e",
+            "the whole-text mask keeps it"
         );
     }
 

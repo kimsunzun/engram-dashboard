@@ -1299,11 +1299,11 @@ fn constants_of(golden: &GoldenFile<Case>) -> Constants {
     serde_json::from_value(golden.constants.clone()).expect("the golden's constants")
 }
 
-/// The cases that pin native chat mode: chat stays on native `chat.legacy` until S52.5 — not a guest export.
+/// The cases that pin the native chat path (no production launch reaches it; removed in S52.5 U7) — not replayed on the guest.
 fn native_cases() -> NativeCases {
     NativeCases {
-        why: "chat mode stays on native chat.legacy until S52.5 — not a guest export; the guest crate replays the \
-              terminal cases only"
+        why: "the native chat path, which no production launch reaches (built-in chat runs over ACP) and S52.5 U7 \
+              removes — not a guest export; the guest crate replays the terminal cases only"
             .to_owned(),
         ids: cases()
             .into_iter()
@@ -1323,7 +1323,7 @@ fn materialize_matches_the_golden() {
     let constants = constants_of(&golden);
     // The terminal cases are fixed answers since S52.3b: the native harnesses refuse a terminal launch, and the built-in
     //   plugin's guest replays those cases (`plugins/builtin-agent-harnesses/tests/golden.rs`). The chat cases keep pinning
-    //   native chat.legacy.
+    //   the native chat path until U7 removes it.
     let results = golden
         .cases
         .iter()
@@ -1554,7 +1554,7 @@ fn regenerate_materialize_golden() {
          PATH entry the host adds are taken out, the token-env placeholder stands where the host substituted \
          ENGRAM_TOKEN, and where the host refused an op the result is the guest's own materialize answer (artifacts, \
          no launch: the guest test calls terminal-launch only where the expectation holds a launch). native_cases = \
-         the chat cases (native chat.legacy until S52.5).",
+         the chat cases (the native chat path, which S52.5 U7 removes).",
         "<root> = a fixed fake root (never on disk); every spelling of it in a path field, an argument or a refusal \
          (native, forward slashes, backslashes doubled up to three times by quoting) is the token, and the path after \
          it is written with /. An op's path (write_file path, link_dir link) under the launch folder is written \

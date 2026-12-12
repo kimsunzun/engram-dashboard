@@ -5,9 +5,8 @@
 //! ([`HostEngine`], per-plugin threads, fuel and wall-clock budgets, host imports, the WASI surface), and
 //! [`PluginHarness`] as the agent crate's `AgentHarness` — manifest defaults, guest overrides, the host side of the
 //! launch, settings and usage calls, and the secret rule ([`LiveBearers`]). A harness whose manifest has a chat table serves
-//! chat mode over ACP (`PluginHarness::chat_launch`, its live guest calls through the link — ADR-0475); the built-in plugin's
-//! harnesses still serve theirs through the native chat path their manifest names ([`RoutedHarness`], until the ACP chat
-//! lands for them). It also
+//! chat mode over ACP (`PluginHarness::chat_launch`, its live guest calls through the link — ADR-0475), the built-in plugin's
+//! harnesses included. It also
 //! tells the runtime store what the plugins need — [`engram_dashboard_agent::runtime::demand::RuntimeDemand`]s, the keep
 //! set and what keeps a GC from running (`demand` module header) — reading the plugins' runtime locks and npm files with
 //! the agent crate's parsers.

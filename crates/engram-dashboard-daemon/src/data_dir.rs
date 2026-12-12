@@ -744,6 +744,19 @@ mod tests {
         assert_eq!(names, [BUILTIN_DIR], "{line}");
     }
 
+    /// The quoted values on the release script's `<variable> = ...` line.
+    fn script_values(script: &str, variable: &str) -> Vec<String> {
+        let line = script
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("{variable} ")))
+            .unwrap_or_else(|| panic!("`{variable} = ...` line"));
+        line.split('\'')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The release script copies the built-in plugin's manifest and the module that manifest names into
     /// `<release>\<PLUGINS_DIR>\<BUILTIN_PLUGIN_FOLDER>` — the folder names this daemon scans and the plugin host admits
     /// first (`$PluginsDirName`, `$BuiltinPluginName`). Renaming a folder on one side alone, or a module the script does not
@@ -754,17 +767,7 @@ mod tests {
     fn the_release_script_copies_the_builtin_plugin_files_into_the_folders_the_daemon_reads() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let script = std::fs::read_to_string(root.join("scripts/build-release.ps1")).unwrap();
-        let quoted = |variable: &str| -> Vec<String> {
-            let line = script
-                .lines()
-                .find(|line| line.trim_start().starts_with(&format!("{variable} ")))
-                .unwrap_or_else(|| panic!("`{variable} = ...` line"));
-            line.split('\'')
-                .skip(1)
-                .step_by(2)
-                .map(str::to_owned)
-                .collect()
-        };
+        let quoted = |variable: &str| script_values(&script, variable);
         assert_eq!(quoted("$PluginsDirName"), [PLUGINS_DIR]);
         let builtin = engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER;
         assert_eq!(quoted("$BuiltinPluginName"), [builtin]);
@@ -776,14 +779,88 @@ mod tests {
             .find_map(|line| line.trim().strip_prefix("wasm = "))
             .expect("the built-in manifest names its module")
             .trim_matches('"');
-        assert_eq!(quoted("$ExpectedPluginFiles"), ["plugin.toml", module]);
+        let files = quoted("$ExpectedPluginFiles");
+        assert_eq!(files[..2], ["plugin.toml", module]);
         let squashed: String = script.split_whitespace().collect();
         for step in [
             "$ReleasePlugins=Join-Path$ReleaseDir$PluginsDirName",
             "$ReleaseBuiltinPlugin=Join-Path$ReleasePlugins$BuiltinPluginName",
-            "foreach($fin$ExpectedPluginFiles){Copy-Item-LiteralPath(Join-Path$BuiltinPluginSrc$f)-Destination$ReleaseBuiltinPlugin}",
+            "foreach($fin$ExpectedPluginFiles){$dest=Join-Path$ReleaseBuiltinPlugin$f",
+            "Copy-Item-LiteralPath(Join-Path$BuiltinPluginSrc$f)-Destination$dest}",
         ] {
             assert!(squashed.contains(step), "build-release.ps1 lacks: {step}");
+        }
+    }
+
+    /// A release holds every file the runtime store needs to install built-in chat's Node.js and adapters (ADR-0469): the
+    ///   script copies the host lock from the repository root to the top of the release under the name this daemon reads
+    ///   (`$HostLockName` = [`HOST_LOCK_FILE`]) and the built-in plugin's files that `$ExpectedPluginFiles` lists. A layout
+    ///   of exactly those files (the module aside — the scan does not read it) is scanned as the daemon scans its install
+    ///   folder: every adapter the manifest names is demanded locked, with no lock issue. A file the plugin host reads that
+    ///   the list leaves out fails here; in a release it failed every built-in chat spawn ("no runtime.lock.toml in this
+    ///   build"). A text check of the script plus a scan of the files it names — the copy itself runs only in a release build.
+    // ADR-0469
+    #[test]
+    fn a_layout_of_the_release_script_files_holds_every_runtime_lock_the_store_reads() {
+        use engram_dashboard_agent::runtime::demand::DemandLock;
+        use engram_dashboard_agent::runtime::lock::HostLock;
+        use engram_dashboard_plugin_host::{HarnessRegistry, PluginFolders, Trust};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::fs::read_to_string(root.join("scripts/build-release.ps1")).unwrap();
+        let quoted = |variable: &str| script_values(&script, variable);
+        let host_lock = crate::runtime_wiring::HOST_LOCK_FILE;
+        assert_eq!(quoted("$HostLockName"), [host_lock]);
+        let squashed: String = script.split_whitespace().collect();
+        for step in [
+            "$HostLockSrc=Join-Path$ProjectRoot$HostLockName",
+            "Copy-Item-LiteralPath$HostLockSrc-Destination$ReleaseDir",
+            "$ExpectedTopFiles=@($ExpectedExes+$ExpectedDocs+$HostLockName)",
+        ] {
+            assert!(squashed.contains(step), "build-release.ps1 lacks: {step}");
+        }
+
+        let release = unique_tmp("release-runtime");
+        let text = std::fs::read_to_string(root.join(host_lock)).unwrap();
+        HostLock::parse(&text).expect("the repository's host lock parses");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::write(release.join(host_lock), text).unwrap();
+        let builtin = engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER;
+        let source = root.join(PLUGINS_DIR).join(builtin);
+        let target = release.join(PLUGINS_DIR).join(builtin);
+        for file in quoted("$ExpectedPluginFiles")
+            .iter()
+            .filter(|f| !f.ends_with(".wasm"))
+        {
+            let to = target.join(file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(source.join(file), &to)
+                .unwrap_or_else(|e| panic!("{file} in the repository's built-in plugin: {e}"));
+        }
+        let data = release.join("data");
+        let registry = HarnessRegistry::scan(
+            &PluginFolders {
+                install: Some(release.join(PLUGINS_DIR)),
+                data: data.join(PLUGINS_DIR),
+                data_root: data,
+            },
+            Trust::BuiltinOnly,
+        );
+        let demands = registry.runtime_demands().to_vec();
+        let issues = registry.lock_errors().to_vec();
+        let complete = registry.scan_complete();
+        let _ = std::fs::remove_dir_all(&release);
+
+        assert!(issues.is_empty(), "the layout's lock issues: {issues:?}");
+        assert!(complete, "every lock and npm file of the layout was read");
+        assert!(!demands.is_empty(), "the built-in manifest names adapters");
+        for demand in &demands {
+            assert!(
+                matches!(demand.lock, DemandLock::Locked { .. }),
+                "{:?}: {:?}",
+                demand.key,
+                demand.lock
+            );
         }
     }
 

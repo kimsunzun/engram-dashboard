@@ -1,14 +1,9 @@
 //! ACP chat on the real adapters, live (TRD S52.5 §16 rows AC1–AC6, AC10): the built-in claude and codex harnesses launched over
-//! ACP through the daemon's parts — the harness registry, the runtime store, the control plane (MCP server, control channel,
-//! messaging) and the library service — while production still routes built-in chat to the native paths (`chat.legacy`).
+//! ACP through the daemon's parts — the harness registry over the repo's built-in plugin, the runtime store, the control plane
+//! (MCP server, control channel, messaging) and the library service — as production runs built-in chat since S52.5 U5b-2.
+//! The registry and the shared runtime are `support/acp_live.rs` (`node scripts/build-plugins.mjs` first).
 //!
-//! ★The seam★: each scene scans a copy of the built-in plugin folder whose manifest has no `legacy` key (`install_acp_plugin`), so
-//!   the registry serves claude and codex as plain plugin harnesses and their chat goes over ACP; the module, the runtime lock
-//!   and the guest are the repo's own (`node scripts/build-plugins.mjs` first). Nothing in production changes.
-//! ★The runtime★ is the store over the shared live data folder (`engram-dashboard-agent/tests/support/live_data.rs`), filled by
-//!   the first live lane that needs it and reused — no download per run.
-//!
-//! ★Every scene is `#[ignore]`★ — real model turns (claude: 4 + 1 in the meta scene, codex: 4, the near-limit scene none), auth
+//! ★Every scene is `#[ignore]`★ — real model turns (claude: 4 + 1 in the meta scene + 2 in the native-session scene, codex: 4 + 2 in the helper scene + 2 in the native-thread scene, the near-limit scene none), auth
 //!   needed. Each codex run leaves the threads it prints in `~/.codex/sessions/`. claude runs under a temporary
 //!   `CLAUDE_CONFIG_DIR` (`ClaudeConfig`): its sessions are written there and go with the scene's folder, its credentials copy
 //!   is deleted at the end (the `backend_contract.rs` pattern) and one a killed run left is swept at the next start. Windows
@@ -18,9 +13,10 @@
 //!   `codex_` select one lane).
 // ADR-0475
 // ADR-0483
+// ADR-0488
 
-#[path = "../../engram-dashboard-agent/tests/support/live_data.rs"]
-mod live_data;
+#[path = "support/acp_live.rs"]
+mod acp_live;
 #[allow(dead_code)]
 #[path = "support/obs_seam.rs"]
 mod obs_seam;
@@ -32,21 +28,19 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use engram_dashboard_base::logging::mask_secrets;
-
+use engram_dashboard_agent::backend::native::NativeHarnesses;
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
-use engram_dashboard_agent::launch::{LaunchPorts, StdLaunchFs};
+use engram_dashboard_agent::launch::{BlockReason, LaunchPorts, StdLaunchFs};
 use engram_dashboard_agent::manager::{launch_budget, AgentManager};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
 };
-use engram_dashboard_agent::runtime::port::AdapterRuntime;
 use engram_dashboard_agent::runtime::store::AdapterLaunch;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, InputOrigin, OutputEvent, OutputFrame,
-    OutputPayload, OutputSink, SinkError, SinkId, StatusSink, TurnOutcome,
+    OutputPayload, OutputSink, PtyError, SinkError, SinkId, StatusSink, TurnOutcome,
 };
 use engram_dashboard_agent::usage::UsageObservation;
 use engram_dashboard_asset_library::backends::AgentBackends;
@@ -56,36 +50,30 @@ use engram_dashboard_asset_library::folder::{
 use engram_dashboard_asset_library::store::FsStore;
 use engram_dashboard_asset_library::{LibraryService, LibraryValues};
 use engram_dashboard_base::testing::wait_until;
-use engram_dashboard_daemon::conn_port::FrameFanout;
 use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
 use engram_dashboard_daemon::control::mcp_server::{
     start_mcp_server_without_help, CommandTableSlot, ManagerSlot, McpServerHandle, MessagingSlot,
 };
 use engram_dashboard_daemon::control::registry::{BoundIdentity, ControlRegistry};
 use engram_dashboard_daemon::control::DaemonControlChannel;
-use engram_dashboard_daemon::harnesses::{DaemonBearers, DaemonHarnesses, RESERVED_IDS};
-use engram_dashboard_daemon::runtime_wiring::{
-    start_runtime, DaemonRuntime, RuntimeBoot, RuntimeHandle, RuntimeNeeds, RuntimePaths,
-};
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_daemon::runtime_wiring::{DaemonRuntime, RuntimeHandle};
 use engram_dashboard_messaging::envelope::Entrance;
 use engram_dashboard_messaging::service::MessagingService;
-use engram_dashboard_plugin_host::{
-    HarnessRegistry, HostEngine, PluginFolders, PluginState, Trust, BUILTIN_PLUGIN_FOLDER,
+use engram_dashboard_plugin_host::HarnessRegistry;
+
+use acp_live::{
+    adapter_launch, adapter_root, adapter_roots, ancestors, builtin_registry, filetime_now,
+    hex_runs, in_job, masked, named, repo_root, shared_runtime, snapshot, tree, tree_of, Proc,
+    Snapshot,
 };
 
 /// How long a real model turn may take: a hang guard.
 const TURN_DEADLINE: Duration = Duration::from_secs(240);
-/// How long the store may take to make the adapters usable (a download on the first run): a hang guard.
-const INSTALL_GUARD: Duration = Duration::from_secs(15 * 60);
 /// AC4: a cancelled turn ends for the UI within this.
 const CANCEL_END: Duration = Duration::from_secs(5);
 /// AC4: a turn-born process is gone within this after the cancel (TRD §7.2: cleanup confirmed by cancel + 10 s).
 const CANCEL_CLEAN: Duration = Duration::from_secs(10);
-
-fn repo_root() -> PathBuf {
-    dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .expect("the repository root")
-}
 
 // ── the log ──────────────────────────────────────────────────────────────────────────────
 
@@ -137,132 +125,9 @@ fn log_len() -> usize {
 
 // ── processes ────────────────────────────────────────────────────────────────────────────
 
-/// One process as `Win32_Process` lists it. Its `Debug` prints the command line [`masked`].
-#[derive(Clone)]
-struct Proc {
-    pid: u32,
-    ppid: u32,
-    name: String,
-    cmdline: String,
-    created: u64,
-}
-
-impl std::fmt::Debug for Proc {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Proc")
-            .field("pid", &self.pid)
-            .field("ppid", &self.ppid)
-            .field("name", &self.name)
-            .field("cmdline", &masked(&self.cmdline))
-            .finish()
-    }
-}
-
-fn processes() -> Vec<Proc> {
-    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n='Created';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress";
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .expect("powershell");
-    let all: Value =
-        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap_or_else(|e| {
-            panic!(
-                "the process list is not JSON ({e}): {}",
-                String::from_utf8_lossy(&out.stderr)
-            )
-        });
-    all.as_array()
-        .expect("an array")
-        .iter()
-        .map(|p| Proc {
-            pid: p["ProcessId"].as_u64().unwrap_or(0) as u32,
-            ppid: p["ParentProcessId"].as_u64().unwrap_or(0) as u32,
-            name: p["Name"].as_str().unwrap_or_default().to_owned(),
-            cmdline: p["CommandLine"].as_str().unwrap_or_default().to_owned(),
-            created: p["Created"].as_u64().unwrap_or(0),
-        })
-        .collect()
-}
-
-/// The newest `node.exe` running the adapter's script — the launch's root.
-fn adapter_root(all: &[Proc], launch: &AdapterLaunch) -> Option<Proc> {
-    let script = launch.script.to_string_lossy().to_ascii_lowercase();
-    all.iter()
-        .filter(|p| {
-            p.name.eq_ignore_ascii_case("node.exe")
-                && p.cmdline.to_ascii_lowercase().contains(&script)
-        })
-        .max_by_key(|p| p.created)
-        .cloned()
-}
-
-/// `root` and every descendant, parents first.
-fn tree(all: &[Proc], root: &Proc) -> Vec<Proc> {
-    let mut out = vec![root.clone()];
-    let mut at = 0;
-    while at < out.len() {
-        let parent = out[at].clone();
-        for p in all {
-            if p.ppid == parent.pid
-                && p.created >= parent.created
-                && !out.iter().any(|o| o.pid == p.pid)
-            {
-                out.push(p.clone());
-            }
-        }
-        at += 1;
-    }
-    out
-}
-
-/// The runs of at least 64 hex digits — the shape of an issued bearer — as byte ranges; with `digests` false, not one
-///   right after `sha256:` (a codex hook trust entry).
-fn hex_runs(text: &str, digests: bool) -> Vec<std::ops::Range<usize>> {
-    let bytes = text.as_bytes();
-    let mut runs = Vec::new();
-    let mut start = 0;
-    while start < bytes.len() {
-        if !bytes[start].is_ascii_hexdigit() {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
-            end += 1;
-        }
-        if end - start >= 64 && (digests || !text[..start].ends_with("sha256:")) {
-            runs.push(start..end);
-        }
-        start = end;
-    }
-    runs
-}
-
 /// Whether a command line holds a bearer: a token-shaped run that is not a `sha256:` digest, or the word `Bearer`.
 fn holds_bearer(cmdline: &str) -> bool {
     !hex_runs(cmdline, false).is_empty() || cmdline.contains("Bearer")
-}
-
-/// A command line as the test may print it: every 64-hex run masked — a `sha256:` digest too — and every `Bearer` value
-///   (`mask_secrets`), cut to 240 characters — a regression that puts a bearer on a line must not print it.
-fn masked(cmdline: &str) -> String {
-    let mut out = String::with_capacity(cmdline.len());
-    let mut copied = 0;
-    for run in hex_runs(cmdline, true) {
-        out.push_str(&cmdline[copied..run.start]);
-        out.push_str("[64-hex]");
-        copied = run.end;
-    }
-    out.push_str(&cmdline[copied..]);
-    mask_secrets(&out).chars().take(240).collect()
-}
-
-/// The adapter's tree now (empty without an adapter root).
-fn tree_of(launch: &AdapterLaunch) -> Vec<Proc> {
-    let all = processes();
-    adapter_root(&all, launch)
-        .map(|root| tree(&all, &root))
-        .unwrap_or_default()
 }
 
 /// Prints `members` (§19 evidence), each command line [`masked`].
@@ -288,13 +153,6 @@ fn log_tree(label: &str, launch: &AdapterLaunch) -> Vec<Proc> {
     let members = tree_of(launch);
     print_tree(label, &members);
     members
-}
-
-fn named<'a>(members: &'a [Proc], name: &str) -> Vec<&'a Proc> {
-    members
-        .iter()
-        .filter(|p| p.name.eq_ignore_ascii_case(name))
-        .collect()
 }
 
 // ── the scene ────────────────────────────────────────────────────────────────────────────
@@ -334,121 +192,6 @@ fn scene_root(tag: &str) -> SceneRoot {
 fn put(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).expect("create the parent folder");
     std::fs::write(path, text).expect("write the file");
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("create a folder");
-    for entry in std::fs::read_dir(from).expect("read a folder").flatten() {
-        let path = entry.path();
-        let target = to.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir(&path, &target);
-        } else {
-            std::fs::copy(&path, &target).expect("copy a file");
-        }
-    }
-}
-
-/// The seam: the built-in plugin folder copied under `root/install/plugins` with its manifest's `legacy` lines left out —
-///   the registry then serves claude and codex chat over ACP. Its module and runtime lock are the repo's.
-fn install_acp_plugin(root: &Path) -> PathBuf {
-    let source = repo_root().join("plugins").join(BUILTIN_PLUGIN_FOLDER);
-    let plugins = root.join("install").join("plugins");
-    let folder = plugins.join(BUILTIN_PLUGIN_FOLDER);
-    std::fs::create_dir_all(&folder).expect("the plugin folder");
-    for file in ["harnesses.wasm", "runtime.lock.toml"] {
-        std::fs::copy(source.join(file), folder.join(file))
-            .unwrap_or_else(|e| panic!("copy {file} (run node scripts/build-plugins.mjs): {e}"));
-    }
-    copy_dir(&source.join("runtime"), &folder.join("runtime"));
-    let manifest = std::fs::read_to_string(source.join("plugin.toml")).expect("plugin.toml");
-    let without_legacy: String = manifest
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("legacy"))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    assert_eq!(
-        manifest.lines().count() - without_legacy.lines().count(),
-        2,
-        "the built-in manifest names claude's and codex's legacy chat"
-    );
-    std::fs::write(folder.join("plugin.toml"), without_legacy).expect("write plugin.toml");
-    plugins
-}
-
-fn acp_registry(root: &Path, control: &Arc<ControlRegistry>) -> Arc<HarnessRegistry> {
-    let registry = Arc::new(HarnessRegistry::scan_reserving(
-        &PluginFolders {
-            install: Some(install_acp_plugin(root)),
-            data: root.join("plugins"),
-            data_root: root.to_path_buf(),
-        },
-        &RESERVED_IDS,
-        Trust::BuiltinOnly,
-    ));
-    registry.set_live_bearers(Arc::new(DaemonBearers::new(control.clone(), String::new())));
-    let cache = std::env::temp_dir().join("engram-acp-chat-live-wasm-cache");
-    registry.load_modules(&HostEngine::new(Some(&cache)).expect("the wasm engine"));
-    for id in ["claude", "codex"] {
-        assert_eq!(
-            registry.get(id).map(|h| h.state()),
-            Some(PluginState::Ready),
-            "the built-in {id} harness — run: node scripts/build-plugins.mjs"
-        );
-    }
-    registry
-}
-
-struct NoFanout;
-
-impl FrameFanout for NoFanout {
-    fn broadcast_text(&self, _text: String) {}
-}
-
-/// The store over the shared live data folder as the daemon wires it, with every adapter the registry demands usable.
-fn shared_runtime(registry: &HarnessRegistry) -> (Arc<DaemonRuntime>, RuntimeHandle) {
-    let data = live_data::shared_data_dir();
-    let port = DaemonRuntime::new();
-    let handle = start_runtime(
-        RuntimePaths {
-            root: data.join("runtime"),
-            logs: data.join("logs"),
-        },
-        RuntimeBoot {
-            host_lock: Some(repo_root().join("runtime.lock.toml")),
-            prefetch: true,
-            ..RuntimeBoot::off()
-        },
-        &port,
-        Arc::new(NoFanout),
-    );
-    let needs = RuntimeNeeds::of(registry);
-    let keys: Vec<_> = needs.demands.iter().map(|d| d.key.clone()).collect();
-    handle.prefetch(needs);
-    assert!(
-        wait_until(INSTALL_GUARD, || keys
-            .iter()
-            .all(|k| port.launch(k).is_ok())),
-        "the shared runtime's adapters are not usable: {:?}",
-        keys.iter()
-            .map(|k| port.launch(k).err())
-            .collect::<Vec<_>>()
-    );
-    (port, handle)
-}
-
-fn adapter_launch(
-    port: &DaemonRuntime,
-    registry: &HarnessRegistry,
-    adapter: &str,
-) -> AdapterLaunch {
-    let key = RuntimeNeeds::of(registry)
-        .demands
-        .into_iter()
-        .map(|d| d.key)
-        .find(|k| k.adapter() == adapter)
-        .unwrap_or_else(|| panic!("no demand for {adapter}"));
-    port.launch(&key).expect("a usable adapter")
 }
 
 /// The status port: usage observations kept.
@@ -530,6 +273,8 @@ impl OutputSink for Events {
 /// One daemon run: the control plane, the messaging host, the library service and the manager over the ACP registry and the
 ///   shared runtime. `profiles` survives a restart (a new `Live` over the same folder).
 struct Live {
+    /// First, so it drops first: a panicking scene skips [`Live::end`].
+    stop_on_panic: StopOnPanic,
     manager: Arc<AgentManager>,
     profiles: Arc<ProfileRegistry>,
     control: Arc<ControlRegistry>,
@@ -545,6 +290,13 @@ struct Live {
 
 /// A daemon run over `root`; `library` = the one library mount.
 async fn live(root: &Path, library: Option<&Path>) -> Live {
+    live_over(root, library, false).await
+}
+
+/// [`live`]; with `native_chat` the manager's harness port is the native-only one (`NativeHarnesses`), so a chat launch runs
+///   the native chat path every chat ran before built-in chat went over ACP — how an agent saved before that switch got its
+///   stored session.
+async fn live_over(root: &Path, library: Option<&Path>, native_chat: bool) -> Live {
     capture_log();
     let control = Arc::new(ControlRegistry::new());
     let manager_slot = Arc::new(ManagerSlot::new());
@@ -569,9 +321,13 @@ async fn live(root: &Path, library: Option<&Path>) -> Live {
     let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
         root.join("store"),
     ))));
-    let registry = acp_registry(root, &control);
+    let registry = builtin_registry(root, &control);
     let (port, runtime) = shared_runtime(&registry);
-    let harnesses: Arc<dyn HarnessLookup> = Arc::new(DaemonHarnesses(registry.clone()));
+    let harnesses: Arc<dyn HarnessLookup> = if native_chat {
+        Arc::new(NativeHarnesses)
+    } else {
+        Arc::new(DaemonHarnesses(registry.clone()))
+    };
     let state = root.join("state");
     std::fs::create_dir_all(&state).expect("the state folder");
     if let Some(library) = library {
@@ -667,6 +423,7 @@ async fn live(root: &Path, library: Option<&Path>) -> Live {
         },
     ));
     Live {
+        stop_on_panic: StopOnPanic(Some(manager.clone())),
         manager,
         profiles,
         control,
@@ -677,6 +434,30 @@ async fn live(root: &Path, library: Option<&Path>) -> Live {
         port,
         _runtime: runtime,
         sweeper,
+    }
+}
+
+/// Stops every agent of a run whose scene panics before [`Live::end`] — so the scene folder their processes hold can be
+///   removed ([`SceneRoot`]'s drop comes after); nothing on a normal drop. [`Live::end`] disarms it first, so a panic in its
+///   own stop is not tried again while unwinding; a panic of the stop here is caught and printed — one escaping a drop that
+///   runs while unwinding would abort the test binary.
+struct StopOnPanic(Option<Arc<AgentManager>>);
+
+impl Drop for StopOnPanic {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        if let Some(manager) = self.0.take() {
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tokio::task::block_in_place(move || manager.shutdown_all())
+            }));
+            if stopped.is_err() {
+                eprintln!(
+                    "the scene's agents were not stopped: shutdown_all panicked while unwinding"
+                );
+            }
+        }
     }
 }
 
@@ -755,7 +536,8 @@ impl Live {
         );
     }
 
-    async fn end(self) {
+    async fn end(mut self) {
+        self.stop_on_panic.0 = None;
         let manager = self.manager.clone();
         tokio::task::spawn_blocking(move || manager.shutdown_all())
             .await
@@ -813,24 +595,13 @@ fn received(captured: &Arc<Mutex<Vec<Vec<u8>>>>, needle: &str) -> bool {
 
 // ── the cancel ───────────────────────────────────────────────────────────────────────────
 
-/// What one cancel showed.
+/// What one cancel showed: `born` = every process born in the adapter's tree while the turn ran, seen before the cancel;
+///   `at_cancel` = the tree sampled right before the cancel was sent.
 struct Cancelled {
     ended_in: Duration,
     replacements: usize,
-}
-
-/// Polls `cond` until it holds by `deadline`: a hold observed after the deadline — `cond` returned past it — does not count.
-fn holds_by(deadline: Instant, mut cond: impl FnMut() -> bool) -> bool {
-    loop {
-        let held = cond();
-        if Instant::now() > deadline {
-            return false;
-        }
-        if held {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    born: Vec<Proc>,
+    at_cancel: Vec<Proc>,
 }
 
 /// The time a captured log line was written (its leading `YYYY-MM-DDTHH:MM:SS.fffffffZ`, UTC) as a Windows FILETIME — the
@@ -856,7 +627,8 @@ fn log_filetime(line: &str) -> Option<u64> {
         .chain(std::iter::repeat('0'))
         .take(7)
         .collect();
-    let ticks = seconds * 10_000_000 + digits.parse::<i64>().ok()? + 116_444_736_000_000_000;
+    let ticks =
+        seconds * 10_000_000 + digits.parse::<i64>().ok()? + acp_live::FILETIME_UNIX_EPOCH as i64;
     u64::try_from(ticks).ok()
 }
 
@@ -874,13 +646,495 @@ fn a_log_stamp_reads_as_the_filetime_of_its_instant() {
     assert_eq!(log_filetime("not a stamp"), None);
 }
 
+/// The first stamp, as a FILETIME, of the log lines from `mark` on that hold `needle` and name `agent`.
+fn first_logged(mark: usize, agent: AgentId, needle: &str) -> Option<u64> {
+    log_lines(mark, agent, needle)
+        .iter()
+        .filter_map(|line| log_filetime(line))
+        .min()
+}
+
+/// When the cancel hold closed: its own line, or a link restart logged done (the restart closes the hold).
+fn hold_closed_at(mark: usize, agent: AgentId) -> Option<u64> {
+    [
+        first_logged(mark, agent, "acp: cancel hold closed"),
+        first_logged(mark, agent, "acp: link restart done"),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+/// When a link restart began, from its log lines (`acp: link restart`, all of them): the first one's stamp — logged before
+///   the old tree is ended and the next adapter spawned, so the restart's generation is created at or after it, whether or not
+///   `done` is logged yet. None when a restart is logged failed or abandoned: what such a restart left alive is not exempt.
+fn restart_began(lines: &[String]) -> Option<u64> {
+    let gave_up = lines.iter().any(|l| {
+        l.contains("acp: link restart failed") || l.contains("acp: link restart abandoned")
+    });
+    if gave_up {
+        return None;
+    }
+    lines
+        .iter()
+        .filter(|l| l.contains("acp: link restart"))
+        .filter_map(|l| log_filetime(l))
+        .min()
+}
+
+/// `at` in milliseconds from `origin` (both FILETIMEs).
+fn ms_from(at: u64, origin: u64) -> i64 {
+    (at as i64 - origin as i64) / 10_000
+}
+
+/// What tells the turn's processes in a snapshot: the adapter's root before the turn and its tree then (`before`), when the
+///   turn began (FILETIME), every process born in the tree while it ran (`born`), and the process that spawns adapters
+///   (`spawner`: this test process — the link spawns its adapter as a direct child, `transport/spawn.rs` `spawn_piped`).
+struct Watch<'a> {
+    old_root: &'a Proc,
+    before: &'a [Proc],
+    began: u64,
+    born: &'a [Proc],
+    spawner: u32,
+}
+
+/// What of the turn is alive in the process list `procs`, whose adapter roots (at any depth) are `roots`: a process seen in
+///   the tree while the turn ran, or one in the tree of the old root or of a root created since the turn began that was not
+///   in the tree before the turn — created before the hold closed at `hold_at`, if it did: a process born after the hold is
+///   not the turn's. Not the generation of a link restart that began at `since` ([`restart_began`]): a root the spawner
+///   started directly at or after it, with its whole subtree — a matching `node.exe` nested in the old tree is no new
+///   generation.
+fn alive_in(
+    procs: &[Proc],
+    roots: &[Proc],
+    w: &Watch<'_>,
+    since: Option<u64>,
+    hold_at: Option<u64>,
+) -> Vec<Proc> {
+    let same = |a: &Proc, b: &Proc| a.pid == b.pid && a.created == b.created;
+    let replacement: Vec<Proc> = roots
+        .iter()
+        .filter(|r| r.ppid == w.spawner && since.is_some_and(|since| r.created >= since))
+        .flat_map(|r| tree(procs, r))
+        .collect();
+    let trees: Vec<Proc> = roots
+        .iter()
+        .filter(|r| same(r, w.old_root) || r.created >= w.began)
+        .flat_map(|r| tree(procs, r))
+        .collect();
+    let seen = w
+        .born
+        .iter()
+        .filter_map(|b| procs.iter().find(|p| same(p, b)));
+    let in_trees = trees
+        .iter()
+        .filter(|p| !w.before.iter().any(|b| same(b, p)));
+    let mut alive: Vec<Proc> = Vec::new();
+    for p in seen.chain(in_trees) {
+        let turns = hold_at.is_none_or(|h| p.created < h);
+        if turns && !replacement.iter().any(|r| same(r, p)) && !alive.iter().any(|a| same(a, p)) {
+            alive.push(p.clone());
+        }
+    }
+    alive
+}
+
+/// AC4's two verdicts over the snapshots sampled from the cancel, fed in order ([`Verdicts::observe`]).
+///   `by_deadline`: the latest snapshot taken whole by the deadline held nothing of the turn alive — settled early by a clean
+///   snapshot begun after the hold closed and taken whole by the deadline (the turn is over then), else by the first
+///   snapshot that ends after the deadline. `after_hold`: every snapshot begun at or after the hold closed held nothing of
+///   the turn alive, deadline or not — in by the first such snapshot, and false from any that held something; false too
+///   when a snapshot begins after the deadline with the hold not logged closed.
+#[derive(Default)]
+struct Verdicts {
+    latest_by_deadline: Option<bool>,
+    by_deadline: Option<bool>,
+    after_hold: Option<bool>,
+}
+
+impl Verdicts {
+    /// One snapshot taken from `from` to `to`, `clean` when it held nothing of the turn alive; `hold_at` = when the hold
+    ///   closed as logged by the time it returned.
+    fn observe(&mut self, from: u64, to: u64, clean: bool, hold_at: Option<u64>, deadline: u64) {
+        let after_the_hold = hold_at.is_some_and(|h| from >= h);
+        if self.by_deadline.is_none() {
+            if to <= deadline {
+                self.latest_by_deadline = Some(clean);
+                if clean && after_the_hold {
+                    self.by_deadline = Some(true);
+                }
+            } else {
+                self.by_deadline = Some(self.latest_by_deadline == Some(true));
+            }
+        }
+        if after_the_hold {
+            self.after_hold = Some(self.after_hold != Some(false) && clean);
+        } else if from > deadline && hold_at.is_none() {
+            self.after_hold = Some(false);
+        }
+    }
+
+    /// Both verdicts, once both are in: (`by_deadline`, `after_hold`).
+    fn settled(&self) -> Option<(bool, bool)> {
+        Some((self.by_deadline?, self.after_hold?))
+    }
+}
+
+/// What the cancel's sampler judges a snapshot by: the log from `mark` on, the turn's [`Watch`], the cancel and its deadline
+///   (FILETIMEs).
+struct Turn<'a> {
+    mark: usize,
+    id: AgentId,
+    launch: &'a AdapterLaunch,
+    watch: Watch<'a>,
+    cancel: u64,
+    deadline: u64,
+}
+
+/// One snapshot the sampler judged: its stamps in ms from the cancel and how many of the turn's processes it held alive.
+struct Sample {
+    from_ms: i64,
+    to_ms: i64,
+    alive: usize,
+}
+
+/// What the sampler showed: [`Verdicts`]' two, when the hold closed, every snapshot judged, the adapter trees of the last
+///   snapshot (`trees`), and the last snapshot that held something of the turn with what it held (`unclean`).
+struct Sampled {
+    by_deadline: bool,
+    after_hold: bool,
+    hold_at: Option<u64>,
+    samples: Vec<Sample>,
+    trees: Vec<Proc>,
+    unclean: Option<(Snapshot, Vec<Proc>)>,
+}
+
+/// Samples the process list from the cancel until both [`Verdicts`] are in, each snapshot judged by [`alive_in`].
+fn sample_cancel(t: &Turn<'_>) -> Sampled {
+    let same = |a: &Proc, b: &Proc| a.pid == b.pid && a.created == b.created;
+    let mut verdicts = Verdicts::default();
+    let mut samples = Vec::new();
+    let mut unclean = None;
+    loop {
+        let snap = snapshot();
+        let hold_at = hold_closed_at(t.mark, t.id);
+        let since = restart_began(&log_lines(t.mark, t.id, "acp: link restart"));
+        let roots = adapter_roots(&snap.procs, t.launch);
+        let alive = alive_in(&snap.procs, &roots, &t.watch, since, hold_at);
+        let trees: Vec<Proc> = roots
+            .iter()
+            .filter(|r| same(r, t.watch.old_root) || r.created >= t.watch.began)
+            .flat_map(|r| tree(&snap.procs, r))
+            .collect();
+        let clean = alive.is_empty();
+        verdicts.observe(snap.from, snap.to, clean, hold_at, t.deadline);
+        samples.push(Sample {
+            from_ms: ms_from(snap.from, t.cancel),
+            to_ms: ms_from(snap.to, t.cancel),
+            alive: alive.len(),
+        });
+        if !clean {
+            unclean = Some((snap, alive));
+        }
+        if let Some((by_deadline, after_hold)) = verdicts.settled() {
+            return Sampled {
+                by_deadline,
+                after_hold,
+                hold_at,
+                samples,
+                trees,
+                unclean,
+            };
+        }
+    }
+}
+
+// The judging, over made-up process lists and stamps (no process, no adapter).
+
+/// A FILETIME `ms` after an arbitrary cancel.
+fn at(ms: u64) -> u64 {
+    acp_live::FILETIME_UNIX_EPOCH + 17_968_320_370_000_000 + ms * 10_000
+}
+
+fn proc_at(pid: u32, ppid: u32, name: &str, created_ms: u64) -> Proc {
+    Proc {
+        pid,
+        ppid,
+        name: name.to_owned(),
+        cmdline: String::new(),
+        created: at(created_ms),
+    }
+}
+
+/// Feeds `(from ms, to ms, clean)` snapshots with the hold closed at `hold_ms` to [`Verdicts`] until both are in.
+fn judge(snapshots: &[(u64, u64, bool)], hold_ms: Option<u64>) -> Option<(bool, bool)> {
+    let mut verdicts = Verdicts::default();
+    for &(from, to, clean) in snapshots {
+        let hold_at = hold_ms.map(at).filter(|h| *h <= at(to));
+        verdicts.observe(at(from), at(to), clean, hold_at, at(10_000));
+        if let Some(settled) = verdicts.settled() {
+            return Some(settled);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_clean_snapshot_begun_after_the_hold_closed_settles_both_verdicts() {
+    assert_eq!(
+        judge(&[(700, 900, true), (2_000, 2_200, true)], Some(100)),
+        Some((true, true))
+    );
+}
+
+#[test]
+fn a_turn_process_alive_in_the_latest_snapshot_by_the_deadline_fails_though_an_earlier_one_was_clean(
+) {
+    // Clean at 3 s; a process of the turn appears, the hold closes at 8 s, the 8.2–8.4 s snapshot holds it alive; it is gone
+    //   by the next snapshot, begun after the deadline.
+    assert_eq!(
+        judge(
+            &[
+                (2_800, 3_000, true),
+                (8_200, 8_400, false),
+                (10_200, 10_400, true)
+            ],
+            Some(8_000)
+        ),
+        Some((false, false))
+    );
+}
+
+#[test]
+fn a_turn_process_alive_after_the_hold_closed_fails_though_the_last_snapshot_by_the_deadline_was_clean(
+) {
+    // The hold closes at 9.7 s; clean at 9.0–9.2 s, alive in the 9.9–10.1 s snapshot, clean again at 11.5–11.7 s.
+    assert_eq!(
+        judge(
+            &[
+                (9_000, 9_200, true),
+                (9_900, 10_100, false),
+                (11_500, 11_700, true)
+            ],
+            Some(9_700)
+        ),
+        Some((true, false))
+    );
+    // Before the deadline too: alive in the first snapshot after the hold, clean in the next.
+    assert_eq!(
+        judge(&[(700, 900, false), (2_000, 2_200, true)], Some(100)),
+        Some((true, false))
+    );
+}
+
+#[test]
+fn a_survivor_fails_both_verdicts() {
+    assert_eq!(
+        judge(
+            &[
+                (900, 1_100, false),
+                (5_000, 5_200, false),
+                (9_000, 9_200, false),
+                (10_400, 10_600, false)
+            ],
+            Some(100)
+        ),
+        Some((false, false))
+    );
+}
+
+#[test]
+fn a_hold_that_did_not_close_by_the_deadline_fails_the_verdict_after_it() {
+    assert_eq!(
+        judge(&[(900, 1_100, true), (10_400, 10_600, true)], None),
+        Some((true, false))
+    );
+}
+
+#[test]
+fn the_replacement_path_passes_when_the_old_tree_is_gone_by_the_deadline() {
+    // The restart ends the old tree at about 7.1 s and logs done (the hold closes) at 9.7 s.
+    assert_eq!(
+        judge(
+            &[
+                (900, 1_100, false),
+                (7_500, 7_700, true),
+                (9_000, 9_200, true),
+                (10_400, 10_600, true)
+            ],
+            Some(9_700)
+        ),
+        Some((true, true))
+    );
+}
+
+/// The spawner of [`Replaced`]: this test process in the made-up lists.
+const SPAWNER: u32 = 100;
+
+/// A codex-shaped replacement under [`SPAWNER`]: the old root (1) with codex (2) and the turn's tool (3, under codex), and
+///   the new root (10) spawned at 7.2 s with its conhost, codex and `node_repl.exe` — the restart began (logged) at 7.09 s,
+///   `done` not logged yet. `procs` holds the new generation only; a case adds what else is alive.
+struct Replaced {
+    procs: Vec<Proc>,
+    old_root: Proc,
+    before: Vec<Proc>,
+    born: Vec<Proc>,
+    new_root: Proc,
+}
+
+impl Replaced {
+    fn new() -> Replaced {
+        let old_root = proc_at(1, SPAWNER, "node.exe", 10);
+        let old_cli = proc_at(2, 1, "codex.exe", 20);
+        let new_root = proc_at(10, SPAWNER, "node.exe", 7_200);
+        Replaced {
+            procs: vec![
+                proc_at(SPAWNER, 0, "test.exe", 0),
+                new_root.clone(),
+                proc_at(11, 10, "conhost.exe", 7_210),
+                proc_at(12, 10, "codex.exe", 7_300),
+                proc_at(13, 12, "node_repl.exe", 7_400),
+            ],
+            before: vec![old_root.clone(), old_cli],
+            old_root,
+            born: vec![proc_at(3, 2, "pwsh.exe", 1_000)],
+            new_root,
+        }
+    }
+
+    fn watch(&self) -> Watch<'_> {
+        Watch {
+            old_root: &self.old_root,
+            before: &self.before,
+            began: at(500),
+            born: &self.born,
+            spawner: SPAWNER,
+        }
+    }
+
+    /// The pids alive of the turn, sorted, with `roots` as the adapter roots and the restart's begin line logged.
+    fn alive(&self, roots: &[Proc], hold_at: Option<u64>) -> Vec<u32> {
+        let since = restart_began(&[RESTART_BEGAN.to_owned()]);
+        let mut pids: Vec<u32> = alive_in(&self.procs, roots, &self.watch(), since, hold_at)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        pids.sort_unstable();
+        pids
+    }
+}
+
+/// The restart's begin line, stamped 7.09 s after [`at`]'s cancel.
+const RESTART_BEGAN: &str = "2026-12-09T16:00:44.090000Z  WARN acp: link restart agent=a gen=1";
+
+#[test]
+fn the_generation_a_link_restart_spawns_is_not_the_turns_before_done_is_logged() {
+    let r = Replaced::new();
+    let roots = [r.new_root.clone()];
+    assert_eq!(restart_began(&[RESTART_BEGAN.to_owned()]), Some(at(7_090)));
+    assert!(r.alive(&roots, None).is_empty());
+    // Before the restart is logged at all, the new generation counts as the turn's.
+    let unlogged = alive_in(&r.procs, &roots, &r.watch(), None, None);
+    assert_eq!(unlogged.len(), 4);
+}
+
+#[test]
+fn a_turn_process_that_outlived_a_replacement_is_alive() {
+    let mut r = Replaced::new();
+    r.procs.push(r.born[0].clone());
+    assert_eq!(r.alive(&[r.new_root.clone()], None), [3]);
+}
+
+#[test]
+fn a_script_node_nested_in_the_old_tree_after_the_restart_began_is_no_new_generation() {
+    // The old tree lives on: under its codex, a node.exe that runs the adapter script (so it is one of the roots), created
+    //   after the restart began, with a child of its own.
+    let mut r = Replaced::new();
+    let nested = proc_at(14, 2, "node.exe", 7_300);
+    r.procs.extend([
+        r.old_root.clone(),
+        r.before[1].clone(),
+        nested.clone(),
+        proc_at(15, 14, "conhost.exe", 7_310),
+    ]);
+    let roots = [r.old_root.clone(), nested, r.new_root.clone()];
+    assert_eq!(r.alive(&roots, None), [14, 15]);
+}
+
+#[test]
+fn a_process_born_after_the_hold_closed_is_not_the_turns() {
+    let mut r = Replaced::new();
+    r.procs.extend([
+        r.old_root.clone(),
+        r.before[1].clone(),
+        proc_at(16, 2, "node_repl.exe", 9_000),
+    ]);
+    let roots = [r.old_root.clone(), r.new_root.clone()];
+    assert_eq!(r.alive(&roots, Some(at(8_000))), Vec::<u32>::new());
+    assert_eq!(r.alive(&roots, Some(at(9_500))), [16]);
+}
+
+#[test]
+fn a_restart_logged_failed_or_abandoned_exempts_nothing() {
+    for gave_up in [
+        "2026-12-09T16:00:47.000000Z  WARN acp: link restart failed: the handshake did not finish",
+        "2026-12-09T16:00:47.000000Z  INFO acp: link restart abandoned; the link closed",
+    ] {
+        assert_eq!(
+            restart_began(&[RESTART_BEGAN.to_owned(), gave_up.to_owned()]),
+            None
+        );
+    }
+}
+
+/// Prints each survivor of `snap` (§19 evidence): pid, parent, image, creation time from the cancel, whether it is in a job
+///   object (any job; this test process's own answer printed first, for comparison), its ancestors and its command line
+///   [`masked`].
+fn print_survivors(snap: &Snapshot, alive: &[Proc], cancel: u64) {
+    let me = std::process::id();
+    let pids: Vec<u32> = std::iter::once(me)
+        .chain(alive.iter().map(|p| p.pid))
+        .collect();
+    let jobs = in_job(&pids);
+    let job = |pid: u32| match jobs.iter().find(|(p, _)| *p == pid).and_then(|(_, j)| *j) {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    println!(
+        "§19 survivors in the snapshot taken at cancel + {}..{} ms (this test process {me} in a job: {}):",
+        ms_from(snap.from, cancel),
+        ms_from(snap.to, cancel),
+        job(me)
+    );
+    for p in alive {
+        let chain: Vec<String> = ancestors(&snap.procs, p)
+            .iter()
+            .map(|a| format!("{} ({})", a.name, a.pid))
+            .collect();
+        println!(
+            "  {} <- {} {} | created at cancel {:+} ms | in a job: {} | ancestors: {} | {}",
+            p.pid,
+            p.ppid,
+            p.name,
+            ms_from(p.created, cancel),
+            job(p.pid),
+            chain.join(" <- "),
+            masked(&p.cmdline)
+        );
+    }
+}
+
 /// AC4: a turn that runs a long command; once the command's process (`tool`, its command line holding `tool_arg`) is in the
-///   adapter's tree the turn is cancelled. The turn ends for the UI within [`CANCEL_END`]; by [`CANCEL_CLEAN`] after the cancel
-///   (TRD §7.2) the cancel hold has closed and no process born in the adapter's tree during the turn is alive — neither one
-///   seen while the turn ran nor one in the tree after the hold closed — but the replacement generation of a link restart
-///   logged done: the adapter root and the CLI born after the logged restart. An observation made after the deadline does not
-///   count. Replacements are counted from the logged link restarts since before the turn; with none, the CLI (`cli`, its
-///   command line holding `cli_arg`) is the one from before the turn and the tree's only one.
+///   adapter's tree — the tree of this test process's adapter root ([`adapter_root`]) — the turn is cancelled. The turn ends
+///   for the UI within [`CANCEL_END`]. From the cancel on the process list is sampled ([`sample_cancel`] says what of the turn
+///   counts as alive in a snapshot — the replacement generation of a logged link restart does not), each snapshot judged by
+///   when it was taken. By [`CANCEL_CLEAN`] after the cancel (TRD §7.2) the cancel hold closed (by its log line's stamp) and a
+///   snapshot taken whole by then held nothing of the turn alive; and a snapshot begun after the hold closed holds nothing of
+///   the turn alive — one begun after the deadline that holds something fails. Every snapshot's stamps are printed, and on
+///   failure each survivor ([`print_survivors`]). Replacements are counted from the logged link restarts since before the
+///   turn; with none, the CLI (`cli`, its command line holding `cli_arg`) is the one from before the turn and the trees' only
+///   one.
 #[allow(clippy::too_many_arguments)]
 fn cancel_scene(
     live: &Live,
@@ -899,13 +1153,17 @@ fn cancel_scene(
         tool.iter().any(|t| p.name.eq_ignore_ascii_case(t)) && p.cmdline.contains(tool_arg)
     };
     let mark = log_len();
-    let before = tree_of(launch);
+    let all = snapshot().procs;
+    let old_root = adapter_root(&all, launch)
+        .unwrap_or_else(|| panic!("no adapter root under this test process before the turn"));
+    let before = tree(&all, &old_root);
     let cli_before = before
         .iter()
         .find(|p| is_cli(p))
         .cloned()
         .unwrap_or_else(|| panic!("no CLI in the tree before the turn: {before:?}"));
     let turn_born = |p: &Proc| !before.iter().any(|b| same(b, p));
+    let began = filetime_now();
     let from = events.len();
     live.manager
         .write_stdin(id, prompt.as_bytes(), InputOrigin::User)
@@ -928,79 +1186,82 @@ fn cancel_scene(
         events.after(from)
     );
     print_tree("before the cancel", &last);
+    let cancel = filetime_now();
+    let deadline = cancel + (CANCEL_CLEAN.as_nanos() / 100) as u64;
     let cancelled = Instant::now();
-    let deadline = cancelled + CANCEL_CLEAN;
     live.manager.interrupt(id).expect("the cancel");
+    let turn = Turn {
+        mark,
+        id,
+        launch,
+        watch: Watch {
+            old_root: &old_root,
+            before: &before,
+            began,
+            born: &born,
+            spawner: std::process::id(),
+        },
+        cancel,
+        deadline,
+    };
+    // The sampler runs from the cancel while the turn's end is awaited.
+    let (ended, ended_in, sampled) = std::thread::scope(|scope| {
+        let sampler = scope.spawn(|| sample_cancel(&turn));
+        let ended = wait_until(CANCEL_END, || events.end_after(from).is_some());
+        let ended_in = cancelled.elapsed();
+        let sampled = sampler
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (ended, ended_in, sampled)
+    });
     assert!(
-        wait_until(CANCEL_END, || events.end_after(from).is_some()),
+        ended,
         "AC4: the cancelled turn did not end within {CANCEL_END:?}"
     );
-    let ended_in = cancelled.elapsed();
     assert_eq!(events.end_after(from), Some(TurnOutcome::Interrupted));
-    let closed = || {
-        !log_lines(mark, id, "acp: cancel hold closed").is_empty()
-            || !log_lines(mark, id, "acp: link restart done").is_empty()
-    };
-    let hold_closed = holds_by(deadline, closed);
-    let replacements = || {
-        log_lines(mark, id, "acp: link restart")
-            .iter()
-            .filter(|l| !l.contains("done") && !l.contains("abandoned") && !l.contains("failed"))
-            .count()
-    };
-    // A link restart logged done: when it was logged (a process's creation time, FILETIME), so its new generation can be told.
-    let replaced_since = || {
-        if log_lines(mark, id, "acp: link restart done").is_empty() {
-            return None;
-        }
-        log_lines(mark, id, "acp: link restart")
-            .first()
-            .and_then(|line| log_filetime(line))
-    };
-    let script = launch.script.to_string_lossy().to_ascii_lowercase();
-    let replacement = |p: &Proc, since: Option<u64>| {
-        since.is_some_and(|since| {
-            p.created >= since
-                && (is_cli(p)
-                    || p.name.eq_ignore_ascii_case("node.exe")
-                        && p.cmdline.to_ascii_lowercase().contains(&script))
-        })
-    };
-    // Sampled once the hold closed, until the deadline: what of the turn is still alive.
-    let mut alive: Vec<Proc> = Vec::new();
-    let mut after = Vec::new();
-    let clean = hold_closed
-        && holds_by(deadline, || {
-            let all = processes();
-            after = adapter_root(&all, launch)
-                .map(|root| tree(&all, &root))
-                .unwrap_or_default();
-            let since = replaced_since();
-            alive.clear();
-            let seen = born.iter().filter_map(|b| all.iter().find(|p| same(p, b)));
-            for p in seen.chain(after.iter().filter(|p| turn_born(p))) {
-                if !replacement(p, since) && !alive.iter().any(|a| same(a, p)) {
-                    alive.push(p.clone());
-                }
-            }
-            alive.is_empty()
-        });
-    print_tree("after the cancel", &after);
+    let hold_closed = sampled.hold_at.is_some_and(|h| h <= deadline);
+    let clean = sampled.by_deadline && sampled.after_hold;
+    let replacements = log_lines(mark, id, "acp: link restart")
+        .iter()
+        .filter(|l| !l.contains("done") && !l.contains("abandoned") && !l.contains("failed"))
+        .count();
+    let after = &sampled.trees;
+    print_tree("after the cancel", after);
     for line in log_lines(mark, id, "acp: cancel") {
         println!("§19 log: {line}");
     }
-    let replacements = replacements();
+    let samples: Vec<String> = sampled
+        .samples
+        .iter()
+        .map(|s| format!("{}..{} ms: {} alive", s.from_ms, s.to_ms, s.alive))
+        .collect();
+    println!("§19 cancel samples (ms from the cancel): {samples:?}");
+    let survivors = sampled
+        .unclean
+        .as_ref()
+        .map(|(_, alive)| alive.clone())
+        .unwrap_or_default();
     println!(
-        "§19 cancel: turn ended in {ended_in:?}; hold closed by cancel + {CANCEL_CLEAN:?}: {hold_closed}; turn-born processes seen: {}; alive after the hold: {alive:?}; replacements: {replacements}",
-        born.len()
+        "§19 cancel: turn ended in {ended_in:?}; hold closed at cancel + {:?} ms (by cancel + {CANCEL_CLEAN:?}: {hold_closed}); turn-born processes seen: {}; clean by the deadline: {}; clean after the hold: {}; replacements: {replacements}",
+        sampled.hold_at.map(|h| ms_from(h, cancel)),
+        born.len(),
+        sampled.by_deadline,
+        sampled.after_hold
     );
+    if !clean {
+        if let Some((snap, alive)) = &sampled.unclean {
+            print_survivors(snap, alive, cancel);
+        }
+    }
     assert!(
         hold_closed,
         "AC4: the cancel hold did not close by cancel + {CANCEL_CLEAN:?}"
     );
     assert!(
         clean,
-        "AC4: processes born in the turn outlived the cancel by {CANCEL_CLEAN:?}: {alive:?}"
+        "AC4: processes born in the turn outlived the cancel by {CANCEL_CLEAN:?} (clean by the deadline: {}, after the hold: {}): {survivors:?}",
+        sampled.by_deadline,
+        sampled.after_hold
     );
     if replacements == 0 {
         let clis: Vec<&Proc> = after.iter().filter(|p| is_cli(p)).collect();
@@ -1014,6 +1275,8 @@ fn cancel_scene(
     Cancelled {
         ended_in,
         replacements,
+        born,
+        at_cancel: last,
     }
 }
 
@@ -1391,6 +1654,109 @@ async fn claude_meta_options_reach_the_cli() {
     );
 }
 
+/// What the native turn of a pre-switch scene asks the model to remember.
+const NATIVE_TOKEN: &str = "engram-native-4b2d";
+
+/// The `acp: link ready` lines of `agent` since log mark `mark`, printed, and whether one says the session opened by
+///   `session/load`.
+fn reopened_by_load(mark: usize, agent: AgentId) -> bool {
+    let ready = log_lines(mark, agent, "acp: link ready");
+    for line in &ready {
+        println!("§19 log: {line}");
+    }
+    ready.iter().any(|line| line.contains("opened=\"load\""))
+}
+
+/// An agent saved before built-in chat went over ACP: a claude chat conversation made on the native stream-json path (the
+///   manager over the native-only harness port issues the session id with `--session-id`; one turn asks the model to
+///   remember [`NATIVE_TOKEN`]) wakes over ACP from the stored session id — the link opens it by `session/load` and the
+///   model names the token. Prints the load time (spawn → ready). 2 model turns.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real claude — 2 model turns"]
+async fn claude_a_session_made_on_the_native_path_reopens_over_acp_by_load() {
+    let root = scene_root("claude-native");
+    let _config = ClaudeConfig::new(&root);
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let native = live_over(&root, None, true).await;
+    let profile = agent("acp-live-claude-native", "claude", &work, Vec::new());
+    let id = profile.id;
+    let native_mark = log_len();
+    let (_info, events, _took) = native.start(&profile, SpawnMode::Fresh);
+    let from = events.len();
+    native
+        .manager
+        .write_stdin(
+            id,
+            format!("Remember the token {NATIVE_TOKEN}. Reply with OK and nothing else.")
+                .as_bytes(),
+            InputOrigin::User,
+        )
+        .expect("the turn is taken");
+    // The native claude decoder ends a finished turn with `MessageDone` (`TurnEnd` only for an interrupted one).
+    assert!(
+        wait_until(TURN_DEADLINE, || events.after(from).iter().any(
+            |e| matches!(
+                e,
+                OutputEvent::MessageDone { .. } | OutputEvent::TurnEnd { .. }
+            )
+        )),
+        "native: no turn end within {TURN_DEADLINE:?}: {:?}",
+        events.after(from)
+    );
+    println!("claude native answer: {}", events.text_after(from));
+    for line in log_lines(native_mark, id, "agent spawned") {
+        println!("native phase log: {line}");
+    }
+    let over_acp = log_lines(native_mark, id, "acp:");
+    assert!(
+        over_acp.is_empty(),
+        "the native phase ran over ACP: {over_acp:?}"
+    );
+    let session = native
+        .manager
+        .agent_backend_session_id(id)
+        .expect("the native session id");
+    native.kill(id);
+    native.end().await;
+
+    let live = live_again(&root).await;
+    let stored = live.profiles.get(id).expect("the stored agent");
+    let mode = live
+        .manager
+        .activation_mode(&stored, false, &launch_budget())
+        .expect("the harness resolves");
+    assert_eq!(
+        mode,
+        SpawnMode::Resume,
+        "the stored native session is resumed"
+    );
+    let mark = log_len();
+    let (_info, events, took) = live.start(&stored, mode);
+    println!("§19 claude native session reopened over ACP (spawn → ready) {took:?}");
+    let loaded = reopened_by_load(mark, id);
+    let from = live.user_turn(
+        id,
+        &events,
+        "What token did I ask you to remember? Answer with the token only.",
+    );
+    let answer = events.text_after(from);
+    println!("claude answer over ACP: {answer}");
+    let reopened = live.manager.agent_backend_session_id(id);
+    live.kill(id);
+    live.end().await;
+    println!(
+        "claude session (under the temporary config dir, removed with the scene): {}",
+        session.as_str()
+    );
+    assert!(loaded, "the native session did not open by session/load");
+    assert!(
+        answer.contains(NATIVE_TOKEN),
+        "the native turn is not in the reopened session: {answer}"
+    );
+    assert_eq!(reopened, Some(session));
+}
+
 // ── codex ────────────────────────────────────────────────────────────────────────────────
 
 /// The value the scene's dotted preset line gives `ENGRAM_DOTTED_KEY` in the shell commands codex runs.
@@ -1686,6 +2052,161 @@ async fn codex_chat_over_acp_end_to_end() {
     );
 }
 
+/// The helper processes codex starts mid-session.
+const CODEX_HELPERS: [&str; 2] = ["node_repl.exe", "codex-code-mode-host.exe"];
+
+fn is_codex_helper(p: &Proc) -> bool {
+    CODEX_HELPERS
+        .iter()
+        .any(|helper| p.name.eq_ignore_ascii_case(helper))
+}
+
+/// The codex helper question (ADR-0488): codex starts helper processes mid-session ([`CODEX_HELPERS`]). A turn that runs a
+///   shell command is cancelled while the command runs; at least one helper born in that turn is alive when the cancel goes
+///   out (the tree sampled right before it) and the cancel's own sweep ends it — no link restart replaced the tree ([`cancel_scene`] asserts that nothing born in the turn is alive by
+///   cancel + 10 s). The next turn runs a shell command again: a helper is born again in it, the turn completes, the
+///   command's own output is in the thread's rollout and is the OUT body of its tool row (codex-acp streams it in
+///   `_meta.terminal_output_delta` only) — the marker is computed by the command, so neither the prompt nor the call's input
+///   holds it. Prints the helpers of both turns, the turn's tool texts and the tree after the next turn.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real codex — 2 model turns, a thread left in ~/.codex"]
+async fn codex_a_command_turn_after_a_cancel_that_swept_its_helpers_completes() {
+    let root = scene_root("codex-helper");
+    let live = live(&root, None).await;
+    let launch = live.launch_of("codex-acp");
+    let profile = agent(
+        "acp-live-codex-helper",
+        "codex",
+        &root.join("work"),
+        Vec::new(),
+    );
+    let id = profile.id;
+    let (_info, events, _took) = live.start(&profile, SpawnMode::Fresh);
+    log_tree("at ready", &launch);
+
+    let cancel = cancel_scene(
+        &live,
+        id,
+        &events,
+        &launch,
+        "Run the shell command `Start-Sleep -Seconds 60` and then reply done.",
+        &["pwsh.exe", "powershell.exe"],
+        "Start-Sleep",
+        "codex.exe",
+        "app-server",
+    );
+    let same = |a: &Proc, b: &Proc| a.pid == b.pid && a.created == b.created;
+    let label = |p: &Proc| format!("{} ({})", p.name, p.pid);
+    let born: Vec<String> = cancel
+        .born
+        .iter()
+        .filter(|p| is_codex_helper(p))
+        .map(label)
+        .collect();
+    // Born in the turn and still alive when the cancel went out — so what ends it is the cancel's sweep.
+    let swept: Vec<String> = cancel
+        .at_cancel
+        .iter()
+        .filter(|p| is_codex_helper(p) && cancel.born.iter().any(|b| same(b, p)))
+        .map(label)
+        .collect();
+    println!(
+        "§19 codex helpers born in the cancelled turn: {born:?}; alive at the cancel: {swept:?}; every process born in the turn ended by cancel + {CANCEL_CLEAN:?}; replacements: {}",
+        cancel.replacements
+    );
+    assert_eq!(
+        cancel.replacements, 0,
+        "the cancel restarted the link {} time(s): the helpers went with the replaced tree, not by the sweep",
+        cancel.replacements
+    );
+    assert!(
+        !swept.is_empty(),
+        "no codex helper ({CODEX_HELPERS:?}) born in the cancelled turn was alive at the cancel: born {born:?}, tree at the cancel {:?}",
+        cancel.at_cancel
+    );
+
+    let thread = live
+        .manager
+        .agent_backend_session_id(id)
+        .expect("the committed thread id");
+    let before = rollout_len(thread.as_str());
+    let alive_before = tree_of(&launch);
+    let from = events.len();
+    let mark = "engram-helper-42";
+    live.manager
+        .write_stdin(
+            id,
+            b"Run the shell command `Write-Output ('engram-helper-' + (40 + 2))` and reply with its output only.",
+            InputOrigin::User,
+        )
+        .expect("the turn is taken");
+    // The helpers born in the next turn, sampled until it ends.
+    let mut reborn: Vec<Proc> = Vec::new();
+    let ended = wait_until(TURN_DEADLINE, || {
+        for p in tree_of(&launch) {
+            let new = is_codex_helper(&p)
+                && !alive_before.iter().any(|b| same(b, &p))
+                && !reborn.iter().any(|r| same(r, &p));
+            if new {
+                reborn.push(p);
+            }
+        }
+        events.end_after(from).is_some()
+    });
+    let answer = events.text_after(from);
+    let outcome = events.end_after(from);
+    let tool_texts: Vec<String> = events
+        .after(from)
+        .into_iter()
+        .filter_map(|e| match e {
+            OutputEvent::ToolOutput { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    println!("§19 codex next turn tool texts (ToolOutput): {tool_texts:?}");
+    log_tree("after the next turn", &launch);
+    println!(
+        "§19 codex next turn after the cancel: outcome {outcome:?}, answer {answer:?}, helpers born in it: {:?}",
+        reborn
+            .iter()
+            .map(|p| format!("{} ({})", p.name, p.pid))
+            .collect::<Vec<_>>()
+    );
+    live.kill(id);
+    live.end().await;
+    println!(
+        "codex thread left under ~/.codex/sessions: {}",
+        thread.as_str()
+    );
+    assert!(ended, "no end of the next turn within {TURN_DEADLINE:?}");
+    assert_eq!(
+        outcome,
+        Some(TurnOutcome::Completed),
+        "the next turn: {answer:?}"
+    );
+    assert!(
+        !reborn.is_empty(),
+        "no codex helper ({CODEX_HELPERS:?}) was born in the next turn"
+    );
+    assert!(
+        tool_texts.iter().any(|text| text.contains(mark)),
+        "the command's output is not the OUT body of its tool row: {tool_texts:?}"
+    );
+    // The command's own output record of the next turn — not the prompt or the model's answer.
+    rollout_entry(
+        thread.as_str(),
+        before,
+        "the next turn's shell command output",
+        |e| {
+            e["type"] == "response_item"
+                && e["payload"]["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.ends_with("_call_output"))
+                && e["payload"]["output"].to_string().contains(mark)
+        },
+    );
+}
+
 /// A preset under `lib` named `name` attaching one hook component whose only command is `n` characters long.
 fn sized_hook_preset(lib: &Path, name: &str, n: usize) -> String {
     let definition = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "x".repeat(n) }] }] } });
@@ -1700,7 +2221,25 @@ fn sized_hook_preset(lib: &Path, name: &str, n: usize) -> String {
     format!("library/{name}.yaml")
 }
 
-/// The (needed, limit) a refused chat launch names.
+/// The (needed, limit) of the attach-time check's `command-line-too-long` a blocked launch names.
+fn blocked_budget_of(refusal: &PtyError) -> (usize, usize) {
+    let PtyError::LaunchBlocked(blocked) = refusal else {
+        panic!("not a blocked launch: {refusal}");
+    };
+    blocked
+        .reasons
+        .iter()
+        .find_map(|reason| match reason {
+            BlockReason::Broken { reason, .. } if reason.code == "command-line-too-long" => Some((
+                reason.args["needed"].as_u64().expect("needed") as usize,
+                reason.args["limit"].as_u64().expect("limit") as usize,
+            )),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("not a budget refusal: {refusal}"))
+}
+
+/// The (needed, limit) a chat launch refused at spawn names ("… needs N of M characters").
 fn budget_of(refusal: &str) -> (usize, usize) {
     let at = refusal
         .find("needs ")
@@ -1714,15 +2253,112 @@ fn budget_of(refusal: &str) -> (usize, usize) {
     (number(words[1]), number(words[3]))
 }
 
-/// ADR-0420 decision 9 over ACP: a near-limit hook set with a provider override, through the `.exe` `CODEX_PATH` (the npm shim
-///   followed) and through a `.cmd` one the launch cannot follow — each form's refusal names its count, a hook set sized to the
-///   limit starts, and the command line the process really got is exactly that many UTF-16 units (the rendered line = the
-///   launch's count). No model turn: the provider is a closed local port.
+/// The program token a command line starts with — a quoted one with its quotes.
+fn program_token(line: &str) -> &str {
+    match line.strip_prefix('"') {
+        Some(rest) => rest.find('"').map_or(line, |end| &line[..end + 2]),
+        None => line.split(' ').next().unwrap_or(line),
+    }
+}
+
+/// A local HTTP endpoint that answers every request `404 Not Found` and closes — the model provider of the near-limit scene. codex
+///   retries a provider it cannot reach: a closed port made its `session/new` take about 10 s of the 12 s handshake budget.
+///   Stopped on drop.
+struct NotFoundServer {
+    url: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl NotFoundServer {
+    fn start() -> NotFoundServer {
+        use std::io::{Read, Write};
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind the provider endpoint");
+        listener
+            .set_nonblocking(true)
+            .expect("a non-blocking listener");
+        let url = format!("http://{}/v1", listener.local_addr().expect("its address"));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    };
+                    // The request head (at most 2 s, the stop flag checked between short reads), then the answer; the
+                    //   body (if any) is not read. A connection whose read timeout cannot be set is closed unread.
+                    if stream.set_nonblocking(false).is_err()
+                        || stream
+                            .set_read_timeout(Some(Duration::from_millis(100)))
+                            .is_err()
+                    {
+                        continue;
+                    }
+                    let until = Instant::now() + Duration::from_secs(2);
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while head.len() < 64 * 1024 && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        if stop.load(std::sync::atomic::Ordering::Relaxed)
+                            || Instant::now() >= until
+                        {
+                            break;
+                        }
+                        match stream.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) => {}
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            })
+        };
+        NotFoundServer {
+            url,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for NotFoundServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// ADR-0420 decision 9 over ACP, the two counts of ADR-0488 decision 2: the attach-time check counts the `.exe` form (a
+///   `codex.exe` path bounded at 260 quoted characters, 32,766), and the chat launch counts the line of the form it starts.
+///   A hook set over 32,766 is refused by the check through the `.exe` `CODEX_PATH` (the npm shim followed) and through a
+///   `.cmd` the launch cannot follow alike. A set sized to the check's limit starts on the `.exe`: `codex.exe app-server` is a
+///   child of the adapter's Node itself (no `cmd.exe` between them), and the line it got is the check's rendering but for the
+///   real path. The same set passes the check through the `.cmd` and is refused at spawn by that launch's count (8,191 − 300); a
+///   set sized to that count starts through `cmd.exe` and the line the shell got is exactly that many UTF-16 units. With the
+///   provider override (a profile `MODEL_PROVIDER` + `CODEX_CONFIG` naming a local endpoint that answers, [`NotFoundServer`]),
+///   which only the launch counts, both forms carry the override on the line. No model turn.
 // ADR-0420
 // ADR-0483
+// ADR-0488
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real codex — no model turn"]
 async fn codex_near_limit_hooks_through_exe_and_cmd_with_a_provider_override() {
+    /// The check's `codex.exe` path: `MAX_PATH` (260) holding a space, so quoted.
+    const CHECKED_PATH: usize = 262;
+    /// A set this much under the check's limit leaves room for the provider override the check does not count.
+    const PROVIDER_ROOM: usize = 2_000;
     let root = scene_root("codex-limit");
     let lib = root.join("lib");
     std::fs::create_dir_all(&lib).unwrap();
@@ -1743,89 +2379,221 @@ async fn codex_near_limit_hooks_through_exe_and_cmd_with_a_provider_override() {
         &wrapper.join("codex.cmd"),
         &format!("@echo off\r\n\"{}\" %*\r\n", codex_exe.display()),
     );
-    let presets: Vec<String> = ["over-exe", "over-cmd"]
-        .iter()
-        .map(|name| sized_hook_preset(&lib, name, 40_000))
-        .collect();
+    let over = sized_hook_preset(&lib, "over", 40_000);
     let live = live(&root, Some(&lib)).await;
     let launch = live.launch_of("codex-acp");
+    let endpoint = NotFoundServer::start();
     let provider = json!({ "model_providers": { "engram-live": {
-        "name": "engram-live", "base_url": "http://127.0.0.1:9/v1", "wire_api": "responses", "http_headers": { "X-Live": "1" }
+        "name": "engram-live", "base_url": endpoint.url, "wire_api": "responses", "http_headers": { "X-Live": "1" }
     } } })
     .to_string();
     let daemon_path = std::env::var("PATH").expect("PATH");
-    for (form, over, path) in [
-        (".exe", &presets[0], daemon_path.clone()),
-        (
-            ".cmd",
-            &presets[1],
-            format!("{};{daemon_path}", wrapper.display()),
-        ),
-    ] {
-        let env = vec![
-            ("PATH".to_owned(), path),
+    let cmd_path = format!("{};{daemon_path}", wrapper.display());
+    let with_provider = |path: &str| {
+        vec![
+            ("PATH".to_owned(), path.to_owned()),
             ("MODEL_PROVIDER".to_owned(), "engram-live".to_owned()),
             ("CODEX_CONFIG".to_owned(), provider.clone()),
-        ];
-        let mut refused_profile = agent(
-            &format!("acp-live-limit-{}", &form[1..]),
-            "codex",
-            &root.join("work"),
-            Vec::new(),
-        );
-        refused_profile.env = env.clone();
-        refused_profile.presets = vec![AttachedPreset { path: over.clone() }];
-        live.profiles
-            .try_upsert(refused_profile.clone())
-            .expect("save");
+        ]
+    };
+    let profile_with = |name: &str, env: Vec<(String, String)>, preset: &str| {
+        let mut profile = agent(name, "codex", &root.join("work"), Vec::new());
+        profile.env = env;
+        profile.presets = vec![AttachedPreset {
+            path: preset.to_owned(),
+        }];
+        profile
+    };
+
+    // Over 32,766: the check refuses both forms with the same count.
+    let mut counted = Vec::new();
+    for (form, env) in [
+        (".exe", with_provider(&daemon_path)),
+        (".cmd", with_provider(&cmd_path)),
+    ] {
+        let refused = profile_with(&format!("acp-live-limit-{}", &form[1..]), env, &over);
+        live.profiles.try_upsert(refused.clone()).expect("save");
         let refusal = live
             .manager
-            .activate_profile(&refused_profile, SpawnMode::Fresh)
-            .expect_err("a hook set over the budget is refused")
-            .to_string();
-        println!("§19 codex {form} refusal: {refusal}");
-        let (needed, limit) = budget_of(&refusal);
-        let fit = 40_000 - (needed - limit);
-        let name = format!("fit-{}", &form[1..]);
-        let fitting = sized_hook_preset(&lib, &name, fit);
-        let mut profile = agent(
-            &format!("acp-live-fit-{}", &form[1..]),
-            "codex",
-            &root.join("work"),
-            Vec::new(),
-        );
-        profile.env = env;
-        profile.presets = vec![AttachedPreset { path: fitting }];
+            .activate_profile(&refused, SpawnMode::Fresh)
+            .expect_err("a hook set over the check's budget is refused");
+        println!("§19 codex {form} attach refusal: {refusal}");
+        let (needed, limit) = blocked_budget_of(&refusal);
+        assert_eq!(limit, 32_766, "{form}: the check's limit is the .exe one");
+        counted.push((needed, limit));
+    }
+    assert_eq!(
+        counted[0], counted[1],
+        "the check counts one form whatever the install"
+    );
+    let (needed, limit) = counted[0];
+    let at_limit = 40_000 - (needed - limit);
+    let fit = sized_hook_preset(&lib, "fit", at_limit);
+    let roomy = sized_hook_preset(&lib, "roomy", at_limit - PROVIDER_ROOM);
+
+    // The `.exe`: started by the adapter's Node directly; returns the app-server's line.
+    let start_exe = |label: &str, env: Vec<(String, String)>, preset: &str| {
+        let profile = profile_with(&format!("acp-live-exe-{label}"), env, preset);
         let id = profile.id;
         let (_info, _events, _took) = live.start(&profile, SpawnMode::Fresh);
-        let members = log_tree(&format!("{form} near the limit"), &launch);
-        let started = match form {
-            ".exe" => members
-                .iter()
-                .find(|p| {
-                    p.name.eq_ignore_ascii_case("codex.exe") && p.cmdline.contains("app-server")
-                })
-                .cloned(),
-            _ => members
-                .iter()
-                .find(|p| {
-                    p.name.eq_ignore_ascii_case("cmd.exe")
-                        && p.cmdline.to_ascii_lowercase().contains("codex.cmd")
-                })
-                .cloned(),
-        }
-        .unwrap_or_else(|| panic!("{form}: the started command is not in the tree: {members:?}"));
-        let real = started.cmdline.encode_utf16().count();
-        println!("§19 codex {form}: the real startup line is {real} UTF-16 units; the launch counted {limit} (limit {limit})");
-        live.kill(id);
+        let members = log_tree(&format!(".exe ({label})"), &launch);
+        let root_pid = members.first().expect("the adapter root").pid;
+        let app_server: Vec<&Proc> = members
+            .iter()
+            .filter(|p| {
+                p.name.eq_ignore_ascii_case("codex.exe") && p.cmdline.contains("app-server")
+            })
+            .collect();
         assert_eq!(
-            real, limit,
-            "{form}: the rendered line is not the line the process got"
+            app_server.len(),
+            1,
+            ".exe ({label}): one app-server: {members:?}"
+        );
+        assert_eq!(
+            app_server[0].ppid, root_pid,
+            ".exe ({label}): the app-server is not the adapter Node's own child: {members:?}"
         );
         assert!(
-            started.cmdline.contains("model_provider"),
-            "{form}: no provider override on the line"
+            named(&members, "cmd.exe").is_empty(),
+            ".exe ({label}): a cmd.exe in the adapter's tree: {members:?}"
         );
-    }
+        let line = app_server[0].cmdline.clone();
+        live.kill(id);
+        line
+    };
+    let bare = start_exe("bare", vec![("PATH".to_owned(), daemon_path.clone())], &fit);
+    let real = bare.encode_utf16().count();
+    let path = program_token(&bare).encode_utf16().count();
+    println!("§19 codex .exe at the check's limit (no provider): the real startup line is {real} UTF-16 units, its path {path}; the check counted {limit} with a {CHECKED_PATH}-unit path");
+    assert_eq!(
+        real,
+        limit - CHECKED_PATH + path,
+        ".exe: the check's rendering is not the line the app-server got (but for the path)"
+    );
+    let line = start_exe("provider", with_provider(&daemon_path), &roomy);
+    println!(
+        "§19 codex .exe (provider override): the real startup line is {} UTF-16 units",
+        line.encode_utf16().count()
+    );
+    assert!(
+        line.contains("model_provider"),
+        ".exe: no provider override on the line"
+    );
+
+    // The `.cmd` the launch cannot follow: the set the check passed is refused at spawn by the `.cmd` count.
+    let refused = profile_with("acp-live-cmd-over", with_provider(&cmd_path), &fit);
+    live.profiles.try_upsert(refused.clone()).expect("save");
+    let refusal = live
+        .manager
+        .activate_profile(&refused, SpawnMode::Fresh)
+        .expect_err("the .cmd launch refuses a set over its budget");
+    println!("§19 codex .cmd spawn refusal: {refusal}");
+    assert!(
+        matches!(refusal, PtyError::SpawnFailed(_)),
+        ".cmd: refused at spawn, not by the check: {refusal}"
+    );
+    let (needed, limit) = budget_of(&refusal.to_string());
+    assert_eq!(
+        limit,
+        8_191 - 300,
+        ".cmd: the launch's limit is the .cmd budget"
+    );
+    let cmd_fit = sized_hook_preset(&lib, "cmd-fit", at_limit - (needed - limit));
+    let profile = profile_with("acp-live-cmd-fit", with_provider(&cmd_path), &cmd_fit);
+    let id = profile.id;
+    let (_info, _events, _took) = live.start(&profile, SpawnMode::Fresh);
+    let members = log_tree(".cmd at the launch's limit (provider)", &launch);
+    let shell = members
+        .iter()
+        .find(|p| {
+            p.name.eq_ignore_ascii_case("cmd.exe")
+                && p.cmdline.to_ascii_lowercase().contains("codex.cmd")
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!(".cmd: the started command is not in the tree: {members:?}"));
+    live.kill(id);
+    let real = shell.cmdline.encode_utf16().count();
+    println!("§19 codex .cmd (provider override): the real startup line is {real} UTF-16 units; the launch counted {limit}");
+    assert_eq!(
+        real, limit,
+        ".cmd: the rendered line is not the line the shell got"
+    );
+    assert!(
+        shell.cmdline.contains("model_provider"),
+        ".cmd: no provider override on the line"
+    );
     live.end().await;
+}
+
+/// An agent saved before built-in chat went over ACP: a codex chat thread made on the native app-server path (the manager over
+///   the native-only harness port; one turn asks the model to remember [`NATIVE_TOKEN`], and the link commits the thread id
+///   from it) wakes over ACP from the stored thread id — the link opens it by `session/load` and the model names the token.
+///   Prints the load time (spawn → ready). 2 model turns.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real codex — 2 model turns, a thread left in ~/.codex"]
+async fn codex_a_thread_made_on_the_native_path_reopens_over_acp_by_load() {
+    let root = scene_root("codex-native");
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let native = live_over(&root, None, true).await;
+    let profile = agent("acp-live-codex-native", "codex", &work, Vec::new());
+    let id = profile.id;
+    let native_mark = log_len();
+    let (_info, events, _took) = native.start(&profile, SpawnMode::Fresh);
+    let from = native.user_turn(
+        id,
+        &events,
+        &format!("Remember the token {NATIVE_TOKEN}. Reply with OK and nothing else."),
+    );
+    println!("codex native answer: {}", events.text_after(from));
+    for line in log_lines(native_mark, id, "agent spawned") {
+        println!("native phase log: {line}");
+    }
+    let over_acp = log_lines(native_mark, id, "acp:");
+    assert!(
+        over_acp.is_empty(),
+        "the native phase ran over ACP: {over_acp:?}"
+    );
+    let thread = native
+        .manager
+        .agent_backend_session_id(id)
+        .expect("the native thread id");
+    native.kill(id);
+    native.end().await;
+    println!(
+        "codex thread left under ~/.codex/sessions: {}",
+        thread.as_str()
+    );
+
+    let live = live_again(&root).await;
+    let stored = live.profiles.get(id).expect("the stored agent");
+    let mode = live
+        .manager
+        .activation_mode(&stored, false, &launch_budget())
+        .expect("the harness resolves");
+    assert_eq!(
+        mode,
+        SpawnMode::Resume,
+        "the stored native thread is resumed"
+    );
+    let mark = log_len();
+    let (_info, events, took) = live.start(&stored, mode);
+    println!("§19 codex native thread reopened over ACP (spawn → ready) {took:?}");
+    let loaded = reopened_by_load(mark, id);
+    let from = live.user_turn(
+        id,
+        &events,
+        "What token did I ask you to remember? Answer with the token only.",
+    );
+    let answer = events.text_after(from);
+    println!("codex answer over ACP: {answer}");
+    let reopened = live.manager.agent_backend_session_id(id);
+    live.kill(id);
+    live.end().await;
+    assert!(loaded, "the native thread did not open by session/load");
+    assert!(
+        answer.contains(NATIVE_TOKEN),
+        "the native turn is not in the reopened thread: {answer}"
+    );
+    assert_eq!(reopened, Some(thread));
 }

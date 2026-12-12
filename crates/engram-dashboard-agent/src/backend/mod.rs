@@ -170,16 +170,17 @@ pub type SessionIdSink = Arc<dyn Fn(&str) + Send + Sync>;
 /// The one-verb port that tells the assembly point "this incarnation's conversation really has a turn now" — the
 /// assembly point plugs the submission input of the session-id first-submission latch in here.
 ///
-/// ★Only the transport of a backend whose transport carries the turn (`MidTurnPolicy::TransportOwned`) calls it★ —
-///   that mode's session does not count submissions, and the transport calls this at the peer's **first user-message
-///   echo**. Every other backend's session counts before sending, so it ignores this port. ★The two are a pair★: a
-///   backend that declares `TransportOwned` without plugging this port into its transport never persists an id (no
-///   error — every resume becomes a new conversation).
-/// The argument = whether the instructions reached the model: `true` when the echoed turn carried this incarnation's
-///   instructions-change context, or when there was none to deliver; `false` when a context was due and its delivery is
-///   not confirmed (the retry bound dropped it, or the first echo was not of a carrying turn — a carrying turn's late
-///   echo that arrives while idle also reports `false`). Session-id persistence does
-///   not depend on it.
+/// ★Only the transport of a backend whose transport carries the turn (`MidTurnPolicy::TransportOwned` — the ACP link and
+///   the native codex link) calls it★ — that mode's session does not count submissions. The ACP link calls this on the
+///   first-turn evidence the harness declares (`acp::FirstTurnEvidence`), the native codex link at the peer's **first
+///   user-message echo**. Every other backend's session counts before sending, so it ignores this port. ★The two are a
+///   pair★: a backend that declares `TransportOwned` without plugging this port into its transport never persists an id
+///   (no error — every resume becomes a new conversation).
+/// The argument = whether the instructions reached the model: `true` when there were none to deliver or the turn carried
+///   them; `false` when they were due and their delivery is not confirmed — ACP: the handshake sent no system prompt, or a
+///   reopen with changed instructions deferred them; native codex: the retry bound dropped the context, or the first echo
+///   was not of a carrying turn (a carrying turn's late echo that arrives while idle also reports `false`). Session-id
+///   persistence does not depend on it.
 /// It may be called many times — the receiver (the latch) counts only the first call and keeps that call's argument;
 ///   the manager records the applied instructions hash only when that first argument is `true`.
 // ADR-0226
@@ -257,10 +258,10 @@ pub fn usage_vendor_key(word: &str) -> Option<UsageVendorKey> {
 
 // ── Native terminal refusal ─────────────────────────────────────────────────────
 
-/// The answer a native harness gives a terminal launch: refused. Only the chat path (`chat.legacy`) is native since S52.3b.
+/// The answer a native harness gives a terminal launch: refused. Only the chat path is native since S52.3b.
 // ★The native harnesses never serve terminal mode★ — terminal launches of the built-in ids go to the built-in plugin
-//   (plugin-host `RoutedHarness::by_mode`, ADR-0458); a terminal launch that reaches a native harness anyway (a routing
-//   change, a native-only assembly) fails closed here instead of running the native argv the plugin replaced.
+//   (ADR-0458); a terminal launch that reaches a native harness anyway (a native-only assembly) fails closed here instead
+//   of running the native argv the plugin replaced.
 // ADR-0458
 pub(crate) fn refuse_native_terminal(command: &AgentLaunch) -> Result<(), HarnessCallError> {
     match command {

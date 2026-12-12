@@ -2225,7 +2225,7 @@ jobs:
       # process exit code. $ErrorActionPreference does not catch native exit codes, so there is an explicit check too.
       #
       # Why -OutDir is given: the staging folder name becomes the zip's root folder name. Staging into a folder with the version in its name
-      # means that when users unzip it, the 3 exes + prompts/ · builtin/ land together in one folder
+      # means that when users unzip it, the 3 exes + runtime.lock.toml + prompts/ · builtin/ · plugins/ land together in one folder
       # (= ADR-0100 co-location does not break in the user's hands).
       - name: Package portable release (scripts/build-release.ps1)
         shell: pwsh

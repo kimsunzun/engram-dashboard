@@ -23,7 +23,7 @@ src/i18n/en.ts@createCodexJson · legacy-command-id · permanent
 src/i18n/ko.ts@createCodex · legacy-command-id · permanent
 src/i18n/ko.ts@createCodexJson · legacy-command-id · permanent
 
-# ── native per-harness code: the named mechanisms and chat.legacy — until S52.5 ───────────────────────
+# ── native per-harness code: the named mechanisms and the native chat paths no launch reaches (U7) — until S52.5 ───
 crates/engram-dashboard-agent/src/backend/claude/ · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/codex/ · native-harness · S52.5
 crates/engram-dashboard-agent/src/backend/mod.rs:13-14 · native-harness · S52.5

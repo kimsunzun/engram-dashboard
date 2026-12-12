@@ -35,7 +35,7 @@ use serde_json::Value;
 use super::link::{
     terminal_teardown, Inner, Lane, Phase, Route, State, Waiting, RESTART_CONFIRM_WAIT,
 };
-use super::map::{bounded_id, Mapper};
+use super::map::{bounded_id, Mapper, MAX_PROMPT_CALLS};
 use super::rpc::{self, Id, RpcError};
 use super::schema::{
     method, CancelNotification, PromptRequest, PromptResponse, ReportedUsage, SessionUpdate,
@@ -325,6 +325,8 @@ pub(super) enum After {
     /// A `usage_update`'s `_meta` for the guest's usage lane.
     UsageMeta(Value),
     OversizedIds(usize),
+    /// A prompt announced more calls than the mapper tracks; the rest stream no output.
+    StreamedCallsUntracked,
     UsageMissing,
 }
 
@@ -376,6 +378,11 @@ pub(super) fn run_afters(inner: &Arc<Inner>, afters: Vec<After>) {
             After::OversizedIds(count) => {
                 tracing::debug!(%agent, count, "acp: peer ids carried as surrogates")
             }
+            After::StreamedCallsUntracked => tracing::warn!(
+                %agent,
+                limit = MAX_PROMPT_CALLS,
+                "acp: tool calls past the per-prompt bound; their streamed output dropped"
+            ),
             After::UsageMissing => {
                 tracing::info!(%agent, "acp: prompt response without usage; first turn not committed")
             }
@@ -858,6 +865,9 @@ fn map_updates(
         if mapped.oversized_ids > 0 {
             afters.push(After::OversizedIds(mapped.oversized_ids));
         }
+        if mapped.calls_untracked {
+            afters.push(After::StreamedCallsUntracked);
+        }
         events.extend(mapped.events);
         // ADR-0476 decision 5: the whole current text, which the frontend shows in place of the previous one.
         if let Some(text) = mapped.tool_text {
@@ -1228,6 +1238,8 @@ pub(super) fn finish_restart(inner: &Arc<Inner>, deadline: Instant) -> Result<bo
         {
             inner.emit(lane.mapper.synthetic_end(), Route::Unobserved);
         }
+        // The lost prompt's final end: the old adapter's calls never end now.
+        inner.emit(lane.mapper.close_outputs(), Route::Unobserved);
         uncontained(|| {
             inner
                 .core()

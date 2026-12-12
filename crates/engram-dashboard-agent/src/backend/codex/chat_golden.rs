@@ -3,7 +3,7 @@
 //! ([`super::launch`]'s `accepts_skill_name`), the `-c` guard ([`cmdline::config_args`]) and the assembled line
 //! ([`cmdline::assembled`]). The launch check asks the built-in plugin's codex view instead, and the guest crate's
 //! `tests/golden.rs` replays the same cases on that view — so while both replays pass, the check and the launch judge
-//! a chat launch by the same rules. Removed with this chat path (`chat.legacy`, S52.5).
+//! a chat launch by the same rules. Removed with this chat path in S52.5 U7.
 // ADR-0436
 // ADR-0441
 

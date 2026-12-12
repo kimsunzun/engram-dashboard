@@ -202,7 +202,7 @@ fn needed_with(
     hook_args: &[String],
 ) -> Result<usize, Reason> {
     let on_the_line = match line.mode {
-        // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with chat.legacy in S52.5
+        // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with the native chat path in S52.5 U7
         AgentOutputFormat::Terminal => line.instructions,
         AgentOutputFormat::StreamJson => None,
     };
@@ -245,7 +245,7 @@ fn counted_args_with(
     hook_args: &[String],
 ) -> Vec<String> {
     let mut args: Vec<String> = match line.mode {
-        // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with chat.legacy in S52.5
+        // no production caller since S52.3b chunk 7c (chat fixes the mode to StreamJson); removed with the native chat path in S52.5 U7
         AgentOutputFormat::Terminal => vec![
             RESUME_SUBCOMMAND.to_owned(),
             Uuid::nil().hyphenated().to_string(),

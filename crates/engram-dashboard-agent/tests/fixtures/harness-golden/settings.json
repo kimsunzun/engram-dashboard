@@ -7,6 +7,13 @@
     "codex/command-line-fits/terminal/hook-budget-edge-fits",
     "codex/command-line-fits/terminal/hook-budget-edge-over"
   ],
+  "native_cases": {
+    "why": "the codex chat command-line count of the native app-server line; built-in codex chat runs over ACP since S52.5 U5b-2 and the guest counts the codex-acp startup line instead (its cmdline::acp_chat_fits tests)",
+    "ids": [
+      "codex/command-line-fits/chat/budget-edge-over",
+      "codex/command-line-fits/chat/hooks-over-budget"
+    ]
+  },
   "cases": [
     {
       "id": "claude/loads/terminal",

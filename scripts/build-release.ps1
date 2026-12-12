@@ -20,11 +20,17 @@
 #       That rule looks for .git·[workspace] markers among the exe's ancestors regardless of build mode — for a release folder assembled
 #       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\build.bat,
 #       it is that checkout's root, so it reads the repository's prompts/ and builtin/ rather than the distribution folder's.
-#     - plugins/builtin-agent-harnesses/ (plugin.toml + harnesses.wasm) is the built-in agent harness plugin (ADR-0436): claude and
+#     - plugins/builtin-agent-harnesses/ ($ExpectedPluginFiles: plugin.toml, harnesses.wasm, runtime.lock.toml and each adapter's
+#       runtime/<adapter>/package.json + package-lock.json) is the built-in agent harness plugin (ADR-0436): claude and
 #       codex launch through it. The daemon scans the plugins/ folder beside its exe when that holds this folder; else only a dev exe
 #       in a cargo output folder under <repo>/target/ reads <repo>/plugins (data_dir::find_install_plugins_dir) — so, unlike prompts/ and builtin/, a release inside a checkout never reads an
 #       ancestor's; the folder name is plugin-host BUILTIN_PLUGIN_FOLDER. scripts/build-plugins.mjs builds the module (build output, not in the
 #       repository). Without the folder those ids do not exist in the release; without the module they are error rows.
+#     - The runtime store (ADR-0469) installs the Node.js and the ACP adapters that built-in chat runs on from the host lock
+#       <install root>/runtime.lock.toml ($HostLockName — the daemon's runtime_wiring::HOST_LOCK_FILE, on the find_install_root anchor
+#       of builtin/) and the plugin's runtime.lock.toml + the npm pair in the folder each adapter's dir key names (plugin-host
+#       demand.rs) — sources only: the store downloads the rest into the data folder. Without them every built-in chat agent
+#       fails at spawn ("no runtime.lock.toml in this build"). The daemon's data_dir.rs test scans a layout of exactly these files.
 #     - The daemon reads prompts/engram-help.md, the body of the `engram help` screen, with the **same anchor** on every request and serves it as /control/help
 #       (ADR-0092-family externalization · ADR-0285 — engram.exe only asks the daemon for the screen and does not read this file).
 #       ★There is no copy★ — in a distribution missing this file, every help call is answered with a bounce (INTERNAL). The tripwire below is the
@@ -60,6 +66,8 @@ $BuiltinSrc  = Join-Path $ProjectRoot $BuiltinDirName
 $PluginsDirName    = 'plugins'
 $BuiltinPluginName = 'builtin-agent-harnesses'
 $BuiltinPluginSrc  = Join-Path (Join-Path $ProjectRoot $PluginsDirName) $BuiltinPluginName
+# The daemon's runtime_wiring::HOST_LOCK_FILE — copied from the project root to the top of the release.
+$HostLockName = 'runtime.lock.toml'
 # $TargetRel (the cargo output release directory) is not hardcoded — it is fixed below by measuring with cargo metadata (FIX-2).
 
 # ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from builtin/, doc = from the step (0) output. ──
@@ -68,9 +76,11 @@ $ExpectedPrompts = @('engram-help.md')
 # Paths relative to builtin/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
 # ADR-0368
 $ExpectedBuiltins = @('presets/default.yaml', 'instructions/priming.md', 'settings/default.yaml')
-# The built-in plugin's files: its manifest and the module the manifest's `wasm` key names.
+# The built-in plugin's files, '/'-separated paths relative to its folder: its manifest, the module the manifest's `wasm` key
+#   names, its runtime lock and the npm pair of each adapter that lock names.
 # ADR-0436
-$ExpectedPluginFiles = @('plugin.toml', 'harnesses.wasm')
+# ADR-0469
+$ExpectedPluginFiles = @('plugin.toml', 'harnesses.wasm', 'runtime.lock.toml', 'runtime/claude-agent-acp/package.json', 'runtime/claude-agent-acp/package-lock.json', 'runtime/codex-acp/package.json', 'runtime/codex-acp/package-lock.json')
 # ADR-0294 · ADR-0100: third-party license notices — the runtime does not read them, so they are unrelated to the co-location invariant above, and are only
 #   shipped at the top level next to the exes (the manifest tripwire sees them together with the other items). Not kept in the repository — step (0) below regenerates them on every build.
 $NoticeName      = 'THIRD_PARTY_LICENSES.txt'
@@ -231,8 +241,10 @@ foreach ($doc in $ExpectedDocs) {
 }
 foreach ($f in $ExpectedPluginFiles) {
     $p = Join-Path $BuiltinPluginSrc $f
-    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "built-in plugin file missing: $p (stage (0.5) did not produce it)" }
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "built-in plugin file missing: $p (the module comes from stage (0.5), the rest from the repository)" }
 }
+$HostLockSrc = Join-Path $ProjectRoot $HostLockName
+if (-not (Test-Path -LiteralPath $HostLockSrc -PathType Leaf)) { Fail "host runtime lock missing: $HostLockSrc" }
 
 # ── (b) release/ clean regeneration ────────────────────────────────────────────────────────────
 #
@@ -292,18 +304,23 @@ foreach ($rel in $ExpectedBuiltins) {
     Copy-Item -LiteralPath (Join-Path $BuiltinSrc $rel) -Destination $dest
 }
 foreach ($doc in $ExpectedDocs)    { Copy-Item (Join-Path $DocsSrc $doc) $ReleaseDir }
-foreach ($f in $ExpectedPluginFiles) { Copy-Item -LiteralPath (Join-Path $BuiltinPluginSrc $f) -Destination $ReleaseBuiltinPlugin }
+Copy-Item -LiteralPath $HostLockSrc -Destination $ReleaseDir
+foreach ($f in $ExpectedPluginFiles) {
+    $dest = Join-Path $ReleaseBuiltinPlugin $f
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $BuiltinPluginSrc $f) -Destination $dest
+}
 # ADR-0469: the bytes that ship — the copied daemon, not only the build output above.
 Assert-NoFixtureMarker (Join-Path $ReleaseDir 'engram-dashboard-daemon.exe')
 
 # ── (d) Verify the manifest (tripwire): whether release/ is exactly the expected set — both missing and extra fail ───────
 $errors = @()
 
-# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the prompts/, builtin/ and plugins/ directories. Any other file or directory is a stray.
+# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the host lock + the prompts/, builtin/ and plugins/ directories. Any other file or directory is a stray.
 # FIX-3: only enumerating hidden/system items too with -Force makes the tripwire's strictness actually hold (prevents evading it with a hidden stray).
 $topFiles = @(Get-ChildItem -Force -File      -Path $ReleaseDir | ForEach-Object Name)
 $topDirs  = @(Get-ChildItem -Force -Directory -Path $ReleaseDir | ForEach-Object Name)
-$ExpectedTopFiles = @($ExpectedExes + $ExpectedDocs)
+$ExpectedTopFiles = @($ExpectedExes + $ExpectedDocs + $HostLockName)
 
 foreach ($top in $ExpectedTopFiles) {
     if ($topFiles -notcontains $top) { $errors += "missing (top): $top" }
@@ -333,30 +350,37 @@ if (Test-Path $ReleasePrompts) {
     foreach ($d in $pDirs) { $errors += "extra (prompts dir): $d" }
 }
 
-# builtin/: exactly the files of $ExpectedBuiltins (compared as '/'-separated relative paths), and no directory that is
-#   not the parent of one of them — an empty stray folder would pass a file-only comparison.
-if (Test-Path $ReleaseBuiltin) {
-    $relOf = { param($full) $full.Substring($ReleaseBuiltin.Length + 1).Replace('\', '/') }
-    $bFiles = @(Get-ChildItem -Force -Recurse -File      -Path $ReleaseBuiltin | ForEach-Object { & $relOf $_.FullName })
-    $bDirs  = @(Get-ChildItem -Force -Recurse -Directory -Path $ReleaseBuiltin | ForEach-Object { & $relOf $_.FullName })
-    $expectedBDirs = @()
-    foreach ($rel in $ExpectedBuiltins) {
+# The tree under $Dir against $Expected ('/'-separated relative paths): each one present, no other file, and no directory
+#   that is not the parent of one of them — an empty stray folder would pass a file-only comparison. Returns the problems.
+function Compare-ReleaseTree([string]$Dir, [string[]]$Expected, [string]$Label) {
+    $problems = @()
+    $relOf = { param($full) $full.Substring($Dir.Length + 1).Replace('\', '/') }
+    $files = @(Get-ChildItem -Force -Recurse -File      -Path $Dir | ForEach-Object { & $relOf $_.FullName })
+    $dirs  = @(Get-ChildItem -Force -Recurse -Directory -Path $Dir | ForEach-Object { & $relOf $_.FullName })
+    $expectedDirs = @()
+    foreach ($rel in $Expected) {
         for ($cut = $rel.LastIndexOf('/'); $cut -gt 0; $cut = $rel.LastIndexOf('/', $cut - 1)) {
-            $expectedBDirs += $rel.Substring(0, $cut)
+            $expectedDirs += $rel.Substring(0, $cut)
         }
     }
-    foreach ($rel in $ExpectedBuiltins) {
-        if ($bFiles -notcontains $rel) { $errors += "missing (builtin): $rel" }
+    foreach ($rel in $Expected) {
+        if ($files -notcontains $rel) { $problems += "missing ($Label): $rel" }
     }
-    foreach ($f in $bFiles) {
-        if ($ExpectedBuiltins -notcontains $f) { $errors += "extra (builtin file): $f" }
+    foreach ($f in $files) {
+        if ($Expected -notcontains $f) { $problems += "extra ($Label file): $f" }
     }
-    foreach ($d in $bDirs) {
-        if ($expectedBDirs -notcontains $d) { $errors += "extra (builtin dir): $d" }
+    foreach ($d in $dirs) {
+        if ($expectedDirs -notcontains $d) { $problems += "extra ($Label dir): $d" }
     }
+    $problems
 }
 
-# plugins/: exactly the built-in plugin's folder, holding exactly $ExpectedPluginFiles and no subdirectory.
+# builtin/: exactly the files of $ExpectedBuiltins.
+if (Test-Path $ReleaseBuiltin) {
+    $errors += @(Compare-ReleaseTree $ReleaseBuiltin $ExpectedBuiltins 'builtin')
+}
+
+# plugins/: exactly the built-in plugin's folder, holding exactly $ExpectedPluginFiles.
 if (Test-Path $ReleasePlugins) {
     $plFiles = @(Get-ChildItem -Force -File      -Path $ReleasePlugins | ForEach-Object Name)
     $plDirs  = @(Get-ChildItem -Force -Directory -Path $ReleasePlugins | ForEach-Object Name)
@@ -366,15 +390,7 @@ if (Test-Path $ReleasePlugins) {
     }
     if ($plDirs -notcontains $BuiltinPluginName) { $errors += "missing (plugins dir): $BuiltinPluginName/" }
     if (Test-Path $ReleaseBuiltinPlugin) {
-        $bpFiles = @(Get-ChildItem -Force -File      -Path $ReleaseBuiltinPlugin | ForEach-Object Name)
-        $bpDirs  = @(Get-ChildItem -Force -Directory -Path $ReleaseBuiltinPlugin | ForEach-Object Name)
-        foreach ($f in $ExpectedPluginFiles) {
-            if ($bpFiles -notcontains $f) { $errors += "missing (built-in plugin): $f" }
-        }
-        foreach ($f in $bpFiles) {
-            if ($ExpectedPluginFiles -notcontains $f) { $errors += "extra (built-in plugin file): $f" }
-        }
-        foreach ($d in $bpDirs) { $errors += "extra (built-in plugin dir): $d" }
+        $errors += @(Compare-ReleaseTree $ReleaseBuiltinPlugin $ExpectedPluginFiles 'built-in plugin')
     }
 }
 

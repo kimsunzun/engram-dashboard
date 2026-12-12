@@ -598,20 +598,19 @@ fn write_manifest(dir: &Path, text: &str) {
     std::fs::write(dir.join("plugin.toml"), text).unwrap();
 }
 
-/// A manifest-only plugin with one harness `harness`, a terminal table and a chat table naming the claude chat path.
+/// A manifest-only plugin with one harness `harness`, a terminal table and a chat table.
 fn manifest_with_chat(plugin: &str, harness: &str) -> String {
     format!(
         "id = \"{plugin}\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"{harness}\"\nname = \"{harness}\"\ncli = \"x\"\n\
-         [agent_harnesses.terminal]\nargs = []\n[agent_harnesses.chat]\nadapter = \"x-acp\"\nlegacy = \"claude-stream-json\"\n"
+         [agent_harnesses.terminal]\nargs = []\n[agent_harnesses.chat]\nadapter = \"x-acp\"\n"
     )
 }
 
 /// The install folder's built-in plugin is admitted before every other plugin — even one whose folder sorts first — and
-/// alone may hold a reserved id; the same folder name in the data folder is not the built-in one. Only the built-in
-/// harness serves chat through the native path its manifest names: a third-party manifest naming it is the plugin harness
-/// alone, whose chat goes over ACP (ADR-0436 · ADR-0441 · ADR-0475).
+/// alone may hold a reserved id; the same folder name in the data folder is not the built-in one. Built-in or not, a
+/// harness is the plugin harness alone and its chat goes over ACP (ADR-0436 · ADR-0441 · ADR-0475).
 #[test]
-fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids_and_the_native_chat_path() {
+fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids() {
     let root =
         std::env::temp_dir().join(format!("engram-plugin-host-builtin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -676,18 +675,14 @@ fn the_builtin_plugin_is_admitted_first_and_alone_holds_reserved_ids_and_the_nat
             Vec::new(),
         )
     };
-    let builtin = registry.agent_harness("claude").expect("admitted");
-    assert_eq!(
-        builtin.transport_shape(&chat("claude")),
-        engram_dashboard_agent::backend::TransportShape::StdioNdjson,
-        "the built-in chat mode is the native claude chat path"
-    );
-    let third = registry.agent_harness("early").expect("admitted");
-    assert_eq!(
-        third.transport_shape(&chat("early")),
-        engram_dashboard_agent::backend::TransportShape::Acp,
-        "a third-party harness is the plugin harness alone: its chat goes over ACP, never the native path it names"
-    );
+    for id in ["claude", "early"] {
+        let harness = registry.agent_harness(id).expect("admitted");
+        assert_eq!(
+            harness.transport_shape(&chat(id)),
+            engram_dashboard_agent::backend::TransportShape::Acp,
+            "{id}: its chat goes over ACP"
+        );
+    }
     drop(registry);
     let _ = std::fs::remove_dir_all(&root);
 }

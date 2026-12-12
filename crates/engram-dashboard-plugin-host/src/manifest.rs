@@ -152,9 +152,6 @@ pub struct Chat {
     pub input_tokens: InputTokens,
     #[serde(default)]
     pub first_turn_evidence: FirstTurnEvidence,
-    /// The old chat path by mechanism name — S52.3–S52.4 only.
-    #[serde(default)]
-    pub legacy: Option<String>,
 }
 
 fn yes() -> bool {
@@ -432,7 +429,6 @@ adapter = "claude-agent-acp"
 cli_env = "CLAUDE_CODE_EXECUTABLE"
 env_remove = ["CLAUDECODE"]
 config_options = { mode = "bypassPermissions" }
-legacy = "claude-stream-json"
 "##;
 
     #[test]
@@ -464,7 +460,11 @@ legacy = "claude-stream-json"
             ("cli = \"claude\"", "clii = \"claude\""),
             ("cli_mail = true", "cli_mail = true\nextra = 1"),
             ("args = []", "argz = []"),
-            ("legacy = ", "legasy = "),
+            // `legacy` named a native chat path; the key was removed (S52.5 U5b-2).
+            (
+                "config_options = ",
+                "legacy = \"claude-stream-json\"\nconfig_options = ",
+            ),
             (
                 "field = \"sessionId\"",
                 "field = \"sessionId\", more = \"x\"",
