@@ -509,3 +509,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0485](0485-the-profile-file-is-read-entry-by-entry-an-entry-of-an.md) | The profile file is read entry by entry; an entry of an unknown backend kind is kept as read and written back unchanged | Accepted |
 | [0486](0486-every-atomic-writer-creates-its-temp-file-new-and-draws.md) | Every atomic writer creates its temp file new and draws another name on a collision (amends ADR-0291 R12) | Accepted |
 | [0487](0487-the-daemon-single-instance-guard-lasts-for-run-s-life-not.md) | The daemon single-instance guard lasts for run()'s life, not the process's; the in-flight create window is a known gap (amends ADR-0352) | Accepted |
+| [0505](0505-keyboard-shortcuts-are-user-rebindable-through-llm-commands.md) | Keyboard shortcuts are user-rebindable through LLM commands, resolved in each window from the deepest focused area, with user changes in a dedicated keybindings file the shell owns | Accepted |
