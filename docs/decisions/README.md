@@ -493,3 +493,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0483](0483-what-s525-u5a-coding-settled-in-the-built-in-guests-chat.md) | What S52.5 U5a coding settled in the built-in guests' chat launch and tool output | Accepted |
 | [0488](0488-what-s525-u5b-1-settled-on-the-real-adapters-shim-following.md) | What S52.5 U5b-1 settled on the real adapters: shim following, the recorder and the live lane | Accepted |
 | [0501](0501-what-s525-u5b-2-settled-in-the-switch-to-acp-chat-release.md) | What S52.5 U5b-2 settled in the switch to ACP chat: release runtime files, codex streamed output and the cancel live check | Accepted |
+| [0504](0504-what-s525-u6-settled-in-the-preparing-flow-opener-tickets.md) | What S52.5 U6 settled in the Preparing flow: opener tickets, stop and delete order, the runtime failure record and the connection marker | Accepted |
