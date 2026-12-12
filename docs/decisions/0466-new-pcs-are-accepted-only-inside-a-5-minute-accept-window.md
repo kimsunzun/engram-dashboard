@@ -1,6 +1,6 @@
 # ADR-0466: New PCs are accepted only inside a 5-minute accept window; outside it unknown PCs are refused at once and recorded
 
-- Status: Accepted (2026-12-07, basis: user decision 2026-12-07 recorded in the S37 PC-link UI PRD §5 (the accept-new window, 5 min) + TRD draft 3.5 §7 D5 and M4, M17, M23, M26 + PRD+TRD review passed (deep) 2026-12-07)
+- Status: **Superseded by ADR-0506** — the user chose rows only for unknown PCs (2026-12-09) and removed the accept window (2026-12-10); unknown PCs are listed at any time and raise no card. ~~Accepted (2026-12-07, basis: user decision 2026-12-07 recorded in the S37 PC-link UI PRD §5 (the accept-new window, 5 min) + TRD draft 3.5 §7 D5 and M4, M17, M23, M26 + PRD+TRD review passed (deep) 2026-12-07)~~
 - Related: ADR-0388 (decision 4, the accept hook before any stream) · ADR-0390 (pairing by pasted IDs) · ADR-0394 (gated actions) · ADR-0463 (master switch) · ADR-0465 (names) · ADR-0468 (app-only question class) · `crates/engram-dashboard-daemon/src/link/peer/gate.rs` · `docs/process/S37-multi-daemon/trd-pc-link-ui.md` (§3-1 · §4-3 · §4-6 · §7 D5 · M4 · M17 · M23 · M26 · Open) · `docs/process/S37-multi-daemon/prd-pc-link-ui.md` (R5a · R5c · R10 · O16 · O17 · O17a · O21 · O24 · O25)
 
 ## Context
