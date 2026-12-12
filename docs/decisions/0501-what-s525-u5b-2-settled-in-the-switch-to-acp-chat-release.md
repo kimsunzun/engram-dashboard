@@ -1,20 +1,31 @@
 # ADR-0501: What S52.5 U5b-2 settled in the switch to ACP chat: release runtime files, codex streamed output and the cancel live check
 
-- Status: Accepted (2026-12-12, basis: TODO)
-- Related: TODO
+- Status: Accepted (2026-12-12, basis: S52.5 unit U5b-2 code review — deep for the switch (Claude lead + Claude risk-axis + Codex, Claude PASS), then full delta reviews of the QA fixes (Claude lead PASS; Codex closed the mapper findings over four rounds; Codex's test-harness findings repeated one class for two rounds and are held for the user, docs/tracking.md T-172 item 16); QA full regression, claude and codex lanes, acp_chat_live claude_ and codex_ (codex_ twice), two mutation checks and a release-build GUI run with claude and codex tool turns, cancel, restart-resume and mail PASS)
+- Related: ADR-0475 · ADR-0476 · ADR-0483 · ADR-0488 · ADR-0038
 
 ## Context
-TODO — what problem had to be solved.
+U5b-2 is the switch ADR-0488 prepared: built-in claude and codex chat run over ACP in production. The first QA live run on a release build then found two defects the switch exposed: a release could not start any chat agent (`no runtime.lock.toml in this build`) because `scripts/build-release.ps1` shipped only the built-in plugin's manifest and wasm, and a codex shell tool row showed `(empty result)` because the pinned codex-acp 2.13.0 sends command output only as `_meta.terminal_output_delta` on `tool_call_update` while the mapper read `content` only. A live cancel check (AC4: processes born in the cancelled turn are gone 10 s after the cancel) also failed intermittently.
 
 ## Decision
-TODO — what was decided.
+1. **Chat runs over ACP.** The manifest's `legacy` key is removed, the registry serves both modes from the plugin harness and `CHAT_OVER_ACP` is true; terminal mode is unchanged and the native chat code stays unreached until U7. An agent saved before the switch reopens its stored session over ACP by `session/load`.
+2. **A release ships the runtime source files the daemon reads.** `scripts/build-release.ps1` copies the host `runtime.lock.toml` to the install root and, under the built-in plugin, its `runtime.lock.toml` and each adapter's `package.json` / `package-lock.json` from the folder the lock's `dir` names; no `node_modules` or runtime is shipped (the daemon downloads them into the data folder). The plugin folder's stray-file check compares the whole tree (`Compare-ReleaseTree`). The daemon test `a_layout_of_the_release_script_files_holds_every_runtime_lock_the_store_reads` builds a folder from exactly the script's list and requires every adapter locked.
+3. **Codex command output is drawn once per tool call.** The link declares no terminal capability. The mapper (`acp/map.rs`) appends `terminal_output_delta` chunks per call, following Zed's append rule (`crates/agent_servers/src/acp.rs`, v0.230.1), and draws the whole text through the existing `ToolOutput` path at the first of: the call's completed or failed update, its eviction, or its prompt's final end (response, late response after a cancel, replay end, link restart). Rules: only calls announced in the current prompt stream; a drawn call never reopens and its later chunks are dropped; content with text wins over streamed output, content without text never replaces it; the cancel's synthetic end draws nothing; text that may continue elsewhere is masked with `Secrets::mask_cut` (exact redaction, then any trailing start of an issued value). Bounds: 1,024 calls per prompt (per replayed prompt during `session/load`; past it the call streams nothing and one warn line is logged), 64 open buffers, 256 KiB per buffer with every chunk clipped at a character boundary. Output therefore appears when a command ends, not while it runs.
+4. **The cancel live check judges what it can see.** In `acp_chat_live.rs` / `tests/support/acp_live.rs`: the adapter root is searched only among the test process's own descendants; on a replacement, roots that are direct children of the test process created at or after the `acp: link restart` line are exempt with their subtree (nothing is exempt after a failed or abandoned restart); each process listing is stamped before and after it runs and the verdicts are pure functions (`Verdicts::observe`, `alive_in`) covered by deterministic tests; the 10 s deadline and all production timing are unchanged. Live runs share `%TEMP%\engram-acp-live\data` behind a cross-process `live-run.lock` (60-minute hang guard); a failure prints each survivor with ancestry and Job membership.
 
 ## Rejected alternatives
-- TODO alternative A — why it was dropped.
-- TODO alternative B — why it was dropped.
+- Declaring Zed's `_meta.terminal_output` capability to show output live — claude-agent-acp adds terminal meta to its Bash rendering only when that capability is declared, so the claude path would change (code: the pinned bundle's renderer and background modules). [code] Whether to show codex output live is open for the user (T-172 item 17).
+- One `ToolOutput` per chunk — the replay ring would grow per chunk (review). [review]
+- A first-in-first-out list of 1,024 closed call ids — once it forgot a call, a late chunk reopened a buffer, so a tail replaced the head already shown and a split bearer's suffix reached the ring unmasked (Codex event sequences reachable with codex-acp 2.13.0). [review]
+- Drawing the partial buffer at the cancel's synthetic end — it publishes a prefix of a secret before the rest arrives (review). [review]
+- Shipping `node_modules` or the downloaded runtimes in the release — the daemon installs them from the locks into the data folder (code: `runtime_wiring::HOST_LOCK_FILE`, plugin-host `demand.rs`). [code]
+- Re-running or widening AC4 until it passes — the investigation measured one process listing at 1.6–1.8 s and found the old judging discarded every listing that returned after the deadline, counted the replacement generation as turn-born and searched the whole machine for the adapter (ADR-0038). [measured]
+- A live data folder per run instead of a lock — each run would download about 120 MB of Node and adapters. [quantitative]
 
 ## Rationale
-TODO — measurements, reviews and other support for the decision.
+QA on the final code: workspace regression (7,946 passed before the replay change), 3,108 frontend tests and 41 gates over a temporary index that includes new files; acp_chat_live codex_ 4/4 in two passes (cancels clean in the first listing, 0 replacements) and claude_ 3/3; release GUI: the runtime installs with no hand-copied file, a claude tool turn shows `QA-42-7f3a` and a codex tool turn shows `QB-56-9c1e` in the OUT body (previously `(empty result)`), a codex cancel ends the turn with no sleeper left, restart-and-resume recalls a token, mail is delivered after the turn, codex thinking rows appear (fork F5). The investigation found the turn's tool inside the adapter's Job (no breakaway), so a tree replacement ends it; watchexec's `process-wrap` and `command-group` use the same Job shape.
 
 ## Consequences / invariants
-TODO — the code and gates this decision binds; what breaks if it is violated.
+- A new runtime adapter must add its two npm files to `$ExpectedPluginFiles`; the layout test fails until it does.
+- Codex output arriving after its prompt's final end (e.g. a background command that outlives the turn) is dropped.
+- A release spawns a chat agent only after the first-start runtime install finishes; a spawn during the install is refused with "still being installed" (observed in QA; open, T-172 item 18).
+- The replacement path of the cancel sweep has not run live; only the deterministic harness tests cover it.
