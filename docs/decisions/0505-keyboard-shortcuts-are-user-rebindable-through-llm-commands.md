@@ -37,7 +37,7 @@ The app has one global shortcut (Ctrl+Tab → `tab.next` in `BINDINGS`, `src/com
 
 ## Consequences / invariants
 - ADR-0055's follow-up "custom keymap storage (localStorage)" is resolved as a shell-owned file, not localStorage, and its keybinding focus guard is replaced by area resolution: an app binding may fire inside a terminal or an input, but only for a bound key, and a deeper area (terminal claim, text-input editing keys) always wins.
-- Every key handler that today lives in a component moves into the keymap as a command row; new UI adds keys only as keymap rows, never as an ad-hoc `keydown` handler.
+- Every shortcut handler that today lives in a component moves into the keymap as a command row, except the keys of modal dialogs (they stay with the shared `Modal`, which also pauses shortcuts) and listeners that only observe keys without consuming them (scroll follow). New UI adds shortcuts only as keymap rows, never as an ad-hoc `keydown` handler. ADR-0237's chat Esc condition moves with its command (`agent.interrupt`'s `when`), not onto a row.
 - IME composition events must never reach command resolution.
 - The keybindings file holds only user changes; defaults are code. A user row for a command id that no longer exists stays in the file and is reported, not silently dropped (detail in the S68 TRD).
 - Risk carried: xterm.js 6.1's kitty keyboard protocol makes Ctrl+Shift+letter visible to TUIs; the `^6.0.0` pin can pick it up.

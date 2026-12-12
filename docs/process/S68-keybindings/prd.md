@@ -12,7 +12,8 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 
 **In scope**
 - Keymap model, resolution, storage of user changes, LLM commands, live update of every window.
-- Moving today's keys into the keymap with unchanged behaviour: Ctrl+Tab, chat Esc interrupt, chat Enter send, tab/agent rename Enter/Esc, monitoring-picker keys, popup and menu Esc close.
+- Moving today's keys into the keymap with unchanged behaviour: Ctrl+Tab, chat Esc interrupt, chat Enter send, tab/agent rename Enter/Esc, monitoring-picker keys, the Esc close that popups and menus have today, reference-graph node keys. Keys of modal dialogs stay with the shared `Modal`; listeners that only observe keys (scroll follow) stay as they are.
+- Menus that do not take focus or close on Esc today (the slot right-click menu) start doing both — new behaviour, following WAI-ARIA (conv D16).
 - Showing bound keys next to commands in right-click menus and tooltips.
 
 **Non-goals** (user decisions unless noted)
@@ -25,7 +26,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 
 ## 3. Requirements
 
-- **R1 Binding = key + command + area (+ optional command args).** Areas are kinds, not instances: global, tab bar, agent tree, slot, terminal, chat, popup/menu. Conv D1.
+- **R1 Binding = key + command + area (+ optional command args).** Areas are kinds, not instances: global, tab bar, agent tree, slot, terminal, chat, reference graph, popup/menu, text input (TRD fixes the names). Conv D1.
 - **R2 Default keymap table, separate from command declarations.** The app parts and slot kinds that own commands contribute default rows at startup; a later plugin uses the same entry. Keys attach to commands; a command acts on the slot that has focus. Conv D13.
 - **R3 Resolution.** On a key press, search from the deepest area that holds keyboard focus outward (e.g. popup → chat → slot → global). The first area with a binding for the key wins and runs exactly one command; the key is consumed. Within one area the later binding wins — user bindings over defaults, and among the user's own the latest. A key with no binding anywhere reaches the focused element as normal input (terminal → the TUI, input box → text). This is Zed's precedence; VS Code's rule order with mutually exclusive `when` clauses is not followed (ADR-0505). Conv D2.
 - **R4 Terminal and text inputs are areas like any other.** An app binding fires inside a terminal or an input box unless a deeper area binds the same key. The terminal area can claim a key for the terminal ("send to terminal") so a global binding does not steal it there; text inputs keep their editing keys (Ctrl+A/C/V/X/Z, arrows, Home/End, Enter/Shift+Enter) over global bindings. Conv D9 · D10, focus report.
