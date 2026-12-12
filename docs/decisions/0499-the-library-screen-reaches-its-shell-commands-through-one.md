@@ -1,7 +1,7 @@
 # ADR-0499: The library screen reaches its shell commands through one allowlisted invoke; library reads use TanStack Query with window-level re-fetch triggers
 
-- Status: Accepted (2026-12-11, basis: main decisions in S25 step 13 ① — review findings; TRD §1-12 library choices re-confirmed at the client step)
-- Related: ADR-0428 · ADR-0426 · ADR-0308 · ADR-0292 · ADR-0496 · ADR-0498
+- Status: Accepted (2026-12-11, basis: main decisions in S25 step 13 ① — review findings; TRD §1-12 library choices re-confirmed at the client step) · partly replaced by ADR-0502 (decision 1, eleven screen names and a per-window list)
+- Related: ADR-0428 · ADR-0426 · ADR-0308 · ADR-0292 · ADR-0496 · ADR-0498 · Amended by ADR-0502 (decision 1, eleven screen names and a per-window list)
 
 ## Context
 S25 step 13 ① built the Library slot. Its view state (folder, history, selection, layout, the open set of detail toggles) is owned by the shell (`libraryView.*`, ADR-0428), but the webview had no way to write it: the verbs existed only on the bus, and the webview's existing path to shell commands (`forward_daemon_command` → daemon → shell table) works only while the daemon is connected. The slot also needs library reads that re-fetch on `library-changed` (ADR-0426), slot focus, window focus and reconnects, with several library slots open at once.

@@ -1,20 +1,44 @@
 # ADR-0502: Agent preset slot: an agent target applies edits at once, a launch notice counts as shown when first displayed, and the block window opens three screen commands
 
-- Status: Accepted (2026-12-12, basis: TODO)
-- Related: TODO
+- Status: Accepted (2026-12-12, basis: main decisions in S25 step 13 ④ — review findings; items marked "pending the user" were built with a default and are asked at the closing report, T-219)
+- Related: Amends ADR-0499 (decision 1, eleven screen names and a per-window list) · ADR-0491 (decision 5 kept, decision 7) · ADR-0497 · ADR-0500 · ADR-0302 · ADR-0055 · ADR-0053 · TRD `docs/process/S25-preset-library/trd.md` §1-10 「Agent preset slot shell」 「Block window」 · §5-4 step 13 ④ · PRD R31 · R58 · R61 · SD26 · SD46 · Amends ADR-0491 (decision 1, acknowledged when first displayed with a token)
 
 ## Context
-TODO — what problem had to be solved.
+S25 step 13 ④ built the agent preset slot on the shared preset editor (`src/components/preset/`, ADR-0500), the agent tree's row select, the launch-notice popup with the delivery flip (ADR-0491 d6, protocol 12), the editor inside the launch-block window (ADR-0497) and the reference-graph links. The editor had only a preset target with a draft and [Save]; the block window was a 380 × 280 list outside the app root; ADR-0491 d1 named the acknowledgement `agent.noticesShown {agentId, fingerprint}` as a placeholder and recorded a set when the popup accepted it into its queue; the screen invoke (ADR-0499 d1) opened nine names to `main` and slot pop-outs only. Review rounds (lead, cross-family) shaped the rules below; several were raised as patterns and are held for the user.
 
 ## Decision
-TODO — what was decided.
+1. **One editor, two targets.** `PresetEditor` takes `target: EditorTarget` — `{kind: 'preset', path}` or `{kind: 'agent', agentId}`. An agent target has no draft, no undo / redo and no [Save]: each edit applies at once through the agent's `agent.*` bus commands (PRD SD26).
+2. **Agent edits go through one seam of flags.** `AgentTargetEdits {attach, detach, reorder, relink}` says which edits the host offers; the editor sends the commands itself and writes each answered view into the shared query cache (`putAgentPresetsView`, `src/slots/library/libraryQueries.tsx`). [Relink] in an agent slot is `library.relink` (re-points every reference to the old path — presets and agents). Folded areas stay mounted and hidden; focus inside a folding area moves to its head; a card whose row is hidden closes.
+3. **Selection (pending the user, T-217 (6)).** A press on empty space inside the agent slot (or the block window page) clears the row selection; a press outside keeps it, so ⇐ keeps its insertion point. The library slot is unchanged.
+4. **A launch-notice set counts as shown when its popup is first displayed** (the reading of ADR-0491 d1): displayed = the window is visible and focused and the popup is inside the column's view (`IntersectionObserver`, `LaunchNoticePopup.tsx`). A hidden window's sets wait unacknowledged; the 12 s timer runs only while displayed (hover and keyboard focus still hold it). The newest popup sits nearest the corner; the column scrolls through `ScrollArea` (ADR-0053). A changed empty set is acknowledged at once (ADR-0491 d5 kept); one that comes with run-notice rows (ADR-0420) is acknowledged when its popup is displayed (pending the user, T-219 (6)).
+5. **`agent.noticesShown {target, token}` answers `{recorded}`.** The daemon hands out one pending token per agent (a UUID, with the set it stands for) and records the set only for that token (`AgentManager::notices_shown`, compare-and-set); a later launch or the agent's delete drops it, and a stale or repeated token records nothing.
+6. **The popup's ×, Esc and timer are view-only** — no bus command closes or dismisses a popup. An LLM that launched through a webview command gets the same rows in that command's result (decision 7). Recorded in the LLM-first exception list (`docs/reference/llm-command-conventions.md`).
+7. **Widened `__engramCmd` launch results**: `agent.spawn` and `slot.createAgentHere` answer `{agent, notices}`; `agent.spawnInto` answers `{agent_id, notices}`; `LaunchRefusedError` carries `code` and `args`; a `spawnInto` placement failure is `CONFLICT {agent_id, notices}`.
+8. **`agentTree.select {agent}` answers `{selected}`** (`src/commands/agentTreeCommands.ts`). It takes the agent id only — a non-UUID is `INVALID_ARGUMENT` (the bus sees `INTERNAL`) (pending the user, T-219 (2)). A window whose tree is hidden, or has no such row, answers `false` and changes nothing. A person's call selects, scrolls and moves the keyboard position; an LLM's call only selects and scrolls (ADR-0302).
+9. **Block window.** Size 420 × 520 (`BLOCK_WINDOW_SIZE`). It hosts the agent target with × and [Relink] only (pending the user, T-219 (8)); the working folder is editable there. Its windows (`launch-blocked-*`) may send only `libraryView.reveal`, `slot.focusLast` and `agentPresets.setCollapse` through `library_screen_command` (`BLOCK_WINDOW_COMMANDS`, `check_screen_window`); `main` and slot pop-outs keep every screen name, now eleven with `agentPresets.open` and `agentPresets.setCollapse` (amends ADR-0499 d1). The fold notice reaches block windows too; a block window's output channel is withdrawn when it is destroyed.
+10. **The graph helper brings the viewer forward on the person's path only.** `showInReferenceGraph` runs `referenceGraph.show` as the person, then `slot.focusLast {kind: 'ReferenceGraph'}`; the LLM path (`referenceGraph.show` over the bus) does not. `NOT_FOUND` for an item reads "Not in the reference graph".
 
 ## Rejected alternatives
-- TODO alternative A — why it was dropped.
-- TODO alternative B — why it was dropped.
+- A sibling agent editor component next to `PresetEditor` — the TRD and PRD ask for one shared edit component (R59 ④, B15, TRD §1-10 「Agent preset slot shell」) (grounds: code/spec).
+- A draft with undo and [Save] for an agent target — PRD SD26 and TRD §1-10 say an agent target saves at once (grounds: code/spec).
+- An outside press clears the selection (PRD acceptance line for the agent slot; inventory option `clearSelectionOnOutsidePress`) — ⇐ from another slot would lose its insertion point (grounds: code). weak — pending the user (T-217 (6)).
+- Acknowledge when the popup accepts the set into its queue, or when it renders (ADR-0491 d1 as written) — a hidden window or a popup below the column's fold acknowledged a set nobody saw; raised in two review rounds (grounds: review).
+- The daemon records a changed empty set at once, rows or not — closes the gap the cross-family reviewer rated must, but needs an ADR-0491 d5 amendment; kept as built for the user (grounds: review). weak — pending the user (T-219 (6)).
+- `agent.noticesShown {agentId, fingerprint}` (ADR-0491 d1 placeholder) — the screen would carry and echo the daemon's fingerprint; a per-hand-out token held by the daemon makes a stale or repeated acknowledgement record nothing (grounds: code).
+- A bus command that closes or dismisses a popup — the LLM already has the rows in its launch result, so there is nothing for it to close (grounds: code). weak — not shown to the user.
+- Keep the bare id as the launch result — an LLM launching through the webview would never see the notices, which wait for a person's popup (TRD step-11 hand-over (a), "widen the results") (grounds: code/spec).
+- `agentTree.select` resolving agent names like other agent words (`llm-command-conventions.md`) — held for the user (T-219 (2)) (grounds: review). weak.
+- The block window hosts the same edit component as the agent slot (TRD L515) instead of × and [Relink] only (TRD L533) — the TRD says both; held for the user (T-219 (8)) (grounds: code/spec).
+- Keep the 380 × 280 block window — too small for the editor (grounds: code).
+- Open every screen name to block windows — they send only three (grounds: code).
+- Bring the graph viewer forward on the LLM path too — an LLM's call never takes the focus (ADR-0302) (grounds: code).
 
 ## Rationale
-TODO — measurements, reviews and other support for the decision.
+Lead review passed the pieces after fix rounds; cross-family review shaped the acknowledgement rule (decision 4) and left held patterns: optimistic edit races in the agent slot (T-219 (10)), block-window fallback reasons on window reuse (T-219 (11)), the changed empty set with run-notice rows (T-219 (6)). The cross-family round on parts B + F and the D2 round-3 re-check waited on codex quota. QA (2026-12-12): full regression green (workspace 8445, frontend 4214, gates 34/34), claude lane 15/15, mutation 1 of 2 caught, live run G1–G7 passed through CDP; window-level checks (tray hide, minimize, Alt+Tab) not run — session locked, listed in docs/unverified-tests.md. The first QA run listed rough-screen issues, handed over separately.
 
 ## Consequences / invariants
-TODO — the code and gates this decision binds; what breaks if it is violated.
+- A host that edits an agent passes `AgentTargetEdits`; an edit's answer is written through `putAgentPresetsView` — a known gap is an older read in flight overwriting it (T-220).
+- A set is acknowledged only from a displayed popup (`launchNoticeQueue.ts` / `LaunchNoticePopup.tsx`); a set never displayed shows again on the agent's next launch.
+- `agent.noticesShown` takes the token only; a daemon restart drops every pending token (the next launch shows the set again).
+- A block-window action that needs a shell command adds its name to `BLOCK_WINDOW_COMMANDS` (`src-tauri/src/commands/library_view.rs`) and `SCREEN_COMMANDS` (`src-tauri/src/layout/library_view.rs`), with their pinned tests.
+- Held for the user: T-219 (holds H1–H11); not fixed, listed for the user: T-220.
