@@ -30,7 +30,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
+import { useDaemonWait, WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS, useModalGuard } from '../../../components/ui/Modal'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
@@ -148,6 +150,11 @@ export type Notice =
   | { kind: 'moved'; fields: string }
   | { kind: 'regenerated'; id: string }
   | { kind: 'failed'; message: string }
+  /** One of this app's own lines, by its key (a no-answer line, a plain "already gone"). */
+  | { kind: 'line'; key: LineKey }
+
+/** The lines a notice carries by key — each without placeholders. */
+export type LineKey = Extract<StringKey, `pcLink.noAnswer${string}`> | 'pcLink.noLongerWaiting' | 'pcLink.ignoreGone'
 
 export function NoticeLine({ notice }: { notice: Notice | undefined }) {
   if (!notice) return null
@@ -164,6 +171,9 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
       break
     case 'failed':
       body = <Sentence text={t('peers.failed', { message: '{message}' })} values={{ message: notice.message }} />
+      break
+    case 'line':
+      body = t(notice.key)
       break
   }
   return (
@@ -340,35 +350,67 @@ export function CopyButton({ text }: { text: string }) {
   )
 }
 
-/** What a slot command came to. */
-export type Done = { ok: boolean; notice: Notice }
+/**
+ * What a slot command came to. `noAnswer` = no answer in time — the command may have been applied; `notFound` = the daemon found
+ * nothing to act on (`NOT_FOUND`) and the caller gave that its own line.
+ */
+export type Done = { outcome: 'ok' | 'failed' | 'noAnswer' | 'notFound'; notice: Notice }
 
-/** Runs one human-only command and says what it came to — the caller's `runAsHuman` with its busy state. */
-export type RunCommand = (id: string, args?: Record<string, unknown>) => Promise<Done>
+/** How a command waits for the daemon (`components/ui/daemonWait.tsx`): its lock group and the caller's lines. */
+export type ActOn = {
+  wait: DaemonWait
+  /** The control that started it — only that one shows its "<Verb>ing…" label ([`WaitLabel`]). */
+  tag?: string
+  /** The line shown when no answer came in time. */
+  noAnswer: LineKey
+  /** The line shown when the daemon answers `NOT_FOUND`; without it that answer is a failure. */
+  notFound?: LineKey
+  /** Called once the group admits the command, before it is sent — never for a press while the group waits. */
+  admitted?: () => void
+}
+
+/** Runs one human-only command on a lock group — `null` when the group already waits (nothing sent). */
+export type RunCommand = (id: string, args: Record<string, unknown>, on: ActOn) => Promise<Done | null>
 
 /**
- * The actions of a screen: `act(scope, id, args)` runs one human-only command through `runAsHuman` (busy while it runs) and keeps
- * what it came to as the notice of `scope` (`null` = the caller shows it). It never throws — a failure is `{ ok: false }`.
+ * The actions of a screen: `act(scope, id, args, on)` runs one human-only command through `runAsHuman` and keeps what it came to as
+ * the notice of `scope` (`null` = the caller shows it). It never throws — a failure is a `failed` outcome. With `on` it waits on that
+ * lock group: `null` when the group already waits (nothing sent, no notice touched). Without `on` nothing is held and a lost answer
+ * counts as a failure.
  */
 export function useHumanAct<S extends string>() {
-  const [busy, setBusy] = useState(false)
   const [notices, setNotices] = useState<Partial<Record<S, Notice>>>({})
-  const setNotice = (scope: S, notice: Notice | undefined) => setNotices(n => ({ ...n, [scope]: notice }))
-  const act = async (scope: S | null, id: string, args?: Record<string, unknown>): Promise<Done> => {
-    setBusy(true)
-    if (scope) setNotice(scope, undefined)
+  /** Sets the notice of `scope`, or derives it from the one shown now. */
+  const setNotice = (scope: S, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) =>
+    setNotices(n => ({ ...n, [scope]: typeof notice === 'function' ? notice(n[scope]) : notice }))
+  const act = async (scope: S | null, id: string, args?: Record<string, unknown>, on?: ActOn): Promise<Done | null> => {
+    // A `NOT_FOUND` is still a refusal to the waiting piece (a leave waiting on it must not read it as sent); only its line is the caller's.
+    let notFound = false
+    const send = async (): Promise<Done> => {
+      on?.admitted?.()
+      if (scope) setNotice(scope, undefined)
+      try {
+        return { outcome: 'ok', notice: noticeOf(id, await runAsHuman(id, args)) }
+      } catch (e) {
+        notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
+        throw e
+      }
+    }
     let done: Done
-    try {
-      done = { ok: true, notice: noticeOf(id, await runAsHuman(id, args)) }
-    } catch (e) {
-      done = { ok: false, notice: { kind: 'failed', message: e instanceof Error ? e.message : String(e) } }
-    } finally {
-      setBusy(false)
+    if (on === undefined) {
+      done = await send().catch((e: unknown): Done => ({ outcome: 'failed', notice: { kind: 'failed', message: e instanceof Error ? e.message : String(e) } }))
+    } else {
+      const result = await on.wait.run(send, on.tag)
+      if ('busy' in result) return null
+      if ('ok' in result) done = result.ok
+      else if ('noAnswer' in result) done = { outcome: 'noAnswer', notice: { kind: 'line', key: on.noAnswer } }
+      else if (notFound && on.notFound !== undefined) done = { outcome: 'notFound', notice: { kind: 'line', key: on.notFound } }
+      else done = { outcome: 'failed', notice: result.failed }
     }
     if (scope) setNotice(scope, done.notice)
     return done
   }
-  return { busy, notices, setNotice, act }
+  return { notices, setNotice, act }
 }
 
 /**
@@ -508,15 +550,17 @@ export function useRevealNew(ref: RefObject<HTMLElement | null>, requests: PeerS
 
 /**
  * The request cards in order with their answered placeholders ([`merged`]). An answer that succeeds leaves a placeholder with the
- * outcome in the card's place for [`ANSWERED_MS`]; one that fails keeps the card and hands the reason to `setNotice`.
- * `ghosts` belongs to the caller, so its hold key can count the placeholders.
+ * outcome in the card's place for [`ANSWERED_MS`]; one that fails, gets no answer or finds the request no longer waiting hands its line
+ * to `setNotice` — the card stays, its answers on again, while the request is listed. The caller keeps the section showing that line
+ * while it is set, also once the last card has gone; the next admitted answer clears it. ★Each request's answers are one lock group★
+ * (`ListedRequest`): nothing else waits with them. `ghosts` belongs to the caller, so its hold key can count the placeholders.
  */
 export function RequestList({
   requests,
   ghosts,
   setGhosts,
   held,
-  busy,
+  shownWhile,
   run,
   setNotice,
 }: {
@@ -524,23 +568,35 @@ export function RequestList({
   ghosts: Ghost[]
   setGhosts: (update: (ghosts: Ghost[]) => Ghost[]) => void
   held: boolean
-  busy: boolean
+  /** While the owner showing the outcomes is mounted — a card's run outlives the card ([`DaemonWaitOptions.shownWhile`]). */
+  shownWhile: () => boolean
   run: RunCommand
-  setNotice: (notice: Notice | undefined) => void
+  /** `request` = the request the line is about (absent when clearing). */
+  setNotice: (notice: Notice | undefined, request?: string) => void
 }) {
+  // ★The outcome is shown by the caller, not by the card★: a push can take the row away before the reply (the daemon consumes a request
+  //   before applying it), and the placeholder or the line must still come — so the card's run stays in the wait scope after the card goes.
   const answer = async (
+    wait: DaemonWait,
     r: PeerStateRequest,
     index: number,
     card: HTMLElement | null,
     verdict: Ghost['verdict'],
     command: string,
     args: Record<string, unknown>,
+    tag: AnswerTag,
   ) => {
     const height = card?.getBoundingClientRect().height ?? 0
-    setNotice(undefined)
-    const done = await run(command, args)
-    if (!done.ok) {
-      setNotice(done.notice)
+    const done = await run(command, args, {
+      wait,
+      tag,
+      noAnswer: 'pcLink.noAnswerAnswer',
+      notFound: 'pcLink.noLongerWaiting',
+      admitted: () => setNotice(undefined),
+    })
+    if (done === null) return
+    if (done.outcome !== 'ok') {
+      setNotice(done.notice, r.request)
       return
     }
     const ghost: Ghost = { id: r.request, index, height, verdict, heading: r.heading, kind: r.kind, summary: r.summary, notice: done.notice }
@@ -554,17 +610,33 @@ export function RequestList({
         'ghost' in item ? (
           <GhostCard key={`~${item.ghost.id}`} ghost={item.ghost} />
         ) : (
-          <RequestCard
+          <ListedRequest
             key={item.request.request}
             request={item.request}
             held={held}
-            busy={busy}
-            answer={(card, verdict, command, args) => void answer(item.request, index, card, verdict, command, args)}
+            shownWhile={shownWhile}
+            answer={(wait, ...a) => void answer(wait, item.request, index, ...a)}
           />
         ),
       )}
     </>
   )
+}
+
+/** One listed request card with its own lock group. */
+function ListedRequest({
+  request,
+  held,
+  shownWhile,
+  answer,
+}: {
+  request: PeerStateRequest
+  held: boolean
+  shownWhile: () => boolean
+  answer: (wait: DaemonWait, ...a: Parameters<Answer>) => void
+}) {
+  const wait = useDaemonWait({ shownWhile })
+  return <RequestCard request={request} held={held} wait={wait} answer={(...a) => answer(wait, ...a)} />
 }
 
 export function GhostCard({ ghost }: { ghost: Ghost }) {
@@ -587,19 +659,26 @@ export function GhostCard({ ghost }: { ghost: Ghost }) {
   )
 }
 
-type Answer = (card: HTMLElement | null, verdict: Ghost['verdict'], command: string, args: Record<string, unknown>) => void
+/** Which answer button was pressed — its `WaitLabel` tag. The plain no of a dialog (✕, Esc) is `no`. */
+export type AnswerTag = 'yes' | 'no' | 'third'
+
+type Answer = (card: HTMLElement | null, verdict: Ghost['verdict'], command: string, args: Record<string, unknown>, tag: AnswerTag) => void
 
 export function RequestCard({
   request: r,
   held,
-  busy,
+  wait,
+  off,
   answer,
   asDialog,
   headingId,
 }: {
   request: PeerStateRequest
   held: boolean
-  busy: boolean
+  /** The lock group of this request's answers — they are off while it waits. */
+  wait: DaemonWait
+  /** Every answer off (the popup's question whose row has gone). */
+  off?: boolean
   answer: Answer
   /** The buttons in their dialog form ([`RequestButtons`]). */
   asDialog?: boolean
@@ -648,7 +727,14 @@ export function RequestCard({
         )}
       </div>
       <div style={row}>
-        <RequestButtons request={r} held={held} busy={busy} asDialog={asDialog} answer={(...a) => answer(card.current, ...a)} />
+        <RequestButtons
+          request={r}
+          held={held}
+          wait={wait}
+          off={off}
+          asDialog={asDialog}
+          answer={(...a) => answer(card.current, ...a)}
+        />
       </div>
     </div>
   )
@@ -657,41 +743,45 @@ export function RequestCard({
 export function RequestButtons({
   request,
   held,
-  busy,
+  wait,
+  off,
   answer,
   asDialog,
 }: {
   request: PeerStateRequest
   held: boolean
-  busy: boolean
-  answer: (verdict: Ghost['verdict'], command: string, args: Record<string, unknown>) => void
+  wait: DaemonWait
+  off?: boolean
+  answer: (verdict: Ghost['verdict'], command: string, args: Record<string, unknown>, tag: AnswerTag) => void
   /** The OS dialog's form (module head): the plain no is the default answer, and the third answer waits out the hold too. */
   asDialog?: boolean
 }) {
   const id = request.request
+  const busy = wait.waiting || off === true
   // The buttons that say yes wait out the hold; the ones that say no never do — except the third answer in the dialog form.
   const yesOff = busy || held
   const thirdOff = asDialog ? yesOff : busy
-  const approve = (extra: Record<string, unknown> = {}) => answer('approved', 'peers.approve', { request: id, ...extra })
-  const deny = (extra: Record<string, unknown> = {}) => answer('denied', 'peers.deny', { request: id, ...extra })
+  const approve = (tag: AnswerTag, extra: Record<string, unknown> = {}) => answer('approved', 'peers.approve', { request: id, ...extra }, tag)
+  const deny = (tag: AnswerTag, extra: Record<string, unknown> = {}) => answer('denied', 'peers.deny', { request: id, ...extra }, tag)
+  const label = (tag: AnswerTag, text: string, busyLabel: string) => <WaitLabel wait={wait} tag={tag} label={text} busyLabel={busyLabel} />
   if (request.kind === 'adopt') {
     // Adopt / not this run / start fresh — the third answer is an approve with `start_fresh`, never a deny with `stop_asking`.
     return (
       <>
-        <Btn fixed guarded off={yesOff} testId="peers-adopt" onClick={() => approve()}>
-          {t('peers.adopt')}
+        <Btn fixed guarded off={yesOff} testId="peers-adopt" onClick={() => approve('yes')}>
+          {label('yes', t('peers.adopt'), t('pcLink.adopting'))}
         </Btn>
-        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny()}>
-          {t('peers.notThisRun')}
+        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny('no')}>
+          {label('no', t('peers.notThisRun'), t('pcLink.denying'))}
         </Btn>
         <ConfirmBtn
           fixed
           off={yesOff}
           testId="peers-start-fresh"
           warning={t('peers.startFreshConfirm')}
-          onConfirm={() => approve({ startFresh: true })}
+          onConfirm={() => approve('third', { startFresh: true })}
         >
-          {t('peers.startFresh')}
+          {label('third', t('peers.startFresh'), t('pcLink.startingFresh'))}
         </ConfirmBtn>
       </>
     )
@@ -699,30 +789,29 @@ export function RequestButtons({
   if (request.kind === 'acceptList') {
     return (
       <>
-        <Btn fixed guarded off={yesOff} testId="peers-accept" onClick={() => approve()}>
-          {t('peers.acceptList')}
+        <Btn fixed guarded off={yesOff} testId="peers-accept" onClick={() => approve('yes')}>
+          {label('yes', t('peers.acceptList'), t('pcLink.accepting'))}
         </Btn>
-        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny()}>
-          {t('peers.notNow')}
+        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny('no')}>
+          {label('no', t('peers.notNow'), t('pcLink.denying'))}
         </Btn>
-        <Btn fixed guarded={asDialog} off={thirdOff} onClick={() => deny({ stopAsking: true })}>
-          {t('peers.notThisRun')}
+        <Btn fixed guarded={asDialog} off={thirdOff} onClick={() => deny('third', { stopAsking: true })}>
+          {label('third', t('peers.notThisRun'), t('pcLink.denying'))}
         </Btn>
       </>
     )
   }
   return (
     <>
-      <Btn fixed guarded off={yesOff} testId="peers-approve" onClick={() => approve()}>
-        {t('peers.approve')}
+      <Btn fixed guarded off={yesOff} testId="peers-approve" onClick={() => approve('yes')}>
+        {label('yes', t('peers.approve'), t('pcLink.allowing'))}
       </Btn>
-      <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-deny" onClick={() => deny()}>
-        {t('peers.deny')}
+      <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-deny" onClick={() => deny('no')}>
+        {label('no', t('peers.deny'), t('pcLink.denying'))}
       </Btn>
-      <Btn fixed guarded={asDialog} off={thirdOff} testId="peers-deny-stop" onClick={() => deny({ stopAsking: true })}>
-        {t('peers.denyAndStop')}
+      <Btn fixed guarded={asDialog} off={thirdOff} testId="peers-deny-stop" onClick={() => deny('third', { stopAsking: true })}>
+        {label('third', t('peers.denyAndStop'), t('pcLink.denying'))}
       </Btn>
     </>
   )
 }
-

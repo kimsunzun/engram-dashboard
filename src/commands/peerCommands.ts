@@ -5,8 +5,8 @@
 //   bridge) refuses them, the bus never lists them, and the shell command table declares none of them — so an agent cannot relay one and
 //   have it arrive at the daemon as the human. The UI calls them through `runAsHuman` from its buttons. Agents have the daemon's own
 //   `peer.*` instead, where their trust changes only become requests a human approves.
-//   The UI's write actions that the daemon leaves open to agents (remove, an address edit) are human-only here too — an agent calls
-//   `peer.remove` / `peer.edit` itself; one rule for every UI write keeps the list short to check.
+//   The UI's write actions that the daemon leaves open to agents (remove, an address edit, ignore) are human-only here too — an agent
+//   calls `peer.remove` / `peer.edit` / `peer.ignore` itself; one rule for every UI write keeps the list short to check.
 // ★Reading stays open★: `peers.read` (peer.list) is what the tab does on mount — no trust change, so it is not human-only; it has no `help`
 //   either, because agents read `peer.list` directly (one query per area — `docs/reference/llm-command-conventions.md`).
 // ADR-0394
@@ -127,6 +127,11 @@ registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork
 // Asks a listed PC's dialing to try now; no trust change — human-only here like every UI write (see the head).
 registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', args => ({
   id: str(args, 'id', 'peers.redial'),
+}))
+
+// ADR-0506: a knock row's [Ignore] — the row goes and that PC adds none until the daemon restarts.
+registerHumanOnly('peers.ignore', () => t('pcLink.ignore'), 'peer.ignore', args => ({
+  id: str(args, 'id', 'peers.ignore'),
 }))
 
 registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.regenerateKey', () => ({}))

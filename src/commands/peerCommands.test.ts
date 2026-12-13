@@ -23,6 +23,7 @@ const HUMAN_ONLY = [
   'peers.setNetwork',
   'peers.regenerateKey',
   'peers.redial',
+  'peers.ignore',
 ] as const
 
 beforeEach(() => {
@@ -80,6 +81,7 @@ describe('the daemon command each runs', () => {
     ['peers.setNetwork', { lan_name: 'default' }, 'peer.setNetwork', { lan_name: 'default' }],
     ['peers.regenerateKey', {}, 'peer.regenerateKey', {}],
     ['peers.redial', { id: ' abcd ' }, 'peer.redial', { id: 'abcd' }],
+    ['peers.ignore', { id: ' abcd ' }, 'peer.ignore', { id: 'abcd' }],
   ]
   it.each(cases)('%s %j → %s %j', async (id, args, daemon, daemonArgs) => {
     await runAsHuman(id, args)

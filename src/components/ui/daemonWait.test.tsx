@@ -467,6 +467,41 @@ describe('WaitScope — what a leave waits on', () => {
 })
 
 describe('after unmount', () => {
+  it('with shownWhile true, a run outlives its control: it stays in the scope until its outcome and is not logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const scope = new WaitScope()
+    const owner = { mounted: true }
+    const { result, unmount } = renderHook(() => useDaemonWait({ shownWhile: () => owner.mounted }), {
+      wrapper: ({ children }) => <WaitScopeProvider scope={scope}>{children}</WaitScopeProvider>,
+    })
+    const answer = deferred()
+    const p = start(() => result.current, () => answer.promise)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(scope.inFlight()).toHaveLength(1)
+    const open = scope.inFlight()[0]
+    answer.reject(new BusCommandError({ code: 'CONFLICT', message: 'refused' }))
+    await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: 'CONFLICT: refused' } })
+    await expect(open).resolves.toBe('failed')
+    expect(scope.inFlight()).toHaveLength(0)
+    expect(warn).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+  })
+
+  it('with shownWhile, an outcome that comes after its owner went too is logged as late', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const owner = { mounted: true }
+    const { result, unmount } = renderHook(() => useDaemonWait({ shownWhile: () => owner.mounted }))
+    const answer = deferred()
+    const p = start(() => result.current, () => answer.promise)
+    unmount()
+    owner.mounted = false
+    answer.reject(new CommandDeadlineError('peer.ignore', PEER_COMMAND_DEADLINE_MS))
+    await expect(p).resolves.toEqual({ noAnswer: true })
+    expect(warn).toHaveBeenCalledWith('[daemonWait] outcome after its control unmounted:', 'noAnswer', expect.any(String))
+  })
+
   it('the label timer clears, the run leaves its scope, and the outcome is only logged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const scope = new WaitScope()

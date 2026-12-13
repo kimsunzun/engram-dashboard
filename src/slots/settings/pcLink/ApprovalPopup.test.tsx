@@ -2,7 +2,8 @@
 // stack; only the daemon call, the shortcut pause and the window API are fakes. Measures: one question at a time (only the `popup` row)
 // with "{n} more waiting", the modal's 1 s guard on every button and Esc after each attention event (the focus on the box, no layout-move
 // hold), ✕ / Esc = deny, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
-// topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise.
+// topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise, and the answers on the waiting piece — each
+// reply settling only its own answer, no answer never kept as a refusal, `NOT_FOUND` said as "no longer waiting" (T-206).
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useRef } from 'react'
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
 
 const client = vi.hoisted(() => ({
   peerCommand: vi.fn(async (_name: string, _args: Record<string, unknown>) => ({}) as unknown),
@@ -46,6 +48,7 @@ import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { useModalLayer } from '../../../components/ui/modalStack'
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
+import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import ApprovalPopup from './ApprovalPopup'
 import PcConnectionTab from './PcConnectionTab'
 import { HOLD_MS } from './peerUi'
@@ -419,6 +422,124 @@ describe('answers', () => {
     await click(inPopup().getByTestId('peers-deny'))
     expect(inPopup().getByRole('status').textContent).toContain('NOT_FOUND')
     expect(popup()).not.toBeNull()
+  })
+})
+
+describe('waiting for the daemon (T-206 — each answer by its token)', () => {
+  /** Each `name` call waits until the returned function settles the latest one; `peer.list` answers the requests now pushed. */
+  function holdCommand(name: string) {
+    let settle: (r: { ok: unknown } | { error: unknown }) => void = () => {}
+    client.peerCommand.mockImplementation((n: string) =>
+      n === name
+        ? new Promise((resolve, reject) => (settle = r => ('ok' in r ? resolve(r.ok) : reject(r.error))))
+        : Promise.resolve(n === 'peer.list' ? usePeerStore.getState().state : {}),
+    )
+    return (r: { ok: unknown } | { error: unknown }) =>
+      act(async () => {
+        settle(r)
+      })
+  }
+  /** A push that keeps the reads after it answering the same state — and the held command still held. */
+  function pushOnly(requests: PeerStateRequest[]) {
+    act(() => usePeerStore.getState().receive(state(requests)))
+  }
+  const noAnswer = () => new CommandDeadlineError('peer.deny', 10_000)
+  const notFound = () => new BusCommandError({ code: 'NOT_FOUND', message: 'no request r1 is waiting' })
+
+  it('the answers and ✕ are off at once while an answer waits; only the pressed one says Denying… after 1 s', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    for (const id of ['peers-approve', 'peers-deny', 'peers-deny-stop', 'approval-popup-close']) expect(isOff(inPopup().getByTestId(id))).toBe(true)
+    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    await click(inPopup().getByTestId('approval-popup-close'))
+    expect(answerCalls()).toHaveLength(1)
+    await act(async () => {
+      vi.advanceTimersByTime(SHOW_AFTER_MS)
+    })
+    expect(inPopup().getByTestId('peers-deny').textContent).toBe(t('pcLink.denying'))
+    expect(inPopup().getByTestId('peers-approve').textContent).toBe(t('peers.approve'))
+    expect(inPopup().getByTestId('peers-deny-stop').textContent).toBe(t('peers.denyAndStop'))
+  })
+
+  it('no answer: the line stays and the answers come back on while the request is listed; its row going then closes the popup', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const reply = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    await reply({ error: noAnswer() })
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    for (const id of ['peers-approve', 'peers-deny', 'peers-deny-stop', 'approval-popup-close']) expect(isOff(inPopup().getByTestId(id))).toBe(false)
+    // Not a refusal: nothing keeps the question up once the daemon no longer lists it.
+    pushOnly([])
+    expect(popup()).toBeNull()
+  })
+
+  it('after no answer ✕ still denies; a repeat to a question already answered says it is no longer waiting, and that stays when the row goes', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const first = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    await first({ error: noAnswer() })
+    const close = inPopup().getByTestId('approval-popup-close')
+    expect(close.getAttribute('aria-label')).toBe(t('pcLink.popupClose'))
+    const repeat = holdCommand('peer.deny')
+    await click(close)
+    expect(answerCalls()).toEqual([
+      ['peer.deny', { request: 'r1' }],
+      ['peer.deny', { request: 'r1' }],
+    ])
+    await repeat({ error: notFound() })
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
+    pushOnly([])
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
+    expect(inPopup().getByTestId('approval-popup-close').getAttribute('aria-label')).toBe(t('pcLink.close'))
+    await click(inPopup().getByTestId('approval-popup-close'))
+    expect(popup()).toBeNull()
+    expect(answerCalls()).toHaveLength(2)
+  })
+
+  it('a refusal that comes before the push removing the row survives that push — ✕ then closes it', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const reply = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    await reply({ error: new Error('INTERNAL: could not save the decision') })
+    // Still listed: the refusal with the answers on again.
+    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(false)
+    pushOnly([])
+    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    await click(inPopup().getByTestId('approval-popup-close'))
+    expect(popup()).toBeNull()
+  })
+
+  it('the reply to an answer from before the dialog started over settles nothing — the newer answer keeps its question up', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const old = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    // The row goes and is pushed again (a dropped connection): a new dialog, answered again.
+    act(() => usePeerStore.getState().dropRequests())
+    pushOnly([request('add', { popup: true })])
+    await pastHold()
+    let resolveNew: (v: unknown) => void = () => {}
+    client.peerCommand.mockImplementation((n: string) =>
+      n === 'peer.approve' ? new Promise(resolve => (resolveNew = resolve)) : Promise.resolve(n === 'peer.list' ? usePeerStore.getState().state : {}),
+    )
+    await click(inPopup().getByTestId('peers-approve'))
+    await old({ ok: {} })
+    pushOnly([])
+    expect(popup()).not.toBeNull()
+    await act(async () => resolveNew({}))
+    expect(popup()).toBeNull()
   })
 })
 

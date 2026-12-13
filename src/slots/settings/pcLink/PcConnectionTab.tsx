@@ -1,19 +1,23 @@
 // ADR-0463 · ADR-0506: the PC connection tab of the settings slot — top to bottom (the approved screen): the switch "Connect with
-//   other PCs", ① requests to confirm (only while something waits), ② this PC, ③ other PCs, ④ PCs nearby and
+//   other PCs", ① requests to confirm (only while something waits or it holds a line), ② this PC, ③ other PCs, ④ PCs nearby and
 //   PCs that tried to connect, ⑤ connection methods, ⑥ app connection (coming soon, inert) and the new-ID-key action with its confirm.
 // ★It only shows the daemon's peer state and calls `peer.*`★ through the `humanOnly` commands of `commands/peerCommands.ts` run by
 //   `runAsHuman` — every behaviour is the daemon's; an agent does the same through the daemon's own `peer.*`, where its trust changes
 //   become requests.
 // ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and every `peers.*` action reads it again; the pushed state
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
-// ★Where the waiting requests show★: agent requests in ① (shown only while one waits or an answered placeholder
-//   stays); the system questions (no asking agent — accept the trusted list, adopt) as a warning line in ②
-//   (PRD R5b). Both lists answer like the popup (`peers.approve` / `peers.deny`); the `popup` row flag is not read here. Approving a
+// ★Where the waiting requests show★: agent requests in ① (shown only while one waits, an answered placeholder
+//   stays or it holds an answer's line); the system questions (no asking agent — accept the trusted list, adopt) as a warning line in ②
+//   (PRD R5b), kept the same way. A line kept there goes when an answer is sent, or when a request not listed before shows in that list while the request the line
+//   is about is gone. Both lists answer like the popup (`peers.approve` / `peers.deny`); the `popup` row flag is not read here. Approving a
 //   card is not blocked by unapplied typed values in ② / ⑤: what it starts is the saved values its own text lists (ADR-0394 d6).
 // ★Mis-aimed clicks★ (rules in `peerUi.tsx`): the hold key counts the cards and placeholders of both lists, the UI language, the size
 //   of the tab and its marked boxes, a scroll of the panel it scrolls in, the window events and this slot's place in the layout. Held:
 //   the answer buttons, and every control in its turn-on direction — the switch, a method switch (ADR-0463 d4: an agent may only
 //   request these). Turning off is never held.
+// ★Waiting for the daemon★ (`docs/reference/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each of these is
+//   one lock group, off only while its own send waits — a request's answers, a knock row's [Add] and [Ignore], the switch, the
+//   new-ID-key confirm. Nothing else on the page is held by them. The methods and the name hold nothing while they send.
 // ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
 //   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
 //   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
@@ -25,6 +29,7 @@
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 import {
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -40,6 +45,7 @@ import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bin
 import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateNetwork'
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { useDaemonWait, WaitLabel, WaitSpinner } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { useLanguage } from '../../../i18n/react'
@@ -72,6 +78,7 @@ import {
   useHumanAct,
   useRevealNew,
   useSlotPlace,
+  type ActOn,
   type Done,
   type Ghost,
   type MoveClock,
@@ -79,8 +86,23 @@ import {
 } from './peerUi'
 
 /** Where a notice shows — next to what was acted on. */
-type Scope = 'switch' | 'requests' | 'system' | 'my' | 'methods' | 'key'
-type Act = (scope: Scope | null, id: string, args?: Record<string, unknown>) => Promise<Done>
+type Scope = 'switch' | 'requests' | 'system' | 'my' | 'methods' | 'key' | 'knocks'
+type Act = (scope: Scope | null, id: string, args?: Record<string, unknown>, on?: ActOn) => Promise<Done | null>
+
+/**
+ * Calls `clear` when `requests` lists one the last render did not while the request the section's line is about (`about`) is no
+ * longer listed — a line kept for a gone card does not stay under a new one, and a line for a card still answerable stays.
+ */
+function useClearOnNew(requests: PeerStateRequest[], about: () => string | undefined, clear: () => void): void {
+  const listed = useRef<Set<string>>(new Set())
+  const key = requests.map(r => r.request).join('|')
+  // Before paint, so a line already set does not show under the new card (one that settles later still can — accepted).
+  useLayoutEffect(() => {
+    const fresh = requests.some(r => !listed.current.has(r.request))
+    listed.current = new Set(requests.map(r => r.request))
+    if (fresh && !listed.current.has(about() ?? '')) clear()
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+}
 
 /** A question Engram raises about the peer state (accept the trusted list, adopt) — no asking agent. */
 function isSystemQuestion(r: PeerStateRequest): boolean {
@@ -113,7 +135,7 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
   const lang = useLanguage()
   const state = usePeerStore(s => s.state)
   const readFailed = usePeerStore(s => s.readFailed)
-  const { busy, notices, setNotice, act } = useHumanAct<Scope>()
+  const { notices, setNotice, act } = useHumanAct<Scope>()
   const [cardGhosts, setCardGhosts] = useState<Ghost[]>([])
   const [systemGhosts, setSystemGhosts] = useState<Ghost[]>([])
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
@@ -128,6 +150,15 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
   const place = useSlotPlace(viewId, slotId)
   const drafts = useNetworkDrafts(state?.network ?? null, act)
   const dirtyHintId = useId()
+  // A row's send outlives the row (a push can remove it first): its outcome is shown here while this panel is mounted.
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const panelMounted = useCallback(() => mounted.current, [])
 
   // The tab's own read: makes this PC's ID the first time (ADR-0389 d3) and fills a window that missed the pushed state.
   useEffect(() => {
@@ -144,10 +175,14 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
   const held = useHold(`${lang}|${geometry}|${place}|${readFailed}|${shown.join(',')}`, moveClock)
   const requestsRef = useRef<HTMLElement>(null)
   useRevealNew(requestsRef, cards)
+  // The request each section's line is about — set with the line by `RequestList`.
+  const lineAbout = useRef<{ requests?: string; system?: string }>({})
+  useClearOnNew(cards, () => lineAbout.current.requests, () => setNotice('requests', undefined))
   const systemRef = useRef<HTMLDivElement>(null)
   useRevealNew(systemRef, system)
+  useClearOnNew(system, () => lineAbout.current.system, () => setNotice('system', undefined))
 
-  const run = (id: string, args?: Record<string, unknown>) => act(null, id, args)
+  const run = (id: string, args: Record<string, unknown>, on: ActOn) => act(null, id, args, on)
 
   return (
     <MoveClockContext.Provider value={moveClock}>
@@ -166,8 +201,9 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                 {t('pcLink.readFailedStale')}
               </div>
             )}
-            <SwitchSection state={state} busy={busy} held={held} dirty={drafts.dirty} dirtyHintId={dirtyHintId} act={act} notice={notices.switch} />
-            {(cards.length > 0 || cardGhosts.length > 0) && (
+            <SwitchSection state={state} held={held} dirty={drafts.dirty} dirtyHintId={dirtyHintId} act={act} notice={notices.switch} />
+            {/* Kept while its line is set: the card a failed answer belongs to may already be gone (the daemon consumes a request first). */}
+            {(cards.length > 0 || cardGhosts.length > 0 || notices.requests !== undefined) && (
               <Section
                 sectionRef={requestsRef}
                 title={t('pcLink.requests')}
@@ -179,9 +215,12 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                   ghosts={cardGhosts}
                   setGhosts={setCardGhosts}
                   held={held}
-                  busy={busy}
+                  shownWhile={panelMounted}
                   run={run}
-                  setNotice={notice => setNotice('requests', notice)}
+                  setNotice={(notice, request) => {
+                    lineAbout.current.requests = request
+                    setNotice('requests', notice)
+                  }}
                 />
                 <NoticeLine notice={notices.requests} />
               </Section>
@@ -192,7 +231,7 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                   <StateWord word={state.state} />
                 </div>
               )}
-              {(system.length > 0 || systemGhosts.length > 0) && (
+              {(system.length > 0 || systemGhosts.length > 0 || notices.system !== undefined) && (
                 <div
                   ref={systemRef}
                   role="group"
@@ -206,14 +245,17 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                     ghosts={systemGhosts}
                     setGhosts={setSystemGhosts}
                     held={held}
-                    busy={busy}
+                    shownWhile={panelMounted}
                     run={run}
-                    setNotice={notice => setNotice('system', notice)}
+                    setNotice={(notice, request) => {
+                      lineAbout.current.system = request
+                      setNotice('system', notice)
+                    }}
                   />
                   <NoticeLine notice={notices.system} />
                 </div>
               )}
-              {state.network !== null && <NameRow effective={state.name} busy={busy} drafts={drafts} />}
+              {state.network !== null && <NameRow effective={state.name} drafts={drafts} />}
               <div style={row}>
                 <span style={{ ...muted, minWidth: 48 }}>{t('pcLink.id')}</span>
                 {state.id !== null ? (
@@ -229,12 +271,11 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
               </div>
               <NoticeLine notice={notices.my} />
             </Section>
-            <OtherPcsSection state={state} busy={busy} openDialog={setDialog} />
-            <NearbySection state={state} busy={busy} openDialog={setDialog} />
+            <OtherPcsSection state={state} openDialog={setDialog} />
+            <NearbySection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
             {state.network !== null && (
               <MethodsSection
                 network={state.network}
-                busy={busy}
                 held={held}
                 drafts={drafts}
                 dirtyHintId={dirtyHintId}
@@ -243,7 +284,7 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
               />
             )}
             <ComingSoonSection />
-            {!NO_REGENERATE.has(state.state) && <NewKeyRow busy={busy} act={act} notice={notices.key} />}
+            {!NO_REGENERATE.has(state.state) && <NewKeyRow act={act} notice={notices.key} setNotice={setNotice} />}
             <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
           </>
         )}
@@ -344,7 +385,7 @@ function useNetworkDrafts(network: PeerStateNetwork | null, act: Act): NetworkDr
       void act(scope, 'peers.setNetwork', values).then(done => {
         for (const [key, sent] of Object.entries(values) as [DraftKey, string][]) {
           if (sending.current[key] === sent) delete sending.current[key]
-          if (done.ok) settle(key, sent)
+          if (done?.outcome === 'ok') settle(key, sent)
         }
       })
     },
@@ -415,6 +456,7 @@ function Toggle({
   labelledBy,
   describedBy,
   off,
+  busy,
   held,
   blocked,
   testId,
@@ -424,6 +466,8 @@ function Toggle({
   labelledBy: string
   describedBy?: string
   off?: boolean
+  /** Its own send waits for the daemon — told apart from plain off in the accessibility tree. */
+  busy?: boolean
   held: boolean
   /** A typed value waits for Apply or Undo — turning on is off, turning off is not. */
   blocked: boolean
@@ -440,6 +484,7 @@ function Toggle({
       aria-labelledby={labelledBy}
       aria-describedby={describedBy}
       aria-disabled={unavailable || undefined}
+      aria-busy={busy || undefined}
       data-testid={testId}
       onClick={() => {
         if (unavailable) return
@@ -469,7 +514,6 @@ function Toggle({
 
 function SwitchSection({
   state,
-  busy,
   held,
   dirty,
   dirtyHintId,
@@ -477,7 +521,6 @@ function SwitchSection({
   notice,
 }: {
   state: PeerState
-  busy: boolean
   held: boolean
   dirty: boolean
   dirtyHintId: string
@@ -486,6 +529,7 @@ function SwitchSection({
 }) {
   const labelId = useId()
   const lineId = useId()
+  const wait = useDaemonWait()
   return (
     <section aria-labelledby={labelId} data-testid="pc-switch-section" data-peers-geom="" style={section}>
       {state.network !== null && (
@@ -494,15 +538,18 @@ function SwitchSection({
             checked={state.network.enabled}
             labelledBy={labelId}
             describedBy={dirty && !state.network.enabled ? `${lineId} ${dirtyHintId}` : lineId}
-            off={busy}
+            off={wait.waiting}
+            busy={wait.waiting}
             held={held}
             testId="pc-switch"
             blocked={dirty}
-            onChange={on => void act('switch', 'peers.setNetwork', { enabled: on })}
+            onChange={on => void act('switch', 'peers.setNetwork', { enabled: on }, { wait, noAnswer: 'pcLink.noAnswerSwitch' })}
           />
           <strong id={labelId} style={{ fontSize: 13 }}>
             {t('pcLink.switch')}
           </strong>
+          {/* A switch's label does not change while it waits — the spinner beside it says so. */}
+          {wait.showing && <WaitSpinner />}
         </div>
       )}
       <div id={lineId} style={muted}>
@@ -520,7 +567,7 @@ function SwitchSection({
 }
 
 /** This PC's name on the same network: the saved `lan_name` (empty = the computer name, `default` to the daemon), saved while it differs. */
-function NameRow({ effective, busy, drafts }: { effective: string | null; busy: boolean; drafts: NetworkDrafts }) {
+function NameRow({ effective, drafts }: { effective: string | null; drafts: NetworkDrafts }) {
   const inputId = useId()
   const hintId = useId()
   const dirtyId = useId()
@@ -540,10 +587,10 @@ function NameRow({ effective, busy, drafts }: { effective: string | null; busy: 
         />
         {drafts.pending('lan_name') !== undefined && (
           <>
-            <Btn testId="pc-name-save" off={busy} onClick={() => drafts.apply('my', ['lan_name'])}>
+            <Btn testId="pc-name-save" onClick={() => drafts.apply('my', ['lan_name'])}>
               {t('peers.save')}
             </Btn>
-            <Btn testId="pc-name-undo" off={busy} onClick={() => drafts.undo(['lan_name'])}>
+            <Btn testId="pc-name-undo" onClick={() => drafts.undo(['lan_name'])}>
               {t('pcLink.undo')}
             </Btn>
           </>
@@ -560,22 +607,14 @@ function NameRow({ effective, busy, drafts }: { effective: string | null; busy: 
   )
 }
 
-function OtherPcsSection({
-  state,
-  busy,
-  openDialog,
-}: {
-  state: PeerState
-  busy: boolean
-  openDialog: (request: PcDialogRequest) => void
-}) {
+function OtherPcsSection({ state, openDialog }: { state: PeerState; openDialog: (request: PcDialogRequest) => void }) {
   const up = state.endpoint === 'up'
   return (
     <Section
       title={t('pcLink.otherPcs')}
       testId="pc-others"
       actions={
-        <Btn testId="pc-add" off={busy} onClick={() => openDialog({ kind: 'add' })}>
+        <Btn testId="pc-add" onClick={() => openDialog({ kind: 'add' })}>
           {t('pcLink.addPc')}
         </Btn>
       }
@@ -587,7 +626,7 @@ function OtherPcsSection({
       )}
       {state.pcs.length === 0 && <div style={muted}>{t('pcLink.noPcs')}</div>}
       {state.pcs.map(pc => (
-        <PcRow key={pc.id} pc={pc} busy={busy} onEdit={() => openDialog({ kind: 'edit', id: pc.id })} />
+        <PcRow key={pc.id} pc={pc} onEdit={() => openDialog({ kind: 'edit', id: pc.id })} />
       ))}
     </Section>
   )
@@ -612,7 +651,7 @@ function PcState({ pc }: { pc: PeerStatePc }) {
   }
 }
 
-function PcRow({ pc, busy, onEdit }: { pc: PeerStatePc; busy: boolean; onEdit: () => void }) {
+function PcRow({ pc, onEdit }: { pc: PeerStatePc; onEdit: () => void }) {
   return (
     <div data-pc={pc.id} style={{ padding: '4px 0', borderTop: '1px solid var(--border)' }}>
       <div style={row}>
@@ -624,7 +663,7 @@ function PcRow({ pc, busy, onEdit }: { pc: PeerStatePc; busy: boolean; onEdit: (
             <PcState pc={pc} />
           </span>
         </span>
-        <Btn testId="pc-edit" off={busy} ariaLabel={t('pcLink.editTitle', { name: pc.name })} onClick={onEdit}>
+        <Btn testId="pc-edit" ariaLabel={t('pcLink.editTitle', { name: pc.name })} onClick={onEdit}>
           {t('pcLink.edit')}
         </Btn>
       </div>
@@ -652,10 +691,51 @@ function NameAndEnd({ name, id }: { name: string | null; id: string }) {
   )
 }
 
-function NearbySection({ state, busy, openDialog }: { state: PeerState; busy: boolean; openDialog: (request: PcDialogRequest) => void }) {
+function NearbySection({
+  state,
+  act,
+  notice,
+  shownWhile,
+  openDialog,
+}: {
+  state: PeerState
+  act: Act
+  /** What the last [Ignore] came to — below the rows, so it stays when its row has gone. */
+  notice: Notice | undefined
+  /** While the panel showing `notice` is mounted — a knock row's run outlives the row ([`DaemonWaitOptions.shownWhile`]). */
+  shownWhile: () => boolean
+  openDialog: (request: PcDialogRequest) => void
+}) {
   const lan = state.network?.lan === true
+  // A knock row that goes with the focus in it (ignored, added, evicted) hands the focus on instead of dropping it to the page: the
+  //   [Ignore] of the nearest row still listed — the first after it in the old order, else the nearest before — else the section's
+  //   first button, else its heading (focusable only until it loses the focus).
+  const sectionRef = useRef<HTMLElement>(null)
+  const lost = useRef<string | null>(null)
+  // The rows' order as last shown — read when the focused row has gone, before this render's order replaces it.
+  const shownOrder = useRef<string[]>([])
+  useLayoutEffect(() => {
+    const before = shownOrder.current
+    shownOrder.current = state.knocks.map(k => k.id)
+    const gone = lost.current
+    const box = sectionRef.current
+    if (gone === null || box === null) return
+    lost.current = null
+    const listed = new Set(shownOrder.current)
+    const at = before.indexOf(gone)
+    const heir = [...before.slice(at + 1), ...before.slice(0, Math.max(at, 0)).reverse()].find(id => listed.has(id))
+    const rowButton = heir === undefined ? null : box.querySelector<HTMLElement>(`[data-knock="${heir}"] [data-testid="pc-knock-ignore"]`)
+    const next = rowButton ?? box.querySelector<HTMLElement>('button')
+    const heading = box.querySelector<HTMLElement>('h3')
+    if (next) next.focus()
+    else if (heading) {
+      heading.tabIndex = -1
+      heading.addEventListener('blur', () => heading.removeAttribute('tabindex'), { once: true })
+      heading.focus()
+    }
+  })
   return (
-    <Section title={t('pcLink.nearby')} testId="pc-nearby">
+    <Section title={t('pcLink.nearby')} testId="pc-nearby" sectionRef={sectionRef}>
       {!lan ? (
         <div style={muted}>{t('pcLink.nearbyOff')}</div>
       ) : state.nearby.length === 0 ? (
@@ -672,7 +752,7 @@ function NearbySection({ state, busy, openDialog }: { state: PeerState; busy: bo
                 </span>
               )}
             </span>
-            <Btn testId="pc-nearby-add" off={busy} onClick={() => openDialog({ kind: 'add', prefill: { id: n.id, name: n.name } })}>
+            <Btn testId="pc-nearby-add" onClick={() => openDialog({ kind: 'add', prefill: { id: n.id, name: n.name } })}>
               {t('pcLink.add')}
             </Btn>
           </div>
@@ -682,24 +762,86 @@ function NearbySection({ state, busy, openDialog }: { state: PeerState; busy: bo
         <div data-testid="pc-knocks" data-peers-geom="" style={{ marginTop: 8 }}>
           <h4 style={{ ...heading, fontSize: 12 }}>{t('pcLink.knocks')}</h4>
           {state.knocks.map(k => (
-            <div key={k.id} data-knock={k.id} style={row}>
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <NameAndEnd name={k.name} id={k.id} />
-                <span style={muted}>
-                  {' · '}
-                  {t('peers.knockCount', { count: String(k.count) })}
-                  {' · '}
-                  {t('pcLink.knockLast', { when: ago(k.last_at_ms) })}
-                </span>
-              </span>
-              <Btn testId="pc-knock-add" off={busy} onClick={() => openDialog({ kind: 'add', prefill: { id: k.id, name: k.name } })}>
-                {t('pcLink.add')}
-              </Btn>
-            </div>
+            <KnockRow
+              key={k.id}
+              knock={k}
+              onFocusLost={() => (lost.current = k.id)}
+              addresses={state.nearby.find(n => n.id === k.id)?.addresses ?? []}
+              act={act}
+              shownWhile={shownWhile}
+              openDialog={openDialog}
+            />
           ))}
         </div>
       )}
+      <NoticeLine notice={notice} />
     </Section>
+  )
+}
+
+/**
+ * A PC that tried to connect: its announced name and the addresses heard for the same ID on the same network — both unauthenticated, so
+ * shown only beside the ID end (ADR-0465 d4). [Add] prefills the add dialog with the ID and the name as its editable label, never an
+ * address. Its [Add] and [Ignore] are one lock group; the outcome shows below the rows (the row goes with the push that answers an
+ * ignore), so the run outlives the row in the panel's wait scope.
+ */
+function KnockRow({
+  knock: k,
+  onFocusLost,
+  addresses,
+  act,
+  shownWhile,
+  openDialog,
+}: {
+  knock: PeerState['knocks'][number]
+  /** Called as the row goes with the focus inside it — before the browser drops that focus. */
+  onFocusLost: () => void
+  addresses: string[]
+  act: Act
+  shownWhile: () => boolean
+  openDialog: (request: PcDialogRequest) => void
+}) {
+  const wait = useDaemonWait({ shownWhile })
+  const rowRef = useRef<HTMLDivElement>(null)
+  const lost = useRef(onFocusLost)
+  lost.current = onFocusLost
+  // A layout cleanup runs while the row is still in the document, so the focus can still be seen inside it.
+  useLayoutEffect(() => {
+    const el = rowRef.current
+    return () => {
+      if (el?.contains(document.activeElement)) lost.current()
+    }
+  }, [])
+  return (
+    <div ref={rowRef} data-knock={k.id} style={row}>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <NameAndEnd name={k.name} id={k.id} />
+        <span style={muted}>
+          {addresses.map(address => (
+            <span key={address}>
+              {' · '}
+              <Outside mono>{address}</Outside>
+            </span>
+          ))}
+          {' · '}
+          {t('peers.knockCount', { count: String(k.count) })}
+          {' · '}
+          {t('pcLink.knockLast', { when: ago(k.last_at_ms) })}
+        </span>
+      </span>
+      <Btn testId="pc-knock-add" off={wait.waiting} onClick={() => openDialog({ kind: 'add', prefill: { id: k.id, name: k.name } })}>
+        {t('pcLink.add')}
+      </Btn>
+      <Btn
+        testId="pc-knock-ignore"
+        off={wait.waiting}
+        onClick={() =>
+          void act('knocks', 'peers.ignore', { id: k.id }, { wait, noAnswer: 'pcLink.noAnswerIgnore', notFound: 'pcLink.ignoreGone' })
+        }
+      >
+        <WaitLabel wait={wait} label={t('pcLink.ignore')} busyLabel={t('pcLink.ignoring')} />
+      </Btn>
+    </div>
   )
 }
 
@@ -709,7 +851,6 @@ function MethodRow({
   checked,
   title,
   description,
-  off,
   held,
   blocked,
   onToggle,
@@ -719,7 +860,6 @@ function MethodRow({
   checked: boolean
   title: string
   description: string
-  off: boolean
   held: boolean
   /** The id of the hint line saying why turning on is off — set while a typed value waits. */
   blocked: string | null
@@ -735,7 +875,6 @@ function MethodRow({
           checked={checked}
           labelledBy={titleId}
           describedBy={blocked !== null && !checked ? `${descId} ${blocked}` : descId}
-          off={off}
           held={held}
           blocked={blocked !== null}
           testId={`pc-method-${method}`} onChange={onToggle} />
@@ -757,7 +896,6 @@ function MethodRow({
  */
 function MethodsSection({
   network,
-  busy,
   held,
   drafts,
   dirtyHintId,
@@ -765,7 +903,6 @@ function MethodsSection({
   notice,
 }: {
   network: PeerStateNetwork
-  busy: boolean
   held: boolean
   drafts: NetworkDrafts
   dirtyHintId: string
@@ -797,7 +934,6 @@ function MethodsSection({
         checked={network.lan}
         title={t('pcLink.methodLan')}
         description={t('pcLink.descLan')}
-        off={busy}
         held={held}
         blocked={blockedBy}
         onToggle={toggle('lan')}
@@ -807,7 +943,6 @@ function MethodsSection({
         checked={network.relay_on}
         title={t('pcLink.methodRelay')}
         description={t('pcLink.descRelay')}
-        off={busy}
         held={held}
         blocked={blockedBy}
         onToggle={toggle('relay_on')}
@@ -819,7 +954,6 @@ function MethodsSection({
         checked={network.direct}
         title={t('pcLink.methodDirect')}
         description={t('pcLink.descDirect')}
-        off={busy}
         held={held}
         blocked={blockedBy}
         onToggle={toggle('direct')}
@@ -842,7 +976,6 @@ function MethodsSection({
         checked={network.lookup_on}
         title={t('pcLink.methodLookup')}
         description={t('pcLink.descLookup')}
-        off={busy}
         held={held}
         blocked={blockedBy}
         onToggle={toggle('lookup_on')}
@@ -852,10 +985,10 @@ function MethodsSection({
       <div style={{ ...muted, marginTop: 4 }}>{t('pcLink.sameRelayNote')}</div>
       {applying.length > 0 && (
         <div style={row}>
-          <Btn testId="pc-methods-apply" off={busy} onClick={() => drafts.apply('methods', applying)}>
+          <Btn testId="pc-methods-apply" onClick={() => drafts.apply('methods', applying)}>
             {t('peers.apply')}
           </Btn>
-          <Btn testId="pc-methods-undo" off={busy} onClick={() => drafts.undo(values)}>
+          <Btn testId="pc-methods-undo" onClick={() => drafts.undo(values)}>
             {t('pcLink.undo')}
           </Btn>
         </div>
@@ -866,7 +999,21 @@ function MethodsSection({
   )
 }
 
-function NewKeyRow({ busy, act, notice }: { busy: boolean; act: Act; notice: Notice | undefined }) {
+/**
+ * The new-ID-key action. ★Its wait lives here, not in the confirm★, so the outcome shows when the confirm was cancelled meanwhile. The
+ * confirm stays open while the key is made and closes on the outcome. A new key per call (not a repeat that does nothing), so after no
+ * answer the confirm is not opened again by itself: the line goes to This PC, whose ID row the next push corrects.
+ */
+function NewKeyRow({
+  act,
+  notice,
+  setNotice,
+}: {
+  act: Act
+  notice: Notice | undefined
+  setNotice: (scope: Scope, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) => void
+}) {
+  const wait = useDaemonWait()
   const [asking, setAsking] = useState(false)
   const opener = useRef<HTMLDivElement>(null)
   const wasAsking = useRef(false)
@@ -876,9 +1023,21 @@ function NewKeyRow({ busy, act, notice }: { busy: boolean; act: Act; notice: Not
     wasAsking.current = asking
   }, [asking])
   const close = () => setAsking(false)
+  const make = async () => {
+    const done = await act(null, 'peers.regenerateKey', undefined, {
+      wait,
+      noAnswer: 'pcLink.noAnswerNewKey',
+      admitted: () => setNotice('key', undefined),
+    })
+    if (done === null) return
+    close()
+    setNotice(done.outcome === 'noAnswer' ? 'my' : 'key', done.notice)
+    // A key made now settles what an earlier no-answer said in This PC; any other line there stays.
+    if (done.outcome === 'ok') setNotice('my', shown => (shown?.kind === 'line' && shown.key === 'pcLink.noAnswerNewKey' ? undefined : shown))
+  }
   return (
     <div ref={opener} data-testid="pc-new-key-row" style={{ ...section, borderBottom: 'none', marginTop: 8 }}>
-      <Btn testId="pc-new-key" off={busy} onClick={() => setAsking(true)}>
+      <Btn testId="pc-new-key" off={wait.waiting} onClick={() => setAsking(true)}>
         <span style={{ color: 'var(--status-danger)' }}>{t('pcLink.newKey')}</span>
       </Btn>
       <div style={{ ...muted, marginTop: 4 }}>{t('pcLink.newKeyLine')}</div>
@@ -890,10 +1049,8 @@ function NewKeyRow({ busy, act, notice }: { busy: boolean; act: Act; notice: Not
           line={t('pcLink.newKeyLine')}
           confirmLabel={t('pcLink.newKeyConfirm')}
           onCancel={close}
-          onConfirm={() => {
-            close()
-            void act('key', 'peers.regenerateKey')
-          }}
+          onConfirm={() => void make()}
+          waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />
       )}
     </div>

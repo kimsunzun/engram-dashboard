@@ -4,6 +4,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 
+import { WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
 import { Modal } from '../../../components/ui/Modal'
 import { t } from '../../../i18n'
 import { Btn, MoveClockContext, muted, useGeometry, useHold, type MoveClock } from './peerUi'
@@ -61,6 +62,7 @@ export function ConfirmDialog({
   confirmLabel,
   onCancel,
   onConfirm,
+  waiting,
 }: {
   /** Prefix of the test ids: `-overlay`, `-cancel`, `-confirm`. */
   testId: string
@@ -69,6 +71,11 @@ export function ConfirmDialog({
   confirmLabel: string
   onCancel: () => void
   onConfirm: () => void
+  /**
+   * The lock group the confirmed act waits on, held by the caller so its outcome outlives the dialog: the confirm button is off while
+   * it waits and says `busyLabel` once it shows; Cancel says Close meanwhile.
+   */
+  waiting?: { wait: DaemonWait; busyLabel: string }
 }) {
   const cancel = useRef<HTMLButtonElement>(null)
   const titleId = useId()
@@ -115,11 +122,14 @@ export function ConfirmDialog({
         )}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
           <PlainButton buttonRef={cancel} testId={`${testId}-cancel`} onClick={onCancel}>
-            {t('peers.cancel')}
+            {/* Once the act is sent, this button (and Esc, the backdrop) only closes the dialog — the act goes on. */}
+            {waiting?.wait.waiting ? t('pcLink.close') : t('peers.cancel')}
           </PlainButton>
           <MoveClockContext.Provider value={moveClock}>
-            <Btn guarded off={held} testId={`${testId}-confirm`} onClick={onConfirm}>
-              <span style={{ color: 'var(--status-danger)' }}>{confirmLabel}</span>
+            <Btn guarded off={held || waiting?.wait.waiting} testId={`${testId}-confirm`} onClick={onConfirm}>
+              <span style={{ color: 'var(--status-danger)' }}>
+                {waiting ? <WaitLabel wait={waiting.wait} label={confirmLabel} busyLabel={waiting.busyLabel} /> : confirmLabel}
+              </span>
             </Btn>
           </MoveClockContext.Provider>
         </div>

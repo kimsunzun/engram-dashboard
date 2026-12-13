@@ -9,7 +9,9 @@
 //   applied); any other rejection is `failed`. The caller shows its own line for either and turns its controls back on.
 // ★After unmount nothing is shown★: the label timer clears and the run leaves its `WaitScope`; the outcome, when it comes, is only logged —
 //   an accepted exception to `docs/reference/failure-reporting-conventions.md` rule a, recorded there. `WaitButton` likewise never hands an
-//   outcome to `onOutcome` once it has unmounted.
+//   outcome to `onOutcome` once it has unmounted. The one opt-in exception is [`DaemonWaitOptions.shownWhile`]: a control whose outcome
+//   is shown by something above it (a list row the push can remove) keeps its run in the scope, and the outcome is logged only if that
+//   too is gone.
 
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { LoaderCircle } from 'lucide-react'
@@ -88,8 +90,9 @@ export interface DaemonWait {
 type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<WaitOutcome>; scope: WaitScope | null }
 
 /**
- * Per settled result: its cause, and whether the hook already logged it (its component was gone at the outcome) — so `WaitButton` logs
- * an outcome it cannot deliver exactly when the hook did not, in either unmount order, with the same cause.
+ * Per settled result: its cause, and whether the hook already accounted for it (its component was gone at the outcome: logged, or shown by
+ * the owner of [`DaemonWaitOptions.shownWhile`]) — so `WaitButton` logs an outcome it cannot deliver exactly when the hook did not, in
+ * either unmount order, with the same cause.
  */
 const settled = new WeakMap<object, { cause: unknown; logged: boolean }>()
 
@@ -101,8 +104,19 @@ function logLate(where: string, result: WaitResult<unknown>, error?: unknown): v
   }
 }
 
-export function useDaemonWait(): DaemonWait {
+export interface DaemonWaitOptions {
+  /**
+   * The outcome is shown by the caller's own owner (a list showing a row's outcome), mounted while this returns true. While it does, a run
+   * outlives this control's unmount: it stays in its `WaitScope` until its outcome and is not logged as late. Without it (the default —
+   * a dialog closed during its wait) the run leaves the scope at unmount.
+   */
+  shownWhile?: () => boolean
+}
+
+export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
   const scope = useContext(WaitScopeContext)
+  const shownWhile = useRef(options.shownWhile)
+  shownWhile.current = options.shownWhile
   const [shown, setShown] = useState<{ tag: string | null; showing: boolean } | null>(null)
   // The admission check reads this ref, not state, so a second press before the re-render is refused too.
   const open = useRef<OpenRun | null>(null)
@@ -115,7 +129,7 @@ export function useDaemonWait(): DaemonWait {
       const r = open.current
       if (r !== null) {
         clearTimeout(r.timer)
-        r.scope?.leave(r.outcome)
+        if (!(shownWhile.current?.() ?? false)) r.scope?.leave(r.outcome)
       }
     }
   }, [])
@@ -149,9 +163,10 @@ export function useDaemonWait(): DaemonWait {
       open.current = null
       me.scope?.leave(outcome)
       settle('ok' in result ? 'ok' : 'noAnswer' in result ? 'noAnswer' : 'failed')
+      const shownAbove = !mounted.current && (shownWhile.current?.() ?? false)
       settled.set(result, { cause: error, logged: !mounted.current })
       if (mounted.current) setShown(null)
-      else logLate('control', result, error)
+      else if (!shownAbove) logLate('control', result, error)
       return result
     },
     [scope],

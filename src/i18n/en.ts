@@ -459,6 +459,9 @@ export const en = {
     allowing: 'Allowing…',
     denying: 'Denying…',
     makingNewKey: 'Making a new key…',
+    adopting: 'Adopting…',
+    accepting: 'Accepting…',
+    startingFresh: 'Starting fresh…',
     // When Engram did not answer a control in time — the second sentence says what may have happened.
     noAnswerMethods: 'Engram did not answer in time. The changes may have been saved.',
     noAnswerChange: 'Engram did not answer in time. The change may or may not have been made — check the list.',
@@ -467,6 +470,9 @@ export const en = {
     noAnswerIgnore: 'Engram did not answer in time. The PC may have been ignored.',
     noAnswerAnswer: 'Engram did not answer in time. Your answer may have been recorded.',
     noAnswerNewKey: 'Engram did not answer in time. A new ID may have been made — check This PC.',
+    // When Engram found nothing left to act on (`NOT_FOUND`) — not a failure.
+    noLongerWaiting: 'This request is no longer waiting.',
+    ignoreGone: 'That PC is no longer in the list.',
   },
   // ADR-0394: the PC link's words (the PC connection tab, its dialogs and main's approval popup). Names, IDs and other text that come from
   //   the daemon or an agent are placed into these as values only.

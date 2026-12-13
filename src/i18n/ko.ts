@@ -416,6 +416,9 @@ export const ko = {
     allowing: '허용하는 중…',
     denying: '거부하는 중…',
     makingNewKey: '새 키를 만드는 중…',
+    adopting: '가져오는 중…',
+    accepting: '받아들이는 중…',
+    startingFresh: '새로 시작하는 중…',
     noAnswerMethods: 'Engram이 제때 응답하지 않았습니다. 변경 사항이 저장되었을 수 있습니다.',
     noAnswerChange: 'Engram이 제때 응답하지 않았습니다. 변경되었을 수도 있고 아닐 수도 있습니다 — 목록을 확인하세요.',
     noAnswerName: 'Engram이 제때 응답하지 않았습니다. 이름이 바뀌었을 수 있습니다.',
@@ -423,6 +426,8 @@ export const ko = {
     noAnswerIgnore: 'Engram이 제때 응답하지 않았습니다. 이 PC가 무시되었을 수 있습니다.',
     noAnswerAnswer: 'Engram이 제때 응답하지 않았습니다. 응답이 기록되었을 수 있습니다.',
     noAnswerNewKey: 'Engram이 제때 응답하지 않았습니다. 새 ID가 만들어졌을 수 있습니다 — 현재 PC를 확인하세요.',
+    noLongerWaiting: '이 요청은 더 이상 대기 중이 아닙니다.',
+    ignoreGone: '그 PC는 더 이상 목록에 없습니다.',
   },
   peers: {
     refresh: '새로 고침',
