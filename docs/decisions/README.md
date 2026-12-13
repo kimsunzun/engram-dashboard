@@ -494,3 +494,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0488](0488-what-s525-u5b-1-settled-on-the-real-adapters-shim-following.md) | What S52.5 U5b-1 settled on the real adapters: shim following, the recorder and the live lane | Accepted |
 | [0501](0501-what-s525-u5b-2-settled-in-the-switch-to-acp-chat-release.md) | What S52.5 U5b-2 settled in the switch to ACP chat: release runtime files, codex streamed output and the cancel live check | Accepted |
 | [0504](0504-what-s525-u6-settled-in-the-preparing-flow-opener-tickets.md) | What S52.5 U6 settled in the Preparing flow: opener tickets, stop and delete order, the runtime failure record and the connection marker | Accepted |
+| [0510](0510-what-s525-u7-settled-in-removing-the-native-chat-paths-the.md) | What S52.5 U7 settled in removing the native chat paths: the test stand-in harness, the rehosted daemon bins and what stays producer-less | Accepted |
