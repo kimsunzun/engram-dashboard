@@ -40,7 +40,7 @@ import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { GraphShowRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showAgentLink } from '../../commands/agentLinks'
-import ContextMenu from '../../components/ui/ContextMenu'
+import ContextMenu, { type ContextMenuPlace } from '../../components/ui/ContextMenu'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { isMenuKey } from '../../lib/contextMenuKey'
@@ -133,8 +133,7 @@ interface Banner {
 
 /** An open node menu: where it opens, and the node's name and location. */
 interface NodeMenu {
-  x: number
-  y: number
+  at: ContextMenuPlace
   name: string
   location: NodeLocation
 }
@@ -530,8 +529,9 @@ function GraphView({ slotId }: { slotId: string }) {
       const el = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
       const id = el?.dataset.id
       if (el == null || id === undefined) return
+      // The node's rectangle, not a point: a point with no room below flips to just above itself, over the node.
       const box = el.getBoundingClientRect()
-      if (openNodeMenu(id, box.left, box.bottom, el)) {
+      if (openNodeMenu(id, { rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } }, el)) {
         event.preventDefault()
         event.stopPropagation()
       }
@@ -547,17 +547,18 @@ function GraphView({ slotId }: { slotId: string }) {
   }
 
   /**
-   * Opens node `id`'s menu at (x, y) when it has a location; `false` = it has none (a Missing or Unknown node, a folder entry),
-   * so the right-click goes on to the slot's own menu. The node takes the focus first, so closing the menu puts it back there.
+   * Opens node `id`'s menu at `at` (a right-click's point, or the node's rectangle from the keyboard) when it has a location;
+   * `false` = it has none (a Missing or Unknown node, a folder entry), so the right-click goes on to the slot's own menu. The node
+   * takes the focus first, so closing the menu puts it back there.
    */
-  const openNodeMenu = (id: string, x: number, y: number, from: HTMLElement | null): boolean => {
+  const openNodeMenu = (id: string, at: ContextMenuPlace, from: HTMLElement | null): boolean => {
     const row = graphRef.current?.nodes.get(id)
     const location = row === undefined ? null : nodeLocation(row)
     if (row === undefined || location === null) return false
     from?.focus()
     menuFrom.current = from
     setHover(null)
-    setMenu({ x, y, name: row.name, location })
+    setMenu({ at, name: row.name, location })
     return true
   }
 
@@ -679,7 +680,7 @@ function GraphView({ slotId }: { slotId: string }) {
           onNodeDoubleClick={(_, node) => onFocus(node.id)}
           onNodeContextMenu={(event, node) => {
             const from = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
-            if (!openNodeMenu(node.id, event.clientX, event.clientY, from)) return
+            if (!openNodeMenu(node.id, { x: event.clientX, y: event.clientY }, from)) return
             event.preventDefault()
             // The node menu replaces the slot's own (`LayoutLeaf`) here.
             event.stopPropagation()
@@ -735,8 +736,7 @@ function GraphView({ slotId }: { slotId: string }) {
         //   the slot's own menu.
         <div style={{ display: 'contents' }} onContextMenu={stopContextMenu}>
           <ContextMenu
-            x={menu.x}
-            y={menu.y}
+            {...menu.at}
             markerPrefix="graph-node-menu"
             onClose={closeMenu}
             items={[{ id: 'go-to-location', label: t('graphLinks.goToLocation'), onSelect: () => goTo(menu) }]}

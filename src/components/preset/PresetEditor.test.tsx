@@ -169,6 +169,16 @@ describe('PresetEditor — the head and the sections drawn from preset.get', () 
     expect(screen.queryByText('Not in the reference graph')).toBeNull()
   })
 
+  it('the head row that holds the name and Graph · undo · redo · Save is set to wrap', async () => {
+    // jsdom lays nothing out: this pins the wrap on the row that holds both the name and the buttons; the narrow pane itself is a live check.
+    await mount()
+    const name = within(screen.getByRole('region', { name: 'Preset p' })).getByRole('heading', { level: 2 })
+    const head = name.parentElement!
+    expect(head.contains(screen.getByRole('button', { name: /Graph/ }))).toBe(true)
+    expect(head.contains(saveButton())).toBe(true)
+    expect(head.className.split(' ')).toContain('flex-wrap')
+  })
+
   it('a read-only preset keeps Graph, with no undo, redo or Save', async () => {
     await mount({ readOnly: true })
     expect(screen.getByRole('button', { name: /Graph/ })).toBeTruthy()

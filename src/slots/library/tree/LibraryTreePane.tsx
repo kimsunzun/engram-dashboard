@@ -236,8 +236,9 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           label={t('libraryTree.more')}
           onClick={e => {
             const r = e.currentTarget.getBoundingClientRect()
+            // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
             setMenu({
-              at: { x: r.left, y: r.bottom },
+              at: { rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } },
               items: [
                 {
                   id: 'show-builtin',

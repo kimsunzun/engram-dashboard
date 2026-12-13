@@ -12,7 +12,8 @@ export const MIN_ZOOM = 0.1
 export const MAX_ZOOM = 2
 /** A fit never zooms in past this, so fitting one or two nodes does not blow them up. */
 export const MAX_FIT_ZOOM = 1.25
-const FIT_PADDING = 0.12
+/** Margin around a fit, per side. A bare number is pixels to `getViewportForBounds` (it floors it), so 0.12 would be no margin. */
+const FIT_PADDING = '12%'
 
 export interface Size {
   width: number

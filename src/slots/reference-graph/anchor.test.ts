@@ -181,6 +181,25 @@ describe('fitViewport', () => {
     expect(fitViewport(['nope'], new Map(), SIZE)).toBeNull()
   })
 
+  it('a fit keeps a 12% margin between the nodes and the canvas edges', () => {
+    const wide = new Map([
+      ['a', { x: 0, y: 0 }],
+      ['b', { x: 2000, y: 0 }],
+    ])
+    const w = fitViewport(wide.keys(), wide, SIZE)!
+    const marginX = Math.floor(SIZE.width * 0.12)
+    expect(w.x).toBeGreaterThanOrEqual(marginX - 1)
+    expect((2000 + NODE_WIDTH) * w.zoom + w.x).toBeLessThanOrEqual(SIZE.width - marginX + 1)
+    const tall = new Map([
+      ['a', { x: 0, y: 0 }],
+      ['b', { x: 0, y: 1000 }],
+    ])
+    const t = fitViewport(tall.keys(), tall, SIZE)!
+    const marginY = Math.floor(SIZE.height * 0.12)
+    expect(t.y).toBeGreaterThanOrEqual(marginY - 1)
+    expect((1000 + NODE_HEIGHT) * t.zoom + t.y).toBeLessThanOrEqual(SIZE.height - marginY + 1)
+  })
+
   // The minimap sits 15 px in from the bottom-right corner (React Flow's panel margin), MINIMAP_SIZE large.
   const underMinimap = (vp: { x: number; y: number; zoom: number }, right: number, bottom: number) =>
     right * vp.zoom + vp.x > SIZE.width - MINIMAP_SIZE.width - 15 && bottom * vp.zoom + vp.y > SIZE.height - MINIMAP_SIZE.height - 15
@@ -192,7 +211,7 @@ describe('fitViewport', () => {
     ])
     const right = 2000 + NODE_WIDTH
     const bottom = 1000 + NODE_HEIGHT
-    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, SIZE.width, SIZE.height, 0.1, 1.25, 0.12)
+    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, SIZE.width, SIZE.height, 0.1, 1.25, '12%')
     expect(underMinimap(plain, right, bottom)).toBe(true)
     const vp = fitViewport(['a', 'b'], positions, SIZE)!
     expect(underMinimap(vp, right, bottom)).toBe(false)
@@ -200,56 +219,57 @@ describe('fitViewport', () => {
   })
 
   it('when neither reserving fit can hold the nodes (zoom floor), the plain fit is kept — no clipped side fit (A9 FIX 1)', () => {
-    // About a hundred unlinked items in a small canvas: the plain fit sits just above the 0.1 zoom floor (about 0.101) and both
-    //   reserving fits hit the floor, where they cannot hold the nodes.
+    // About a hundred unlinked items in a small canvas: the plain fit clamps to the 0.1 zoom floor (inside the margin it would be
+    //   about 0.077) and both reserving fits hit the floor too, where they cannot hold the nodes.
     const small = { width: 220, height: 150 }
     const positions = new Map(Array.from({ length: 100 }, (_, i) => [`n${i}`, { x: (i % 10) * 220, y: Math.floor(i / 10) * 70 }] as const))
     const right = 9 * 220 + NODE_WIDTH
     const bottom = 9 * 70 + NODE_HEIGHT
-    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, small.width, small.height, 0.1, 1.25, 0.12)
+    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, small.width, small.height, 0.1, 1.25, '12%')
     expect(plain.zoom).toBeCloseTo(0.1)
     expect(fitViewport(positions.keys(), positions, small)).toEqual(plain)
   })
 
-  it('a reserving fit that holds the nodes exactly is kept despite float noise (four unlinked items, 546×204 — A9 FIX round 3)', () => {
-    // The unused block's layout of four items (layout.ts): two columns 20 apart, two rows 14 apart.
-    const size = { width: 546, height: 204 }
+  it('a reserving fit at the zoom floor that holds the nodes exactly is kept despite float noise (401×51 nodes, 175.1×100 — A9 FIX round 3)', () => {
+    // With the fit's margin a reserving fit fills its area only at the 0.1 zoom floor: beside the minimap is 40.1 px wide and the
+    //   401 px of nodes draw 40.1 px there, which computes a hair past.
+    const size = { width: 175.1, height: 100 }
     const positions = new Map([
       ['a', { x: 0, y: 0 }],
-      ['b', { x: NODE_WIDTH + 20, y: 0 }],
-      ['c', { x: 0, y: NODE_HEIGHT + 14 }],
-      ['d', { x: NODE_WIDTH + 20, y: NODE_HEIGHT + 14 }],
+      ['b', { x: 401 - NODE_WIDTH, y: 51 - NODE_HEIGHT }],
     ])
-    const right = 2 * NODE_WIDTH + 20
-    const bottom = 2 * NODE_HEIGHT + 14
+    const right = 401
+    const bottom = 51
     // How far the drawn nodes reach into the minimap's box (the smaller of the two overlaps; 0 = clear).
     const intrusion = (vp: { x: number; y: number; zoom: number }) =>
       Math.max(
         0,
         Math.min(right * vp.zoom + vp.x - (size.width - MINIMAP_SIZE.width - 15), bottom * vp.zoom + vp.y - (size.height - MINIMAP_SIZE.height - 15)),
       )
-    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, size.width, size.height, 0.1, 1.25, 0.12)
+    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, size.width, size.height, 0.1, 1.25, '12%')
     expect(intrusion(plain)).toBeGreaterThan(50)
     const vp = fitViewport(positions.keys(), positions, size)!
     expect(vp).not.toEqual(plain)
+    expect(vp.zoom).toBe(0.1)
     // getViewportForBounds places the bounds 1 px in from the area's edge, so a fit that fills its area ends 1 px past it.
     expect(intrusion(vp)).toBeLessThanOrEqual(1)
   })
 
-  it('a reserving fit short of its area by more than float error is not held: the plain fit stays (100 unused items, 270×153.25 — A9 FIX round 4)', () => {
+  it('a reserving fit short of its area by more than float error is not held: the plain fit stays (100 unused items, 330×153.25 — A9 FIX round 4)', () => {
     // The unused block's layout of 100 items (layout.ts): ten columns 210 apart, ten rows 60 apart — 2080 × 586.
-    const size = { width: 270, height: 153.25 }
+    const size = { width: 330, height: 153.25 }
     const positions = new Map(Array.from({ length: 100 }, (_, i) => [`n${i}`, { x: (i % 10) * 210, y: Math.floor(i / 10) * 60 }] as const))
     const right = 9 * 210 + NODE_WIDTH
     const bottom = 9 * 60 + NODE_HEIGHT
-    // Above the minimap: 58.25 px high, the nodes 58.6 px at the 0.1 floor — 0.35 px short, which must not count as held.
-    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, size.width, size.height, 0.1, 1.25, 0.12)
+    // Above the minimap: 58.25 px high, the nodes 58.6 px at the 0.1 floor — 0.35 px short, which must not count as held. Beside it:
+    //   195 px wide, the nodes 208 px at the floor.
+    const plain = getViewportForBounds({ x: 0, y: 0, width: right, height: bottom }, size.width, size.height, 0.1, 1.25, '12%')
     expect(plain.zoom).toBeGreaterThan(0.12)
     expect(fitViewport(positions.keys(), positions, size)).toEqual(plain)
   })
 
   it('a fit clear of the minimap is the plain fit', () => {
     const vp = fitViewport(['a'], new Map([['a', { x: 0, y: 0 }]]), SIZE)!
-    expect(vp).toEqual(getViewportForBounds({ x: 0, y: 0, width: NODE_WIDTH, height: NODE_HEIGHT }, SIZE.width, SIZE.height, 0.1, 1.25, 0.12))
+    expect(vp).toEqual(getViewportForBounds({ x: 0, y: 0, width: NODE_WIDTH, height: NODE_HEIGHT }, SIZE.width, SIZE.height, 0.1, 1.25, '12%'))
   })
 })

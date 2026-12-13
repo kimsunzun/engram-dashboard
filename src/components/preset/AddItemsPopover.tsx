@@ -17,7 +17,7 @@
 //   already added — and the ordinary results leave it out. Each pick enters the agent's edit queue when it is picked (ADR-0503 d9).
 // The result line: a success goes after RESULT_CLEAR_MS or at the next edit; a warning stays until the next action.
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
@@ -28,7 +28,7 @@ import { escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
-import { readLibraryView, refreshLibraryViewStates, useLibrarySelection } from '../../slots/library/libraryViewStore'
+import { readLibraryViewFresh, useLibrarySelection } from '../../slots/library/libraryViewStore'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
 import { BUILT_IN_DEFAULT } from './agentTarget'
@@ -376,16 +376,19 @@ export function usePresetAdding({
     const row = latest.current.selected
     return row !== null && row.section === section && row.chain.length === 0 ? row.path : null
   }
-  // A draft add dispatched but not drawn yet — forgotten at the first render with other lists (the reducer has applied it by then).
-  //   Forgotten at that render, not compared later: an undo brings an earlier lists object back.
-  const pendingAdds = useRef<{ lists: DraftLists | null; paths: Set<string> }>({ lists, paths: new Set() })
-  if (pendingAdds.current.lists !== lists) pendingAdds.current = { lists, paths: new Set() }
+  // A draft add dispatched but not drawn yet — forgotten when other lists are committed (the reducer has applied it by then).
+  //   Forgotten at that commit, not compared later: an undo brings an earlier lists object back. At the commit, not during the
+  //   render: a render React abandons would forget adds its lists never showed.
+  const pendingAdds = useRef<Set<string>>(new Set())
+  useLayoutEffect(() => {
+    pendingAdds.current = new Set()
+  }, [lists])
   const notDrawn = (section: EntrySection, paths: readonly string[]) => {
-    for (const path of paths) pendingAdds.current.paths.add(`${section}:${path}`)
+    for (const path of paths) pendingAdds.current.add(`${section}:${path}`)
   }
   const present = (section: EntrySection) => {
     const paths = (latest.current.lists?.[section] ?? []).map(e => e.path)
-    const pending = [...pendingAdds.current.paths].filter(key => key.startsWith(`${section}:`)).map(key => key.slice(section.length + 1))
+    const pending = [...pendingAdds.current].filter(key => key.startsWith(`${section}:`)).map(key => key.slice(section.length + 1))
     return new Set([...paths, ...pending])
   }
 
@@ -427,9 +430,10 @@ export function usePresetAdding({
    * path's own row (a read that fails skips only its path — R24). Started at the click, so the selection taken is the clicked one.
    */
   const readSelection = async (section: EntrySection, number: number): Promise<SelectionRead> => {
-    const failed = await refreshLibraryViewStates()
-    if (failed !== null) return { failed: t('presetEditorC.selectionReadFailed', { n: String(number), why: escapeControls(failed) }) }
-    const view = readLibraryView(number)
+    // The view from this read itself: a newer notice that landed before its reply holds a selection made after the click.
+    const fresh = await readLibraryViewFresh(number)
+    if ('failed' in fresh) return { failed: t('presetEditorC.selectionReadFailed', { n: String(number), why: escapeControls(fresh.failed) }) }
+    const { view } = fresh
     if (view === null) {
       return { failed: t('presetEditorC.selectionReadFailed', { n: String(number), why: t('presetEditorC.whyNoSelection') }) }
     }

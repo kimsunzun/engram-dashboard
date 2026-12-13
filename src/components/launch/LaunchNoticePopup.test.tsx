@@ -48,7 +48,8 @@ class FakeIntersectionObserver {
   }
   observe(target: Element): void {
     this.targets.push(target)
-    if (observedInView) this.callback([{ isIntersecting: true, intersectionRatio: 1, target }])
+    // Like the browser's, the first observation always reports — not intersecting when out of view.
+    this.callback([{ isIntersecting: observedInView, intersectionRatio: observedInView ? 1 : 0, target }])
   }
   disconnect(): void {
     this.targets.length = 0
@@ -472,6 +473,27 @@ describe('LaunchNoticePopup — the 12 s timer', () => {
     advance(LAUNCH_NOTICE_HIDE_MS - 1)
     expect(popupOf('a1')).not.toBeNull()
     advance(1)
+    expect(popupOf('a1')).toBeNull()
+  })
+
+  // ADR-0503 d3: the in-view measurement belongs to the revision it was taken for — a replacement is not displayed on the
+  //   strength of the rows it replaced.
+  it('a replacement for a displayed popup is not displayed until at least half of it is measured in view', () => {
+    mount()
+    show('a1', [ROW], 'tok-1')
+    expect(busCommand).toHaveBeenCalledTimes(1)
+    observedInView = false
+    show('a1', [ROW2], 'tok-2')
+    expect(popupOf('a1')!.textContent).toContain(launchNoticeText(ROW2))
+    advance(LAUNCH_NOTICE_HIDE_MS * 3)
+    expect(popupOf('a1')).not.toBeNull()
+    expect(busCommand).toHaveBeenCalledTimes(1)
+    visiblePart('a1', 0.49)
+    expect(busCommand).toHaveBeenCalledTimes(1)
+    visiblePart('a1', 0.5)
+    expect(busCommand).toHaveBeenCalledTimes(2)
+    expect(busCommand).toHaveBeenLastCalledWith('agent.noticesShown', { target: 'a1', token: 'tok-2' })
+    advance(LAUNCH_NOTICE_HIDE_MS)
     expect(popupOf('a1')).toBeNull()
   })
 

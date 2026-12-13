@@ -6,7 +6,7 @@
 //   for every stream. Listening starts before the read, so no notice can fall between them.
 // `library-view:updated` reaches only windows showing that number, so a number shown later can hold a stale copy: every library slot
 //   re-reads `view_states` when it mounts (`refreshLibraryViewStates`). The selection summary (`library-views:selection`, one stream)
-//   reaches every window; the preset editor's ⇐ reads it, and re-reads `view_states` before it takes the paths of another number.
+//   reaches every window; the preset editor's ⇐ reads it, and takes the paths of another number from a fresh `view_states` read.
 // ADR-0428
 
 import { invoke } from '@tauri-apps/api/core'
@@ -63,10 +63,14 @@ let collapseRev = -1
 let selectionRev = -1
 let installing: Promise<boolean> | null = null
 
+function viewOf(notice: LibraryViewNotice): LibraryView {
+  return { state: notice.state, canBack: notice.can_back, canForward: notice.can_forward }
+}
+
 function applyView(notice: LibraryViewNotice): void {
   if (notice.revision <= (viewRevs.get(notice.number) ?? -1)) return
   viewRevs.set(notice.number, notice.revision)
-  const view = { state: notice.state, canBack: notice.can_back, canForward: notice.can_forward }
+  const view = viewOf(notice)
   useStore.setState(s => ({ views: { ...s.views, [notice.number]: view } }))
 }
 
@@ -100,23 +104,44 @@ function isSelectionNotice(raw: unknown): raw is LibrarySelection {
   return typeof n?.revision === 'number' && Array.isArray(n.libraries)
 }
 
-/**
- * Reads the whole view state from the shell and applies what is newer than what this window holds. A failure is kept in
- * `readError` (and logged) — the slot shows it — and is also what this resolves to; `null` = the read succeeded.
- */
-export async function refreshLibraryViewStates(ipc: LibraryViewIpc = tauriIpc): Promise<string | null> {
+/** Reads the whole view state and applies what is newer than what this window holds; a failure is kept in `readError` and logged. */
+async function readViewStates(ipc: LibraryViewIpc): Promise<{ read: ViewStates } | { failed: string }> {
   try {
     const read = await ipc.invoke<ViewStates>(CMD_VIEW_STATES)
     for (const library of read.libraries) applyView(library)
     applyCollapse(read.revision, read.library_collapse)
     applySelection(read.selection)
     useStore.setState({ readError: null })
-    return null
+    return { read }
   } catch (e) {
     console.error(`[libraryViewStore] ${CMD_VIEW_STATES} failed: ${String(e)}`)
     useStore.setState({ readError: String(e) })
-    return String(e)
+    return { failed: String(e) }
   }
+}
+
+/**
+ * Reads the whole view state from the shell and applies what is newer than what this window holds. A failure is kept in
+ * `readError` (and logged) — the slot shows it — and is also what this resolves to; `null` = the read succeeded.
+ */
+export async function refreshLibraryViewStates(ipc: LibraryViewIpc = tauriIpc): Promise<string | null> {
+  const outcome = await readViewStates(ipc)
+  return 'failed' in outcome ? outcome.failed : null
+}
+
+/**
+ * Reads the whole view state as [`refreshLibraryViewStates`] does, and answers library `number`'s view from that read itself
+ * (`null` = the read holds no such number) — not from this window's copy, where a newer notice that landed before the reply
+ * wins. `failed` = the read's failure.
+ */
+export async function readLibraryViewFresh(
+  number: number,
+  ipc: LibraryViewIpc = tauriIpc,
+): Promise<{ view: LibraryView | null } | { failed: string }> {
+  const outcome = await readViewStates(ipc)
+  if ('failed' in outcome) return outcome
+  const library = outcome.read.libraries.find(l => l.number === number)
+  return { view: library === undefined ? null : viewOf(library) }
 }
 
 /**
@@ -161,11 +186,6 @@ export function installLibraryViewStore(ipc: LibraryViewIpc = tauriIpc): Promise
 /** Library `number`'s view as the shell last sent it — `null` until the first read or notice for it. */
 export function useLibraryView(number: number): LibraryView | null {
   return useStore(s => s.views[number] ?? null)
-}
-
-/** Library `number`'s view as this window holds it now, outside render — `null` when it holds none. */
-export function readLibraryView(number: number): LibraryView | null {
-  return useStore.getState().views[number] ?? null
 }
 
 /** The selection summary (`library-views:selection`) as the shell last sent it — `null` until the first read or notice. */

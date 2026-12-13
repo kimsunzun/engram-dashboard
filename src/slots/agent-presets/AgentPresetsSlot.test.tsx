@@ -26,10 +26,12 @@ const shell = vi.hoisted(() => ({
   listeners: new Map<string, (payload: unknown) => void>(),
   collapse: { working_folder: false, presets: false },
   revision: 1,
+  listenFails: false,
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (event: string, handler: (e: { payload: unknown }) => void) => {
+    if (shell.listenFails) throw new Error('no ipc')
     shell.listeners.set(event, payload => handler({ payload }))
     return () => shell.listeners.delete(event)
   },
@@ -43,6 +45,8 @@ globalThis.IntersectionObserver = class {
 import { BusCommandError } from '../../api/agentClient'
 import type { AgentPresetsOk, PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { __resetRegistryForTest, register } from '../../commands/registry'
+import { setLanguage } from '../../i18n'
+import { ko } from '../../i18n/ko'
 import { clearLibraryQueriesForTest } from '../library/libraryQueries'
 import AgentPresetsSlot from './AgentPresetsSlot'
 import { resetAgentPresetsCollapseForTest } from './agentPresetsCollapse'
@@ -141,6 +145,7 @@ beforeEach(() => {
   })
   shell.collapse = { working_folder: false, presets: false }
   shell.revision = 1
+  shell.listenFails = false
   shell.listeners.clear()
   shell.invoke.mockReset()
   shell.invoke.mockImplementation(async (cmd, args) => {
@@ -479,6 +484,28 @@ describe('AgentPresetsSlot — the area fold', () => {
     expect(within(area('Presets')).getByRole('button', { name: 'Presets' }).getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByText(/^The area could not be folded: /)).toBeTruthy()
   })
+
+  it('says which way the refused press went, in Korean too: opening a folded area, folding an open one', async () => {
+    setLanguage('ko')
+    try {
+      shell.collapse = { working_folder: false, presets: true }
+      await mount()
+      const refuse = () =>
+        shell.invoke.mockImplementationOnce(async () => {
+          throw { code: 'CONFLICT', message: 'full', retry: 'never' }
+        })
+      refuse()
+      fireEvent.click(area('Presets').querySelector<HTMLElement>('[aria-expanded="false"]')!)
+      await advance()
+      expect(screen.getByText((text) => text.startsWith(ko.agentPresets.openFailed.split('{why}')[0]))).toBeTruthy()
+      refuse()
+      fireEvent.click(area('WorkingFolder').querySelector<HTMLElement>('[aria-expanded="true"]')!)
+      await advance()
+      expect(screen.getByText((text) => text.startsWith(ko.agentPresets.collapseFailed.split('{why}')[0]))).toBeTruthy()
+    } finally {
+      setLanguage('en')
+    }
+  })
 })
 
 describe('AgentPresetsSlot — the Graph button and the re-fetch causes', () => {
@@ -627,6 +654,45 @@ describe('AgentPresetsSlot — folding keeps what an area holds', () => {
     act(() => shell.listeners.get('agent-presets:collapse')?.({ revision: shell.revision, state }))
   }
 
+  it("Esc on a row's menu whose row a fold from elsewhere hid hands the focus to the editor, not <body>", async () => {
+    await mount()
+    fireEvent.click(row('review.yaml'))
+    await advance()
+    const opener = row('rules.md')
+    opener.focus()
+    fireEvent.keyDown(opener, { key: 'F10', shiftKey: true })
+    // The menu takes the focus one frame after it opens.
+    await act(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+    })
+    expect(document.activeElement?.getAttribute('role')).toBe('menu')
+    sendFold({ working_folder: false, presets: true })
+    // jsdom lays nothing out, so the hidden row would still take the focus; a browser does not focus an element it does not render.
+    opener.focus = () => {}
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Presets of reviewer' }))
+  })
+
+  it('a "could not redraw" line goes when a late notice draws the area as asked', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await mount()
+    const answerShell = shell.invoke.getMockImplementation()!
+    // The shell takes the fold, but its notice went out before this window's listener took hold; the read after it fails.
+    shell.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'view_states') throw new Error('no read')
+      if (cmd === 'library_screen_command') return { working_folder: false, presets: true }
+      return answerShell(cmd, args)
+    })
+    fireEvent.click(within(area('Presets')).getByRole('button', { name: 'Presets' }))
+    await advance()
+    expect(screen.getByText('Folded, but this window could not redraw it: no read')).toBeTruthy()
+    sendFold({ working_folder: false, presets: true })
+    expect(within(area('Presets')).getByRole('button', { name: 'Presets' }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText(/could not redraw/)).toBeNull()
+    error.mockRestore()
+  })
+
   it('a fold from elsewhere keeps the typed folder and moves the focus from the field to the area head', async () => {
     await mount()
     act(() => folderInput().focus())
@@ -676,7 +742,7 @@ describe('AgentPresetsSlot — folding keeps what an area holds', () => {
     })
     fireEvent.click(within(problemList()!).getByRole('button'))
     await advance()
-    expect(screen.getByText(/^The area could not be folded: /)).toBeTruthy()
+    expect(screen.getByText(/^The area could not be opened: /)).toBeTruthy()
     // Opened later by another hand: nothing jumps.
     sendFold({ working_folder: false, presets: false })
     await advance()
@@ -688,6 +754,28 @@ describe('AgentPresetsSlot — folding keeps what an area holds', () => {
     await advance()
     expect(row('review.yaml').getAttribute('data-expanded')).toBe('true')
     expect(document.activeElement).toBe(row('rules.md'))
+  })
+
+  it('a problem line in a folded area whose open can be followed neither by a listener nor by a read says why', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const broken: ProblemRow = { kind: 'broken', item: 'team/rules.md', via: [ATTACHED], code: 'yaml-syntax', args: {} }
+    answer('agent.presets', agentView({ problems: [broken] }))
+    shell.listenFails = true
+    await mount()
+    // No listener: the read after the write draws the fold.
+    fireEvent.click(within(area('Presets')).getByRole('button', { name: 'Presets' }))
+    await advance()
+    expect(within(area('Presets')).getByRole('button', { name: 'Presets' }).getAttribute('aria-expanded')).toBe('false')
+    const answerShell = shell.invoke.getMockImplementation()!
+    shell.invoke.mockImplementation(async (cmd, args) => (cmd === 'view_states' ? Promise.reject(new Error('no read')) : answerShell(cmd, args)))
+    fireEvent.click(within(problemList()!).getByRole('button'))
+    await advance()
+    expect(shellCalls('library_screen_command').slice(-1)[0]).toEqual([
+      'library_screen_command',
+      { name: 'agentPresets.setCollapse', args: { area: 'Presets', collapsed: false } },
+    ])
+    expect(screen.getByText('Opened, but this window could not redraw it: no read')).toBeTruthy()
+    error.mockRestore()
   })
 })
 

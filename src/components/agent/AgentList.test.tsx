@@ -881,8 +881,8 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
   })
 
   // ADR-0491 (T-112): the double-click's reply reaches the launch entry points — the notices of a start, the reasons of a block — and
-  //   the row keeps the daemon's text for a block, as it did when the shell carrier folded the block to text.
-  it('double-click → the launch notices and a block reach the launch entry points; the row keeps the refusal text', async () => {
+  //   the row words a block from its reasons, as the block window does.
+  it('double-click → the launch notices and a block reach the launch entry points; the row words the block from its reasons', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, line: null, text: 'Notice: …' }
@@ -902,7 +902,8 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
     await flush()
     await flush()
     expect(info).toHaveBeenCalledWith('[launchBlocked] agent=p1 created=none reasons=1 codes=preset-cycle')
-    expect(rowOf('p1').outerHTML).toContain(t('agent.activateFailed', { err: 'launch blocked: error team/p.yaml (preset-cycle)' }))
+    expect(rowOf('p1').outerHTML).toContain(t('agent.activateFailed', { err: blockReasonText(reason) }))
+    expect(rowOf('p1').outerHTML).not.toContain('launch blocked: error team/p.yaml (preset-cycle)')
     expect(rowOf('p1').outerHTML).not.toContain('LaunchRefusedError')
     // The refusal's rows carry args (a pass-through override can hold a credential) — the error log gets its name, count, first codes and created agent, never its message or rows.
     expect(error.mock.calls.flat().some((arg) => arg instanceof LaunchRefusedError)).toBe(false)
@@ -1145,8 +1146,9 @@ describe('AgentList — language switch', () => {
     })
   })
 
-  const rowTitle = (id: string) =>
-    (document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement).getAttribute('title')
+  // The full error line's hover — a running row's own hover stays its working folder.
+  const errorTitle = (id: string) =>
+    document.querySelector(`[data-agent-row="${id}"] [data-agent-row-error]`)?.getAttribute('title')
 
   /** Stands in for `App`, which re-renders the tree on a switch — AgentList itself does not subscribe. */
   function Root() {
@@ -1160,14 +1162,14 @@ describe('AgentList — language switch', () => {
     render(<Root />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
     fireEvent.click(screen.getByText('Open'))
-    expect(rowTitle('a1')).toBe('Open failed: no active view or focused slot.')
+    expect(errorTitle('a1')).toBe('Open failed: no active view or focused slot.')
 
     act(() => {
       setLanguage('ko')
     })
 
-    expect(rowTitle('a1')).toBe(t('agent.openFailedNoSlot'))
-    expect(rowTitle('a1')).not.toBe('Open failed: no active view or focused slot.')
+    expect(errorTitle('a1')).toBe(t('agent.openFailedNoSlot'))
+    expect(errorTitle('a1')).not.toBe('Open failed: no active view or focused slot.')
   })
 
   it('an error with a raw cause keeps the cause and translates the frame', async () => {
@@ -1179,14 +1181,14 @@ describe('AgentList — language switch', () => {
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve()
     })
-    expect(rowTitle('a1')).toBe('Stop failed: Error: boom')
+    expect(errorTitle('a1')).toBe('Stop failed: Error: boom')
 
     act(() => {
       setLanguage('ko')
     })
 
-    expect(rowTitle('a1')).toBe(t('agent.killFailed', { err: 'Error: boom' }))
-    expect(rowTitle('a1')).not.toBe('Stop failed: Error: boom')
+    expect(errorTitle('a1')).toBe(t('agent.killFailed', { err: 'Error: boom' }))
+    expect(errorTitle('a1')).not.toBe('Stop failed: Error: boom')
   })
 
   it('a draft being edited is not saved by a switch (a blank-path name changes language under it)', () => {
@@ -1475,7 +1477,7 @@ describe('block window on a refused launch (12a hand-over · ADR-0497)', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('show_launch_blocked', { agentId: 'p1', anchor: { x: 12, y: 34, w: 220, h: 28 } })
     expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
-    expect(rowOf('p1').querySelector('[data-agent-row-error]')?.textContent).toBe('launch blocked')
+    expect(rowOf('p1').querySelector('[data-agent-row-error]')?.textContent).toBe(t('agentTree.blockReasonCauseFirst', { reason: t('launch.presetCycle'), subject: 'team/p.yaml' }))
     rect.mockRestore()
     vi.mocked(console.error).mockRestore()
     vi.mocked(console.info).mockRestore()
@@ -1506,7 +1508,7 @@ describe('block window on a refused launch (12a hand-over · ADR-0497)', () => {
     fireEvent.doubleClick(rowOf('p1'))
     await flush()
     expect(warn).toHaveBeenCalledWith('[show_launch_blocked] request failed agent=p1 code=NOT_FOUND')
-    expect(rowOf('p1').querySelector('[data-agent-row-error]')?.textContent).toBe('launch blocked')
+    expect(rowOf('p1').querySelector('[data-agent-row-error]')?.textContent).toBe(t('agentTree.blockReasonCauseFirst', { reason: t('launch.presetCycle'), subject: 'team/p.yaml' }))
     warn.mockRestore()
     vi.mocked(console.error).mockRestore()
   })
@@ -1799,7 +1801,7 @@ describe('agent tree polish (S25 edition 1)', () => {
 
     expect(glyphOf('a2').dataset.agentGlyphShape).toBe('filled-circle')
     expect(omissionMarkOf('a2')).toBeNull()
-    expect(rowOf('a2').getAttribute('title')).toBe(t('presetEditor.skippedLine', { reason: blockReasonText(skipped) }))
+    expect(rowOf('a2').getAttribute('title')).toBe(`C:\\x\n${t('presetEditor.skippedLine', { reason: blockReasonText(skipped) })}`)
   })
 
   it('a row that is not up keeps one symbol: its omissions take the status glyph place as ⚠, with no second mark', async () => {
@@ -1883,5 +1885,109 @@ describe('agent tree polish (S25 edition 1)', () => {
     useAgentStore.setState({ agents: [agent('a1', 'I:/work/qa')] })
     render(<AgentList />)
     expect(rowOf('a1').getAttribute('title')).toBe('I:\\work\\qa')
+  })
+
+  it("a running row's hover keeps its working folder line and adds its mark lines (a codex terminal's omissions)", async () => {
+    clientMock.busCommand.mockImplementation(async () => ({
+      agents: [summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] })],
+    }))
+    useAgentStore.setState({ agents: [agent('a1', 'I:/work/qa')] })
+    render(<AgentList />)
+    await flush()
+    expect(omissionMarkOf('a1')).not.toBeNull()
+    expect(rowOf('a1').getAttribute('title')).toBe(`I:\\work\\qa\n${launchNoticeText(omission)}`)
+  })
+
+  it("a blocked launch writes its reasons in the block window's translated wording at the row, not the daemon's text", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    invokeMock.mockImplementation(async () => ({ shown: 'NoWindow', reasons: [] }))
+    const reason = { kind: 'broken', item: 'working-folder:C:/w/a&b', via: [], code: 'codex-working-folder-unsafe', args: {} }
+    clientMock.spawnProfile.mockImplementationOnce(() =>
+      Promise.reject(
+        new LaunchRefusedError(
+          'launch blocked: error working-folder:C:/w/a&b (codex-working-folder-unsafe)',
+          { reasons: [reason] },
+          null,
+        ),
+      ),
+    )
+    useAgentStore.setState({ profiles: [profile(ID1, 'C:/r')] })
+    render(<AgentList />)
+    fireEvent.doubleClick(rowOf(ID1))
+    await flush()
+    expect(errorOf(ID1)).toBe(
+      t('agentTree.blockReasonCauseFirst', {
+        reason: t('launch.codexWorkingFolderUnsafe'),
+        subject: t('launch.subjectWorkingFolder', { path: 'C:\\w\\a&b' }),
+      }),
+    )
+    expect(descriptionOf(ID1)).toBe(t('agent.activateFailed', { err: blockReasonText(reason) }))
+    expect(rowOf(ID1).outerHTML).not.toContain('codex-working-folder-unsafe')
+    vi.mocked(console.error).mockRestore()
+    vi.mocked(console.info).mockRestore()
+  })
+
+  it("an action failure on a running row stays on its error span; the row's hover keeps the working folder and the mark lines", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    clientMock.busCommand.mockImplementation(async () => ({
+      agents: [summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] })],
+    }))
+    useAgentStore.setState({ agents: [agent('a1', 'I:/work/qa')] })
+    render(<AgentList />)
+    await flush()
+    showInReferenceGraphMock.mockRejectedValueOnce(new CommandFailure('CONFLICT', 'no empty area', { reason: 'no-empty-slot' }))
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Show in reference graph'))
+    await flush()
+    expect(errorOf('a1')).toBe(t('graphLinks.noEmptySlot'))
+    expect(descriptionOf('a1')).toBe(t('graphLinks.noEmptySlot'))
+    expect(rowOf('a1').querySelector('[data-agent-row-error]')?.getAttribute('title')).toBe(t('graphLinks.noEmptySlot'))
+    expect(rowOf('a1').getAttribute('title')).toBe(`I:\\work\\qa\n${launchNoticeText(omission)}`)
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it('a block with two reasons: the row writes each reason before its subject, separated; the description joins the full lines; hovers keep one per line', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    invokeMock.mockImplementation(async () => ({ shown: 'NoWindow', reasons: [] }))
+    const cycle = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    const unsafe = { kind: 'broken', item: 'working-folder:C:/w/a&b', via: [], code: 'codex-working-folder-unsafe', args: {} }
+    clientMock.spawnProfile.mockImplementationOnce(() =>
+      Promise.reject(new LaunchRefusedError('launch blocked', { reasons: [cycle, unsafe] }, null)),
+    )
+    useAgentStore.setState({ profiles: [profile(ID1, 'C:/r')] })
+    render(<AgentList />)
+    fireEvent.doubleClick(rowOf(ID1))
+    await flush()
+    const sep = t('agentTree.blockReasonSeparator')
+    expect(sep.trim()).not.toBe('')
+    expect(errorOf(ID1)).toBe(
+      t('agentTree.blockReasonCauseFirst', { reason: t('launch.presetCycle'), subject: 'team/p.yaml' }) +
+        sep +
+        t('agentTree.blockReasonCauseFirst', {
+          reason: t('launch.codexWorkingFolderUnsafe'),
+          subject: t('launch.subjectWorkingFolder', { path: 'C:\\w\\a&b' }),
+        }),
+    )
+    expect(errorOf(ID1)?.startsWith(t('launch.presetCycle'))).toBe(true)
+    expect(descriptionOf(ID1)).toBe(
+      t('agent.activateFailed', { err: blockReasonText(cycle) + sep + blockReasonText(unsafe) }),
+    )
+    const hover = t('agent.activateFailed', { err: `${blockReasonText(cycle)}\n${blockReasonText(unsafe)}` })
+    expect(rowOf(ID1).querySelector('[data-agent-row-error]')?.getAttribute('title')).toBe(hover)
+    expect(rowOf(ID1).getAttribute('title')).toBe(hover)
+    vi.mocked(console.error).mockRestore()
+    vi.mocked(console.info).mockRestore()
+  })
+
+  it("an exited row with a last failure: ⛔, and its hover is the working folder, then the last-failure line", () => {
+    useAgentStore.setState({
+      agents: [agent('a1', 'I:/work/qa', { type: 'Exited', code: 1 })],
+      profiles: [profile('a1', 'I:/work/qa', 0, null, null, 'SpawnFailed')],
+    })
+    render(<AgentList />)
+    expect(glyphOf('a1').dataset.agentGlyphShape).toBe('blocked')
+    expect(rowOf('a1').getAttribute('title')).toBe(`I:\\work\\qa\n${failureLine('SpawnFailed')}`)
   })
 })

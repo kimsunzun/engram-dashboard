@@ -11,7 +11,8 @@
 //   launch's reasons, `launch.*` lines from code + args — `blockReasonText`) show until both of the editor's reads have answered
 //   after the view's revision arrived, and stay beside its read error when one fails — a slow or absent daemon, or a refresh after
 //   a reuse, never leaves only a heading or the reads of the earlier request.
-// The editor's root takes the focus when it first shows, so the window's keys start in it — never on <body>.
+// The window's keys never start on <body>: the page's root holds the focus from the first paint until the editor shows, then the
+//   editor's root takes it.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -64,6 +65,14 @@ export default function LaunchBlockedPage() {
   const [attached, setAttached] = useState(false)
 
   useEffect(() => installUiSettings(), [])
+
+  // The window is shown focused with nothing in it holding the focus — before the editor shows (the link not yet tried, or the
+  //   view unread) the root holds it. A layout effect, as `BlockedAgent`'s: no focus-entry trigger is registered yet to see it.
+  const painted = view !== null || failed
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    if (painted && (active === null || active === document.body)) rootRef.current?.focus()
+  }, [painted])
 
   // The editor's reads wait for the link to be tried, as the tab windows' boot pulls do — a read sent before it would fail.
   useEffect(() => {
@@ -140,7 +149,9 @@ export default function LaunchBlockedPage() {
       <div
         ref={rootRef}
         className="launch-blocked"
+        tabIndex={-1}
         style={{
+          outline: 'none',
           display: 'flex',
           flexDirection: 'column',
           height: '100vh',
@@ -196,12 +207,13 @@ function BlockedAgent({
   reasons: BlockView['reasons']
   rootRef: RefObject<HTMLDivElement | null>
 }) {
-  // The window is shown focused, with nothing in it holding the focus: the editor's root takes it, unless something already has.
+  // The editor's root takes the focus when nothing in the window holds it — the page's root only stands in until the editor shows.
   //   A layout effect, so it runs before `useLibraryTriggers` registers its focus-entry trigger (a passive effect) — this first
   //   focus is no person's focus entry and re-reads nothing.
   useLayoutEffect(() => {
     const active = document.activeElement
-    if (active === null || active === document.body) rootRef.current?.querySelector<HTMLElement>('[data-agent-target]')?.focus()
+    if (active === null || active === document.body || active === rootRef.current)
+      rootRef.current?.querySelector<HTMLElement>('[data-agent-target]')?.focus()
   }, [rootRef])
   useLibraryTriggers(rootRef)
   const answered = useAnsweredSince(agentId, since)

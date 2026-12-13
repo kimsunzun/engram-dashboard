@@ -61,7 +61,9 @@ notices?: Array<unknown>,
 notice_token?: string, 
 /**
  * This launch's notice set differs from the one the agent was last recorded as shown — also when the set is
- * empty (X → none), which lists no notices. `false` when the activation launched nothing.
+ * empty (X → none), which lists no notices — or this launch made a set of the agent handed out earlier with a
+ * `notice_token` and not acknowledged yet out of date: that token no longer records it, and a screen still
+ * holding the set unshown drops it. `false` when the activation launched nothing.
  */
 notices_changed?: boolean, } } | { "CommandList": { request_id: RequestId, entries: Array<CommandListEntry>, } } | { "CommandRequest": { envelope: { name: string, request_id: string, owner: string, proto_ver: number, args: unknown }, } } | { "CommandReply": { reply: { request_id: string, outcome: { Ok: unknown } | { Err: { code?: string | null, message?: string | null, retry?: string | null, [key: string]: unknown } } }, } } | { "QueuedInputs": { request_id: RequestId, agent_id: string, inputs: Array<QueuedInputRow>, as_of_seq: number | null, epoch: number, stopped_after_error: boolean, } } | { "QueuedInputCancelReply": { request_id: RequestId, agent_id: string, input_id: string, outcome: string, } } | { "UsageLimitsUpdated": { snapshot: UsageLimitSnapshot, subscribed: Array<AgentBackendKind>, } } | { "PeerStateUpdated": { state: PeerState, } } | { "Error": { request_id: RequestId | null, message: string, 
 /**

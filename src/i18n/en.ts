@@ -948,6 +948,7 @@ export const en = {
     graphFailed: '{name} could not be shown in the reference graph: {why}',
     notInGraph: 'Not in the reference graph',
     noEmptySlot: 'No empty area for the reference graph — clear or split an area first.',
+    viewerClosed: 'The reference graph viewer closed before it could be shown — press again.',
     goToLocation: 'Go to location', // A reference graph node's right-click entry.
     revealFailed: '{name} could not be shown in the library: {why}',
     agentFailed: 'The agent {name} could not be shown: {why}',
@@ -962,6 +963,9 @@ export const en = {
     readFailed: "The agent's presets could not be read: {why}",
     blocksFailed: 'The launch check could not be read: {why}',
     collapseFailed: 'The area could not be folded: {why}',
+    openFailed: 'The area could not be opened: {why}',
+    collapsedNotRedrawn: 'Folded, but this window could not redraw it: {why}',
+    openedNotRedrawn: 'Opened, but this window could not redraw it: {why}',
     dimOtherBackend: '{backend} only — not loaded for this agent ({agent})', // Tooltip of a dimmed row tagged for another backend (SD24).
     dimSettingsOtherBackend: '{backends} settings only — not loaded for this agent ({agent})', // Tooltip of a dimmed settings row whose file has fields only for other backends (SD24, ADR-0503 d5).
     folderPath: 'Working folder path',
@@ -1018,6 +1022,9 @@ export const en = {
     // Duplicate answered TIMEOUT — the copy may still be made; the profile list is re-read.
     duplicateMayFinish: 'Duplicate may still finish — check the tree.',
     selectCommand: 'Select an agent tree row', // The agentTree.select command's title.
+    // A launch-block reason as the row writes it: why first, so a narrow tree cuts what it is about, not the reason.
+    blockReasonCauseFirst: '{reason} — {subject}',
+    blockReasonSeparator: '; ', // Between launch-block reasons written on one line (the row and its accessible description).
   },
   launchNotice: {
     title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.

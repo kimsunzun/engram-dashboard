@@ -5,7 +5,8 @@
 // Keyboard (WAI-ARIA menu pattern): the focus moves into the menu when it opens; ↑ / ↓ (wrapping), Home / End move between enabled
 //   rows; → / Enter / Space open a submenu and ← / Esc close it; Enter / Space run a row; Esc and Tab close the menu. Handled keys go no
 //   further (neither to the React tree around the opener nor to the window's key table). No type-ahead.
-// When it closes with the focus inside it, the focus goes back to where it was when the menu opened — unless a row's action moved it.
+// When it closes with the focus inside it, the focus goes back to where it was when the menu opened — unless a row's action moved it;
+//   an opener that cannot take it (gone, or hidden since — a browser does not focus what it does not render) hands it to `focusFallback`.
 // A contextmenu inside it goes no further: React bubbles it through the portal to the opener's ancestors, where a slot opens its own menu
 //   (`LayoutLeaf.tsx`) — and the Menu key's contextmenu should land here: read from Chromium's code (sent on keyup) and this menu
 //   taking the focus in a requestAnimationFrame; unverified in WebView2 (QA, live).
@@ -34,9 +35,9 @@ export interface ContextMenuItem {
 }
 
 /**
- * Where the menu opens: the pointer position (viewport px) of a right-click, or the rectangle of the row it was opened for from the
- * keyboard — under that row at its left edge, above it (clear of it) when there is no room below. A point would flip to just above
- * itself, over the row.
+ * Where the menu opens: the pointer position (viewport px) of a right-click, or a rectangle — the row the menu was opened for from
+ * the keyboard, or the button that opened it — under that rectangle at its left edge, above it (clear of it) when there is no room
+ * below. A point would flip to just above itself, over the row or button.
  */
 export type ContextMenuPlace = { x: number; y: number; rect?: never } | { rect: Rect; x?: never; y?: never }
 
@@ -50,6 +51,8 @@ export type ContextMenuProps = ContextMenuPlace & {
   markerPrefix?: string
   /** false only for `SlotContextMenu` — see `FloatingLayer`'s `portal`. */
   portal?: boolean
+  /** Where the focus goes when the menu closes holding it and its opener cannot take it; absent = nowhere (`<body>`). */
+  focusFallback?: () => HTMLElement | null
 }
 
 // Not `placeFloating`: its flip to the left needs FLOATING_MARGIN of room and it pushes from the row's right edge — folding it in would move the flyout in those edge cases.
@@ -117,6 +120,8 @@ function moveFocus(e: KeyboardEvent<HTMLElement>, top: HTMLElement): boolean {
 
 export default function ContextMenu(props: ContextMenuProps) {
   const { items, onClose, markerPrefix = 'context-menu', portal = true } = props
+  const focusFallback = useRef(props.focusFallback)
+  focusFallback.current = props.focusFallback
   const anchor: FloatingAnchor = props.rect ? { kind: 'side', rect: props.rect, side: 'bottom' } : { kind: 'point', x: props.x, y: props.y }
   const ref = useRef<HTMLDivElement>(null)
   // ADR-0373: a language switch changes the labels and so the menu size — re-render so the layer measures again.
@@ -133,7 +138,9 @@ export default function ContextMenu(props: ContextMenuProps) {
   useLayoutEffect(() => {
     const menu = ref.current
     return () => {
-      if (menu?.contains(document.activeElement) && opener?.isConnected) opener.focus()
+      if (!menu?.contains(document.activeElement)) return
+      if (opener?.isConnected) opener.focus()
+      if (document.activeElement !== opener) focusFallback.current?.()?.focus()
     }
   }, [opener])
 

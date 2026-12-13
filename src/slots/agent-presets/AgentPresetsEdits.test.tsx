@@ -43,6 +43,7 @@ import { clearLibraryQueriesForTest } from '../library/libraryQueries'
 import { resetLibraryViewStoreForTest } from '../library/libraryViewStore'
 import AgentPresetsSlot from './AgentPresetsSlot'
 import { resetAgentPresetsCollapseForTest } from './agentPresetsCollapse'
+import { promiseJobs } from './testing/promiseJobs'
 
 // The search list's virtual window draws the rows that fit its height; jsdom lays nothing out.
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
@@ -892,6 +893,29 @@ describe('FIX round — lines cleared at the press, picks queued at the pick', (
     error.mockRestore()
   })
 
+  it('Alt+↓ on the drawn last row while an attach is queued clears the lines at its press and moves the row past what the attach added', async () => {
+    shell.selection = [[2, ['team/d.yaml'], ['preset']]]
+    answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml'] }))
+    const detached = deferred<unknown>()
+    answer('agent.detachPreset', () => detached.promise)
+    const attached = deferred<unknown>()
+    answer('agent.attachPreset', () => attached.promise)
+    answer('agent.reorderPresets', (args: { order: string[] }) => agentView({ presets: args.order, base_rev: 'rev-3' }))
+    await mount()
+    pressRemove('a.yaml')
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    await advance()
+    detached.reject(refusal('CONFLICT', 'library-unavailable'))
+    await advance()
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
+    row('c.yaml').focus()
+    fireEvent.keyDown(row('c.yaml'), { key: 'ArrowDown', altKey: true })
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(false)
+    attached.resolve({ applied: ['team/d.yaml'], skipped: [], view: agentView({ presets: [A, B, 'team/c.yaml', 'team/d.yaml'], base_rev: 'rev-2' }) })
+    await advance()
+    expect(calls('agent.reorderPresets')).toEqual([{ target: AGENT, order: [A, B, 'team/d.yaml', 'team/c.yaml'], base_rev: 'rev-2', root_generation: 7 }])
+  })
+
   it('Alt+↑ on the first row moves nothing and leaves the lines as they are', async () => {
     answer('agent.detachPreset', refusal('CONFLICT', 'library-unavailable'))
     await mount()
@@ -903,6 +927,67 @@ describe('FIX round — lines cleared at the press, picks queued at the pick', (
     await advance()
     expect(calls('agent.reorderPresets')).toEqual([])
     expect(alertText()).toContain(line)
+  })
+
+  it('after an answer equal to the view drawn, Alt+↑ on the first row with nothing queued still leaves the lines', async () => {
+    shell.selection = [[2, ['team/c.yaml'], ['preset']]]
+    // The cache keeps the drawn object for an answer equal to it.
+    answer('agent.attachPreset', { applied: [], skipped: [], view: agentView() })
+    answer('agent.detachPreset', refusal('CONFLICT', 'library-unavailable'))
+    await mount()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    await advance()
+    expect(calls('agent.attachPreset')).toHaveLength(1)
+    pressRemove('b.yaml')
+    await advance()
+    const line = alertText().find(text => text?.startsWith('Not detached'))
+    expect(line).toBeDefined()
+    fireEvent.keyDown(row('a.yaml'), { key: 'ArrowUp', altKey: true })
+    expect(alertText()).toContain(line)
+    await advance()
+    expect(calls('agent.reorderPresets')).toEqual([])
+    expect(alertText()).toContain(line)
+  })
+
+  it('a move answered with the view drawn still puts the focus on the moved row', async () => {
+    const moved = deferred<AgentPresetsOk>()
+    answer('agent.reorderPresets', () => moved.promise)
+    await mount()
+    row('a.yaml').focus()
+    fireEvent.keyDown(row('a.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    act(() => row('b.yaml').focus())
+    // Another hand moved it back meanwhile: the answer equals the view drawn, and the cache keeps the drawn object.
+    moved.resolve(agentView())
+    await advance()
+    expect(shownPresets()).toEqual(['built-in/default', A, B])
+    expect(document.activeElement).toBe(row('a.yaml'))
+  })
+
+  it('Alt+↓ on the drawn last row after a move answered but before the list is drawn again clears the lines at its press', async () => {
+    answer('agent.presets', agentView({ presets: [A, B, 'team/c.yaml'] }))
+    const detached = deferred<unknown>()
+    answer('agent.detachPreset', () => detached.promise)
+    const moved = deferred<AgentPresetsOk>()
+    answer('agent.reorderPresets', (args: { order: string[] }) =>
+      calls('agent.reorderPresets').length === 1 ? moved.promise : agentView({ presets: args.order, base_rev: 'rev-3' }),
+    )
+    await mount()
+    pressRemove('a.yaml')
+    fireEvent.keyDown(row('b.yaml'), { key: 'ArrowDown', altKey: true })
+    await advance()
+    detached.reject(refusal('CONFLICT', 'library-unavailable'))
+    await advance()
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
+    // The move answers and leaves the queue; the cache tells the editor in a setTimeout 0, which the fake clock holds — so the list
+    //   is not drawn again yet.
+    moved.resolve(agentView({ presets: [A, 'team/c.yaml', B], base_rev: 'rev-2' }))
+    await act(() => promiseJobs())
+    expect(shownPresets()).toEqual(['built-in/default', A, B, 'team/c.yaml'])
+    fireEvent.keyDown(row('c.yaml'), { key: 'ArrowDown', altKey: true })
+    expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(false)
+    await advance()
+    expect(calls('agent.reorderPresets')[1]).toEqual({ target: AGENT, order: [A, B, 'team/c.yaml'], base_rev: 'rev-2', root_generation: 7 })
   })
 })
 

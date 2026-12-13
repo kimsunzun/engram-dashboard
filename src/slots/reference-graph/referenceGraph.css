@@ -27,8 +27,8 @@
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
   white-space: nowrap;
 }
 .rg-search {

@@ -21,6 +21,7 @@ import { graphFailureText, showInReferenceGraph } from '../../commands/reference
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls, launchNoticeText } from '../../lib/launchText'
 import {
+  CollapseNotRedrawnError,
   installAgentPresetsCollapse,
   refreshAgentPresetsCollapse,
   setAgentPresetsCollapse,
@@ -207,13 +208,22 @@ export default function AgentTargetEditor({
 
   const folded = (area: PresetsArea) =>
     collapse !== null && (area === 'WorkingFolder' ? collapse.working_folder : collapse.presets)
-  // A problem line pressed while its area is folded waits here for the shell's notice that opens it; a failed write drops it.
+  // A problem line pressed while its area is folded waits here for the shell's notice that opens it; a failed write, or an open this
+  //   window cannot follow (no listener and a failed read), drops it.
   const [pending, setPending] = useState<{ area: PresetsArea; key: string | null } | null>(null)
   const fold = (area: PresetsArea, collapsed: boolean) => {
     setNote(null)
     setAgentPresetsCollapse(area, collapsed).catch((e: unknown) => {
       setPending(null)
-      setNote(t('agentPresets.collapseFailed', { why: escapeControls(failureWhy(e)) }))
+      // Written, but not drawn here: the line says the change happened, until a notice draws it.
+      if (e instanceof CollapseNotRedrawnError) {
+        const why = escapeControls(failureWhy(e.reason))
+        const line = t(collapsed ? 'agentPresets.collapsedNotRedrawn' : 'agentPresets.openedNotRedrawn', { why })
+        setNote(line)
+        setUnredrawn({ area, collapsed, line })
+      } else {
+        setNote(t(collapsed ? 'agentPresets.collapseFailed' : 'agentPresets.openFailed', { why: escapeControls(failureWhy(e)) }))
+      }
     })
   }
   const go = useCallback(
@@ -225,6 +235,12 @@ export default function AgentTargetEditor({
   )
   const workingFolderFolded = folded('WorkingFolder')
   const presetsFolded = folded('Presets')
+  const [unredrawn, setUnredrawn] = useState<{ area: PresetsArea; collapsed: boolean; line: string } | null>(null)
+  useEffect(() => {
+    if (unredrawn === null || (unredrawn.area === 'WorkingFolder' ? workingFolderFolded : presetsFolded) !== unredrawn.collapsed) return
+    setUnredrawn(null)
+    setNote(shown => (shown === unredrawn.line ? null : shown))
+  }, [unredrawn, workingFolderFolded, presetsFolded])
   useEffect(() => {
     if (pending === null || (pending.area === 'WorkingFolder' ? workingFolderFolded : presetsFolded)) return
     setPending(null)

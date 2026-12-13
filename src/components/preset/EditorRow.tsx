@@ -9,6 +9,8 @@ import { ChevronDown, ChevronRight, X, type LucideIcon } from 'lucide-react'
 
 import type { ProblemRow } from '../../api/busTypes'
 import { t } from '../../i18n'
+import { isMenuKey } from '../../lib/contextMenuKey'
+import type { ContextMenuPlace } from '../ui/ContextMenu'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
 import { problemLine, ProblemMark } from './ProblemList'
@@ -51,8 +53,12 @@ export interface EditorRowProps {
   onFocused: () => void
   /** A press (click, Enter, Space): select the row as the insertion point; a preset row also toggles its expansion. */
   onPress: () => void
-  /** Right-click — piece B opens the row menu ("Show in reference graph"); absent = the browser's own. */
-  onContextMenu?: (e: MouseEvent<HTMLDivElement>) => void
+  /**
+   * The row menu ("Show in reference graph") at `at` — a right-click's point, or the row's rectangle for the Menu key / Shift+F10 on
+   * the row; `row` = the row element. Absent = the row's handlers ignore both: the right-click, and the native contextmenu the Menu
+   * key sends, go on to the slot's own menu.
+   */
+  onMenu?: (at: ContextMenuPlace, row: HTMLElement) => void
   /** Double-click — piece B goes to the item in the library; absent = nothing. */
   onDoubleClick?: () => void
   /** × — absent in read-only mode. */
@@ -119,11 +125,30 @@ export default function EditorRow(props: EditorRowProps) {
       onBlur={() => setFocused(false)}
       onClick={props.onPress}
       onKeyDown={e => {
-        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+        if (e.target !== e.currentTarget) return
+        if (props.onMenu && isMenuKey(e.key, e.shiftKey)) {
+          // The row's rectangle, not a point: a point with no room below flips to just above itself, over the row. The Menu key's
+          //   contextmenu should land in the menu, which swallows it (`ContextMenu.tsx`); unverified in WebView2 (QA, live).
+          e.preventDefault()
+          e.stopPropagation()
+          const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
+          props.onMenu({ rect: { left, top, right, bottom } }, e.currentTarget)
+          return
+        }
+        if (e.key !== 'Enter' && e.key !== ' ') return
         e.preventDefault()
         props.onPress()
       }}
-      onContextMenu={props.onContextMenu}
+      onContextMenu={
+        props.onMenu
+          ? (e: MouseEvent<HTMLDivElement>) => {
+              e.preventDefault()
+              // The slot's own menu (`LayoutLeaf`) listens above — this menu replaces it here.
+              e.stopPropagation()
+              props.onMenu!({ x: e.clientX, y: e.clientY }, e.currentTarget)
+            }
+          : undefined
+      }
       onDoubleClick={props.onDoubleClick}
     >
       {props.handle}

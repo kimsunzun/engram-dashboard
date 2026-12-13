@@ -247,7 +247,9 @@ register({
  *     brings exactly that viewer forward (`slot.focusLast {kind: ReferenceGraph, slot_id}` — its tab made visible, the focus on it,
  *     its window brought forward; ADR-0493), which a person pressing "Show" expects (PRD R59②).
  * ★Step 2 is the human path's only★ — the LLM path (the registry's `run`) never moves the user's focus (ADR-0302).
- * Rejects with the failing step's error (`CONFLICT` / `NOT_FOUND` as `CommandFailure`); the caller words it with `graphFailureText`.
+ * Rejects with the failing step's error (`CONFLICT` / `NOT_FOUND` as `CommandFailure`), or `NOT_FOUND` reason `viewer-closed` when step 2
+ * finds the viewer gone (the request was queued but nothing came forward — the person who pressed waits for a line, failure-reporting
+ * rule a); the caller words it with `graphFailureText`.
  */
 export async function showInReferenceGraph(target: ShowTargetWord): Promise<void> {
   const reply = (await runAsHuman(ID, 'agent' in target ? { agent: target.agent } : { item: target.item })) as Partial<ShowReply> | undefined
@@ -256,16 +258,24 @@ export async function showInReferenceGraph(target: ShowTargetWord): Promise<void
     'slot.focusLast',
     reply?.slot !== undefined ? { kind: 'ReferenceGraph', slot_id: reply.slot } : { kind: 'ReferenceGraph' },
   )
-  // The request already sits in that viewer; one closed in between is only logged.
-  if (!shown.found) console.warn(`[${ID}] the viewer sent to (${String(reply?.slot)}) could not be brought forward — it is no longer open`)
+  if (!shown.found) {
+    console.warn(`[${ID}] the viewer sent to (${String(reply?.slot)}) could not be brought forward — it is no longer open`)
+    throw new CommandFailure('NOT_FOUND', `[${ID}] the viewer sent to is no longer open`, { reason: VIEWER_CLOSED })
+  }
 }
+
+/** The `reason` `showInReferenceGraph` rejects with when the viewer it sent to closed before step 2 (screen path only). */
+const VIEWER_CLOSED = 'viewer-closed'
 
 /**
  * The line a screen shows when `showInReferenceGraph` rejected for `name`: an item the daemon finds no node for (`NOT_FOUND`) says
  * only that it is not in the graph — nothing more is known (nothing may refer to it, or its file may be gone); no empty area for a
- * new viewer says so (nothing opened — ADR-0503 d7 · ADR-0059); anything else is the failure with its reason.
+ * new viewer says so (nothing opened — ADR-0503 d7 · ADR-0059); a viewer closed before it came forward says so; anything else is
+ * the failure with its reason.
  */
 export function graphFailureText(target: ShowTargetWord, name: string, error: unknown, why: (e: unknown) => string): string {
+  // Checked before the item NOT_FOUND line: a closed viewer is also NOT_FOUND, but the item is in the graph.
+  if (error instanceof CommandFailure && error.code === 'NOT_FOUND' && error.args?.reason === VIEWER_CLOSED) return t('graphLinks.viewerClosed')
   if ('item' in target && error instanceof CommandFailure && error.code === 'NOT_FOUND') return t('graphLinks.notInGraph')
   if (error instanceof CommandFailure && error.code === 'CONFLICT' && error.args?.reason === NO_EMPTY_SLOT) return t('graphLinks.noEmptySlot')
   return t('graphLinks.graphFailed', { name, why: why(error) })

@@ -155,9 +155,11 @@ pub struct Activated {
     // ADR-0341
     // ADR-0420
     pub notices: Vec<Notice>,
-    /// This launch's notice set differs from the one stored as shown — also for an empty set (X → none). `false` when
-    /// this call launched nothing.
+    /// This launch's notice set differs from the one stored as shown — also for an empty set (X → none) — or this launch
+    /// dropped a set of the agent handed out with [`NoticeDelivery::OnAcknowledgement`] and not acknowledged yet (it is
+    /// out of date: the token no longer records it). `false` when this call launched nothing.
     // ADR-0491
+    // ADR-0503 d2
     pub notices_changed: bool,
     /// With [`NoticeDelivery::OnAcknowledgement`] and a changed set that is not empty: what the caller hands back to
     /// [`AgentManager::notices_shown`] once it showed the set. `None` otherwise, and when the agent was deleted meanwhile.
@@ -2060,7 +2062,11 @@ impl AgentManager {
         // Run notices are outside the fingerprint, so a set with only run notices is the empty set too.
         let empty = set.fingerprint == crate::launch::notice_fingerprint(&[]);
         let mut table = sync::lock(&self.pending_notices);
-        let notice_token = match delivery {
+        // `superseded` = this call dropped a set handed out earlier and not acknowledged yet. An unchanged answer reports
+        //   it as a change: the screen drops a set it has not displayed only on a changed answer
+        //   (`launchNoticeQueue.ts` `queueLaunchNotices`), and a launch that started nothing answers the same as an
+        //   unchanged set but leaves the token valid, so the screen cannot tell the two apart itself.
+        let (notice_token, superseded) = match delivery {
             NoticeDelivery::OnAcknowledgement if changed && !empty => {
                 // `try_delete_agent` removes the profile, then the token under this lock — checked under it, a token is
                 //   never inserted after that removal.
@@ -2073,34 +2079,33 @@ impl AgentManager {
                             set,
                         },
                     );
-                    Some(token)
+                    (Some(token), false)
                 } else {
                     tracing::debug!(agent = %id, "notices pending: the agent is gone — no token");
-                    None
+                    (None, false)
                 }
             }
             NoticeDelivery::Delivered => {
-                table.remove(&id);
+                let superseded = table.remove(&id).is_some();
                 drop(table);
                 self.record_shown(id, set);
-                None
+                (None, superseded)
             }
             // ADR-0503 d2: a changed empty set has nothing to show, so it counts as shown at once.
             NoticeDelivery::OnAcknowledgement if changed => {
                 table.remove(&id);
                 drop(table);
                 self.record_shown(id, set);
-                None
+                (None, false)
             }
             NoticeDelivery::OnAcknowledgement | NoticeDelivery::Withheld => {
-                table.remove(&id);
-                None
+                (None, table.remove(&id).is_some())
             }
         };
         Activated {
             info,
             notices: launched.notices,
-            notices_changed: changed,
+            notices_changed: changed || superseded,
             notice_token,
         }
     }
@@ -4356,6 +4361,63 @@ mod tests {
             Some(String::new()),
             "recorded at once"
         );
+    }
+
+    /// ★An unchanged set that drops a waiting token says so★ — a set handed out for acknowledgement and not acknowledged
+    /// yet is out of date once a later launch of the agent goes back to the recorded set: the token is dropped and the
+    /// answer reports `notices_changed`, so a screen still holding that set drops it instead of showing it later. With
+    /// nothing waiting, an unchanged set stays unchanged.
+    // ADR-0491
+    // ADR-0503 d2
+    #[test]
+    fn an_unchanged_set_that_drops_a_waiting_token_reports_a_change() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        profile.epoch = 4;
+        profile.notice_fingerprint = Some("x".to_string());
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let info = || manager.agent_info_by_id(id).expect("the fixture's session");
+        let unchanged = || LaunchNotices {
+            epoch: 4,
+            fingerprint: "x".to_string(),
+            notices: Vec::new(),
+            baseline: Some("x".to_string()),
+        };
+        for later in [
+            NoticeDelivery::OnAcknowledgement,
+            NoticeDelivery::Withheld,
+            NoticeDelivery::Delivered,
+        ] {
+            let quiet = manager.deliver_notices(info(), Some(unchanged()), later);
+            assert!(!quiet.notices_changed, "{later:?}: nothing was waiting");
+            let changed = LaunchNotices {
+                baseline: Some("x".to_string()),
+                ..changed_set(4, "y")
+            };
+            let token = manager
+                .deliver_notices(info(), Some(changed), NoticeDelivery::OnAcknowledgement)
+                .notice_token
+                .expect("a changed set has a token");
+            let answered = manager.deliver_notices(info(), Some(unchanged()), later);
+            assert!(
+                answered.notices_changed,
+                "{later:?}: the waiting set is out of date"
+            );
+            assert!(answered.notices.is_empty(), "{later:?}");
+            assert_eq!(answered.notice_token, None, "{later:?}");
+            assert_eq!(pending_token(&manager, id), None, "{later:?} drops it");
+            assert!(!manager.notices_shown(id, &token), "{later:?}");
+            assert_eq!(
+                manager.profiles.get(id).and_then(|p| p.notice_fingerprint),
+                Some("x".to_string()),
+                "{later:?}: the record stays the unchanged set"
+            );
+        }
     }
 
     /// ★A delivered `Ready` finishes the decision **on the spot**★ — no window wait. A large backstop is given and the elapsed time measured; a decision that waits for time again is caught here.

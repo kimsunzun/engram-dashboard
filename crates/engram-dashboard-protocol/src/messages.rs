@@ -614,8 +614,11 @@ pub enum AgentEvent {
         #[ts(optional)]
         notice_token: Option<String>,
         /// This launch's notice set differs from the one the agent was last recorded as shown — also when the set is
-        /// empty (X → none), which lists no notices. `false` when the activation launched nothing.
+        /// empty (X → none), which lists no notices — or this launch made a set of the agent handed out earlier with a
+        /// `notice_token` and not acknowledged yet out of date: that token no longer records it, and a screen still
+        /// holding the set unshown drops it. `false` when the activation launched nothing.
         // ADR-0491
+        // ADR-0503 d2
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(optional, as = "Option<bool>")]
         notices_changed: bool,

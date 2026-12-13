@@ -348,7 +348,32 @@ describe('DetailFlyout — the row menu and the double-click', () => {
     await mount()
     fireEvent.contextMenu(row('inner.yaml'))
     fireEvent.contextMenu(row('D:\\docs'))
+    fireEvent.keyDown(row('inner.yaml'), { key: 'ContextMenu' })
+    fireEvent.keyDown(row('D:\\docs'), { key: 'F10', shiftKey: true })
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('the Menu key or Shift+F10 on an item row opens its menu; with no room below, above the row, clear of it, at its left edge', async () => {
+    await mount()
+    const el = row('rules.md')
+    el.focus()
+    const bottom = window.innerHeight
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this === el ? new DOMRect(30, bottom - 30, 200, 20) : new DOMRect(0, 0, 300, bottom)
+    })
+    try {
+      fireEvent.keyDown(el, { key: 'F10', shiftKey: true })
+      expect(screen.getByRole('menuitem', { name: 'Show in reference graph' })).toBeTruthy()
+      const box = document.querySelector<HTMLElement>('[role="menu"]')!
+      expect(parseFloat(box.style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+      expect(box.style.left).toBe('30px')
+    } finally {
+      rects.mockRestore()
+    }
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    fireEvent.keyDown(el, { key: 'ContextMenu' })
+    expect(screen.getByRole('menuitem', { name: 'Show in reference graph' })).toBeTruthy()
   })
 
   it('a refused graph call shows its reason in the editor', async () => {

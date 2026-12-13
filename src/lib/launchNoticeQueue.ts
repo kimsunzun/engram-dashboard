@@ -5,6 +5,8 @@
 // ADR-0503 d2: a changed empty set (X → none) has nothing to show — the daemon records it itself and hands out no token, also
 //   when it comes with run-notice rows (ADR-0420, e.g. `codex-hooks-untrusted`), which are outside the set. It makes the agent's
 //   set not displayed yet out of date — waiting, or rendered but never displayed — and that set is dropped; a displayed one stays.
+//   The daemon reports a change, and the same drop follows, also when a launch drops the agent's set handed out for
+//   acknowledgement and not acknowledged yet (its own set unchanged, so the reply lists none of its notices).
 // One popup per agent: a later reply for an agent already queued or shown replaces its rows in place (a new revision).
 // Logs carry the agent id and counts only — a row's args are outside text.
 // The popup itself is `src/components/launch/LaunchNoticePopup.tsx`; this module holds no UI.

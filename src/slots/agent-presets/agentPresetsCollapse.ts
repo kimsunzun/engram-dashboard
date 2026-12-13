@@ -84,6 +84,16 @@ export async function refreshAgentPresetsCollapse(ipc: LibraryViewIpc = tauriIpc
   apply(read.revision, read.agent_presets)
 }
 
+/**
+ * A fold the shell took that this window could not draw: the read after it failed (`reason`) and the area is not drawn as asked —
+ * with no listener no notice comes, and with one the notice may have gone out before the registration took hold.
+ */
+export class CollapseNotRedrawnError extends Error {
+  constructor(readonly reason: unknown) {
+    super(`agentPresets.setCollapse went through; view_states after it failed: ${escapeControls(String(reason))}`)
+  }
+}
+
 /** The fold as the shell last sent it; `null` until the first read or notice. */
 export function useAgentPresetsCollapse(): AgentPresetsCollapse | null {
   return useStore(s => s.collapse)
@@ -91,15 +101,22 @@ export function useAgentPresetsCollapse(): AgentPresetsCollapse | null {
 
 /**
  * Folds (`collapsed` = true) or opens one area — the shell's command, sent at once; the drawing follows its notice, and a read of
- * the fold once the write went through (a listener that could not be registered is tried again first, but its notice may still be
- * missed). Rejects with the write's failure only; a failed read after it is logged.
+ * the fold once the write went through and the listener is registered (one that could not be registered is tried again first).
+ * Rejects with the write's failure; a failed read after it is logged, and rejects with [`CollapseNotRedrawnError`] unless the area
+ * is already drawn as asked (by a notice, or from before).
  */
 export async function setAgentPresetsCollapse(area: PresetsArea, collapsed: boolean, ipc: LibraryViewIpc = tauriIpc): Promise<void> {
-  void installAgentPresetsCollapse(ipc)
+  const listening = installAgentPresetsCollapse(ipc)
   await runLibraryScreenCommand('agentPresets.setCollapse', { area, collapsed })
-  await refreshAgentPresetsCollapse(ipc).catch((e: unknown) =>
-    console.error(`[agentPresetsCollapse] view_states after agentPresets.setCollapse failed: ${escapeControls(String(e))}`),
-  )
+  // Read only after the registration settled: the read covers every change before it, the listener every change after it — a read
+  //   before it could miss a notice sent in between.
+  await listening
+  await refreshAgentPresetsCollapse(ipc).catch((e: unknown) => {
+    console.error(`[agentPresetsCollapse] view_states after agentPresets.setCollapse failed: ${escapeControls(String(e))}`)
+    // The write's answer carries no revision to wait for a notice by, so what is drawn decides: an area drawn as asked needs no redraw.
+    const drawn = useStore.getState().collapse
+    if (drawn === null || (area === 'WorkingFolder' ? drawn.working_folder : drawn.presets) !== collapsed) throw new CollapseNotRedrawnError(e)
+  })
 }
 
 /** Tests only: forget the fold, the revision and the registration. */

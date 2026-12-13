@@ -419,7 +419,9 @@ function PresetTargetEditor({
       tabIndex={-1}
       className="flex h-full min-h-0 flex-col gap-1 focus:outline-none"
     >
-      <div className="flex shrink-0 items-center gap-1">
+      {/* The row wraps: in a narrow pane the buttons go to a line of their own rather than cutting the name to "q…"; a name too
+          long for the whole width still truncates on its line. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
         <h2 className="truncate font-semibold">{name}</h2>
         {dirty ? (
           <span aria-label={t('presetEditor.unsaved')} title={t('presetEditor.unsaved')} style={{ color: 'var(--cue-unsaved)' }}>

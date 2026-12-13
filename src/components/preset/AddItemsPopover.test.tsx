@@ -273,6 +273,26 @@ describe('⇐ — add the selection of the library slot touched last', () => {
     expect(screen.getByRole('status').textContent).toBe('0 added · 1 could not be added (another kind) · 1 already added')
   })
 
+  it("takes the selection from its own read: a newer notice that landed before the read's reply does not replace it", async () => {
+    states = viewStates(1, [[2, ['team/x'], ['skill']]])
+    await mount({ start: lists() })
+    let reply!: () => void
+    const replied = new Promise<void>(resolve => {
+      reply = resolve
+    })
+    shell.invoke.mockImplementation(async cmd => {
+      if (cmd !== 'view_states') throw new Error(`unexpected invoke ${cmd}`)
+      await replied
+      return viewStates(2, [[2, ['team/x'], ['skill']]])
+    })
+    fireEvent.click(addSelected('skills'))
+    // Library 2's selection changes after the shell answered the read: its notice lands before the reply.
+    act(() => shell.handlers.get('library-view:updated')?.({ payload: { ...libraryNotice(2, ['team/z'], ['skill']), revision: 3 } }))
+    reply()
+    await advance()
+    expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
+  })
+
   it('a failed fresh read of the view states adds nothing from the copy held here and says why', async () => {
     states = viewStates(1, [[2, ['team/x'], ['skill']]])
     await mount({ start: lists() })

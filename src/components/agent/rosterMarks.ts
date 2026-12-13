@@ -13,9 +13,9 @@ import { failureLine } from './failureKinds'
 import { isFailureBlocked, type RowMarkKind } from './statusGlyph'
 
 /**
- * A row's mark: `kind` = the symbol it takes (`null` = none — a running row), `lines` = its hover, one reason per line;
- * `blockReasons` = the lines are the summary's launch-block reasons (`reasons` · `last_refusal`), which the hover puts before
- * the row's own last action error (main's Q7).
+ * A row's mark: `kind` = the symbol it takes (`null` = none — a running row), `lines` = its lines in the row's hover, one
+ * reason per line; `blockReasons` = the lines are the summary's launch-block reasons (`reasons` · `last_refusal`), which a
+ * reserved row's hover puts before its own last action error (main's Q7).
  */
 export interface RowMark {
   kind: RowMarkKind

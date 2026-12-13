@@ -384,7 +384,12 @@ function reasonOf(row: ProblemRow): string {
   }
 }
 
-/** One reason of a launch block as a line in the UI language: what it is about (and the presets it came through), then why. */
+/** A launch-block reason's two parts in the UI language: what it is about (and the presets it came through), and why. */
+export function blockReasonParts(row: ProblemRow): { subject: string; reason: string } {
+  return { subject: subjectOf(row), reason: reasonOf(row) }
+}
+
+/** One reason of a launch block as a line in the UI language: what it is about, then why. */
 export function blockReasonText(row: ProblemRow): string {
-  return t('launch.blockLine', { subject: subjectOf(row), reason: reasonOf(row) })
+  return t('launch.blockLine', blockReasonParts(row))
 }

@@ -10,6 +10,7 @@ import { escapeControls } from '../../lib/launchText'
 import { usePresetBackendTags, type LibraryQuery } from '../../slots/library/libraryQueries'
 import type { PresetBackendTagsOk } from '../../api/busTypes'
 import ContextMenu, { type ContextMenuItem } from '../ui/ContextMenu'
+import type { Rect } from '../ui/floatingPlacement'
 import { failureText } from './presetWords'
 
 export interface TagChipProps {
@@ -46,13 +47,13 @@ export function tagMenuItems(
   ]
 }
 
-function TagMenu({ at, backend, pick, onClose }: { at: { x: number; y: number }; backend: string | null; pick: (b: string | null) => void; onClose: () => void }) {
+function TagMenu({ rect, backend, pick, onClose }: { rect: Rect; backend: string | null; pick: (b: string | null) => void; onClose: () => void }) {
   const read = usePresetBackendTags()
-  return <ContextMenu x={at.x} y={at.y} items={tagMenuItems(backend, read, pick)} onClose={onClose} markerPrefix="tag-menu" />
+  return <ContextMenu rect={rect} items={tagMenuItems(backend, read, pick)} onClose={onClose} markerPrefix="tag-menu" />
 }
 
 export default function TagChip({ backend, name, path, onChange }: TagChipProps) {
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number; path: string } | null>(null)
+  const [menuAt, setMenuAt] = useState<{ rect: Rect; path: string } | null>(null)
   // A menu opened for another entry (the row moved away from this place) would set that place's tag, so it closes.
   if (menuAt !== null && menuAt.path !== path) setMenuAt(null)
   const word = backend === null ? null : escapeControls(backend)
@@ -67,8 +68,9 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
   const open = (e: MouseEvent<HTMLButtonElement>) => {
     // The press is the chip's, not the row's (no select, no expand).
     e.stopPropagation()
-    const rect = e.currentTarget.getBoundingClientRect()
-    setMenuAt({ x: rect.left, y: rect.bottom, path })
+    const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
+    // The chip's rectangle, not a point: a point with no room below flips to just above itself, over the chip.
+    setMenuAt({ rect: { left, top, right, bottom }, path })
   }
   return (
     <>
@@ -88,7 +90,7 @@ export default function TagChip({ backend, name, path, onChange }: TagChipProps)
         {label}
       </button>
       {menuAt ? (
-        <TagMenu at={menuAt} backend={backend} pick={b => onChange(b)} onClose={() => setMenuAt(null)} />
+        <TagMenu rect={menuAt.rect} backend={backend} pick={b => onChange(b)} onClose={() => setMenuAt(null)} />
       ) : null}
     </>
   )

@@ -16,6 +16,7 @@ import { TriangleAlert } from 'lucide-react'
 import { Tree, type NodeRendererProps, type RowRendererProps, type TreeApi } from 'react-arborist'
 
 import { BusCommandError, LaunchRefusedError } from '../../api/agentClient'
+import type { ProblemRow } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showLaunchBlocked, type BlockAnchor } from '../../api/launchBlocked'
 import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
@@ -23,6 +24,7 @@ import { offerAgentRowSelect } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { handOverLaunch, loggable } from '../../lib/launchFeedback'
+import { blockReasonParts, blockReasonText } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
 import { useAgentStore } from '../../store/agentStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
@@ -65,11 +67,15 @@ type RowError =
       /** The cause alone — what the row writes first (the action and the code are in its hover, `err` in the full line). */
       cause: string
     }
+  // A launch block: its reasons, worded where shown as the block window words them (`blockReasonText`), never the daemon's text.
+  | { key: 'agent.activateFailed'; reasons: ProblemRow[] }
   // CP3's wording (`graphFailureText`) — made from the error where shown, with the row's name.
   | { key: 'graphLinks.graphFailed'; error: unknown }
 
-function rowErrorText(error: RowError, node: AgentTreeNode): string {
+/** The full line; `reasonJoin` = between block reasons — one per line in a hover, a visible separator on one line. */
+function rowErrorText(error: RowError, node: AgentTreeNode, reasonJoin: string): string {
   if (error.key === 'graphLinks.graphFailed') return graphFailureText({ agent: node.id }, treeDisplayName(node), error.error, errorText)
+  if ('reasons' in error) return t(error.key, { err: error.reasons.map(blockReasonText).join(reasonJoin) })
   return 'err' in error ? t(error.key, { err: error.err }) : t(error.key)
 }
 
@@ -84,7 +90,12 @@ function rowErrorCause(error: RowError, node: AgentTreeNode): string {
     const line = graphFailureText({ agent: node.id }, treeDisplayName(node), error.error, e => (asked.cause = causeOf(e)))
     return asked.cause || line
   }
-  return ('cause' in error ? error.cause : '') || rowErrorText(error, node)
+  if ('reasons' in error) {
+    return error.reasons
+      .map(reason => t('agentTree.blockReasonCauseFirst', blockReasonParts(reason)))
+      .join(t('agentTree.blockReasonSeparator'))
+  }
+  return ('cause' in error ? error.cause : '') || rowErrorText(error, node, t('agentTree.blockReasonSeparator'))
 }
 
 /** react-arborist row height and indent (px). */
@@ -277,15 +288,17 @@ export default function AgentList() {
       e => {
         endLaunch()
         console.error(`[spawnProfile] agent=${agentId}`, loggable(e))
-        // A structured refusal reaches here as an `Error` where the shell carrier used to give its text — the row keeps that text.
-        setError(agentId, {
-          key: 'agent.activateFailed',
-          err: e instanceof LaunchRefusedError ? e.message : String(e),
-          cause: causeOf(e),
-        })
+        // A launch block is written from its reasons, in the block window's words; any other refusal keeps its own text.
+        const reasons = e instanceof LaunchRefusedError ? (e.blocked?.reasons ?? []) : []
+        setError(
+          agentId,
+          reasons.length > 0
+            ? { key: 'agent.activateFailed', reasons }
+            : { key: 'agent.activateFailed', err: e instanceof LaunchRefusedError ? e.message : String(e), cause: causeOf(e) },
+        )
         // The very spot that writes the failure at the row — the glyph switches at the same moment (the two disagreeing was the defect).
         markActivationRejected(agentId)
-        if (e instanceof LaunchRefusedError && (e.blocked?.reasons.length ?? 0) > 0) requestBlockWindow(agentId)
+        if (reasons.length > 0) requestBlockWindow(agentId)
       },
     )
   }
@@ -550,7 +563,8 @@ export default function AgentList() {
     const isReserved = data.kind === 'reserved'
     const isBusy = busyIds.has(data.id)
     const rowError = errorById[data.id]
-    const err = rowError === undefined ? undefined : rowErrorText(rowError, data)
+    const err = rowError === undefined ? undefined : rowErrorText(rowError, data, '\n')
+    const errDescription = rowError === undefined ? undefined : rowErrorText(rowError, data, t('agentTree.blockReasonSeparator'))
     const errCause = rowError === undefined ? undefined : rowErrorCause(rowError, data)
     const hasChildren = data.children.length > 0
     // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
@@ -567,15 +581,19 @@ export default function AgentList() {
     const markKind = mark?.kind ?? null
     const glyph = rowGlyphIcon(phase, data.status, data.lastFailure, markKind)
     const hint = shownReserved ? t('agent.doubleClickToActivate') : displayOsPath(data.cwd)
-    const markTitle = mark && mark.lines.length > 0 ? mark.lines.join('\n') : null
+    // A row with a working folder keeps it as the hover's first line; the mark's lines come after it.
+    const markTitle = mark && mark.lines.length > 0 ? (shownReserved ? mark.lines : [hint, ...mark.lines]).join('\n') : null
     // Hover follows the same phase — an old failure text appearing while waiting would make glyph and words disagree.
-    //   Q7: the summary's block reasons come first — fresher than the row's last action error, which stays readable at the row (`err` below).
+    //   A row with a working folder: that and the mark's lines only — its action failure has its own hover and description
+    //   (`err` below). A reserved row (Q7): the summary's block reasons first — fresher than its last action error.
     const rowTitle =
       phase === 'starting'
         ? t('agentTree.starting')
         : phase === 'pending'
           ? t('agent.glyphPending')
-          : ((mark?.blockReasons ? markTitle : null) ?? err ?? markTitle ?? hint)
+          : shownReserved
+            ? ((mark?.blockReasons ? markTitle : null) ?? err ?? markTitle ?? hint)
+            : (markTitle ?? hint)
     // The launch cue's quiet span shows nothing new — not even the wait cursor or the dimming.
     const showsWait = phase === 'pending' || phase === 'starting'
     return (
@@ -621,8 +639,7 @@ export default function AgentList() {
           if (e.key === 'Enter') commitEdit(data)
           else if (e.key === 'Escape') cancelEdit()
         }}
-        // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason on mouse-over)★: same verdict as the glyph (`rowMark`) so they cannot disagree. Q7: the summary's block reasons
-        //   come first, then the just-pressed control's failure line (`err`), which the row also writes at the spot.
+        // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason on mouse-over)★: same verdict as the glyph (`rowMark`) so they cannot disagree. The order is at `rowTitle`.
         title={rowTitle}
         onContextMenu={e => {
           e.preventDefault()
@@ -738,9 +755,9 @@ export default function AgentList() {
         )}
         {/* Failure-reporting rule a: the reason at the spot — the cause, cut to the row; the full line (action, code, cause) on hover and,
             for the keyboard, as the row's accessible description (`AgentTreeRow`). */}
-        {err && (
+        {errDescription && (
           <span id={`${idPrefix}-error-${data.id}`} hidden>
-            {err}
+            {errDescription}
           </span>
         )}
         {err && (

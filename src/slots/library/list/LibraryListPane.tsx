@@ -416,7 +416,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       disabled: view.filter.length === 0,
       onSelect: () => viewWrite('libraryView.setLayout', actions.setLayout({ filter: [] })),
     })
-    setMenu({ at: { x: rect.left, y: rect.bottom }, items: checks })
+    // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
+    setMenu({ at: { rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }, items: checks })
   }
 
   const onSort = (column: LibrarySortColumn) => {

@@ -320,12 +320,15 @@ describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
     expect(calls('library_screen_command')).toEqual([])
   })
 
-  it('a viewer the shell cannot find to bring forward is logged, not failed — the request is already queued', async () => {
+  it('a viewer the shell cannot find to bring forward rejects as viewer-closed (failure-reporting rule a) and is logged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     fakeShell([{ label: 'main', number: 1, tabs: [view('t1', leaf('m1'))] }], null)
     focusAnswer = { found: false, slot_id: null }
     graphNamed('lib/a.md')
-    await expect(showInReferenceGraph({ item: 'lib/a.md' })).resolves.toBeUndefined()
+    const err = await showInReferenceGraph({ item: 'lib/a.md' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CommandFailure)
+    expect((err as CommandFailure).code).toBe('NOT_FOUND')
+    expect((err as CommandFailure).args).toEqual({ reason: 'viewer-closed' })
     expect(warn).toHaveBeenCalled()
   })
 
@@ -355,6 +358,13 @@ describe('graphFailureText', () => {
     const line = 'No empty area for the reference graph — clear or split an area first.'
     expect(graphFailureText({ item: 'a.md' }, 'a.md', full, why)).toBe(line)
     expect(graphFailureText({ agent: 'alpha' }, 'alpha', full, why)).toBe(line)
+  })
+
+  it('a viewer closed before it was brought forward (NOT_FOUND, reason viewer-closed) is its own line for either target — not "not in the graph"', () => {
+    const closed = new CommandFailure('NOT_FOUND', 'viewer gone', { reason: 'viewer-closed' })
+    const line = 'The reference graph viewer closed before it could be shown — press again.'
+    expect(graphFailureText({ item: 'a.md' }, 'a.md', closed, why)).toBe(line)
+    expect(graphFailureText({ agent: 'alpha' }, 'alpha', closed, why)).toBe(line)
   })
 })
 

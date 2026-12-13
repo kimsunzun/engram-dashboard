@@ -72,13 +72,35 @@ describe('agentTree.select (CP5)', () => {
     expect(asked).toEqual([false, true, false])
   })
 
-  it('an in-window call (no daemon hop) still takes only an id: anything else is refused INVALID_ARGUMENT, naming the value — no tree is asked', () => {
+  it('a non-string agent is refused INVALID_ARGUMENT as not a string, naming the value — not with the in-window id rule (the daemon resolves only strings) — no tree is asked', () => {
     let asked = false
     offer(() => {
       asked = true
       return true
     })
-    for (const agent of [undefined, '  ', 'reviewer', 42]) {
+    for (const agent of [undefined, 42]) {
+      let error: unknown
+      try {
+        run(AGENT_ROW_COMMAND, agent === undefined ? {} : { agent })
+      } catch (e) {
+        error = e
+      }
+      expect(error).toBeInstanceOf(CommandFailure)
+      expect((error as CommandFailure).code).toBe('INVALID_ARGUMENT')
+      expect((error as CommandFailure).message).toBe(
+        `[agentTree.select] agent must be a string — an agent name or id (the daemon bus resolves a name; an in-window call takes the id); got ${JSON.stringify(agent)}`,
+      )
+    }
+    expect(asked).toBe(false)
+  })
+
+  it('an in-window call (no daemon hop) still takes only an id: a string that is not one is refused INVALID_ARGUMENT, naming the value — no tree is asked', () => {
+    let asked = false
+    offer(() => {
+      asked = true
+      return true
+    })
+    for (const agent of ['  ', 'reviewer']) {
       let error: unknown
       try {
         run(AGENT_ROW_COMMAND, agent === undefined ? {} : { agent })

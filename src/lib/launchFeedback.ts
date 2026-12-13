@@ -27,9 +27,10 @@ function codesOf(rows: readonly { code: string }[]): string {
 
 /**
  * The launch notices of `agentId`'s start, as the daemon sent them (empty = nothing to show), the token that acknowledges them
- * (`null` = nothing to acknowledge) and whether the set differs from the one recorded as shown (`changed`). An empty set that
- * did not change is no news; one that changed still goes to the queue — it has no token (ADR-0503 d2), and it makes a set
- * waiting for that agent out of date.
+ * (`null` = nothing to acknowledge) and whether the daemon reports a change (`changed`): the set differs from the one recorded
+ * as shown, or this launch dropped the agent's set handed out for acknowledgement and not acknowledged yet. An empty set with no
+ * change is no news; with one it still goes to the queue — it has no token (ADR-0503 d2), and it makes a set waiting for that
+ * agent out of date.
  */
 export function receiveLaunchNotices(
   agentId: string,

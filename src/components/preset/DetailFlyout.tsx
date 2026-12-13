@@ -6,8 +6,9 @@
 //   flipped to the left at the window's edge — PRD L186). It closes on Esc (`presetEditor.closeCard`, focus in
 //   the editor or the card), ×, a press outside the card and the rows, its own row pressed again, or a press on a row with no card.
 // A folder row's card is the folder scan preview instead (`preset.previewFolder` through `usePresetPreviewFolder`); preset rows open no
-//   card (a press expands them). `noCard` (the block window) draws no card; the right-click menu ("Show in reference graph") and
-//   the double-click (go to the item in the library) are the same in every mode and on item rows — in an agent slot a folder row's
+//   card (a press expands them). `noCard` (the block window) draws no card; the row menu ("Show in reference graph" — a right-click,
+//   or the Menu key / Shift+F10 on the row, under its rectangle) and the double-click (go to the item in the library) are the same
+//   in every mode and on item rows — in an agent slot a folder row's
 //   double-click, and a missing item's or nested preset's, go to the preset that holds it.
 // Closing the card or the row menu while it holds the focus puts the focus back on the row (else the editor's root), never on
 //   <body> — the editor's keys stay live. A press on empty space in the editor clears the selected row (PRD R46) — in an agent slot,
@@ -37,7 +38,7 @@ import { t, type StringKey } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { displayOsPath } from '../../lib/osPath'
-import ContextMenu from '../ui/ContextMenu'
+import ContextMenu, { type ContextMenuPlace } from '../ui/ContextMenu'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
 import { failureWhy } from '../../slots/library/detail/detailWords'
@@ -326,10 +327,10 @@ export interface DetailCard {
   /** Esc: closes the open card; with none open, clears the selection (PRD E1). */
   closeCard: () => void
   /**
-   * An item row's right-click menu and double-click (in `agent` mode a folder row's and a missing nested preset row's double-click too); `missing` = the row's item
+   * An item row's menu and double-click (in `agent` mode a folder row's and a missing nested preset row's double-click too); `missing` = the row's item
    * was not found. A row with a card is also recorded for ↑ / ↓.
    */
-  gestures: (row: SelectedRow, missing: boolean) => Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'>
+  gestures: (row: SelectedRow, missing: boolean) => Pick<EditorRowProps, 'onMenu' | 'onDoubleClick'>
   /** The card, the row menu and the failure line — the editor renders this once. */
   layer: ReactNode
   /** Whether the focus is in the open card — read before a fold hides its row, to put the focus somewhere better than the editor's root. */
@@ -348,7 +349,7 @@ export function useDetailCard({
 }: DetailCardOptions): DetailCard {
   const agentMode = mode === 'agent'
   const [open, setOpen] = useState<SelectedRow | null>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
+  const [menu, setMenu] = useState<{ at: ContextMenuPlace; path: string } | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const menuFrom = useRef<HTMLElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -479,7 +480,7 @@ export function useDetailCard({
       setNote(t('presetEditorB.revealFailed', { name: lastPart(path), why: escapeControls(failureWhy(e)) })),
     )
   }
-  const gestures = (row: SelectedRow, missing: boolean): Pick<EditorRowProps, 'onContextMenu' | 'onDoubleClick'> => {
+  const gestures = (row: SelectedRow, missing: boolean): Pick<EditorRowProps, 'onMenu' | 'onDoubleClick'> => {
     if (CARD_SECTIONS.has(row.section)) rows.current.set(row.key, row)
     // PRD R31 addendum: in an agent slot a folder entry (no library item), a missing item and a missing nested preset go to the
     //   preset that holds them.
@@ -490,12 +491,9 @@ export function useDetailCard({
     if (!ITEM_SECTIONS.has(row.section)) return {}
     const target = agentMode && missing ? holder : row.path
     return {
-      onContextMenu: (e: ReactMouseEvent<HTMLDivElement>) => {
-        e.preventDefault()
-        // The slot's own menu (`LayoutLeaf`) listens above — this menu replaces it here.
-        e.stopPropagation()
-        menuFrom.current = e.currentTarget
-        setMenu({ x: e.clientX, y: e.clientY, path: row.path })
+      onMenu: (at, from) => {
+        menuFrom.current = from
+        setMenu({ at, path: row.path })
       },
       onDoubleClick: target === null ? undefined : () => reveal(target),
     }
@@ -530,9 +528,10 @@ export function useDetailCard({
         ) : null}
         {menu ? (
           <ContextMenu
-            x={menu.x}
-            y={menu.y}
+            {...menu.at}
             markerPrefix="preset-row-menu"
+            // A row hidden since the menu opened (a fold from elsewhere) cannot take the focus back.
+            focusFallback={() => rootRef.current}
             onClose={closeMenu}
             items={[{ id: 'show-in-graph', label: t('presetEditorB.showInGraph'), onSelect: () => showInGraph(menu.path) }]}
           />

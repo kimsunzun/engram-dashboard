@@ -520,4 +520,35 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     fireEvent.keyDown(el, { key: 'ContextMenu' })
     expect(menuItems()).toEqual(['go-to-location'])
   })
+
+  it('the Menu key on a node with no room below opens its menu above the node, clear of it, at its left edge', async () => {
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
+    const el = wrapper('lib/CLAUDE.md')
+    el.focus()
+    const bottom = window.innerHeight
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this === el ? new DOMRect(60, bottom - 40, 120, 30) : new DOMRect(0, 0, 800, bottom)
+    })
+    fireEvent.keyDown(el, { key: 'ContextMenu' })
+    const box = document.querySelector<HTMLElement>('[role="menu"]')!
+    expect(parseFloat(box.style.top) + 100).toBeLessThanOrEqual(bottom - 40)
+    expect(box.style.left).toBe('60px')
+  })
+})
+
+// Reads the stylesheet source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts` (a CSS
+//   `?raw` import is stubbed to '' outside index.css by vitest.config.ts). jsdom lays nothing out, so wrapping is checked in the source.
+declare function require(id: string): { readFileSync(p: string, enc: string): string }
+declare const process: { cwd(): string }
+
+describe('ReferenceGraphSlot — toolbar stylesheet', () => {
+  it('the toolbar is set to wrap, not to scroll sideways', () => {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/slots/reference-graph/referenceGraph.css`, 'utf8')
+    const block = css.match(/\.rg-toolbar\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(block).toMatch(/flex-wrap:\s*wrap/)
+    expect(block).not.toMatch(/overflow(-x)?:/)
+  })
 })

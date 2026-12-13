@@ -258,6 +258,22 @@ describe('LibraryTreePane — the head (PRD R11 · SD40)', () => {
     expect(actions.setLayout).toHaveBeenCalledWith({ show_builtin: false })
   })
 
+  it('「…」 with no room below opens its menu above the button, clear of it', async () => {
+    await shown(viewOf(), [mount('team'), builtin], 'team')
+    const more = screen.getByRole('button', { name: 'More' })
+    const bottom = window.innerHeight
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this === more ? new DOMRect(200, bottom - 30, 20, 20) : new DOMRect(0, 0, 300, bottom)
+    })
+    fireEvent.click(more)
+    const box = document.querySelector<HTMLElement>('[role="menu"]')!
+    expect(parseFloat(box.style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+    // At the button's left edge, as a row's keyboard menu.
+    expect(box.style.left).toBe('200px')
+    rects.mockRestore()
+  })
+
   it('pressing the head collapses the tree through the shared id; a collapsed head hides the rows', async () => {
     await shown(viewOf(), [mount('team')], 'team')
     fireEvent.click(screen.getByRole('button', { name: 'Library 2 folders' }))

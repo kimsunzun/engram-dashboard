@@ -286,6 +286,23 @@ describe('LibraryListPane — sort and filter (PRD R12 · R13)', () => {
     fireEvent.click(menuItem('remove-all'))
     expect(actions.setLayout).toHaveBeenLastCalledWith({ filter: [] })
   })
+
+  it('Filter ▾ with no room below opens its menu above the button, clear of it', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    const filter = screen.getByRole('button', { name: /Filter/ })
+    const bottom = window.innerHeight
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this === filter ? new DOMRect(40, bottom - 30, 60, 20) : new DOMRect(0, 0, 300, bottom)
+    })
+    fireEvent.click(filter)
+    const box = document.querySelector<HTMLElement>('[role="menu"]')!
+    expect(parseFloat(box.style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+    // At the button's left edge, as a row's keyboard menu.
+    expect(box.style.left).toBe('40px')
+    rects.mockRestore()
+  })
 })
 
 describe('LibraryListPane — search (PRD R12 · SD6)', () => {

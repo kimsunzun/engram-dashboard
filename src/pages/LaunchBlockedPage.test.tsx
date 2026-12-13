@@ -396,6 +396,30 @@ describe('LaunchBlockedPage — closing', () => {
     expect(closes()).toBe(1)
   })
 
+  // T-220 (8): before the editor shows (link not yet tried, or the view unread) nothing in the page held the focus — it sat on <body>.
+  it("the page's root holds the focus until the editor shows, then the editor's root takes it — no re-read for either", async () => {
+    let attached: () => void = () => {}
+    daemon.attach.mockImplementation(() => new Promise<void>(resolve => (attached = resolve)))
+    await mount()
+    expect(editor()).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('.launch-blocked'))
+    await act(async () => attached())
+    await advance()
+    expect(document.activeElement).toBe(editor())
+    expect(calls('agent.presets')).toHaveLength(1)
+  })
+
+  it("the page's root holds the focus when the view cannot be read", async () => {
+    shell.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'launch_blocked_view') throw new Error('not a block window')
+      return undefined
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await mount()
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(document.activeElement).toBe(document.querySelector('.launch-blocked'))
+  })
+
   it('closes through the shell with × and with Esc; another key does not', async () => {
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))

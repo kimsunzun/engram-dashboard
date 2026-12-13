@@ -71,7 +71,8 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
   /** Counts the times the focus left the popup — each one restarts the full 12 s. */
   const [focusLeft, setFocusLeft] = useState(0)
   const [active, setActive] = useState(windowActive)
-  const [inView, setInView] = useState(false)
+  /** The last in-view measurement and the revision it was taken for — a replacement's rows are measured afresh. */
+  const [inView, setInView] = useState<{ revision: number; yes: boolean } | null>(null)
   const underModal = useModalOpen()
   /** The revision this popup acknowledged — once per entry, kept as long as the popup lives. */
   const acknowledgedRevision = useRef<number | null>(null)
@@ -80,8 +81,10 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
   // ADR-0491 decision 1: displayed to the person = rendered in a visible window that has the focus, inside the column's
   //   viewport. A minimized WebView2 window can still report `visibilityState` 'visible' (tauri-apps/tauri#10592), so the
   //   window focus is part of it; a popup below the column's fold is not displayed until it scrolls into view.
-  // ADR-0503 d3: in view = at least half of it inside the viewport, and not under an open modal (`modalStack.ts`).
-  const displayed = active && inView && !underModal
+  // ADR-0503 d3: in view = at least half of it inside the viewport, and not under an open modal (`modalStack.ts`). The
+  //   measurement counts only for the revision it was taken for, so a replacement is not displayed (nor acknowledged) on the
+  //   strength of the rows it replaced.
+  const displayed = active && inView?.revision === entry.revision && inView.yes && !underModal
   const held = hovered || focusInside || !displayed
 
   // The newest popup comes in nearest the corner; scrolling it into view moves no focus.
@@ -91,16 +94,19 @@ function LaunchNoticePopup({ entry }: { entry: LaunchNoticeEntry }) {
     root.current?.scrollIntoView({ block: 'nearest' })
   }, [entry.revision])
 
+  // An observer reports only threshold crossings after its first callback; `observe` always delivers that first callback,
+  //   so observing again for each revision is what measures a replacement whose box stayed in or out of view.
+  const revision = entry.revision
   useEffect(() => {
     const box = root.current
     if (viewport === null || box === null) return
     const observer = new IntersectionObserver(
-      ([seen]) => setInView(seen.isIntersecting && seen.intersectionRatio >= LAUNCH_NOTICE_IN_VIEW_RATIO),
+      ([seen]) => setInView({ revision, yes: seen.isIntersecting && seen.intersectionRatio >= LAUNCH_NOTICE_IN_VIEW_RATIO }),
       { root: viewport, threshold: [LAUNCH_NOTICE_IN_VIEW_RATIO] },
     )
     observer.observe(box)
     return () => observer.disconnect()
-  }, [viewport])
+  }, [viewport, revision])
 
   // ADR-0491 decision 1: the set is acknowledged when it is first displayed — when its 12 s first start to run.
   useEffect(() => {

@@ -48,7 +48,14 @@ register({
   },
   run: (args, context) => {
     const agent = typeof args?.agent === 'string' ? args.agent.trim() : args?.agent
-    if (typeof agent !== 'string' || !AGENT_ID.test(agent)) {
+    // The daemon resolves only a string `agent` (`resolve_agent_args`), so a non-string can come over the bus too — not worded by the in-window rule.
+    if (typeof agent !== 'string') {
+      throw new CommandFailure(
+        'INVALID_ARGUMENT',
+        `[${AGENT_ROW_COMMAND}] agent must be a string — an agent name or id (the daemon bus resolves a name; an in-window call takes the id); got ${JSON.stringify(args?.agent)}`,
+      )
+    }
+    if (!AGENT_ID.test(agent)) {
       throw new CommandFailure(
         'INVALID_ARGUMENT',
         `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${JSON.stringify(args?.agent)}`,

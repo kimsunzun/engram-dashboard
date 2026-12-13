@@ -150,6 +150,24 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
     expect(unsaved()).toBeNull()
   })
 
+  it('with no room below the chip, its menu opens above the chip, clear of it, at its left edge', async () => {
+    await mount()
+    const button = chip('zeta', 'codex')
+    const bottom = window.innerHeight
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this === button ? new DOMRect(40, bottom - 30, 50, 20) : new DOMRect(0, 0, 300, bottom)
+    })
+    try {
+      fireEvent.click(button)
+      const box = document.querySelector<HTMLElement>('[role="menu"]')!
+      expect(parseFloat(box.style.top) + 100).toBeLessThanOrEqual(bottom - 30)
+      expect(box.style.left).toBe('40px')
+    } finally {
+      rects.mockRestore()
+    }
+  })
+
   it('a word the daemon no longer offers stays listed, checked, on its own row', async () => {
     await mount()
     fireEvent.click(chip('hooky', 'gemini'))

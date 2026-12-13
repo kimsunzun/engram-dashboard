@@ -215,7 +215,8 @@ export class BusCommandError extends Error {
  * `agent.noticesShown` (ADR-0491); a changed empty set it records at once and gives no token (ADR-0503 d2). The receiver hands
  * all of it to the screen's consumer (`src/lib/launchFeedback.ts`).
  * `noticeToken` = `null` when there is nothing to acknowledge; `noticesChanged` = the set differs from the one recorded as
- * shown, also when it is empty — the screen acknowledges nothing then, and uses the flag to drop a set still waiting for that agent.
+ * shown (also when it is empty, which the screen acknowledges nothing for), or this activation dropped the agent's set handed out
+ * for acknowledgement and not acknowledged yet — either way the screen uses the flag to drop a set still waiting for that agent.
  */
 // ADR-0348
 // ADR-0491

@@ -156,9 +156,19 @@ export function useAgentPresetEdits({
     seenRead.current = read
     now.current = read
   }
+  // Views put since this render (`take`): `read` here is behind them until the next render, which reads them from the cache. Not
+  //   `now.current !== read`: the cache keeps the old object for an equal answer, so `read` would never catch up.
+  const taken = useRef(0)
+  const drawnTaken = taken.current
   // A relink failed (a transport failure may still have applied it) or went through with the read after it failed: `now` may predate
   //   it, so the next edit reads the agent first.
   const stale = useRef(false)
+  /** A view newer than the last read — an edit's answer or a read in an edit's turn: the next turn builds from it, every view shows it. */
+  const take = (view: AgentPresetsOk) => {
+    now.current = view
+    taken.current += 1
+    putAgentPresetsView(agentId, view)
+  }
   const generation = useRef(rootGeneration)
   generation.current = rootGeneration
   // ADR-0503 d9: every edit of this slot — "+" and "Built in" picks, ⇐, ×, the detach-default confirmation's Detach, Alt+↑ / Alt+↓,
@@ -167,9 +177,14 @@ export function useAgentPresetEdits({
   //   mounts as the popover opened — and awaited in its own turn, never before it enters: an edit pressed meanwhile would otherwise
   //   overtake it.
   const queue = useRef<Promise<unknown>>(Promise.resolve())
+  // The edits queued and not finished — while any is, the drawn list may be behind the view the next turn sees (`reorder`).
+  const inFlight = useRef(0)
   /** Runs `work` after everything queued before it — an edit, or a relink. */
   const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
-    const done = queue.current.then(work)
+    inFlight.current += 1
+    const done = queue.current.then(work).finally(() => {
+      inFlight.current -= 1
+    })
     queue.current = done.catch(() => undefined)
     return done
   }
@@ -189,7 +204,8 @@ export function useAgentPresetEdits({
     if (target instanceof HTMLElement) target.focus()
   }
 
-  // The focus the last answer asked for, placed once its rows are drawn.
+  // The focus the last answer asked for, placed in the first render after it was put (`drawnTaken`), which draws its rows — not on a
+  //   change of `read`, which keeps its object for an answer equal to the view drawn.
   const refocusing = useRef<Refocus>(undefined)
   useLayoutEffect(() => {
     const key = refocusing.current
@@ -201,7 +217,7 @@ export function useAgentPresetEdits({
     if (active !== null && active !== document.body && !(root.contains(active) && active.closest('[data-row-key]') !== null)) return
     const row = key === null ? undefined : [...root.querySelectorAll<HTMLElement>('[data-row-key]')].find(el => el.getAttribute('data-row-key') === key)
     ;(row ?? root).focus()
-  }, [read]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawnTaken]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * A press of an edit: the editor's line and the add routes' result line go now — not when its turn comes, which would erase the
@@ -215,7 +231,7 @@ export function useAgentPresetEdits({
   /**
    * Queues one edit after the ones before it. Its answer is put into the cache; a failure reads the agent (and, after a stale root
    * generation, the library status) again and resolves its `failLine` — written on the editor's line too unless `quiet`. `press`
-   * false = a press that moves nothing in the drawn list, which leaves the lines as they are.
+   * false = a press that moves nothing (`reorder` judges it), which leaves the lines as they are.
    */
   const send = <T,>(step: Step<T>, failLine: (e: unknown) => string, quiet = false, press = true): Promise<Sent<T>> => {
     if (press) pressed()
@@ -227,8 +243,7 @@ export function useAgentPresetEdits({
         if (stale.current) {
           view = await agentClient.busCommand('agent.presets', { target: agentId })
           stale.current = false
-          now.current = view
-          putAgentPresetsView(agentId, view)
+          take(view)
         }
         const done = await step(view)
         if ('skip' in done) {
@@ -238,9 +253,8 @@ export function useAgentPresetEdits({
           }
           return { ok: false, line: done.skip }
         }
-        now.current = done.view
         refocusing.current = done.refocus
-        putAgentPresetsView(agentId, done.view)
+        take(done.view)
         return { ok: true, value: done.value }
       } catch (e) {
         const line = failLine(e)
@@ -326,9 +340,11 @@ export function useAgentPresetEdits({
     //   distance for a key; where those rows are and the `base_rev` come from the view its turn sees.
     const path = rowKey
     if (from === to) return
-    // A key that moves nothing in the drawn list leaves the lines; it is still queued, as that list may be behind the view its turn
-    //   sees (the clamp below).
-    const drawnMove = drop !== undefined || (to >= 0 && to < (read?.presets.length ?? 0))
+    // A key that moves nothing in the drawn list leaves the lines only while no edit is queued and no view was put since the list was
+    //   drawn — then the drawn list is the view its turn sees. Otherwise that list may be behind (the clamp below can still move the
+    //   row), so the press counts as a move and clears the lines at once (ADR-0503 d9). It is queued either way.
+    const moves =
+      drop !== undefined || (to >= 0 && to < (read?.presets.length ?? 0)) || inFlight.current > 0 || taken.current !== drawnTaken
     void send(
       async view => {
         const at = nearest(view.presets, path, from)
@@ -358,7 +374,7 @@ export function useAgentPresetEdits({
       },
       e => (reasonCode(e) === 'rev-mismatch' ? t('agentPresetsEdit.reorderStale') : t('agentPresetsEdit.reorderFailed', { why: editWhy(e) })),
       false,
-      drawnMove,
+      moves,
     )
   }
 
@@ -397,8 +413,7 @@ export function useAgentPresetEdits({
           try {
             const view = await agentClient.busCommand('agent.presets', { target: agentId })
             stale.current = false
-            now.current = view
-            putAgentPresetsView(agentId, view)
+            take(view)
           } catch (e) {
             console.error(`[useAgentPresetEdits] agent.presets after library.relink failed: ${escapeControls(String(e))}`)
             stale.current = true
