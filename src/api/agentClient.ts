@@ -48,6 +48,17 @@ export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 export type PeerCommandName = `peer.${string}`
 
 /**
+ * How long [`AgentClient.peerCommand`] waits for one reply before it rejects with [`CommandDeadlineError`] — per call, so an action of
+ * several commands gives each its own wait. ★It must stay above the daemon's own answer★: the daemon seats an ordinary command for 7 s and
+ * its 1 s sweep then answers `TIMEOUT`, so that answer normally comes first (about 8 s); this deadline covers a reply lost on the way, which
+ * would otherwise wait for the shell's shared 30 s. Equal to the CLI's wait for the same seat (`CLI_CONTROL_READ_TIMEOUT_SECS`, agent
+ * `types.rs`, which the daemon's compile-time check keeps above seat + sweep + margin — `docs/reference/settings-ui-conventions.md`
+ * rule 6); `protocolClient.test.ts` pins the two equal.
+ */
+// ADR-0369
+export const PEER_COMMAND_DEADLINE_MS = 10_000
+
+/**
  * The daemon bus commands [`AgentClient.busCommand`] sends, each with its arguments and its answer (the agent crate bindings — `busTypes.ts`).
  * A command joins this map when a screen first calls it.
  */
@@ -76,6 +87,42 @@ export class BusCommandError extends Error {
     this.code = code
     this.retry = typeof err.retry === 'string' ? err.retry : null
     this.args = typeof err.args === 'object' && err.args !== null && !Array.isArray(err.args) ? (err.args as Record<string, unknown>) : null
+  }
+}
+
+/**
+ * A command that was handed on for sending and then got no reply — ★the daemon may have applied it★. Raised when the connection drops while
+ * the command waits (`ProtocolClient`), when the shell reports it sent with no reply (`TauriTransport.send`), and past a caller's deadline
+ * ([`CommandDeadlineError`]). `message` keeps the text those paths always gave.
+ */
+export class OutcomeUnknownError extends Error {
+  private readonly bare: boolean
+
+  /**
+   * ★Its `String(e)` stays what the screens showed before it was typed★ (they show `String(e)` — `AgentList.tsx`): the name is left
+   * `Error`, and `bare` gives the text alone, as the shell's rejection was a bare string.
+   */
+  constructor(message: string, opts: { bare?: boolean } = {}) {
+    super(message)
+    this.bare = opts.bare === true
+  }
+
+  override toString(): string {
+    return this.bare ? this.message : super.toString()
+  }
+}
+
+/**
+ * A command that got no reply within its caller's deadline ([`PEER_COMMAND_DEADLINE_MS`]) — an outcome-unknown case; a reply that comes
+ * later is dropped. `message` = `TIMEOUT: text`, the `CODE: text` shape of this client's other refusals.
+ */
+export class CommandDeadlineError extends OutcomeUnknownError {
+  readonly command: string
+
+  constructor(command: string, afterMs: number) {
+    super(`TIMEOUT: no reply to ${command} within ${afterMs / 1000} s — it may or may not have been applied`)
+    this.name = 'CommandDeadlineError'
+    this.command = command
   }
 }
 
@@ -240,7 +287,9 @@ export interface AgentClient {
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
   /**
    * Runs a daemon `peer.*` command on this app's own daemon connection — the daemon types that caller as the human (ADR-0394). resolve = the
-   * command's answer object; reject = [`BusCommandError`] (the daemon refused) or a connection error.
+   * command's answer object; reject = [`BusCommandError`] (the daemon refused), [`CommandDeadlineError`] when no reply came within
+   * [`PEER_COMMAND_DEADLINE_MS`] of the call (a later reply is dropped; a command still waiting for the connection then is not sent), or a
+   * connection error.
    * ★Callers are the PC link UI's human-only commands (`commands/peerCommands.ts`) and its reads★: `peers.read` (open on the LLM
    * surface) calls only `peer.list`, which answers the same whoever asks; every write goes through a `humanOnly` command, which the
    * relayable paths (`__engramCmd.run`, the bus bridge) refuse — a relayed agent call must never reach the daemon as the human.

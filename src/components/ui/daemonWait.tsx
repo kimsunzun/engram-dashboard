@@ -1,0 +1,244 @@
+// The one way a control waits for the daemon (`docs/reference/settings-ui-conventions.md` rule 6 — app-wide): `useDaemonWait()` holds
+//   one lock group's wait — every control that must not act while one of them waits shares the group's hook, nothing else is held — and
+//   `WaitButton` is a button built on it. `run` while the group waits returns `{ busy }` and calls nothing.
+// ★The piece has no deadline of its own★: each RPC carries its client deadline (`PEER_COMMAND_DEADLINE_MS`, `agentClient.peerCommand`),
+//   so an action of several RPCs gives each its full wait while the group stays locked across all of them. An action whose RPCs carry no
+//   deadline waits as long as they do.
+// ★No answer is not a failure★: an outcome-unknown rejection (`OutcomeUnknownError` — a deadline, a connection lost after the send, the
+//   shell's sent-without-reply) or the daemon's `TIMEOUT` / `OUTCOME_UNKNOWN` ends the action as `noAnswer` (the command may have been
+//   applied); any other rejection is `failed`. The caller shows its own line for either and turns its controls back on.
+// ★After unmount nothing is shown★: the label timer clears and the run leaves its `WaitScope`; the outcome, when it comes, is only logged —
+//   an accepted exception to `docs/reference/failure-reporting-conventions.md` rule a, recorded there. `WaitButton` likewise never hands an
+//   outcome to `onOutcome` once it has unmounted.
+
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { LoaderCircle } from 'lucide-react'
+
+import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
+import './loading-panel.css' // The rotation keyframes (always spins, even under reduced-motion · e-ink).
+
+/** How long a run waits before its button shows the caller's "<Verb>ing…" label with a spinner — under it nothing changes but the lock. */
+export const SHOW_AFTER_MS = 1000
+
+/** What a failed run carries — the shape of the PC link's failed notice. */
+export type WaitFailure = { kind: 'failed'; message: string }
+
+/** How `run` ended. `busy` = the group was already waiting, so nothing was called. */
+export type WaitResult<T> = { ok: T } | { failed: WaitFailure } | { noAnswer: true } | { busy: true }
+
+/** How an admitted run ended — what a leave waiting on [`WaitScope.inFlight`] reads. */
+export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
+
+/** The daemon's answers that leave the outcome unknown (`engram-dashboard-command` `ErrorCode`). */
+const NO_ANSWER_CODES: ReadonlySet<string> = new Set(['TIMEOUT', 'OUTCOME_UNKNOWN'])
+
+function isNoAnswer(e: unknown): boolean {
+  return e instanceof OutcomeUnknownError || (e instanceof BusCommandError && NO_ANSWER_CODES.has(e.code))
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+/**
+ * The runs open under one panel, across all its lock groups — what a leave waits for. A run joins in the `run()` call that admits it, before
+ * its action's first await, and leaves at its outcome, or when the component holding its hook unmounts (a dialog closed while it waits).
+ */
+export class WaitScope {
+  private readonly runs = new Set<Promise<WaitOutcome>>()
+
+  /** The outcomes of the runs open now — a snapshot; a run admitted later is not in it. */
+  inFlight(): Promise<WaitOutcome>[] {
+    return [...this.runs]
+  }
+
+  /** For `useDaemonWait` only. */
+  join(run: Promise<WaitOutcome>): void {
+    this.runs.add(run)
+  }
+
+  /** For `useDaemonWait` only. */
+  leave(run: Promise<WaitOutcome>): void {
+    this.runs.delete(run)
+  }
+}
+
+const WaitScopeContext = createContext<WaitScope | null>(null)
+
+/** Puts the waits below it into `scope`. A hook in the component that renders this provider is not below it. */
+export function WaitScopeProvider({ scope, children }: { scope: WaitScope; children: ReactNode }) {
+  return <WaitScopeContext.Provider value={scope}>{children}</WaitScopeContext.Provider>
+}
+
+/** One lock group's wait. */
+export interface DaemonWait {
+  /**
+   * Runs `action` unless the group already waits (`{ busy }`, `action` not called). `tag` names the control that started it, so only that
+   * control shows its waiting label ([`WaitLabel`]).
+   */
+  run<T>(action: () => Promise<T>, tag?: string): Promise<WaitResult<T>>
+  /** From the admitting call to the outcome — the group's controls are off. */
+  waiting: boolean
+  /** Once the run has waited [`SHOW_AFTER_MS`] without an outcome. */
+  showing: boolean
+  /** The `tag` of the run waiting now, `null` when none or untagged. */
+  tag: string | null
+}
+
+type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<WaitOutcome>; scope: WaitScope | null }
+
+/**
+ * Per settled result: its cause, and whether the hook already logged it (its component was gone at the outcome) — so `WaitButton` logs
+ * an outcome it cannot deliver exactly when the hook did not, in either unmount order, with the same cause.
+ */
+const settled = new WeakMap<object, { cause: unknown; logged: boolean }>()
+
+function logLate(where: string, result: WaitResult<unknown>, error?: unknown): void {
+  if ('ok' in result) console.info(`[daemonWait] done after its ${where} unmounted`)
+  else if (!('busy' in result)) {
+    const message = 'failed' in result ? result.failed.message : error === undefined ? '' : messageOf(error)
+    console.warn(`[daemonWait] outcome after its ${where} unmounted:`, 'noAnswer' in result ? 'noAnswer' : 'failed', JSON.stringify(message))
+  }
+}
+
+export function useDaemonWait(): DaemonWait {
+  const scope = useContext(WaitScopeContext)
+  const [shown, setShown] = useState<{ tag: string | null; showing: boolean } | null>(null)
+  // The admission check reads this ref, not state, so a second press before the re-render is refused too.
+  const open = useRef<OpenRun | null>(null)
+  const mounted = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      const r = open.current
+      if (r !== null) {
+        clearTimeout(r.timer)
+        r.scope?.leave(r.outcome)
+      }
+    }
+  }, [])
+
+  const run = useCallback(
+    async <T,>(action: () => Promise<T>, tag?: string): Promise<WaitResult<T>> => {
+      if (open.current !== null) return { busy: true }
+      let settle: (o: WaitOutcome) => void = () => {}
+      const outcome = new Promise<WaitOutcome>(r => {
+        settle = r
+      })
+      const me: OpenRun = {
+        timer: setTimeout(() => {
+          if (open.current === me) setShown(s => (s === null ? s : { ...s, showing: true }))
+        }, SHOW_AFTER_MS),
+        outcome,
+        scope,
+      }
+      open.current = me
+      scope?.join(outcome)
+      setShown({ tag: tag ?? null, showing: false })
+      let result: WaitResult<T>
+      let error: unknown
+      try {
+        result = { ok: await action() }
+      } catch (e) {
+        error = e
+        result = isNoAnswer(e) ? { noAnswer: true } : { failed: { kind: 'failed', message: messageOf(e) } }
+      }
+      clearTimeout(me.timer)
+      open.current = null
+      me.scope?.leave(outcome)
+      settle('ok' in result ? 'ok' : 'noAnswer' in result ? 'noAnswer' : 'failed')
+      settled.set(result, { cause: error, logged: !mounted.current })
+      if (mounted.current) setShown(null)
+      else logLate('control', result, error)
+      return result
+    },
+    [scope],
+  )
+
+  return { run, waiting: shown !== null, showing: shown?.showing ?? false, tag: shown?.tag ?? null }
+}
+
+/** The spinner a waiting control shows once [`DaemonWait.showing`] — beside a control whose label does not change (a switch). */
+export function WaitSpinner() {
+  return <LoaderCircle aria-hidden className="engram-loading-spinner size-3.5 shrink-0" />
+}
+
+/**
+ * A waiting control's label: `label`, or `busyLabel` with a spinner once the run this control started (`tag`; any run of the group when
+ * `tag` is absent) shows.
+ */
+export function WaitLabel({ wait, tag, label, busyLabel }: { wait: DaemonWait; tag?: string; label: ReactNode; busyLabel: ReactNode }) {
+  if (!wait.showing || (tag !== undefined && wait.tag !== tag)) return <>{label}</>
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <WaitSpinner />
+      {busyLabel}
+    </span>
+  )
+}
+
+/**
+ * A button whose action waits for the daemon: off (`aria-disabled`, so it keeps the focus) while its group waits or `off` is set, and
+ * labelled `busyLabel` with a spinner once its own run shows. `onOutcome` gets what the run came to — `{ busy }` never, since a press
+ * while the group waits sends nothing.
+ */
+export function WaitButton<T>({
+  wait,
+  action,
+  onOutcome,
+  label,
+  busyLabel,
+  off,
+  testId,
+  ariaLabel,
+  className,
+  style,
+}: {
+  wait: DaemonWait
+  action: () => Promise<T>
+  onOutcome?: (result: WaitResult<T>) => void
+  label: ReactNode
+  busyLabel: ReactNode
+  off?: boolean
+  testId?: string
+  ariaLabel?: string
+  className?: string
+  style?: CSSProperties
+}) {
+  const tag = useId()
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const looksOff = wait.waiting || off
+  return (
+    <button
+      type="button"
+      aria-disabled={looksOff || undefined}
+      aria-busy={wait.waiting && wait.tag === tag ? true : undefined}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className={className}
+      style={style}
+      onClick={() => {
+        if (off) return
+        void wait.run(action, tag).then(result => {
+          if ('busy' in result) return
+          if (mounted.current) {
+            onOutcome?.(result)
+          } else {
+            const s = settled.get(result)
+            if (!s?.logged) logLate('button', result, s?.cause)
+          }
+        })
+      }}
+    >
+      <WaitLabel wait={wait} tag={tag} label={label} busyLabel={busyLabel} />
+    </button>
+  )
+}

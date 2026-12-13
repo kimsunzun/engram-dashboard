@@ -449,6 +449,24 @@ export const en = {
     // ADR-0468: main's approval popup — its title, heading and lines are the daemon's.
     moreWaiting: '{count} more waiting',
     popupClose: 'Close (deny)',
+    // A button's label once it has waited for Engram for a second (`components/ui/daemonWait.tsx`).
+    saving: 'Saving…',
+    adding: 'Adding…',
+    ignoring: 'Ignoring…',
+    retrying: 'Retrying…',
+    cancelling: 'Cancelling…',
+    removing: 'Removing…',
+    allowing: 'Allowing…',
+    denying: 'Denying…',
+    makingNewKey: 'Making a new key…',
+    // When Engram did not answer a control in time — the second sentence says what may have happened.
+    noAnswerMethods: 'Engram did not answer in time. The changes may have been saved.',
+    noAnswerChange: 'Engram did not answer in time. The change may or may not have been made — check the list.',
+    noAnswerName: 'Engram did not answer in time. The name may have been changed.',
+    noAnswerSwitch: 'Engram did not answer in time. The setting may have changed.',
+    noAnswerIgnore: 'Engram did not answer in time. The PC may have been ignored.',
+    noAnswerAnswer: 'Engram did not answer in time. Your answer may have been recorded.',
+    noAnswerNewKey: 'Engram did not answer in time. A new ID may have been made — check This PC.',
   },
   // ADR-0394: the PC link's words (the PC connection tab, its dialogs and main's approval popup). Names, IDs and other text that come from
   //   the daemon or an agent are placed into these as values only.

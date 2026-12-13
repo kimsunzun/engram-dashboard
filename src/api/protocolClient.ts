@@ -17,7 +17,7 @@
 // and the held amount is bounded only by the hold cap — on overflow it returns to the buffer phase and claims a full replay again (`holdLive`).
 
 import type { Band } from '../../src-tauri/bindings/Band'
-import { BusCommandError } from './agentClient'
+import { BusCommandError, CommandDeadlineError, OutcomeUnknownError, PEER_COMMAND_DEADLINE_MS } from './agentClient'
 import type {
   AgentClient,
   BusCommands,
@@ -120,6 +120,12 @@ interface SubState {
 interface Pending {
   resolve: (v: unknown) => void
   reject: (e: unknown) => void
+  /**
+   * Only on a `peerCommand` entry — what a connection drop must wait for. `done` = the transport's send has completed: at once for a
+   * synchronous send (the socket carrier wrote it), at the end of the round trip for `TauriTransport` (its invoke resolves with the reply).
+   * `lost` = the connection dropped before that; the send's own settlement then decides the outcome.
+   */
+  send?: { done: boolean; lost: boolean }
 }
 
 type WireEvent = Record<string, unknown>
@@ -170,9 +176,19 @@ export class ProtocolClient implements AgentClient {
       if (s === 'connected' && prev !== 'connected') {
         // Views are not revived here: socket up ≠ agent exists. Re-requests come from the roster observation (observeRoster) — pushed by broadcast or pulled by getAgents of eventBus.resyncAfterReconnect.
       } else if (s !== 'connected' && prev === 'connected') {
-        const lost = new Error('connection lost')
-        for (const p of this.pending.values()) p.reject(lost)
-        this.pending.clear()
+        // Every entry is refused at once (a late reply then finds nothing — a stale roster pull must not land after the drop), except a
+        //   `peerCommand` still sending: its send says whether the command went out (the shell's not-sent / not-connected rejection =
+        //   failed, its sent-without-reply = outcome unknown — `TauriTransport.send`; completed with no reply matched = outcome unknown,
+        //   `sendCompleted`), bounded by its deadline. A refused entry was handed to the transport, so its outcome is unknown.
+        const lost = new OutcomeUnknownError('connection lost')
+        for (const [id, p] of this.pending) {
+          if (p.send !== undefined && !p.send.done) {
+            p.send.lost = true
+          } else {
+            this.pending.delete(id)
+            p.reject(lost)
+          }
+        }
         this.detachAllViews()
       }
       this.notifyState()
@@ -773,24 +789,42 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
-  private async sendCommand<T>(build: (requestId: string) => unknown): Promise<T> {
+  /** `waitForSend` = a `peerCommand` entry: a connection drop waits for its send (`Pending.send`). */
+  private async sendCommand<T>(build: (requestId: string) => unknown, waitForSend = false): Promise<T> {
     await this.transport.ensureReady()
     const requestId = crypto.randomUUID()
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(requestId, { resolve: resolve as (v: unknown) => void, reject })
+      const entry: Pending = { resolve: resolve as (v: unknown) => void, reject }
+      if (waitForSend) entry.send = { done: false, lost: false }
+      this.pending.set(requestId, entry)
       try {
         const r = this.transport.send(build(requestId))
-        if (r && typeof (r as Promise<void>).catch === 'function') {
-          ;(r as Promise<void>).catch((e) => {
-            this.pending.delete(requestId)
-            reject(e)
-          })
+        if (r && typeof (r as Promise<void>).then === 'function') {
+          ;(r as Promise<void>).then(
+            () => this.sendCompleted(requestId, entry),
+            (e) => {
+              this.pending.delete(requestId)
+              reject(e)
+            },
+          )
+        } else if (entry.send) {
+          entry.send.done = true
         }
       } catch (e) {
         this.pending.delete(requestId)
         reject(e)
       }
     })
+  }
+
+  /** A `peerCommand` send that resolved after the connection dropped, its reply not matched by then: it went out, so outcome unknown. */
+  private sendCompleted(requestId: string, entry: Pending): void {
+    if (!entry.send) return
+    entry.send.done = true
+    if (entry.send.lost && this.pending.get(requestId) === entry) {
+      this.pending.delete(requestId)
+      entry.reject(new OutcomeUnknownError('connection lost'))
+    }
   }
 
   // ── output subscription (per view, ADR-0046 F1) ─────────────────────────────────────────────────
@@ -1026,9 +1060,37 @@ export class ProtocolClient implements AgentClient {
   // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
   peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown> {
     if (!name.startsWith('peer.')) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
-    return this.sendCommand<unknown>((request_id) => ({
-      Command: { envelope: { name, request_id, owner: 'daemon', proto_ver: 1, args } },
-    }))
+    // ★The deadline is elapsed time, not the timer having run★: a connection or a reply settled in the same turn as the overdue timer, but
+    //   before its callback, must already see the deadline as passed.
+    const deadlineAt = performance.now() + PEER_COMMAND_DEADLINE_MS
+    let expired = false
+    // `expired` makes "after the timer ran" hold even if `performance.now()` is coarsened below the deadline then.
+    const overdue = () => expired || performance.now() >= deadlineAt
+    let requestId: string | null = null
+    const reply = this.sendCommand<unknown>((request_id) => {
+      // Past the deadline the caller was told "no answer" — a send still waiting for the connection must not go out after that.
+      if (overdue()) throw new Error(`[ProtocolClient] ${name} not sent: its deadline passed while connecting`)
+      requestId = request_id
+      return { Command: { envelope: { name, request_id, owner: 'daemon', proto_ver: 1, args } } }
+    }, true)
+    return new Promise<unknown>((resolve, reject) => {
+      const expire = () => {
+        expired = true
+        // Without its pending entry a late `CommandReply` finds nothing to settle and is dropped.
+        if (requestId !== null) this.pending.delete(requestId)
+        reject(new CommandDeadlineError(name, PEER_COMMAND_DEADLINE_MS))
+      }
+      const timer = setTimeout(expire, PEER_COMMAND_DEADLINE_MS)
+      const settle = (done: () => void) => {
+        clearTimeout(timer)
+        if (overdue()) expire()
+        else done()
+      }
+      reply.then(
+        (v) => settle(() => resolve(v)),
+        (e) => settle(() => reject(e)),
+      )
+    })
   }
 
   // ── status/list/restore/profile events — registry registration + remove disposer ──────────────────
