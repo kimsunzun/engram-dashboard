@@ -13,8 +13,16 @@ import { mountStateCue } from '../mountState'
 import { matchParts, parentFolder, type ListItem } from './listRows'
 
 const ROW_HEIGHT = 22
-const COLUMNS = '96px minmax(0, 1fr) 84px'
-const SEARCH_COLUMNS = '96px minmax(0, 1fr) 84px minmax(0, 1fr)'
+/** Fixed, so the rows can start right under the sticky header (the virtual list's `paddingStart`). */
+const HEADER_HEIGHT = ROW_HEIGHT
+const KIND_COLUMN_WIDTH = 96
+const REFERENCES_COLUMN_WIDTH = 84
+/** The name column's room in the narrowest table — room for the icon and a short name; a search's location column shares it. */
+const NAME_MIN_WIDTH = 120
+/** The table's narrowest width: a narrower list keeps its columns whole and scrolls sideways, header and rows together (Explorer's details view). */
+const TABLE_MIN_WIDTH = KIND_COLUMN_WIDTH + NAME_MIN_WIDTH + REFERENCES_COLUMN_WIDTH
+const COLUMNS = `${KIND_COLUMN_WIDTH}px minmax(0, 1fr) ${REFERENCES_COLUMN_WIDTH}px`
+const SEARCH_COLUMNS = `${KIND_COLUMN_WIDTH}px minmax(0, 1fr) ${REFERENCES_COLUMN_WIDTH}px minmax(0, 1fr)`
 
 export interface ListTableProps {
   items: readonly ListItem[]
@@ -72,6 +80,9 @@ export default function ListTable(props: ListTableProps) {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
+    paddingStart: HEADER_HEIGHT,
+    // A row scrolled to at the top lands under the sticky header, not behind it.
+    scrollPaddingStart: HEADER_HEIGHT,
   })
   const focusedIndex = props.focused === null ? -1 : items.findIndex(item => item.path === props.focused)
   useEffect(() => {
@@ -80,7 +91,6 @@ export default function ListTable(props: ListTableProps) {
   const columns = query === null ? COLUMNS : SEARCH_COLUMNS
   return (
     <div role="grid" aria-label={t('libraryList.items')} aria-rowcount={items.length + 1} className="flex min-h-0 flex-1 flex-col">
-      <Header {...props} columns={columns} />
       <div
         ref={scrollRef}
         role="rowgroup"
@@ -88,9 +98,11 @@ export default function ListTable(props: ListTableProps) {
         data-library-list-body=""
         className="library-list-body min-h-0 flex-1 overflow-auto outline-none"
         onClick={e => {
-          if (e.target === e.currentTarget || e.target === e.currentTarget.firstElementChild) props.onBackgroundClick()
+          if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.libraryListBackground !== undefined) props.onBackgroundClick()
         }}
         onContextMenu={e => {
+          // The header keeps the slot's menu, as before it moved into the scroll box.
+          if ((e.target as Element).closest('[data-library-list-header]')) return
           e.preventDefault()
           // The slot's own menu (`LayoutLeaf`) listens above — this menu replaces it here.
           e.stopPropagation()
@@ -98,15 +110,20 @@ export default function ListTable(props: ListTableProps) {
         }}
         onKeyDown={props.onKeyDown}
       >
-        {emptyLine !== null ? (
-          <p className="m-2 text-muted">{emptyLine}</p>
-        ) : (
-          <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-            {virtualizer.getVirtualItems().map(v => (
-              <Row key={items[v.index].path} {...props} item={items[v.index]} top={v.start} columns={columns} />
-            ))}
-          </div>
-        )}
+        {/* One scroll box for header and rows: they scroll sideways together and stay aligned. */}
+        <div
+          data-library-list-background=""
+          style={{ position: 'relative', minWidth: TABLE_MIN_WIDTH, height: emptyLine === null ? virtualizer.getTotalSize() : undefined }}
+        >
+          <Header {...props} columns={columns} />
+          {emptyLine !== null ? (
+            <p data-library-list-background="" className="m-2 text-muted">
+              {emptyLine}
+            </p>
+          ) : (
+            virtualizer.getVirtualItems().map(v => <Row key={items[v.index].path} {...props} item={items[v.index]} top={v.start} columns={columns} />)
+          )}
+        </div>
       </div>
     </div>
   )
@@ -131,7 +148,12 @@ function Header({
     )
   }
   return (
-    <div role="row" className="grid shrink-0 text-muted" style={{ gridTemplateColumns: columns, borderBottom: '1px solid var(--border)' }}>
+    <div
+      role="row"
+      data-library-list-header=""
+      className="sticky top-0 z-[1] grid items-center text-muted"
+      style={{ gridTemplateColumns: columns, height: HEADER_HEIGHT, background: 'var(--bg)', borderBottom: '1px solid var(--border)' }}
+    >
       {sortable('kind', t('libraryList.columnKind'))}
       {sortable('name', t('libraryList.columnName'))}
       <div role="columnheader" className="truncate px-1 text-right">
@@ -171,24 +193,31 @@ function Row(props: ListTableProps & { item: ListItem; top: number; columns: str
         {editing?.path === item.path ? (
           <NameField item={item} draft={editing.draft} error={editing.error} onDone={name => props.onEditDone(item.path, name)} />
         ) : (
-          <span className="shrink-0 whitespace-pre">
+          // whitespace-pre keeps a name's own spaces; cut with an ellipsis, the whole name stays in the tooltip.
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre" title={item.name}>
             <Highlighted text={item.name} query={query} />
           </span>
         )}
+        {/* A cue takes the room the name leaves (zero basis), never less than its icon; its text is cut before the name. */}
         {mount && (
-          <span className="flex shrink-0 items-center gap-0.5" style={{ color: 'var(--cue-warning)' }} title={mount.tooltip ?? undefined}>
-            <TriangleAlert size={12} aria-hidden="true" />
-            {mount.label}
+          <span className="flex min-w-3 flex-1 items-center gap-0.5 overflow-hidden" style={{ color: 'var(--cue-warning)' }} title={mount.tooltip ? `${mount.label} — ${mount.tooltip}` : mount.label}>
+            <TriangleAlert size={12} aria-hidden="true" className="shrink-0" />
+            <span className="min-w-0 truncate">{mount.label}</span>
           </span>
         )}
         {item.problem && (
-          <span className="flex shrink-0 items-center gap-0.5" style={{ color: 'var(--cue-blocking)' }} title={item.problem.code}>
-            <TriangleAlert size={12} aria-hidden="true" />
-            {t('libraryList.problem', { code: item.problem.code })}
+          <span
+            className="flex min-w-3 flex-1 items-center gap-0.5 overflow-hidden"
+            style={{ color: 'var(--cue-blocking)' }}
+            title={t('libraryList.problem', { code: item.problem.code })}
+          >
+            <TriangleAlert size={12} aria-hidden="true" className="shrink-0" />
+            <span className="min-w-0 truncate">{t('libraryList.problem', { code: item.problem.code })}</span>
           </span>
         )}
         {item.kind !== 'Folder' && !item.problem && (
-          <span className={`min-w-0 truncate ${item.description ? 'text-muted' : 'library-list-dimmed text-muted'}`}>
+          // Zero basis: the description takes only the room the name leaves, so it gives way before the name is cut.
+          <span className={`min-w-0 flex-1 truncate ${item.description ? 'text-muted' : 'library-list-dimmed text-muted'}`}>
             {item.description ? <Highlighted text={item.description} query={query} /> : t('libraryList.noDescription')}
           </span>
         )}

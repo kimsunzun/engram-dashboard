@@ -335,6 +335,14 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     },
   )
 
+  it("the list region's classes: overflow-y-auto and overflow-x-hidden, not overflow-auto — sideways scrolling is the list body's", async () => {
+    await mount(notice(3, null))
+    const list = screen.getByRole('region', { name: 'Items' })
+    expect(list.classList.contains('overflow-y-auto')).toBe(true)
+    expect(list.classList.contains('overflow-x-hidden')).toBe(true)
+    expect(list.classList.contains('overflow-auto')).toBe(false)
+  })
+
   it('a slot whose number changes in place reads the view state again and shows the new number', async () => {
     const { rerender } = await mount(notice(3, 'team'))
     const reads = () => shell.invoke.mock.calls.filter(([cmd]) => cmd === 'view_states').length

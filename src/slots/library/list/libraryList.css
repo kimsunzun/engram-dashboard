@@ -10,12 +10,13 @@
   font-weight: var(--row-selected-font-weight);
 }
 
-.library-list-body:focus-within .library-list-row[aria-selected='true'] {
+/* The header sits inside the body (one scroll box): a sort button holding the focus is not the list holding it. */
+.library-list-body:focus-within:not(:has([data-library-list-header] :focus)) .library-list-row[aria-selected='true'] {
   background: var(--row-selected-bg);
 }
 
 /* One focused row, also inside a multi-selection (Win32 LVIS_FOCUSED) — shown only while the list holds the focus. */
-.library-list-body:focus-within .library-list-row[data-focused] {
+.library-list-body:focus-within:not(:has([data-library-list-header] :focus)) .library-list-row[data-focused] {
   outline: var(--row-focus-outline);
   outline-offset: -1px;
 }

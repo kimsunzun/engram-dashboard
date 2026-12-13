@@ -26,6 +26,7 @@ import type { LibraryViewState } from '../libraryViewStore'
 import type { LibraryPaneProps } from '../paneProps'
 import { installKeybindings } from '../../../commands/keybindings'
 import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
+import listCss from './libraryList.css?raw'
 
 type Row = LibraryListOk['rows'][number]
 
@@ -156,6 +157,19 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     expect(rowOf('m/sub').textContent).not.toContain('No description')
   })
 
+  it("a long name's span: min-w-0 · overflow-hidden · text-ellipsis · whitespace-pre, not shrink-0, the whole name as text and title; the description has flex-1", async () => {
+    const name = '  a  very long instruction name that does not fit.md'
+    listAnswer = async () => answer([row(`m/${name}`, 'Instruction', { description: 'Rules' })])
+    renderPane()
+    await waitFor(() => expect(rowPaths()).toEqual([`m/${name}`]))
+    const shown = rowOf(`m/${name}`).querySelector(`[title="${name}"]`) as HTMLElement
+    expect(shown.textContent).toBe(name)
+    for (const c of ['min-w-0', 'overflow-hidden', 'text-ellipsis', 'whitespace-pre']) expect(shown.classList.contains(c)).toBe(true)
+    expect(shown.classList.contains('shrink-0')).toBe(false)
+    const description = screen.getByText('Rules').closest('span.truncate') as HTMLElement
+    expect(description.classList.contains('flex-1')).toBe(true)
+  })
+
   it('at the top a mount shows its state cue with the reason as tooltip; the built-in goes last; Show built-in off hides it', async () => {
     listAnswer = async () =>
       answer([], [
@@ -165,7 +179,7 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
       ])
     const { rerender } = renderPane({ folder: null })
     await waitFor(() => expect(rowPaths()).toEqual(['alpha', 'team', 'built-in']))
-    const cue = screen.getByTitle('access denied')
+    const cue = screen.getByTitle('(unreadable) — access denied')
     expect(cue.textContent).toBe('(unreadable)')
     rerender({ folder: null, show_builtin: false })
     expect(rowPaths()).toEqual(['alpha', 'team'])
@@ -177,6 +191,16 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     await waitFor(() => expect(rowOf('m/x.yaml')).toBeTruthy())
     expect(rowOf('m/x.yaml').textContent).toContain('Cannot be read: yaml-syntax')
     expect(rowOf('m/x.yaml').textContent).toContain('Unknown')
+  })
+
+  it("a broken row's warning: flex-1 · min-w-3 · overflow-hidden (it takes the room the name leaves, at least its icon), its text truncate, the whole warning as title", async () => {
+    listAnswer = async () => answer([row('m/x.yaml', null, { state: { code: 'yaml-syntax', args: {} } })])
+    renderPane()
+    await waitFor(() => expect(rowOf('m/x.yaml')).toBeTruthy())
+    const cue = screen.getByTitle('Cannot be read: yaml-syntax')
+    for (const c of ['flex-1', 'min-w-3', 'overflow-hidden']) expect(cue.classList.contains(c)).toBe(true)
+    expect(cue.classList.contains('shrink-0')).toBe(false)
+    expect(screen.getByText('Cannot be read: yaml-syntax').classList.contains('truncate')).toBe(true)
   })
 
   it('an empty folder shows its one line; with a filter on, the filter line', async () => {
@@ -193,6 +217,86 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     }
     renderPane()
     expect(await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')).toBeTruthy()
+  })
+
+  it('a refused read\'s line has wrap-anywhere, so a long path in it wraps inside the pane', async () => {
+    listAnswer = async () => {
+      throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
+    }
+    renderPane()
+    const line = await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')
+    expect(line.classList.contains('wrap-anywhere')).toBe(true)
+  })
+
+  it("the header row sits inside the list body (the one scroll box), sticky at its top, in a table min-width 300 px (96 + 120 + 84)", async () => {
+    renderPane()
+    await waitFor(() => expect(rowPaths().length).toBeGreaterThan(0))
+    const header = body().querySelector('[role="columnheader"]')?.closest('[role="row"]') as HTMLElement | null
+    expect(header).not.toBeNull()
+    expect(header!.classList.contains('sticky')).toBe(true)
+    expect(header!.classList.contains('top-0')).toBe(true)
+    expect((body().firstElementChild as HTMLElement).style.minWidth).toBe('300px')
+  })
+
+  it('the first row starts 22 px down, under the header (style.top)', async () => {
+    renderPane()
+    await waitFor(() => expect(rowPaths()[0]).toBe('m/skill'))
+    expect(rowOf('m/skill').style.top).toBe('22px')
+  })
+
+  it("a right-click on the header goes to the slot's menu, not the list's", async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.contextMenu(screen.getByRole('columnheader', { name: /Kind/ }))
+    expect(slotMenu).toHaveBeenCalledTimes(1)
+    expect(menuItem('refresh')).toBeNull()
+  })
+
+  it('an action notice, a read failure and the not-searched lines share one box (shrink-0 · max-h-[40%] · overflow-y-auto, beside the grid), in that order', async () => {
+    listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
+    renderPane({ folder: null })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+    await screen.findByText('team was not searched (missing)')
+    // A refresh that met errors (the action notice), whose re-read is then refused (the read failure) — the last answer's lines stay.
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.refresh') return { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: ['C:/gone: access denied'] }
+      return {}
+    })
+    listAnswer = async () => {
+      throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
+    }
+    fireEvent.contextMenu(body())
+    fireEvent.click(menuItem('refresh'))
+    const notice = await screen.findByRole('alert')
+    const failed = await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')
+    const box = notice.closest('[data-library-list-notices]') as HTMLElement
+    expect(box).not.toBeNull()
+    for (const c of ['shrink-0', 'max-h-[40%]', 'overflow-y-auto']) expect(box.classList.contains(c)).toBe(true)
+    expect([...box.children]).toEqual([
+      notice,
+      failed,
+      screen.getByText('team was not searched (missing)'),
+      screen.getByText('other was not searched (missing)'),
+    ])
+    expect(notice.textContent).toContain('Refresh met 1 errors.')
+    expect(box.parentElement!.querySelector(':scope > [role="grid"]')).not.toBeNull()
+  })
+
+  it("the focus-look selectors (.library-list-body:focus-within …) match the selected focused row while the list body holds the focus, not while a header sort button does", async () => {
+    const selectors = [...listCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{/g)]
+      .flatMap(m => m[1].split(','))
+      .map(s => s.trim())
+      .filter(s => s.includes('.library-list-body:focus-within'))
+    expect(selectors.length).toBe(2)
+    renderPane({ selection: ['m/b.md'] })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(rowOf('m/b.md'))
+    const matching = () => selectors.filter(s => rowOf('m/b.md').matches(s)).length
+    act(() => body().focus())
+    expect(matching()).toBe(2)
+    act(() => (screen.getByRole('columnheader', { name: /Kind/ }).querySelector('button') as HTMLButtonElement).focus())
+    expect(matching()).toBe(0)
   })
 })
 
@@ -228,6 +332,19 @@ describe('LibraryListPane — selection and opening', () => {
     const { actions } = renderPane({ selection: ['m/b.md'] })
     await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
     fireEvent.click(body())
+    expect(actions.select).toHaveBeenLastCalledWith([], [])
+  })
+
+  it("a click on the table under the rows (the data-library-list-background wrapper) or on an empty folder's line clears the selection", async () => {
+    const { actions, rerender } = renderPane({ selection: ['m/b.md'] })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    fireEvent.click(body().querySelector('[data-library-list-background]')!)
+    expect(actions.select).toHaveBeenCalledTimes(1)
+    expect(actions.select).toHaveBeenLastCalledWith([], [])
+    listAnswer = async () => answer([])
+    rerender({ folder: 'm/sub', selection: ['m/b.md'] })
+    fireEvent.click(await screen.findByText('This folder is empty.'))
+    expect(actions.select).toHaveBeenCalledTimes(2)
     expect(actions.select).toHaveBeenLastCalledWith([], [])
   })
 
@@ -817,6 +934,102 @@ describe('LibraryListPane — review round 1', () => {
       await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.refresh', { folder: 'm' }))
       expect(fireEvent.keyDown(body(), { key: 'f', ctrlKey: true })).toBe(false)
       expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Search' }))
+    })
+
+    it('each new action notice — the same failure twice too — is revealed in the notice box (in jsdom it sits at the top: scrollTop 0), and the focus stays where it was', async () => {
+      dispose = installKeybindings(undefined, false)
+      listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
+      renderPane({ folder: null })
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+      const box = (await screen.findByText('team was not searched (missing)')).closest('[data-library-list-notices]') as HTMLElement
+      daemon.busCommand.mockImplementation(async (name, args) => {
+        if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+        if (name === 'library.refresh') throw new BusCommandError({ code: 'INTERNAL', message: 'scan lock poisoned', args: { code: 'internal' } })
+        return {}
+      })
+      const refreshes = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.refresh').length
+      body().focus()
+      for (const round of [1, 2]) {
+        box.scrollTop = 40
+        fireEvent.keyDown(body(), { key: 'F5' })
+        await waitFor(() => expect(refreshes()).toBe(round))
+        await waitFor(() => expect(box.scrollTop).toBe(0))
+        expect(document.activeElement).toBe(body())
+      }
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+    })
+
+    it('each new read failure — the same text twice too — is revealed in the notice box (in jsdom it sits at the top: scrollTop 0), and the focus stays where it was', async () => {
+      dispose = installKeybindings(undefined, false)
+      listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
+      renderPane({ folder: null })
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
+      const box = (await screen.findByText('team was not searched (missing)')).closest('[data-library-list-notices]') as HTMLElement
+      // The refresh succeeds (no notice); the re-read after it is refused.
+      listAnswer = async () => {
+        throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
+      }
+      const reads = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.list').length
+      body().focus()
+      for (let i = 0; i < 2; i++) {
+        const before = reads()
+        box.scrollTop = 40
+        fireEvent.keyDown(body(), { key: 'F5' })
+        await waitFor(() => expect(reads()).toBe(before + 1))
+        await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')
+        await waitFor(() => expect(box.scrollTop).toBe(0))
+        expect(document.activeElement).toBe(body())
+        expect(screen.queryByRole('alert')).toBeNull()
+      }
+    })
+
+    it('a new read failure below a long notice is revealed: the box scrolls to show that line (scrollTop from its offsets), the focus stays', async () => {
+      dispose = installKeybindings(undefined, false)
+      // Laid out by hand (jsdom lays nothing out): the box shows 60 px; the notice fills 0–80, the read failure 84–104.
+      const box = () => document.querySelector('[data-library-list-notices]')
+      const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute('data-library-list-read-failure') ? 84 : 0
+      })
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute('data-library-list-notice')) return 80
+        return this.hasAttribute('data-library-list-read-failure') ? 20 : 0
+      })
+      const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this === box() ? 60 : 600
+      })
+      try {
+        renderPane()
+        await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+        body().focus()
+        daemon.busCommand.mockImplementation(async (name, args) => {
+          if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+          if (name === 'library.refresh') throw new BusCommandError({ code: 'INTERNAL', message: 'x'.repeat(400), args: { code: 'internal' } })
+          return {}
+        })
+        fireEvent.keyDown(body(), { key: 'F5' })
+        await screen.findByRole('alert')
+        const notices = box() as HTMLElement
+        expect(notices.scrollTop).toBe(0)
+        // Now the refresh succeeds and the re-read after it is refused; the long notice stays.
+        daemon.busCommand.mockImplementation(async (name, args) => {
+          if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+          if (name === 'library.refresh') return { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] }
+          return {}
+        })
+        listAnswer = async () => {
+          throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
+        }
+        fireEvent.keyDown(body(), { key: 'F5' })
+        await screen.findByText('The folder could not be listed: CONFLICT: mount m cannot be read')
+        // Its bottom (104) at the box's bottom: 104 − 60.
+        await waitFor(() => expect(notices.scrollTop).toBe(44))
+        expect(screen.getByRole('alert')).toBeTruthy()
+        expect(document.activeElement).toBe(body())
+      } finally {
+        top.mockRestore()
+        height.mockRestore()
+        client.mockRestore()
+      }
     })
   })
 

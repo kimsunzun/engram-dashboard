@@ -330,7 +330,9 @@ function Panes({
         <LibraryTreePane {...paneProps} />
       </section>
       <Boundary label={t('library.resizeTree')} value={tree} onPointerDown={startDrag(0)} />
-      <section aria-label={t('library.listRegion')} data-library-pane="list" className="min-w-0 flex-1 overflow-auto p-2">
+      {/* Not sideways: the table scrolls inside its own body (`ListTable`); a second sideways scroller here stacked two scrollbars.
+          Hidden, not clip — clip beside overflow-y-auto computes to hidden (CSS Overflow 3), and nothing else here overflows sideways. */}
+      <section aria-label={t('library.listRegion')} data-library-pane="list" className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-2">
         <LibraryListPane {...paneProps} />
       </section>
       <Boundary label={t('library.resizeDetail')} value={detail} onPointerDown={startDrag(1)} />

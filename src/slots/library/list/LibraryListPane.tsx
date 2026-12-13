@@ -7,7 +7,7 @@
 //   rows only — a plain folder is no graph node); a double-click's open is the screen-only `os_open_path` (ADR-0496).
 // ADR-0428
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { X } from 'lucide-react'
 
 import { agentClient } from '../../../api/clientFactory'
@@ -99,6 +99,17 @@ function useSettled(value: string | null, ms: number): string | null {
   return value === null ? null : settled
 }
 
+/**
+ * Scrolls `box` — and nothing around it — just enough to show `line` (its top when it is taller than the box); the focus is not
+ * touched. Unlike `scrollIntoView`, it cannot scroll the pane or the slot. `box` must be `line`'s offsetParent.
+ */
+function revealInBox(box: HTMLElement, line: HTMLElement): void {
+  const top = line.offsetTop
+  const bottom = top + line.offsetHeight
+  if (top < box.scrollTop) box.scrollTop = top
+  else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = Math.min(top, bottom - box.clientHeight)
+}
+
 /** The name field of an item made just now: its row, the mounts' generation it was made under, and a refused rename to show. */
 interface NameEdit {
   item: ListItem
@@ -123,7 +134,15 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const [menu, setMenu] = useState<Menu | null>(null)
   /** The item made just now whose name field is open — drawn even before (or without) the list answering with it. */
   const [editing, setEditing] = useState<NameEdit | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNoticeText] = useState<string | null>(null)
+  /** What last entered the notice box — the rule stated above the box; `count` makes the same arrival again a new one. */
+  const [arrival, setArrival] = useState<{ what: 'notice' | 'readFailure'; count: number } | null>(null)
+  const arrive = (what: 'notice' | 'readFailure') => setArrival(a => ({ what, count: (a?.count ?? 0) + 1 }))
+  const setNotice = (text: string | null) => {
+    setNoticeText(text)
+    if (text !== null) arrive('notice')
+  }
+  const noticesRef = useRef<HTMLDivElement>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const anchor = useRef<string | null>(null)
   // The selection last asked for, built on by the next Ctrl gesture until the shell's notice confirms it (or every write settled and
@@ -158,6 +177,15 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const typed = query.trim() === '' ? null : query.trim()
   const term = useSettled(typed, SEARCH_DELAY_MS)
   const list = useLibraryList(folder, term, filterWireKinds(view.filter))
+  // Each failed read brings a new error object, so the same text failing again counts too.
+  useLayoutEffect(() => {
+    if (list.error) arrive('readFailure')
+  }, [list.error])
+  useLayoutEffect(() => {
+    const box = noticesRef.current
+    const line = box?.querySelector<HTMLElement>(arrival?.what === 'notice' ? '[data-library-list-notice]' : '[data-library-list-read-failure]')
+    if (arrival && box && line) revealInBox(box, line)
+  }, [arrival])
   // Its own read is the tree's (the same cache); here only the cue watches it.
   const folders = useLibraryFolders()
   const sortColumn = sortColumnOf(view.sort_column)
@@ -463,6 +491,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     e.preventDefault()
   }
 
+  const unsearched = term !== null ? (list.data?.unavailable ?? []) : []
+
   // No empty line while another search's answer stands in — it would name the new term before its answer.
   let emptyLine: string | null = null
   if (!list.error && list.data && !list.isPlaceholderData && items.length === 0) {
@@ -507,23 +537,34 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
           </span>
         )}
       </div>
-      {term !== null &&
-        list.data?.unavailable.map(row => {
-          const cue = mountStateCue(row.state, row.why)
-          return (
-            <p key={row.mount} className="m-0 shrink-0" style={{ color: 'var(--cue-warning)' }} title={cue?.tooltip ?? undefined}>
-              {t('libraryList.notSearched', { mount: row.mount, state: cue?.label ?? row.state })}
+      {(unsearched.length > 0 || list.error || notice !== null) && (
+        // Bounded, with its own scroll: unbounded, many wrapped lines squeezed the grid beside it to no height in a short slot.
+        // The rule: what can newly enter — an action notice, then a read failure — sits at the top, and each new one (the same text
+        //   again too) is an `arrival` that scrolls the box, and only the box, until that line shows; the focus does not move.
+        //   Relative, so the box is its lines' offsetParent (`revealInBox`).
+        <div ref={noticesRef} data-library-list-notices="" className="relative flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto">
+          {notice !== null && (
+            <p role="alert" data-library-list-notice="" className="m-0 flex shrink-0 items-center gap-1" style={{ color: 'var(--cue-warning)' }}>
+              <span className="min-w-0 flex-1 wrap-anywhere">{notice}</span>
+              <button type="button" aria-label={t('libraryList.dismiss')} className="shrink-0 px-1" onClick={() => setNotice(null)}>
+                <X size={12} aria-hidden="true" />
+              </button>
             </p>
-          )
-        })}
-      {list.error && <p className="m-0 shrink-0 text-muted">{t('libraryList.readFailed', { err: list.error.message })}</p>}
-      {notice !== null && (
-        <p role="alert" className="m-0 flex shrink-0 items-center gap-1" style={{ color: 'var(--cue-warning)' }}>
-          <span className="min-w-0 flex-1">{notice}</span>
-          <button type="button" aria-label={t('libraryList.dismiss')} className="shrink-0 px-1" onClick={() => setNotice(null)}>
-            <X size={12} aria-hidden="true" />
-          </button>
-        </p>
+          )}
+          {list.error && (
+            <p data-library-list-read-failure="" className="m-0 shrink-0 text-muted wrap-anywhere">
+              {t('libraryList.readFailed', { err: list.error.message })}
+            </p>
+          )}
+          {unsearched.map(row => {
+            const cue = mountStateCue(row.state, row.why)
+            return (
+              <p key={row.mount} className="m-0 shrink-0 wrap-anywhere" style={{ color: 'var(--cue-warning)' }} title={cue?.tooltip ?? undefined}>
+                {t('libraryList.notSearched', { mount: row.mount, state: cue?.label ?? row.state })}
+              </p>
+            )
+          })}
+        </div>
       )}
       <ListTable
         items={items}
