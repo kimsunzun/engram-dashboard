@@ -667,7 +667,6 @@ mod obs_seam;
 // ── ADR-0088 (FIX-4): the delivery-observation core assertions without claude — a successful relay to a seam recipient ──────────────
 #[tokio::test]
 async fn control_send_delivery_observation_via_seam_no_claude() {
-    use engram_dashboard_agent::backend::InputEncoder;
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
@@ -748,15 +747,15 @@ async fn control_send_delivery_observation_via_seam_no_claude() {
         "the record's sender identity (token-derived)"
     );
 
-    // Layer-crossing (exact bytes): the bytes the session received through write = encoder(envelope, msg_uuid). An XML envelope's `"` is escaped to `\"` in the stream-json encoding, so a raw envelope-string substring comparison fails — the expected line is rebuilt with the encoder and asserted byte-exactly (multibyte integrity + handoff truncation/corruption).
+    // Layer-crossing (exact bytes): the bytes the session received through write = the envelope as is (a framing link takes one
+    //   write) — asserted byte-exactly (multibyte integrity + handoff truncation/corruption).
     let written = obs_seam::last_written(&captured);
-    let msg_uuid = obs.msg_uuid.expect("a successful delivery msg_uuid");
-    let expected_line =
-        InputEncoder::ClaudeStreamJson.encode(expected_wrapped.as_bytes(), msg_uuid);
+    assert!(obs.msg_uuid.is_some(), "a successful delivery msg_uuid");
+    let expected_line = expected_wrapped.as_bytes().to_vec();
     assert_eq!(
         written,
         expected_line,
-        "the stream-json line the session received must match the expected encoded envelope byte-exactly: {}",
+        "the bytes the session received must match the expected envelope byte-exactly: {}",
         String::from_utf8_lossy(&written)
     );
 
@@ -815,7 +814,7 @@ async fn control_send_adds_a_separate_submit_write_only_for_terminal_recipients_
     let (term_id, term_captured) =
         obs_seam::insert_seam_recipient_with_encoder(&manager, InputEncoder::Raw);
     let (json_id, json_captured) =
-        obs_seam::insert_seam_recipient_with_encoder(&manager, InputEncoder::ClaudeStreamJson);
+        obs_seam::insert_seam_recipient_with_encoder(&manager, InputEncoder::TransportFramed);
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
@@ -854,18 +853,20 @@ async fn control_send_adds_a_separate_submit_write_only_for_terminal_recipients_
         "terminal recipient = the envelope as is once + the submit (CR) alone once, **two separate writes**"
     );
 
-    // For json, rebuild the expected line from that delivery's msg_uuid and check a byte-exact match — a leaked submit write or appended characters break here.
-    let json_uuid = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|o| o.to_id == json_id)
-        .and_then(|o| o.msg_uuid)
-        .expect("the observation record + msg_uuid of the json delivery");
+    // For the structured recipient, check a byte-exact match — a leaked submit write or appended characters break here.
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .find(|o| o.to_id == json_id)
+            .and_then(|o| o.msg_uuid)
+            .is_some(),
+        "the observation record + msg_uuid of the json delivery"
+    );
     assert_eq!(
         obs_seam::all_written(&json_captured),
-        vec![InputEncoder::ClaudeStreamJson.encode(envelope.as_bytes(), json_uuid)],
-        "a json recipient must get exactly one encoder output as before (the trailing \\n already submits)"
+        vec![envelope.as_bytes().to_vec()],
+        "a framing recipient must get the body exactly once — the link frames the turn, so no submit write follows"
     );
 
     manager.kill_agent(term_id).ok();
@@ -1210,17 +1211,15 @@ async fn control_send_delivery_observation_records_bytes_and_correlated_ids() {
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 // ADR-0088 Stage 1 — delivery correctness oracle (deterministic · seam-based, no real claude needed)
 // ═══════════════════════════════════════════════════════════════════════════════════════════
-// Seam observation scope = handle_send → registry → submit_stdin_observed → session.submit_input_observed (envelope assembly · encoder) → SeamTransport.send_input inclusive. The physical layer below (production `StdioTransport::send_input`'s
-//   `stdin.lock()` + `write_all`/`flush`) is bypassed — SeamTransport receives a complete Vec and captures it atomically with `push`.
+// Seam observation scope = handle_send → registry → submit_stdin_observed → session.submit_input_observed (envelope assembly · encoder) → SeamTransport.send_input inclusive. The physical layer below (the transport's
+//   writer + `write_all`/`flush`) is bypassed — SeamTransport receives a complete Vec and captures it atomically with `push`.
 // If production behavior violates the oracle, the test is not weakened but left failing and reported as a FINDING (no masking).
 
 /// ── ADR-0088 Stage 1 oracle 1: concurrent entrance exact-once + N distinct bodies delivered intact (seam handoff) ──
 /// Does not prove (coverage gaps):
-///   (1) no interleaving of physical OS-pipe bytes — that serialization is the `stdin.lock()` layer this seam bypasses, so erasing it is not caught here. ▶ `physical_pipe_concurrent_sends_no_interleave` in the agent crate's `tests/stdio_physical_pipe.rs`.
-///   (2) correctness inside the encoder — actual and expected use the same encoder, so an encoder defect (e.g. wrap_user_turn dropping the newline) pollutes both. ▶ golden unit test `wrap_user_turn_exact_line_and_newline_terminated` in `backend/claude/`.
+///   (1) no interleaving of physical OS-pipe bytes — that serialization is the writer layer this seam bypasses, so erasing it is not caught here.
 #[tokio::test]
 async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
-    use engram_dashboard_agent::backend::InputEncoder;
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
@@ -1323,25 +1322,10 @@ async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
         "a unique msg_uuid per success record (no correlation-key collision)"
     );
 
-    let mut matched_uuids: std::collections::HashSet<uuid::Uuid> = std::collections::HashSet::new();
     let mut received_bodies: Vec<String> = Vec::with_capacity(N);
     for (i, w) in writes.iter().enumerate() {
         let s = std::str::from_utf8(w)
             .unwrap_or_else(|e| panic!("write[{i}] is not intact UTF-8: {e}"));
-        let line_json: serde_json::Value = serde_json::from_str(s.trim_end()).unwrap_or_else(|e| {
-            panic!("write[{i}] is not an intact stream-json line (merge/truncation suspected): {e} in {s:?}")
-        });
-        let line_uuid: uuid::Uuid = line_json["uuid"]
-            .as_str()
-            .and_then(|u| u.parse().ok())
-            .unwrap_or_else(|| panic!("write[{i}] has no top-level uuid: {s:?}"));
-        let obs = by_uuid.get(&line_uuid).unwrap_or_else(|| {
-            panic!("write[{i}]'s msg_uuid={line_uuid} has no corresponding observation record (a ghost write)")
-        });
-        assert!(
-            matched_uuids.insert(line_uuid),
-            "write[{i}]'s msg_uuid={line_uuid} was captured twice (a duplicate write)"
-        );
         let hits: Vec<&String> = markers.iter().filter(|m| s.contains(m.as_str())).collect();
         assert_eq!(
             hits.len(),
@@ -1350,20 +1334,14 @@ async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
         );
         let body = hits[0];
         received_bodies.push(body.clone());
-        // Exact-byte reconstruction: this line made with the same encoder and msg_uuid is the bytes the session passed to send_input — exact-eq holds as a handoff oracle.
+        // Exact-byte reconstruction: the envelope is the bytes the session passed to send_input — exact-eq holds as a handoff oracle.
         let wrapped = obs_seam::expected_default_envelope(&sender_name, body);
-        let expected_line = InputEncoder::ClaudeStreamJson.encode(wrapped.as_bytes(), line_uuid);
+        let expected_line = wrapped.as_bytes().to_vec();
         assert_eq!(
             w, &expected_line,
-            "write[{i}] must match the expected encoded envelope byte-exactly (detects session→transport handoff truncation/corruption/merging — not encoder-internal correctness): body={body} msg_id={}",
-            obs.msg_id
+            "write[{i}] must match the expected envelope byte-exactly (detects session→transport handoff truncation/corruption/merging): body={body}"
         );
     }
-    assert_eq!(
-        matched_uuids.len(),
-        N,
-        "all N msg_uuids delivered by exactly 1 write (exact-once, multiset equality)"
-    );
 
     // Blocks a substitution bug (FIX-1): the exact-bytes reconstruction extracts the body from the write itself, so "every message → the same body" would pass self-consistently (each write carries BODY-0000, reconstructed as BODY-0000). A direct comparison with the set of sent markers closes the hole.
     {
@@ -1394,7 +1372,6 @@ async fn stage1_concurrent_sends_exact_once_distinct_bodies_intact_at_seam() {
 /// The captured write is compared directly (FIX-2): `bytes_requested` is the envelope copy value before encoding and cannot catch truncation or corruption at the session→transport handoff.
 #[tokio::test]
 async fn stage1_body_size_boundary_bytes_not_chars() {
-    use engram_dashboard_agent::backend::InputEncoder;
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
     use engram_dashboard_daemon::control::registry::BoundIdentity;
     use engram_dashboard_messaging::envelope::Entrance;
@@ -1423,7 +1400,7 @@ async fn stage1_body_size_boundary_bytes_not_chars() {
         Option<engram_dashboard_messaging::envelope::DeliveryObservation>,
         Vec<u8>,
         usize,   // the expected byte length of the envelope (wrap_message)
-        Vec<u8>, // the expected encoded stream-json line (rebuilt on success, an empty Vec on failure)
+        Vec<u8>, // the expected written bytes (rebuilt on success, an empty Vec on failure)
         AgentId,
     ) {
         let (b_id, captured) = obs_seam::insert_seam_recipient(manager, false);
@@ -1445,9 +1422,9 @@ async fn stage1_body_size_boundary_bytes_not_chars() {
         let sender_name = obs_seam::fallback_name(from.agent_id);
         let expected_env_bytes = obs_seam::expected_default_envelope(&sender_name, &body).len();
         let expected_line = match obs.as_ref().and_then(|o| o.msg_uuid) {
-            Some(uuid) => {
+            Some(_) => {
                 let wrapped = obs_seam::expected_default_envelope(&sender_name, &body);
-                InputEncoder::ClaudeStreamJson.encode(wrapped.as_bytes(), uuid)
+                wrapped.as_bytes().to_vec()
             }
             None => Vec::new(),
         };
@@ -1871,71 +1848,6 @@ async fn c2_busy_recipient_parks_then_batch_flushes_on_turn_end() {
     handle.shutdown().await;
 }
 
-// ── C2 review fix 1: do not bootstrap busy from a resumed transcript ──────────────────────────────
-// Blocked regression (critical): a resume spawn seeds the transcript into the ring (core ADR-0079 seed-before-pump); a transcript cut mid-turn ends with a progress signal and no end signal, and feeding it as an observation marks (id, epoch) mid-turn with an end that never comes — every send to it parks until the TTL (a false-busy that cannot wake = delivery stops).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn c2_a_resumed_transcript_never_bootstraps_busy() {
-    use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
-    use engram_dashboard_daemon::control::registry::BoundIdentity;
-    use engram_dashboard_messaging::envelope::Entrance;
-
-    let (manager, registry, _base, data_dir, handle, messaging, busy) = wire("c2-seed").await;
-
-    let sender = AgentId::new_v4();
-    registry.issue(sender, 0, "c2-seed-sender".to_string(), true);
-    let from = BoundIdentity {
-        agent_id: sender,
-        epoch: 0,
-    };
-
-    let (b_id, captured, core) = obs_seam::insert_observed_seam_recipient(&manager, false);
-    let to_name = obs_seam::fallback_name(b_id);
-
-    // The seed fixture = the transcript of a dead incarnation ("a past that ended mid-turn" — only a progress signal, no end signal).
-    core.seed(vec![OutputEvent::TextDelta {
-        text: "past mid-turn".to_string(),
-        turn_id: None,
-        message_id: None,
-    }]);
-
-    assert!(
-        !busy.is_busy(b_id, 0),
-        "if busy were bootstrapped from a resumed transcript that busy could not be woken (delivery stops until the TTL)"
-    );
-
-    let written_before = obs_seam::all_written(&captured).len();
-    let v = handle_send(
-        &manager,
-        &registry,
-        &messaging,
-        Entrance::Cli,
-        ControlCommand {
-            from,
-            to: vec![to_name.clone()],
-            body: "hello".to_string(),
-            contract: Default::default(),
-        },
-    )
-    .to_json();
-    assert_eq!(
-        v["results"][0]["status"], "delivered",
-        "with no bootstrap it is delivered immediately: {v}"
-    );
-    assert_eq!(messaging.parked_len(b_id), 0, "parking 0");
-
-    assert!(
-        obs_seam::all_written(&captured).len() > written_before,
-        "the injection must have actually happened (premise)"
-    );
-    assert!(
-        busy.is_busy(b_id, 0),
-        "a live emit is observed — pins that excluding the seed does not mean 'sees nothing'"
-    );
-
-    let _ = std::fs::remove_dir_all(&data_dir);
-    handle.shutdown().await;
-}
-
 // ── C2: a recipient that died mid-turn leaves no phantom busy (the whole daemon span, no claude needed) ─────────────────
 // Daemon level because unit tests see only the core: whether the adapter and gate (manager table → ManagerTurnFacts → BusyPolicy) see the same table as the core is caught only here.
 // Blocked regression: if the "mid-turn" of an incarnation that died mid-turn remains, (1) parking to that name is never released and (2) the cap sweep rings the doorbell to the dead agent every 60 seconds for the whole process lifetime.
@@ -1963,14 +1875,14 @@ async fn c2_a_recipient_that_dies_mid_turn_leaves_no_busy_ghost() {
         "a terminated incarnation must vanish from the gate immediately (without waiting for the 30-minute cap)"
     );
 
-    // The injection thread that was blocked emits the input echo late = a phantom revive attempt (same epoch).
+    // A blocked emitting thread emits a progress line late = a phantom revive attempt (same epoch).
     core.emit(OutputEvent::Structured {
         kind: "user".to_string(),
         json: "{}".to_string(),
     });
     assert!(
         !busy.is_busy(b_id, 0),
-        "a late echo after termination must not revive the phantom busy"
+        "a late progress line after termination must not revive the phantom busy"
     );
     assert!(
         manager
@@ -2094,7 +2006,7 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
 }
 
 /// ── ADR-0088 Stage 1 oracle 4 (write failure): the failure observation shape — a single failure record (no partial/duplicate observation) ──
-/// Does not prove (coverage gaps): partial delivery where a real OS write emits an Err after writing a prefix — in this seam send_input returns an Err wholesale before the push (atomic all-or-nothing), so "only a prefix written, then fails" never arises. ▶ `physical_pipe_partial_write_then_err_surfaces_as_err` in the agent crate's `tests/stdio_physical_pipe.rs`.
+/// Does not prove (coverage gap): partial delivery where a real OS write emits an Err after writing a prefix — in this seam send_input returns an Err wholesale before the push (atomic all-or-nothing), so "only a prefix written, then fails" never arises, and no test covers it.
 #[tokio::test]
 async fn stage1_lifecycle_write_error_single_failure_no_partial_dup() {
     use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
@@ -2264,7 +2176,7 @@ async fn stage1_lifecycle_epoch_rotation_delivers_to_current_incarnation() {
             24,
             Arc::new(AtomicU8::new(0)),
             backend_caps(),
-            InputEncoder::ClaudeStreamJson,
+            InputEncoder::TransportFramed,
             true,
             core,
             Box::new(EpochSeam {
@@ -2354,7 +2266,7 @@ async fn stage1_lifecycle_epoch_rotation_delivers_to_current_incarnation() {
 /// (Strictly, one more concurrent replacement after get_session may land bytes on the incarnation that became current in between — to_epoch still carries the incarnation actually landed on, so record-self-sufficiency holds.) This is a true race between resolve↔write, not a sequential replacement (oracle 5): the production yield-seam
 /// (ControlRegistry::set_mid_send_hook, feature=test-harness) fires a hook right before the write and intervenes deterministically. ADR-0086 §F5 = design-accepted: landing on the new incarnation is correct (no loss); proven directly by the record's `to_epoch == Some(1)`.
 ///
-/// Does not prove: the real StdioTransport/real claude do not intervene (EpochSeam only captures the write), and scheduling races other than that injected point (e.g. reachability↔write, physical OS-pipe interleaving) are not covered.
+/// Does not prove: a real transport/real agent do not intervene (EpochSeam only captures the write), and scheduling races other than that injected point (e.g. reachability↔write, physical OS-pipe interleaving) are not covered.
 #[tokio::test]
 async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_deterministic() {
     use engram_dashboard_agent::backend::InputEncoder;
@@ -2450,7 +2362,7 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
             24,
             Arc::new(AtomicU8::new(0)),
             backend_caps(),
-            InputEncoder::ClaudeStreamJson,
+            InputEncoder::TransportFramed,
             true,
             core,
             Box::new(EpochSeam {
@@ -3122,17 +3034,9 @@ async fn c3_contract_fields_are_rejected_while_the_colon_envelope_is_active() {
     handle.shutdown().await;
 }
 
-/// Extracts only the logical envelope text (`message.content[0].text`) from a line the stream-json carrier wrote to stdin.
-///
-/// Parsing, not string contains: the carrier wraps the envelope as a JSON string and escapes `"` (`to=\"@all\"`), so looking for `to="@all"` in raw bytes fails even when right; the envelope golden must look at the envelope itself, so one layer is peeled first.
-fn stream_json_text(written: &[u8]) -> String {
-    let line = String::from_utf8_lossy(written);
-    let v: serde_json::Value = serde_json::from_str(&line)
-        .unwrap_or_else(|e| panic!("stream-json line parse failed ({e}): {line}"));
-    v["message"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no envelope text in the stream-json line: {line}"))
-        .to_string()
+/// The envelope text a structured recipient received — the write carries it as is (a framing link takes the body unwrapped).
+fn written_text(written: &[u8]) -> String {
+    String::from_utf8(written.to_vec()).unwrap_or_else(|e| panic!("the write is not UTF-8 ({e})"))
 }
 
 // ── S18 messaging v1 C4 acceptance scenario (spec §4·§6): group fan-out rides the real entrance (HTTP /control/send) ──
@@ -3200,7 +3104,7 @@ async fn c4_all_group_fans_out_to_live_agents_and_excludes_the_sender() {
         let written = obs_seam::all_written(captured);
         assert_eq!(written.len(), 1, "exactly 1 injection to {who}");
         assert_eq!(
-            stream_json_text(&written[0]),
+            written_text(&written[0]),
             format!(
                 r#"<message from="{sender_name}" to="@all">Everyone, wait for the rebase</message>"#
             ),
@@ -3242,9 +3146,9 @@ async fn c4_leading_whitespace_in_the_destination_does_not_change_routing() {
         "no absent parking to a space name (prevents silent loss)"
     );
     assert!(
-        !stream_json_text(&obs_seam::last_written(&a_captured)).contains("to="),
+        !written_text(&obs_seam::last_written(&a_captured)).contains("to="),
         "with 1 accepted recipient there is no to attribute (a letter received alone): {:?}",
-        stream_json_text(&obs_seam::last_written(&a_captured))
+        written_text(&obs_seam::last_written(&a_captured))
     );
 
     // 2) `" <name>"` — the trim of resolution order 1 applies to every element (spec §5 · ADR-0111). The old version left the single-send address byte for byte (round-3 fix 4) so a padded target ended in absent parking; with absent parking abolished that outcome would be a failure row, not a silent loss, and the sender gains nothing.

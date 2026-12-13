@@ -60,8 +60,8 @@ use engram_dashboard_agent::session_tracker::SessionIdSource;
 use engram_dashboard_agent::transport::pty::PtyTransport;
 use engram_dashboard_agent::transport::LinkSink;
 use engram_dashboard_agent::types::{
-    AgentId, BackendCaps, CommandSpec, ControlEndpoint, DeliveryAck, MidTurnPolicy, ModelCaps,
-    PtyError, SessionCaps, TOKEN_ENV,
+    AgentId, BackendCaps, CommandSpec, ControlEndpoint, MidTurnPolicy, ModelCaps, PtyError,
+    SessionCaps, TOKEN_ENV,
 };
 use engram_dashboard_agent::usage::{UsageObservation, UsageProbe, UsageSource, UsageVendorKey};
 use engram_dashboard_agent_harness_api as api;
@@ -688,7 +688,6 @@ impl AgentHarness for PluginHarness {
             turn_classifier: no_turn_signals,
             reads_messages: self.reads_messages(),
             mid_turn: MidTurnPolicy::None,
-            delivery_ack: Arc::new(DeliveryAck::new()),
         })
     }
 

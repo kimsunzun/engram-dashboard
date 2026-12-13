@@ -1,9 +1,8 @@
 //! The codex policy — launch materials (the preset `-c` lines, the hook assembly, the priming), the terminal command line
 //! and its budget, the ACP chat launch, the resume-failure word, the settings checks and the usage query. The terminal side
-//! is ported from the agent crate's `backend/codex` and guarded by its goldens
-//! (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by `tests/golden.rs`); the native copy stays,
-//! unreached in production since S52.5 U5b-2, until U7 removes it, so a change to one side that is not a change to the
-//! goldens is drift. The chat side (`chat.rs`) serves the ACP bridge (ADR-0475).
+//! is guarded by the frozen goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by
+//! `tests/golden.rs`), so a change to it that is not a change to the goldens is drift. The chat side (`chat.rs`) serves
+//! the ACP bridge (ADR-0475).
 //!
 //! codex takes no file Engram writes for its settings: in terminal mode everything rides on the command line as
 //! `-c key=value` overrides, which share one `cmd.exe` line of 8191 UTF-16 units with the pass-through and the priming — so
@@ -173,8 +172,7 @@ pub fn resume_failure_kind(evidence: &str) -> Option<String> {
         .then(|| NO_CONVERSATION_TO_RESUME.to_owned())
 }
 
-/// Whether to attach the daemon MCP server to a launch — the one decision the terminal launch reads (agent
-/// `backend/codex/mod.rs` `mcp_attachment`, which both the spawn precheck and the argv read).
+/// Whether to attach the daemon MCP server to a launch — the one decision the terminal launch reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum McpAttachment {
     /// Attach — the value to carry after `-c`.
@@ -230,7 +228,7 @@ pub(crate) fn mcp_attachment(mail: Option<&MailAttachment>) -> McpAttachment {
 
 /// Whether `args` hold a `-c` whose value starts with `key` — a value our later override of that key replaces (the
 /// last `-c` wins), which the launch reports rather than overwriting silently (ADR-0216). Only the `-c <value>`
-/// spelling is read, as the native copy reads it.
+/// spelling is read.
 // ADR-0216
 pub(crate) fn passthrough_overrides_key(args: &[String], key: &str) -> bool {
     args.windows(2)

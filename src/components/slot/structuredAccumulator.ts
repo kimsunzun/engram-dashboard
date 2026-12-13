@@ -49,8 +49,6 @@ export type StructuredItem =
   | { kind: 'separator'; itemId: number }
   // Turn outcome marker; `detail` = failure reason when given. A normal completion makes no item (divider only).
   | { kind: 'outcome'; outcome: TurnOutcomeMark; detail: string | null; itemId: number }
-  // Interrupt notice the backend writes in an interrupted turn, `text` verbatim; a turn containing it draws no interrupt outcome row (ADR-0243).
-  | { kind: 'interruptNote'; text: string; itemId: number }
   // Unknown event arrived; `count` = consecutive accumulated. The original payload is not carried.
   | { kind: 'unsupported'; count: number; itemId: number }
 
@@ -81,11 +79,9 @@ export class StructuredEventAccumulator {
   private turnBoundaries = 0
   // Monotonic item id; 0 after reset(), so a refeed reproduces the same ids.
   private nextId = 0
-  // User uuid dedup (text blocks only): after write_input the synthetic user echo arrives first, then claude echoes the same uuid via
-  //   --replay-user-messages; a user item with an already seen uuid is skipped so exactly one remains.
-  //   ★Only `type==="text"` blocks dedup★ (extractUserUuid returns null for non-text): tool_result blocks of the same replay line share the uuid and must be kept.
-  //   User items without a uuid are kept. reset() clears the set (replay idempotence).
-  // ADR-0231: a queued input's bubble uses this set too (`Delivered` placement · ascertained copy put the uuid here); a uuid in it is not drawn in `snapshotQueued` either.
+  // ADR-0231: user bubbles drawn, by uuid — each uuid is drawn once. The uuid is the input id: the ACP link's live bubble carries it, and so do the
+  //   bubbles this accumulator places (`Delivered` placement · ascertained copy). A uuid in it is not drawn again, nor in `snapshotQueued`.
+  //   User items without a uuid (a loaded history) are kept. reset() clears the set (replay idempotence).
   private seenUserUuids = new Set<string>()
   // ADR-0231: reduced queued-input registry (same rule · golden as the agent registry); the draw filter applies outside.
   private readonly queued = new QueuedInputRegistry()
@@ -167,24 +163,14 @@ export class StructuredEventAccumulator {
         })
         break
       case 'Error':
-        // ★Does not close the turn — do not revive that★: not a boundary on either backend. codex emits retryable stream errors (overload · rate limit)
-        //   with this and the turn continues (`error` in `backend/codex/decoder.rs`); claude always follows Error with MessageDone (`backend/claude/mod.rs`).
-        //   Closing here would flicker the waiting indicator off during a retry.
-        // ★Known hole★: wire `StructuredEvent::Error` has no retryable field, so an error that truly ended the turn with no boundary leaves the waiting indicator on.
-        //   Do not tell them apart by string search — that is the decoder side's decision.
+        // ★Does not close the turn — do not revive that★: the boundary is `TurnEnd`, which the ACP bridge sends right after a failed prompt's Error
+        //   (`prompt_response` in `acp/map.rs`).
+        // ★Known hole★: wire `StructuredEvent::Error` carries no turn end, so an error that truly ended the turn with no boundary leaves the waiting indicator on.
+        //   Do not tell them apart by string search — that is the mapping side's decision.
         this.items.push({ kind: 'error', message: ev.message, itemId: this.nextId++ })
         break
       case 'Structured': {
-        // ADR-0243: does not take the user branch (uuid dedup · clearing `turnDone`) — it is not text the user typed.
-        if (ev.kind === 'interrupted') {
-          const text = extractInterruptText(ev.json)
-          if (text !== null) {
-            this.items.push({ kind: 'interruptNote', text, itemId: this.nextId++ })
-            break
-          }
-        }
-        // User uuid dedup (text blocks only; see `seenUserUuids`): the synthetic echo and the claude replay deliver the same uuid; skip an already seen one.
-        //   Non-text blocks (tool_result) get null from extractUserUuid and are always kept. No uuid → kept.
+        // User uuid dedup (see `seenUserUuids`): a bubble whose uuid is already drawn is skipped. No uuid → kept.
         if (ev.kind === 'user') {
           const uuid = extractUserUuid(ev.json)
           if (uuid !== null) {
@@ -203,17 +189,14 @@ export class StructuredEventAccumulator {
         break
       }
       case 'MessageDone':
-        // ADR-0045: claude emits MessageDone once per turn with `turn_id` always None, so do not derive the boundary from turn_id.
-        // Not the only boundary trigger: codex emits no MessageDone and closes with `TurnEnd` below (turn_id filled).
+        // ADR-0045: kept while the wire carries `MessageDone` — the ACP bridge never emits it and ends every turn with `TurnEnd` below.
         this.closeTurn()
         break
       case 'TurnEnd':
         // All four outcomes close the turn; the outcome only decides the marker. Not closing leaves the waiting indicator spinning forever.
         {
           const mark = outcomeMark(ev.outcome)
-          // ADR-0243: if an interrupt-notice row already told of the interrupt, the outcome row is not drawn on top.
-          const alreadyNoted = mark?.outcome === 'interrupted' && this.currentTurnHasInterruptNote()
-          if (mark !== null && !alreadyNoted) this.items.push({ kind: 'outcome', ...mark, itemId: this.nextId++ })
+          if (mark !== null) this.items.push({ kind: 'outcome', ...mark, itemId: this.nextId++ })
         }
         this.closeTurn()
         break
@@ -250,16 +233,6 @@ export class StructuredEventAccumulator {
       }
     }
     return true
-  }
-
-  /** Is there an interrupt notice row after the last divider (= the current turn). */
-  private currentTurnHasInterruptNote(): boolean {
-    for (let i = this.items.length - 1; i >= 0; i--) {
-      const kind = this.items[i].kind
-      if (kind === 'separator') return false
-      if (kind === 'interruptNote') return true
-    }
-    return false
   }
 
   /** Close a turn boundary — 1 divider + `turnDone`. Consecutive ends do not stack dividers; no divider if no preceding item. */
@@ -362,7 +335,7 @@ export class StructuredEventAccumulator {
     this.turnDone = false
   }
 
-  /** Remove the user bubble (text block) drawn with that uuid. The uuid stays in 「seen」 (a refusal cannot be revived); a non-text block of the same line stays too. */
+  /** Remove the user bubble drawn with that uuid. The uuid stays in 「seen」 (a refusal cannot be revived). */
   private removeUserBubbles(id: string): void {
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i]
@@ -568,33 +541,15 @@ function isCopyList(value: unknown): boolean {
   )
 }
 
-/** Extract the original text from the `json` (`{"text": …}`) of `Structured{kind:"interrupted"}`. null if the shape differs (→ escape-hatch item). */
-// ADR-0243
-function extractInterruptText(json: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(json)
-    if (parsed === null || typeof parsed !== 'object') return null
-    const text = (parsed as Record<string, unknown>)['text']
-    // An empty text becomes a notice row with nothing to draw and erases only the outcome row — send it to the escape hatch.
-    return typeof text === 'string' && text !== '' ? text : null
-  } catch {
-    return null
-  }
-}
-
 /**
- * Extract the dedup key `uuid` from the json of a user Structured item (synthetic echo · replay): `{"type":"text","text":…,"uuid":"X"}`.
+ * Extract the dedup key `uuid` from the json of a user Structured item: `{"type":"text","text":…,"uuid":"X"}`.
  * null if no uuid or not a string (the caller keeps it without dedup).
- *
- * ★Only `type==="text"` blocks★: the backend decoder puts the same line-level uuid on **all content blocks** of one user replay line (claude.rs consume_block),
- * while the synthetic echo (user_text_echo_json) is a single text block. Returning the uuid for tool_result would skip it as "already seen" and lose the tool OUT body.
  */
 function extractUserUuid(json: string): string | null {
   try {
     const parsed: unknown = JSON.parse(json)
     if (parsed !== null && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>
-      if (obj['type'] !== 'text') return null
       const uuid = obj['uuid']
       if (typeof uuid === 'string' && uuid.length > 0) return uuid
     }

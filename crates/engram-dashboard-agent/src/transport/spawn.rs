@@ -1,6 +1,6 @@
-//! Where a path spawns its child — the spawn-failure guard [`ChildGuard`] shared by the three paths (stdio · pty · codex), group adoption
-//!   [`new_group_with`], and the two pipe paths' (stdio · codex) spawning [`spawn_piped`] and stderr draining [`drain_stderr`], and
-//!   the capped line reader [`read_capped_line`] (the usage query's stdout, the ACP link's stderr).
+//! Where a path spawns its child — the spawn-failure guard [`ChildGuard`] shared by the two paths (pty · the ACP adapter's pipes), group
+//!   adoption [`new_group_with`], the pipe path's spawning [`spawn_piped`], and the capped line reader [`read_capped_line`] (the usage
+//!   query's stdout, the ACP link's stderr).
 //!
 //! ★The group and the guard clean up the failure path between spawn and the path standing★: the guard is armed right after spawn and the
 //!   first failable step is group adoption. A `?` after adoption returns → the group ends the adopted child and descendants spawned after
@@ -8,27 +8,24 @@
 //!   direct child (order: [`new_group_with`] doc). Both cover only spawn **failure**; ending after the path stands is the path's
 //!   `shutdown()` kill causality (ADR-0001), and on success the guard is released ending nothing. The placement is measured by the source test
 //!   `the_guard_is_armed_and_the_child_adopted_first_after_spawn` (no seam to inject a failure).
-//! ★On Windows a descendant spawned before adoption is ended on no path — this module does not close the gap★: all three spawn awake and
+//! ★On Windows a descendant spawned before adoption is ended on no path — this module does not close the gap★: both spawn awake and
 //!   then adopt, so a grandchild the direct child (`cmd.exe`) already spawned is outside the Job (platform `group` `adopt` doc); on
 //!   success closing the path does not end it
 //!   (`KILL_ON_JOB_CLOSE`), on failure the guard ends only the direct child, and the same when adoption itself fails. Closing it = spawn
-//!   suspended (stdio · codex only — portable-pty has no such route), out of scope (TRD
+//!   suspended (the pipe path only — portable-pty has no such route), out of scope (TRD
 //!   `docs/process/S21-crate-boundaries/trd-A-data-file-unification.md` §3-7 ·
 //!   `docs/tracking.md` T-53). Unix has no such gap: the direct child leads its own process group from exec (pipe paths via platform
 //!   `spawn::prepare_group_member`, the pty path via portable-pty's session), so everything it spawns is born in the group adoption
 //!   records (ADR-0430).
 // ADR-0291
 
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engram_dashboard_base::logging::mask_secrets;
 use engram_dashboard_platform::group::GroupOwner;
 use engram_dashboard_platform::spawn::{hide_console_window, prepare_group_member, release_child};
 
-use crate::output_core::OutputCore;
 use crate::types::{CommandSpec, PtyError};
 
 /// A child [`ChildGuard`] can hold — a std `Child`, a portable-pty child and the PTY path's [`crate::transport::pty::PtyChild`] end and
@@ -89,8 +86,8 @@ const REAP_POLL: Duration = Duration::from_millis(10);
 ///
 /// ★`Child` does not end the child on drop★ — wrap it on the line right after spawn and release it with [`Self::into_inner`] after the
 ///   last failable step before the path stands; ending after that is the path's job.
-/// ★Ends the direct child only — the group ends descendants★: on Windows claude · codex run as `cmd.exe /c <CLI>` (platform
-///   `console_command`), so the real CLI is a grandchild. The step after arming is [`new_group_with`]: a failure after adoption ends
+/// ★Ends the direct child only — the group ends descendants★: on Windows a CLI shim runs as `cmd.exe /c <CLI>`, so the real CLI
+///   is a grandchild. The step after arming is [`new_group_with`]: a failure after adoption ends
 ///   descendants spawned after adoption
 ///   via the group and the direct child again via this guard (harmless if already ended). Descendants spawned before adoption (Windows) ·
 ///   a failed adoption end only the direct child (module doc).
@@ -232,8 +229,8 @@ pub(crate) struct PipedChild {
     pub(crate) group: GroupOwner,
 }
 
-/// Spawns `spec` as is with three pipes and no window (the Windows shim wrapping `cmd.exe /c …` was done by the backend with platform
-///   `console_command`) and puts it into a new group. If adoption fails, [`ChildGuard`] ends the direct child and it returns early. `what`
+/// Spawns `spec` as is with three pipes and no window (any Windows shim wrapping was done by the harness that built `spec`) and puts
+///   it into a new group. If adoption fails, [`ChildGuard`] ends the direct child and it returns early. `what`
 ///   = head of the failure message (`"{what} spawn: …"`).
 // ADR-0291
 pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, PtyError> {
@@ -282,51 +279,6 @@ pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, 
         stderr,
         group,
     })
-}
-
-/// Spawns a thread draining the child's stderr line by line to the end — masks each line, accumulates it into `core`'s diagnostic buffer,
-///   sends it to debug. If the thread cannot spawn, it leaves a warn instead of swallowing the failure and returns (FIX 4). `thread_name`
-///   = thread name · `what` = warn head.
-///
-/// ★Undrained, the child blocks on a full stderr pipe and stops★. ★Not mixed into the output stream (ADR-0044)★: structured stdout is
-///   line-delimited JSON and a non-JSON diagnostic line would break the parser.
-/// ★Accumulate into the diagnostic buffer, not the output ring (ADR-0172)★: in a structured session this is the **only evidence** of an
-///   activation failure (claude's "No conversation found with session ID: …" arrives only here); contract = `OutputCore::push_diagnostic`.
-///   ★This thread is the only stderr reader★ (a pipe cannot be read twice) — no second capture.
-/// ★Masking applies to the buffer too (FIX 4)★: external process output may contain credentials and this text may be logged again as a
-///   failure reason; raw text would bypass masking.
-/// ★Level = debug (FIX 4)★: claude streaming progress · diagnostics to stderr is normal; warn would flood the log.
-// ADR-0044
-// ADR-0172
-pub(crate) fn drain_stderr(
-    stderr: ChildStderr,
-    core: &Arc<OutputCore>,
-    thread_name: &str,
-    what: &str,
-) {
-    let agent_id = core.id();
-    let diag_core = core.clone();
-    let spawn_result = std::thread::Builder::new()
-        .name(thread_name.to_owned())
-        .spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) if !l.is_empty() => {
-                        let masked = mask_secrets(&l);
-                        // ★Accumulate **before** logging★: the default log filter is warn, so the debug line is normally discarded;
-                        //   hanging classification on it would let the log level switch the feature.
-                        diag_core.push_diagnostic(&masked);
-                        tracing::debug!(target: "agent_stderr", agent = %agent_id, "{}", masked)
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
-                }
-            }
-        });
-    if let Err(e) = spawn_result {
-        tracing::warn!(agent = %agent_id, "{what} stderr drain thread failed to start: {e}");
-    }
 }
 
 // ── Capped line reading (the usage query's stdout reader and the ACP link's stderr drain) ──────────────
@@ -422,6 +374,7 @@ pub(crate) fn skip_rest_of_line(reader: &mut impl BufRead) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     /// Production section only — cut before the first test module, strip everything after `//` per line (comments here quote guarded names
     ///   verbatim, so unstripped one comment line would pass for a real call).
@@ -547,15 +500,14 @@ mod tests {
         }
     }
 
-    /// ★The guard is armed right after spawn and the first failable step after spawn is group adoption — on all three paths★.
+    /// ★The guard is armed right after spawn and the first failable step after spawn is group adoption — on the piped and the PTY paths★.
     ///
     /// Measured in the source because that placement cannot be failure-injected (no seam to fail `GroupOwner::new` · `adopt` · the pty's
     ///   `try_clone_reader` · `take_writer`); the real-process items below see only what the guard and group end, not where they stand.
     #[test]
     fn the_guard_is_armed_and_the_child_adopted_first_after_spawn() {
-        let stdio = include_str!("stdio.rs");
         let pty = include_str!("pty.rs");
-        let codex = include_str!("../backend/codex/transport.rs");
+        let link = include_str!("../acp/link.rs");
 
         let own = production(include_str!("spawn.rs"));
         assert_adoption_is_the_first_fallible_step_after_spawn(
@@ -591,38 +543,17 @@ mod tests {
             );
         }
 
-        for (file, src) in [
-            ("transport/stdio.rs", stdio),
-            ("backend/codex/transport.rs", codex),
-        ] {
-            let code = production(src);
-            let open = body(&code, "fn open(");
-            let spawned = open.find("spawn_piped(").unwrap_or_else(|| {
-                panic!(
-                    "{file}: `open` does not call `spawn_piped` — it could spawn outside the guard"
-                )
-            });
-            assert!(
-                !open.contains(".spawn()") && !open.contains("Command::new("),
-                "{file}: `open` spawns by itself — that is outside the guard"
-            );
-            let spawn_step = spawned + open[spawned..].find('?').expect("the `?` of the spawn");
-            assert_no_early_exit(file, &open[spawn_step + 1..], "after `spawn_piped`");
-            assert!(
-                !open[spawn_step + 1..].contains('?'),
-                "{file}: there is a fallible step after `spawn_piped` — there is no guard there: `{}`",
-                line_at(
-                    open,
-                    spawn_step + 1 + open[spawn_step + 1..].find('?').unwrap_or(0)
-                )
-            );
-        }
-
-        for (file, src) in [
-            ("transport/stdio.rs", stdio),
-            ("transport/pty.rs", pty),
-            ("backend/codex/transport.rs", codex),
-        ] {
+        // The ACP link is the pipe path's only production caller — it starts its adapter through `spawn_piped` alone.
+        let link_code = production(link);
+        assert!(
+            link_code.contains("spawn_piped("),
+            "acp/link.rs: the adapter no longer starts through `spawn_piped` — this entry's premise is stale"
+        );
+        assert!(
+            !link_code.contains(".spawn()"),
+            "acp/link.rs: the link starts a child itself — it must go through `spawn_piped` under the guard"
+        );
+        for (file, src) in [("transport/pty.rs", pty), ("acp/link.rs", link)] {
             assert!(
                 !production(src).contains("GroupOwner::new"),
                 "{file}: the link creates the group directly — group adoption goes only through `new_group_with` under the guard"

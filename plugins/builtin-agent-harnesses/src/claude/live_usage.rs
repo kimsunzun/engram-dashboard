@@ -1,9 +1,8 @@
 //! claude's live usage limits inside an ACP `usage_update`: claude-agent-acp puts the CLI's `rate_limit_event` info under
-//! `_meta["_claude/rateLimit"]` as the CLI wrote it, so [`usage_from_meta`] reads it with the native rules (agent crate
-//! `backend/claude/usage.rs` `observation_from_rate_limit_event`): the top-level `rateLimitType` window, overridden field
+//! `_meta["_claude/rateLimit"]` as the CLI wrote it, so [`usage_from_meta`] reads it: the top-level `rateLimitType` window, overridden field
 //! by field by `unifiedWindows`; utilization 0–1 → 0–100, the reset in epoch seconds. A wrong field drops only that field.
-//! An agent whose profile env points it at another account than the daemon's default gives no observation (the native
-//! account gate), so its numbers never land in the default account's slot.
+//! An agent whose profile env points it at another account than the daemon's default gives no observation (the account
+//! gate), so its numbers never land in the default account's slot.
 // ADR-0004
 // ADR-0475 decision 3
 
@@ -16,8 +15,7 @@ use crate::usage_text::{resets_at_from_epoch_secs, used_pct_from_percent};
 /// The `_meta` key claude-agent-acp carries the rate-limit info under.
 const RATE_LIMIT_KEY: &str = "_claude/rateLimit";
 
-/// The env keys that can put claude on another account or endpoint than the daemon's default login (agent crate
-/// `backend/claude/usage.rs` `ACCOUNT_ENV_KEYS`).
+/// The env keys that can put claude on another account or endpoint than the daemon's default login.
 const ACCOUNT_ENV_KEYS: [&str; 7] = [
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",

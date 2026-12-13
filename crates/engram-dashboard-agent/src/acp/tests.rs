@@ -1264,14 +1264,8 @@ fn a_held_input_is_withdrawn_and_a_written_one_is_too_late() {
 }
 
 #[test]
-fn the_link_gives_per_entry_acks_and_its_budget_stays_below_the_backstop() {
+fn the_handshake_budget_stays_below_the_link_backstop() {
     assert!(ACP_HANDSHAKE_BUDGET < crate::manager::LINK_RESOLUTION_BACKSTOP);
-    let dir = Scratch::new();
-    let h = Harness::start(dir, Script::new().handshake(caps_load(), "s"), true, |_| {});
-    assert_eq!(
-        h.link.delivery_ack().state(),
-        crate::types::DeliveryAckState::Available
-    );
 }
 
 #[test]

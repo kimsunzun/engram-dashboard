@@ -264,7 +264,7 @@ impl CommandTableSlot {
 const SESSION_ID_HEADER: &str = "mcp-session-id";
 
 /// The `eg_send` MCP tool name = single source (ADR-0094). The `#[tool]` method name below is the name rmcp exposes in `tools/list`; this const is its canonical source — the ADR-0094 send-permission grant uses it
-/// to build the `mcp__{server}__{tool}` pattern (DaemonControlChannel.provision). Knowledge of claude grammar (`mcp__..`) lives only in backend/claude/ (ADR-0004/0094).
+/// to build the `mcp__{server}__{tool}` pattern (DaemonControlChannel.provision). Knowledge of claude grammar (`mcp__..`) lives only in the claude harness (ADR-0004/0094).
 pub const SEND_MESSAGE_TOOL: &str = "eg_send";
 
 /// The `eg_messages` MCP tool name (D · spec §6) — same discipline as `SEND_MESSAGE_TOOL`. Not a grant target (intentional): ADR-0094 pre-authorizes only the send entrance (control/mod.rs `build_grants`).

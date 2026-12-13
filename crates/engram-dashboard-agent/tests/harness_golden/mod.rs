@@ -1,17 +1,15 @@
-//! Shared helpers of the harness goldens (`*_golden.rs` beside this folder): where the fixtures live, how a fixture path
-//! becomes a native path, and how native output is normalized so a golden compares across machines and OSes.
+//! Shared helpers of the harness goldens (`fixtures/harness-golden/`): where the fixtures live, how a fixture path becomes a
+//! native path, and how output is normalized so a golden compares across machines and OSes.
 //!
-//! The goldens pin what today's native claude and codex code answers before that policy moves into the built-in plugin
-//! guest (`plugins/builtin-agent-harnesses`), whose host-run tests read the same files by relative path and must give the
-//! same answers. Each fixture states its own normalization in its `normalization` field and how a guest's answer is
-//! compared in its `comparison` field ([`COMPARISON`]: exact, apart from the guest rules a case names); this module is
-//! the one implementation on the native side.
+//! The goldens are frozen records of what the native claude and codex code answered before that policy moved into the
+//! built-in plugin guest (`plugins/builtin-agent-harnesses`), whose host-run tests read the same files by relative path and
+//! must give the same answers. Each fixture states its own normalization in its `normalization` field and how a guest's
+//! answer is compared in its `comparison` field ([`COMPARISON`]: exact, apart from the guest rules a case names).
 // ADR-0436
 // ADR-0441
 #![allow(dead_code)]
-// Two more compile this file by `#[path]` for the settings golden: plugin-host `tests/builtin.rs` (through the built-in
-//   module) and this crate's `src/backend/codex/chat_golden.rs` (the native chat rules) — use only what plugin-host's
-//   tests also have (agent, platform, serde, serde_json, uuid), and no `engram_dashboard_agent::` path.
+// plugin-host `tests/builtin.rs` compiles this file by `#[path]` for the settings golden (through the built-in module) — use
+//   only what plugin-host's tests also have (agent, platform, serde, serde_json, uuid), and no `engram_dashboard_agent::` path.
 
 use std::path::{Path, PathBuf};
 
@@ -84,7 +82,7 @@ impl Drop for TempDir {
 /// replay puts in this OS's spelling ([`session_flags_source`]) — the guest does the same with its `host-os`.
 pub const SESSION_FLAGS_INPUT: &str = "{session-flags}";
 
-/// codex's session-flags source as this OS spells it — what `backend/codex/hook_assembly.rs` writes in a trust key.
+/// codex's session-flags source as this OS spells it — what the codex guest's hook assembly writes in a trust key.
 pub fn session_flags_source() -> &'static str {
     if windows_paths() {
         r"C:\<session-flags>\config.toml"

@@ -2,15 +2,13 @@
 //!   ([`crate::types::StatusSink::usage_observed`]).
 //!
 //! ★No vendor names · policy (cooldown · deadline) here★ — the policy is the built-in plugin's guest (its usage probe spec, since S52.3b)
-//! and the vendor key stays in each native backend module until S52.6 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too — field normalization ([`used_pct_from_fraction`] etc.) ·
+//! and the vendor keys stay in `backend/native.rs` until S52.6 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too —
 //! upstream string tools ([`display_text`]·[`has_word`]) · abnormal-result grounds and upstream original text
-//! ([`UsageDetail`]·[`UpstreamText`]) · the decoder wrapper blocking non-default-account pickup ([`UsageGate`]). The active-query seam
+//! ([`UsageDetail`]·[`UpstreamText`]). The active-query seam
 //!   ([`UsageProbe`]·[`ProbeSpawner`]) and its real implementations ([`OsProbeSpawner`]·[`ScratchDir`]) are here too.
 // ADR-0004
 
 mod detail;
-mod gate;
-mod normalize;
 mod probe;
 mod process;
 mod scratch;
@@ -19,10 +17,6 @@ pub(crate) mod testing;
 mod text;
 
 pub use detail::{UpstreamText, UsageDetail};
-pub use gate::{env_overrides_daemon, UsageGate};
-pub use normalize::{
-    resets_at_from_epoch_secs, resets_at_from_json, used_pct_from_fraction, used_pct_from_percent,
-};
 pub use probe::{
     finish_after_answer, run_probe_script, ExitInfo, ProbeChild, ProbeCommand, ProbeEnv,
     ProbeError, ProbeFailure, ProbeScript, ProbeSpawner, ScriptFile, ScriptOutput, ScriptStep,

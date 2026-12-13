@@ -7,6 +7,9 @@
 //! - Isolated workspace — a fresh temp dir is the cwd, secrets are not written, removed on exit (`--keep-workspace` excepted).
 // ADR-0090
 
+#[path = "shared/harness_wiring.rs"]
+mod harness_wiring;
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -14,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
@@ -22,7 +26,7 @@ use engram_dashboard_agent::profile::{
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, InputOrigin, OutputEvent, OutputFrame,
-    OutputPayload, OutputSink, SinkError, SinkId, StatusSink,
+    OutputPayload, OutputSink, SinkError, SinkId, StatusSink, TurnOutcome,
 };
 
 use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
@@ -43,6 +47,8 @@ use engram_dashboard_daemon::experiment::record::{
     UsageSnapshot,
 };
 use engram_dashboard_daemon::experiment::transcript::{self, TranscriptSummary};
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_daemon::runtime_wiring::RuntimeHandle;
 use engram_dashboard_messaging::envelope::{DeliveryObservation, DeliveryObserver, Entrance};
 
 // ── hard caps (ADR-0090 invariants) ────────────────────────────────────────────────────────
@@ -180,6 +186,8 @@ async fn run_one(
         mcp_handle,
         // ★Do not fold this name into `..` or remove it★ — binding it keeps the reaper alive to the end of this scope (see that field of `Wiring`); otherwise it drops at once and the seat table closes.
         _relay_sweeper,
+        // Bound for the same reason — dropped here, the adapter store would stop before the run.
+        _runtime,
         data_dir,
         profile_dir,
     } = match wire(&run_id).await {
@@ -654,6 +662,8 @@ struct Wiring {
     mcp_handle: McpServerHandle,
     /// ★This struct must hold the reaper★ — as a local of `wire()`, the seat table closes the moment the function returns (`CommandDeliveries::drain`) and every later relay of this server is bounced as 「shutting down」. The roster is empty so no relays happen today; that is the trap for whoever runs relays through this pilot (the same shape was already stepped on in three fixtures).
     _relay_sweeper: engram_dashboard_daemon::command_delivery::BusSweeper,
+    /// The adapter runtime store — held for the run; dropping it stops the store.
+    _runtime: RuntimeHandle,
     data_dir: PathBuf,
     /// Per-run profile temp dir — cleanup must delete it too so temp does not leak.
     profile_dir: PathBuf,
@@ -710,9 +720,17 @@ async fn wire(tag: &str) -> Result<Wiring, String> {
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = Arc::new(AgentManager::new_with_control(
-        sink, profiles, tracker, control,
-    ));
+    // Built-in claude chat runs over ACP: the manager takes the built-in plugin registry and the adapter runtime, as
+    //   `lib.rs` wires them.
+    let harnesses = harness_wiring::builtin_registry(&data_dir, registry.clone(), "pilot")?;
+    let (runtime, runtime_handle) = harness_wiring::adapter_runtime(&harnesses, "pilot").await?;
+    let lookup: Arc<dyn HarnessLookup> = Arc::new(DaemonHarnesses(harnesses));
+    let manager = Arc::new(
+        AgentManager::new_with_control(sink, profiles, tracker, control)
+            .with_runtime(runtime)
+            .with_harnesses(lookup.clone())
+            .with_attach_watch(registry.clone()),
+    );
     slot.set(manager.clone());
     command_slot.set(Arc::new(
         engram_dashboard_daemon::control::commands::make_daemon_table(
@@ -721,7 +739,7 @@ async fn wire(tag: &str) -> Result<Wiring, String> {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             Arc::new(engram_dashboard_daemon::control::commands::NoLibrary),
-            std::sync::Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            lookup,
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -741,6 +759,7 @@ async fn wire(tag: &str) -> Result<Wiring, String> {
         messaging,
         mcp_handle: handle,
         _relay_sweeper: relay_sweeper,
+        _runtime: runtime_handle,
         data_dir,
         profile_dir,
     })
@@ -798,7 +817,7 @@ impl DeliveryObserver for DeliveryCapture {
 struct TurnObserver {
     id: SinkId,
     inner: Mutex<ObserverInner>,
-    /// MessageDone count (turn end signal) — the Condvar wait condition.
+    /// TurnEnd count (the ACP turn end) — the Condvar wait condition.
     done_count: AtomicU64,
     cv: Condvar,
     /// Terminal state reached (agent death) — not the status sink; unused here.
@@ -814,7 +833,7 @@ struct ObserverInner {
     histogram: BTreeMap<String, u64>,
     /// Approximate compact signal ("compact" in Structured/Error text).
     compact_signals: Vec<CompactSignalRecord>,
-    /// The non-compaction API error observed in the current turn (if any). Even if MessageDone follows, the turn counts as failed — else the failure hides as abort_reason:null.
+    /// The non-compaction API error observed in the current turn, or its `TurnEnd`'s unsuccessful outcome (an ACP stop such as max_tokens or refusal emits no `Error`) — the first one wins. Even if TurnEnd follows, the turn counts as failed — else the failure hides as abort_reason:null.
     turn_error: Option<String>,
 }
 
@@ -829,7 +848,7 @@ impl TurnObserver {
         }
     }
 
-    /// ★Load-bearing: the caller MUST wait_turn_end before the next stdin write★ — begin_turn reset, write stdin, fence with that turn's wait_turn_end. Without the fence, the previous turn's late MessageDone releases the next wait early and the reply is attributed to the wrong turn.
+    /// ★Load-bearing: the caller MUST wait_turn_end before the next stdin write★ — begin_turn reset, write stdin, fence with that turn's wait_turn_end. Without the fence, the previous turn's late TurnEnd releases the next wait early and the reply is attributed to the wrong turn.
     fn begin_turn(&self) {
         let mut g = self.inner.lock().unwrap();
         g.response_buf.clear();
@@ -845,7 +864,7 @@ impl TurnObserver {
         self.done_count.load(Ordering::Acquire)
     }
 
-    /// Waits until done_count exceeds `baseline` (= this turn's MessageDone). Returns false on timeout.
+    /// Waits until done_count exceeds `baseline` (= this turn's TurnEnd). Returns false on timeout.
     fn wait_turn_end(&self, baseline: u64, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let guard = self.inner.lock().unwrap();
@@ -902,7 +921,10 @@ impl OutputSink for TurnObserver {
             } => {
                 g.last_usage = Some((*input_tokens, *output_tokens));
             }
-            OutputEvent::MessageDone { .. } => {
+            OutputEvent::TurnEnd { outcome, .. } => {
+                if g.turn_error.is_none() {
+                    g.turn_error = unsuccessful_end(outcome);
+                }
                 // Wake waiters after the atomic increment outside the lock; the lock is held only briefly.
                 self.done_count.fetch_add(1, Ordering::Release);
                 self.cv.notify_all();
@@ -936,6 +958,19 @@ impl OutputSink for TurnObserver {
     }
 }
 
+/// Why a turn that ended with `outcome` failed — `None` = it completed.
+fn unsuccessful_end(outcome: &TurnOutcome) -> Option<String> {
+    match outcome {
+        TurnOutcome::Completed => None,
+        TurnOutcome::Failed { detail } => Some(format!(
+            "the turn ended failed: {}",
+            detail.as_deref().unwrap_or("no reason given")
+        )),
+        TurnOutcome::Interrupted => Some("the turn ended interrupted".to_string()),
+        TurnOutcome::Unknown => Some("the turn ended with an unknown outcome".to_string()),
+    }
+}
+
 /// Decoded OutputEvent → histogram key (variant name), not the raw stream-json type.
 fn decoded_variant_key(ev: &OutputEvent) -> String {
     match ev {
@@ -960,7 +995,7 @@ enum TurnResult {
     Ok,
     Stalled,
     Terminal,
-    /// The turn ended with MessageDone, but a non-compaction API error was observed in between — failure.
+    /// The turn ended, but a non-compaction API error was observed in between or its TurnEnd outcome was not `Completed` — failure.
     Error(String),
 }
 
@@ -1671,5 +1706,75 @@ impl JsonlWriter {
         if self.file.flush().is_err() {
             self.io_errors += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(obs: &TurnObserver, event: OutputEvent) {
+        obs.send(OutputFrame {
+            agent_id: AgentId::nil(),
+            epoch: 0,
+            seq: 0,
+            payload: OutputPayload::Event(&event),
+        })
+        .expect("send");
+    }
+
+    fn end(outcome: TurnOutcome) -> OutputEvent {
+        OutputEvent::TurnEnd {
+            turn_id: None,
+            outcome,
+        }
+    }
+
+    /// An ACP stop such as max_tokens ends the turn `Failed` with no `Error` before it — the turn still fails.
+    #[test]
+    fn a_failed_turn_end_without_an_error_fails_the_turn() {
+        let obs = TurnObserver::new();
+        obs.begin_turn();
+        feed(
+            &obs,
+            end(TurnOutcome::Failed {
+                detail: Some("max_tokens".to_string()),
+            }),
+        );
+        assert_eq!(obs.done_snapshot(), 1, "the failed end still ends the turn");
+        let error = obs
+            .turn_error()
+            .expect("the failed end is the turn's error");
+        assert!(error.contains("max_tokens"), "{error}");
+    }
+
+    #[test]
+    fn every_end_but_a_completed_one_fails_the_turn() {
+        for outcome in [TurnOutcome::Interrupted, TurnOutcome::Unknown] {
+            let obs = TurnObserver::new();
+            feed(&obs, end(outcome.clone()));
+            assert!(obs.turn_error().is_some(), "{outcome:?}");
+        }
+        let obs = TurnObserver::new();
+        feed(&obs, end(TurnOutcome::Completed));
+        assert_eq!(obs.done_snapshot(), 1);
+        assert_eq!(obs.turn_error(), None);
+    }
+
+    /// The `Error` a failed prompt emits before its end stays the turn's error.
+    #[test]
+    fn an_error_before_a_failed_end_stays_the_turn_error() {
+        let obs = TurnObserver::new();
+        feed(&obs, OutputEvent::Error("boom".to_string()));
+        feed(&obs, end(TurnOutcome::Failed { detail: None }));
+        assert_eq!(obs.turn_error().as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn begin_turn_clears_the_last_turn_error() {
+        let obs = TurnObserver::new();
+        feed(&obs, end(TurnOutcome::Failed { detail: None }));
+        obs.begin_turn();
+        assert_eq!(obs.turn_error(), None);
     }
 }

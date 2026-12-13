@@ -10,7 +10,7 @@
 //! ★A Job is inherited only by processes created **after** they are inside it★ — children an already-running process launched before
 //!   [`JobObjectHandle::assign`] stay outside the Job and escape a tree kill. The tree root (agent usage
 //! query) is launched suspended (`CREATE_SUSPENDED`) via `spawn::prepare_tree_root` and `spawn::TreeRoot` puts it in then wakes it,
-//!   closing the gap. ★The agent paths (`transport::pty`, `transport::stdio`, the codex path) put the
+//!   closing the gap. ★The agent paths (`transport::pty`, the ACP link's piped spawn) put the
 //! process in after launching, so they still carry that gap★.
 //!
 //! The call order and flags match what the Phase 0 spike verified on Windows (agent `examples/spike.rs`). ★Only the `windows` crate and

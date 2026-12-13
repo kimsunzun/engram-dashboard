@@ -21,7 +21,7 @@ function toolCall(name: string, argsJson = '{}', id: string | null = null): Stru
   return { type: 'ToolCall', name, args_json: argsJson, id, turn_id: null, message_id: null }
 }
 const messageDone: StructuredEvent = { type: 'MessageDone', turn_id: null, message_id: null }
-/** Turn end on the codex path — a different type from claude's MessageDone, and turn_id arrives filled in. */
+/** Turn end — a different type from MessageDone. */
 function turnEnd(outcome: TurnOutcome, turnId: string | null = 't1'): StructuredEvent {
   return { type: 'TurnEnd', turn_id: turnId, outcome }
 }
@@ -58,15 +58,9 @@ function slotModel(): {
     },
   }
 }
-/** user Structured event — shape common to synthetic echo · replay. */
+/** user Structured event — the live bubble shape (`user_bubble` in `acp/map.rs`); no uuid = a loaded history bubble. */
 function userEcho(text: string, uuid: string | null): StructuredEvent {
   const block: Record<string, unknown> = { type: 'text', text }
-  if (uuid !== null) block['uuid'] = uuid
-  return { type: 'Structured', kind: 'user', json: JSON.stringify(block) }
-}
-/** user-role tool_result block; carries the line-level uuid like the measured fixture (tool.jsonl). */
-function userToolResult(toolUseId: string, content: string, uuid: string | null): StructuredEvent {
-  const block: Record<string, unknown> = { type: 'tool_result', tool_use_id: toolUseId, content }
   if (uuid !== null) block['uuid'] = uuid
   return { type: 'Structured', kind: 'user', json: JSON.stringify(block) }
 }
@@ -165,9 +159,8 @@ describe('StructuredEventAccumulator', () => {
   })
 
   // ── user uuid dedup ──
-  it('(a) a user echo (synthetic) with the same uuid + replay → exactly one remains', () => {
+  it('(a) a second user bubble with an already drawn uuid → exactly one remains', () => {
     const acc = new StructuredEventAccumulator()
-    // Input-time synthetic echo (uuid=U) → later the claude replay echoes back the same uuid=U.
     acc.feed(encode(userEcho('my message', 'U')))
     acc.feed(encode(userEcho('my message', 'U')))
     expect(labels(acc.snapshot())).toEqual(['user'])
@@ -188,43 +181,6 @@ describe('StructuredEventAccumulator', () => {
     acc.feed(encode(userEcho('no uuid', null)))
     acc.feed(encode(userEcho('no uuid', null)))
     expect(labels(acc.snapshot())).toEqual(['user', 'user'])
-  })
-
-  // ── tool_result in a multi-block user line is not lost to dedup ──
-  it('(c-real) a tool_result with a uuid is also preserved without dedup (matches the measured fixture)', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(userToolResult('toolu_1', 'file contents', 'RESULT-UUID')))
-    acc.feed(encode(userToolResult('toolu_1', 'file contents', 'RESULT-UUID')))
-    expect(labels(acc.snapshot())).toEqual(['user', 'user'])
-  })
-
-  it('(c-multi) a text echo + tool_result with the same uuid → both preserved (no tool_result loss)', () => {
-    const acc = new StructuredEventAccumulator()
-    // Two blocks of one user replay line (text echo + tool_result) share the line-level uuid=U; the tool_result must not be skipped as an "already seen uuid".
-    acc.feed(encode(userEcho('echo', 'U')))
-    acc.feed(encode(userToolResult('t1', 'r', 'U')))
-    expect(labels(acc.snapshot())).toEqual(['user', 'user'])
-    expect(acc.snapshot().length).toBe(2)
-    const second = acc.snapshot()[1]
-    expect(second.kind).toBe('structured')
-    if (second.kind === 'structured') {
-      const parsed = JSON.parse(second.json) as { type: string; tool_use_id: string }
-      expect(parsed.type).toBe('tool_result')
-      expect(parsed.tool_use_id).toBe('t1')
-    }
-  })
-
-  it('(c-multi) even while tool_result is preserved the text echo itself is still uuid-deduped', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(userEcho('echo', 'U'))) // Input-time synthetic echo
-    acc.feed(encode(userEcho('echo', 'U'))) // replay text — deduped and skipped
-    acc.feed(encode(userToolResult('t1', 'r', 'U'))) // replay tool_result — kept
-    expect(labels(acc.snapshot())).toEqual(['user', 'user'])
-    expect(acc.snapshot().length).toBe(2)
-    const first = acc.snapshot()[0]
-    if (first.kind === 'structured') {
-      expect((JSON.parse(first.json) as { type: string }).type).toBe('text')
-    }
   })
 
   it('user uuid dedup does not affect kind!=="user" escape-hatch events', () => {
@@ -937,15 +893,6 @@ describe('StructuredEventAccumulator — queued input (ADR-0231)', () => {
     expect(rowIds(acc)).toEqual([])
   })
 
-  it('refusal erasing leaves the tool_result block sharing the same uuid (only the text bubble is taken away)', () => {
-    const acc = new StructuredEventAccumulator()
-    feedAll(acc, [userEcho('text', 'X'), userToolResult('tu1', 'OUT', 'X'), dropped('X', 'Rejected')])
-    expect(bubbles(acc)).toEqual([])
-    expect(labels(acc.snapshot())).toEqual(['user'])
-    const left = acc.snapshot()[0]
-    expect(left.kind === 'structured' && JSON.parse(left.json).type).toBe('tool_result')
-  })
-
   it('copy of a finding: even with no Queued in the ring window one bubble in that place with the copy body', () => {
     const acc = new StructuredEventAccumulator()
     feedAll(acc, [textDelta('reply'), ackUnavailable([['X', 'copy body']]), textDelta('more')])
@@ -1625,119 +1572,5 @@ describe('StructuredEventAccumulator — tool output (ADR-0475 decision 10 · AD
     expect(acc.feed(encode(toolOutput(null, 'x')))).toBe(false)
     expect(acc.feed(encode(toolOutput('c1', 42)))).toBe(false)
     expect(acc.snapshot()).toEqual(before)
-  })
-})
-
-describe('StructuredEventAccumulator — claude interruption display row (ADR-0243)', () => {
-  const SHORT = '[Request interrupted by user]'
-  const FOR_TOOL = '[Request interrupted by user for tool use]'
-  function interrupted(json: string): StructuredEvent {
-    return { type: 'Structured', kind: 'interrupted', json }
-  }
-  const note = (text: string): StructuredEvent => interrupted(JSON.stringify({ text }))
-  const interruptedEnd = turnEnd({ kind: 'Interrupted' })
-
-  it.each([SHORT, FOR_TOOL])('%s → an interruptNote item carrying the original text', (text) => {
-    const acc = new StructuredEventAccumulator()
-    expect(acc.feed(encode(note(text)))).toBe(true)
-    expect(acc.snapshot()).toEqual([{ kind: 'interruptNote', text, itemId: 0 }])
-  })
-
-  it.each([
-    ['not JSON', 'not json'],
-    ['no text field', JSON.stringify({ other: 1 })],
-    ['text is not a string', JSON.stringify({ text: 3 })],
-    ['not an object', JSON.stringify('x')],
-    ['text is empty', JSON.stringify({ text: '' })],
-  ])('broken-shape json (%s) → an escape-hatch structured item', (_name, json) => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(interrupted(json)))
-    expect(acc.snapshot()).toEqual([{ kind: 'structured', label: 'interrupted', json, itemId: 0 }])
-  })
-
-  it('even the same text, kind=user is a user bubble as today', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(userEcho(SHORT, 'u1')))
-    expect(labels(acc.snapshot())).toEqual(['user'])
-    expect(kinds(acc.snapshot())).not.toContain('interruptNote')
-  })
-
-  it('does not take the side effects of the user arm — even after a closed turn it does not lower turnDone and does not eat the uuid', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(textDelta('a')))
-    acc.feed(encode(messageDone))
-    acc.feed(encode(interrupted(JSON.stringify({ text: SHORT, uuid: 'u1' }))))
-    expect(acc.isTurnDone()).toBe(true)
-    // If the uuid had been put into 「seen」, this echo would vanish by dedup.
-    acc.feed(encode(userEcho('hello', 'u1')))
-    expect(labels(acc.snapshot()).filter((l) => l === 'user')).toHaveLength(1)
-  })
-
-  it('TurnEnd(Interrupted) after a display row → no outcome row · the divider stands · the turn closes', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(toolCall('Bash', '{}', 'c1')))
-    acc.feed(encode(note(FOR_TOOL)))
-    acc.feed(encode(interruptedEnd))
-    expect(kinds(acc.snapshot())).toEqual(['tool', 'interruptNote', 'separator'])
-    expect(acc.isTurnDone()).toBe(true)
-  })
-
-  it('TurnEnd(Interrupted) without a display row → the interrupted-outcome row stands as is (claude · codex where no synthetic line came)', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(textDelta('half')))
-    acc.feed(encode(interruptedEnd))
-    expect(kinds(acc.snapshot())).toEqual(['text', 'outcome', 'separator'])
-  })
-
-  it('the display row of the previous turn does not erase the next turn\'s interrupted-outcome row', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(note(SHORT)))
-    acc.feed(encode(interruptedEnd))
-    acc.feed(encode(userEcho('again', 'u2')))
-    acc.feed(encode(textDelta('b')))
-    acc.feed(encode(interruptedEnd))
-    expect(kinds(acc.snapshot())).toEqual([
-      'interruptNote',
-      'separator',
-      'structured',
-      'text',
-      'outcome',
-      'separator',
-    ])
-  })
-
-  it('even with a display row, the outcome rows of other outcomes (Failed · Unknown) stand', () => {
-    const acc = new StructuredEventAccumulator()
-    acc.feed(encode(note(SHORT)))
-    acc.feed(encode(turnEnd({ kind: 'Failed', detail: 'boom' })))
-    expect(kinds(acc.snapshot())).toEqual(['interruptNote', 'outcome', 'separator'])
-  })
-
-  it('a codex-shaped event sequence without a display row is the same as today', () => {
-    const acc = new StructuredEventAccumulator()
-    for (const ev of [
-      userEcho('go', 'u1'),
-      toolCall('shell', '{}', 'c1'),
-      textDelta('part'),
-      interruptedEnd,
-    ])
-      acc.feed(encode(ev))
-    expect(acc.snapshot()).toEqual([
-      { kind: 'structured', label: 'user', json: JSON.stringify({ type: 'text', text: 'go', uuid: 'u1' }), itemId: 0 },
-      { kind: 'tool', name: 'shell', argsJson: '{}', id: 'c1', category: 'Other', resultMark: null, itemId: 1 },
-      { kind: 'text', text: 'part', itemId: 2 },
-      { kind: 'outcome', outcome: 'interrupted', detail: null, itemId: 3 },
-      { kind: 'separator', itemId: 4 },
-    ])
-  })
-
-  it('on refeed the same snapshot (replay idempotence)', () => {
-    const acc = new StructuredEventAccumulator()
-    const stream = [textDelta('a'), note(SHORT), interruptedEnd, textDelta('b'), interruptedEnd]
-    stream.forEach((ev) => acc.feed(encode(ev)))
-    const first = acc.snapshot().map((it) => ({ ...it }))
-    acc.reset()
-    stream.forEach((ev) => acc.feed(encode(ev)))
-    expect(acc.snapshot()).toEqual(first)
   })
 })

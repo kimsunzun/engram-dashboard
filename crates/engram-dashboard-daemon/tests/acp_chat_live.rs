@@ -3,10 +3,11 @@
 //! (MCP server, control channel, messaging) and the library service — as production runs built-in chat since S52.5 U5b-2.
 //! The registry and the shared runtime are `support/acp_live.rs` (`node scripts/build-plugins.mjs` first).
 //!
-//! ★Every scene is `#[ignore]`★ — real model turns (claude: 4 + 1 in the meta scene + 2 in the native-session scene, codex: 4 + 2 in the helper scene + 2 in the native-thread scene, the near-limit scene none), auth
+//! ★Every scene is `#[ignore]`★ — real model turns (claude: 4 + 1 in the meta scene + 2 in the native-session scene, codex: 4 + 2 in the
+//!   helper scene + 2 in the native-thread scene, the near-limit scene none), auth
 //!   needed. Each codex run leaves the threads it prints in `~/.codex/sessions/`. claude runs under a temporary
 //!   `CLAUDE_CONFIG_DIR` (`ClaudeConfig`): its sessions are written there and go with the scene's folder, its credentials copy
-//!   is deleted at the end (the `backend_contract.rs` pattern) and one a killed run left is swept at the next start. Windows
+//!   is deleted at the end and one a killed run left is swept at the next start. Windows
 //!   only: the process-tree evidence is read with `Get-CimInstance Win32_Process`.
 //!
 //! Run: `cargo test -p engram-dashboard-daemon --test acp_chat_live -- --ignored --test-threads=1 --nocapture` (`claude_` /
@@ -20,6 +21,8 @@ mod acp_live;
 #[allow(dead_code)]
 #[path = "support/obs_seam.rs"]
 mod obs_seam;
+#[path = "../../engram-dashboard-agent/tests/support/process_tree.rs"]
+mod process_tree;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,7 +31,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::native::NativeHarnesses;
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{BlockReason, LaunchPorts, StdLaunchFs};
 use engram_dashboard_agent::manager::{launch_budget, AgentManager};
@@ -37,6 +39,7 @@ use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::runtime::store::AdapterLaunch;
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, InputOrigin, OutputEvent, OutputFrame,
@@ -290,13 +293,11 @@ struct Live {
 
 /// A daemon run over `root`; `library` = the one library mount.
 async fn live(root: &Path, library: Option<&Path>) -> Live {
-    live_over(root, library, false).await
+    live_over(root, library).await
 }
 
-/// [`live`]; with `native_chat` the manager's harness port is the native-only one (`NativeHarnesses`), so a chat launch runs
-///   the native chat path every chat ran before built-in chat went over ACP — how an agent saved before that switch got its
-///   stored session.
-async fn live_over(root: &Path, library: Option<&Path>, native_chat: bool) -> Live {
+/// [`live`]: the manager's harness port is the daemon's registry over the built-in plugin.
+async fn live_over(root: &Path, library: Option<&Path>) -> Live {
     capture_log();
     let control = Arc::new(ControlRegistry::new());
     let manager_slot = Arc::new(ManagerSlot::new());
@@ -323,11 +324,7 @@ async fn live_over(root: &Path, library: Option<&Path>, native_chat: bool) -> Li
     ))));
     let registry = builtin_registry(root, &control);
     let (port, runtime) = shared_runtime(&registry);
-    let harnesses: Arc<dyn HarnessLookup> = if native_chat {
-        Arc::new(NativeHarnesses)
-    } else {
-        Arc::new(DaemonHarnesses(registry.clone()))
-    };
+    let harnesses: Arc<dyn HarnessLookup> = Arc::new(DaemonHarnesses(registry.clone()));
     let state = root.join("state");
     std::fs::create_dir_all(&state).expect("the state folder");
     if let Some(library) = library {
@@ -1654,7 +1651,7 @@ async fn claude_meta_options_reach_the_cli() {
     );
 }
 
-/// What the native turn of a pre-switch scene asks the model to remember.
+/// What the pre-switch turn of a native-session scene asks the model to remember.
 const NATIVE_TOKEN: &str = "engram-native-4b2d";
 
 /// The `acp: link ready` lines of `agent` since log mark `mark`, printed, and whether one says the session opened by
@@ -1667,10 +1664,66 @@ fn reopened_by_load(mark: usize, agent: AgentId) -> bool {
     ready.iter().any(|line| line.contains("opened=\"load\""))
 }
 
-/// An agent saved before built-in chat went over ACP: a claude chat conversation made on the native stream-json path (the
-///   manager over the native-only harness port issues the session id with `--session-id`; one turn asks the model to
-///   remember [`NATIVE_TOKEN`]) wakes over ACP from the stored session id — the link opens it by `session/load` and the
-///   model names the token. Prints the load time (spawn → ready). 2 model turns.
+/// How long the pipe readers of [`run_native_turn`] may take once the CLI's process tree is gone — a hang guard.
+const NATIVE_READ_GUARD: Duration = Duration::from_secs(10);
+
+/// Runs one turn of the real CLI `program` in `cwd` as a released build's native chat ran it (wrapped for the console as the
+///   native spawn was), `stdin` written and closed; its stdout. The CLI runs as the root of a process tree, and the whole
+///   tree is cut when the turn ends or passes [`TURN_DEADLINE`] — on Windows a kill of the `cmd.exe` wrapper alone leaves
+///   the CLI running (`platform::shell::console_command`). A failed exit fails, with the CLI's stderr masked; a run past the
+///   deadline fails, and so does a pipe still open [`NATIVE_READ_GUARD`] after the cut.
+fn run_native_turn(program: &str, args: Vec<String>, cwd: &Path, stdin: &str) -> String {
+    use std::io::{Read, Write};
+    let (wrapped, wrapped_args) = engram_dashboard_platform::shell::console_command(program, args);
+    let mut command = std::process::Command::new(&wrapped);
+    command
+        .args(&wrapped_args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let (mut child, tree) = process_tree::spawn_tree(&mut command, program);
+    let mut input = child.stdin.take().expect("stdin");
+    input.write_all(stdin.as_bytes()).expect("write the turn");
+    drop(input);
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+        rx
+    };
+    let out = read(Box::new(child.stdout.take().expect("stdout")));
+    let err = read(Box::new(child.stderr.take().expect("stderr")));
+    let mut status = None;
+    let ended = wait_until(TURN_DEADLINE, || {
+        status = child.try_wait().expect("the CLI's status");
+        status.is_some()
+    });
+    process_tree::end_tree(&tree, &mut child, program);
+    let out = out.recv_timeout(NATIVE_READ_GUARD).unwrap_or_else(|_| {
+        panic!("{program}: stdout still open {NATIVE_READ_GUARD:?} after the cut")
+    });
+    let err = err.recv_timeout(NATIVE_READ_GUARD).unwrap_or_else(|_| {
+        panic!("{program}: stderr still open {NATIVE_READ_GUARD:?} after the cut")
+    });
+    assert!(ended, "{program}: no exit within {TURN_DEADLINE:?}");
+    let status = status.expect("the exit status");
+    assert!(
+        status.success(),
+        "{program} exited {status:?}: {}",
+        masked(&err)
+    );
+    out
+}
+
+/// An agent saved by a released build before built-in chat went over ACP: its claude chat conversation was made by the native
+///   stream-json path, which this scene reruns directly with the real CLI — `--session-id` with the id the profile stores, one
+///   stream-json turn asking the model to remember [`NATIVE_TOKEN`]. The agent wakes in chat mode over ACP from that stored
+///   id — the link opens it by `session/load` and the model names the token. Prints the load time (spawn → ready). 2 model
+///   turns.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real claude — 2 model turns"]
 async fn claude_a_session_made_on_the_native_path_reopens_over_acp_by_load() {
@@ -1678,53 +1731,55 @@ async fn claude_a_session_made_on_the_native_path_reopens_over_acp_by_load() {
     let _config = ClaudeConfig::new(&root);
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let native = live_over(&root, None, true).await;
-    let profile = agent("acp-live-claude-native", "claude", &work, Vec::new());
-    let id = profile.id;
-    let native_mark = log_len();
-    let (_info, events, _took) = native.start(&profile, SpawnMode::Fresh);
-    let from = events.len();
-    native
-        .manager
-        .write_stdin(
-            id,
-            format!("Remember the token {NATIVE_TOKEN}. Reply with OK and nothing else.")
-                .as_bytes(),
-            InputOrigin::User,
-        )
-        .expect("the turn is taken");
-    // The native claude decoder ends a finished turn with `MessageDone` (`TurnEnd` only for an interrupted one).
-    assert!(
-        wait_until(TURN_DEADLINE, || events.after(from).iter().any(
-            |e| matches!(
-                e,
-                OutputEvent::MessageDone { .. } | OutputEvent::TurnEnd { .. }
-            )
-        )),
-        "native: no turn end within {TURN_DEADLINE:?}: {:?}",
-        events.after(from)
+    let session = Uuid::new_v4();
+    let turn = json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "type": "text",
+                "text": format!("Remember the token {NATIVE_TOKEN}. Reply with OK and nothing else."),
+            }],
+        },
+    });
+    let stdout = run_native_turn(
+        "claude",
+        [
+            "--permission-mode",
+            "bypassPermissions",
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--session-id",
+        ]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .chain([session.to_string()])
+        .collect(),
+        &work,
+        &format!("{turn}\n"),
     );
-    println!("claude native answer: {}", events.text_after(from));
-    for line in log_lines(native_mark, id, "agent spawned") {
-        println!("native phase log: {line}");
-    }
-    let over_acp = log_lines(native_mark, id, "acp:");
-    assert!(
-        over_acp.is_empty(),
-        "the native phase ran over ACP: {over_acp:?}"
+    let result = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|v| v["type"] == "result")
+        .unwrap_or_else(|| panic!("no result line from the native turn: {}", masked(&stdout)));
+    println!("claude native result: {}", result["result"]);
+    assert_eq!(
+        result["is_error"], false,
+        "the native turn failed: {result}"
     );
-    let session = native
-        .manager
-        .agent_backend_session_id(id)
-        .expect("the native session id");
-    native.kill(id);
-    native.end().await;
 
-    let live = live_again(&root).await;
-    let stored = live.profiles.get(id).expect("the stored agent");
+    let live = live(&root, None).await;
+    let mut profile = agent("acp-live-claude-native", "claude", &work, Vec::new());
+    profile.backend_session_id = Some(SessionId::from(session));
+    let id = profile.id;
     let mode = live
         .manager
-        .activation_mode(&stored, false, &launch_budget())
+        .activation_mode(&profile, false, &launch_budget())
         .expect("the harness resolves");
     assert_eq!(
         mode,
@@ -1732,7 +1787,7 @@ async fn claude_a_session_made_on_the_native_path_reopens_over_acp_by_load() {
         "the stored native session is resumed"
     );
     let mark = log_len();
-    let (_info, events, took) = live.start(&stored, mode);
+    let (_info, events, took) = live.start(&profile, mode);
     println!("§19 claude native session reopened over ACP (spawn → ready) {took:?}");
     let loaded = reopened_by_load(mark, id);
     let from = live.user_turn(
@@ -1745,16 +1800,13 @@ async fn claude_a_session_made_on_the_native_path_reopens_over_acp_by_load() {
     let reopened = live.manager.agent_backend_session_id(id);
     live.kill(id);
     live.end().await;
-    println!(
-        "claude session (under the temporary config dir, removed with the scene): {}",
-        session.as_str()
-    );
+    println!("claude session (under the temporary config dir, removed with the scene): {session}");
     assert!(loaded, "the native session did not open by session/load");
     assert!(
         answer.contains(NATIVE_TOKEN),
         "the native turn is not in the reopened session: {answer}"
     );
-    assert_eq!(reopened, Some(session));
+    assert_eq!(reopened, Some(SessionId::from(session)));
 }
 
 // ── codex ────────────────────────────────────────────────────────────────────────────────
@@ -2525,51 +2577,49 @@ async fn codex_near_limit_hooks_through_exe_and_cmd_with_a_provider_override() {
     live.end().await;
 }
 
-/// An agent saved before built-in chat went over ACP: a codex chat thread made on the native app-server path (the manager over
-///   the native-only harness port; one turn asks the model to remember [`NATIVE_TOKEN`], and the link commits the thread id
-///   from it) wakes over ACP from the stored thread id — the link opens it by `session/load` and the model names the token.
-///   Prints the load time (spawn → ready). 2 model turns.
+/// An agent saved by a released build before built-in chat went over ACP, codex: the thread its chat held is made here by a
+///   direct `codex exec` run of the real CLI (one turn asking the model to remember [`NATIVE_TOKEN`]; `--json` prints the
+///   thread id, stored on the profile). The agent wakes in chat mode over ACP from that stored id — the link opens it by
+///   `session/load` and the model names the token. Prints the load time (spawn → ready). 2 model turns.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real codex — 2 model turns, a thread left in ~/.codex"]
 async fn codex_a_thread_made_on_the_native_path_reopens_over_acp_by_load() {
     let root = scene_root("codex-native");
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let native = live_over(&root, None, true).await;
-    let profile = agent("acp-live-codex-native", "codex", &work, Vec::new());
-    let id = profile.id;
-    let native_mark = log_len();
-    let (_info, events, _took) = native.start(&profile, SpawnMode::Fresh);
-    let from = native.user_turn(
-        id,
-        &events,
-        &format!("Remember the token {NATIVE_TOKEN}. Reply with OK and nothing else."),
+    let stdout = run_native_turn(
+        "codex",
+        [
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            &format!("Remember the token {NATIVE_TOKEN}. Reply with OK and nothing else."),
+        ]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect(),
+        &work,
+        "",
     );
-    println!("codex native answer: {}", events.text_after(from));
-    for line in log_lines(native_mark, id, "agent spawned") {
-        println!("native phase log: {line}");
-    }
-    let over_acp = log_lines(native_mark, id, "acp:");
+    let thread = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|v| v["thread_id"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no thread id from codex exec: {}", masked(&stdout)));
     assert!(
-        over_acp.is_empty(),
-        "the native phase ran over ACP: {over_acp:?}"
+        rollout_of(&thread).is_some(),
+        "no rollout for thread {thread} under the codex home"
     );
-    let thread = native
-        .manager
-        .agent_backend_session_id(id)
-        .expect("the native thread id");
-    native.kill(id);
-    native.end().await;
-    println!(
-        "codex thread left under ~/.codex/sessions: {}",
-        thread.as_str()
-    );
+    println!("codex thread left under ~/.codex/sessions: {thread}");
 
-    let live = live_again(&root).await;
-    let stored = live.profiles.get(id).expect("the stored agent");
+    let live = live(&root, None).await;
+    let mut profile = agent("acp-live-codex-native", "codex", &work, Vec::new());
+    profile.backend_session_id =
+        Some(SessionId::parse(thread.clone()).expect("a usable thread id"));
+    let id = profile.id;
     let mode = live
         .manager
-        .activation_mode(&stored, false, &launch_budget())
+        .activation_mode(&profile, false, &launch_budget())
         .expect("the harness resolves");
     assert_eq!(
         mode,
@@ -2577,7 +2627,7 @@ async fn codex_a_thread_made_on_the_native_path_reopens_over_acp_by_load() {
         "the stored native thread is resumed"
     );
     let mark = log_len();
-    let (_info, events, took) = live.start(&stored, mode);
+    let (_info, events, took) = live.start(&profile, mode);
     println!("§19 codex native thread reopened over ACP (spawn → ready) {took:?}");
     let loaded = reopened_by_load(mark, id);
     let from = live.user_turn(
@@ -2595,5 +2645,5 @@ async fn codex_a_thread_made_on_the_native_path_reopens_over_acp_by_load() {
         answer.contains(NATIVE_TOKEN),
         "the native turn is not in the reopened thread: {answer}"
     );
-    assert_eq!(reopened, Some(thread));
+    assert_eq!(reopened.map(|s| s.as_str().to_owned()), Some(thread));
 }

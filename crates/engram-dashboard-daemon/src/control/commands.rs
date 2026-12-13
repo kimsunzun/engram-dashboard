@@ -811,7 +811,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -842,7 +842,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -888,7 +888,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -914,7 +914,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1092,7 +1092,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1163,7 +1163,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1364,7 +1364,7 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1404,7 +1404,7 @@ mod tests {
             lease.clone(),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1445,7 +1445,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1488,7 +1488,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1522,7 +1522,7 @@ mod tests {
             Arc::new(NoInputLeases),
             usage,
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1604,7 +1604,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1691,7 +1691,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1742,7 +1742,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -1791,7 +1791,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -2209,7 +2209,7 @@ mod tests {
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::clone(&library) as Arc<dyn LibraryCommandHost>,
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),

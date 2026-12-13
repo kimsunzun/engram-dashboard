@@ -1088,37 +1088,52 @@ impl TestServerHandle {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub async fn start_test_server() -> std::io::Result<TestServerHandle> {
     let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
     start_test_server_with_store(store).await
 }
 
 /// The keepalive-injecting form — keepalive (half-open detection) tests slot in short ping/idle values (production defaults would take tens of seconds).
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub async fn start_test_server_with_keepalive(
     keepalive: KeepaliveConfig,
 ) -> std::io::Result<TestServerHandle> {
     let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
-    start_test_server_inner(store, keepalive).await
+    start_test_server_inner(store, keepalive, Arc::new(TestServerHarnesses)).await
+}
+
+/// The harness-port-injecting form — a test whose agent needs a harness of its own (a chat launch over ACP) slots it in.
+#[cfg(feature = "test-support")]
+pub async fn start_test_server_with_harnesses(
+    harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
+) -> std::io::Result<TestServerHandle> {
+    let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
+    start_test_server_inner(store, KeepaliveConfig::default(), harnesses).await
 }
 
 /// The store-injecting form — restore · persist tests slot in the store directly.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub async fn start_test_server_with_store(
     store: Arc<dyn ProfileStore>,
 ) -> std::io::Result<TestServerHandle> {
-    start_test_server_inner(store, KeepaliveConfig::default()).await
+    start_test_server_inner(
+        store,
+        KeepaliveConfig::default(),
+        Arc::new(TestServerHarnesses),
+    )
+    .await
 }
 
-/// The test server's harness port: the native harnesses answer every handle — chat runs on their native chat paths, unlike
-///   production, where the built-in plugin serves chat over ACP and terminal mode; a terminal launch is refused when it is
-///   built (agent `backend::refuse_native_terminal`) — and the rows list terminal and chat as the daemon's registry lists the
-///   built-in ids, so the creation doors accept what production accepts without loading the plugin module.
-#[cfg(feature = "test-support")]
+/// The test server's harness port: the stand-in harnesses (agent `backend::stand_in`, there only under agent `test-harness` —
+///   so this port and the doors that default to it need this crate's `test-harness` too) answer the built-in ids in both modes,
+///   in a PTY — unlike production, where the built-in plugin serves terminal mode and chat over ACP — and the rows list
+///   terminal and chat as the daemon's registry lists the built-in ids, so the creation doors accept what production accepts
+///   without loading the plugin module.
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub struct TestServerHarnesses;
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 impl engram_dashboard_agent::harness_lookup::HarnessLookup for TestServerHarnesses {
     fn get(
         &self,
@@ -1128,32 +1143,29 @@ impl engram_dashboard_agent::harness_lookup::HarnessLookup for TestServerHarness
         engram_dashboard_agent::harness_lookup::HarnessHandle,
         engram_dashboard_agent::harness_lookup::HarnessUnavailable,
     > {
-        engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+        engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx)
     }
 
     fn known(
         &self,
         id: &str,
     ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
-        engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+        engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
     }
 
     fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
-        let mut rows = engram_dashboard_agent::backend::native::native_listings();
-        for row in &mut rows {
-            row.modes = vec!["terminal".to_owned(), "chat".to_owned()];
-        }
-        rows
+        engram_dashboard_agent::backend::stand_in::stand_in_listings()
     }
 }
 
 // Same assembly functions as `run()` except, on purpose (ADR-0286): no instance guard, no daemon.json, `NoopControlChannel`, no library
-//   service, zero usage probers, the native harness port (`TestServerHarnesses`), no runtime store (prefetch off — ADR-0469). A part added to `run()` goes here too
+//   service, zero usage probers, the given harness port (`TestServerHarnesses` unless a test slots in its own), no runtime store (prefetch off — ADR-0469). A part added to `run()` goes here too
 //   unless it is one of those.
 #[cfg(feature = "test-support")]
 async fn start_test_server_inner(
     store: Arc<dyn ProfileStore>,
     keepalive: KeepaliveConfig,
+    harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
 ) -> std::io::Result<TestServerHandle> {
     let listening = Listening::bind_loopback().map_err(std::io::Error::other)?;
     let port = listening.port();
@@ -1187,7 +1199,7 @@ async fn start_test_server_inner(
         },
         // ADR-0311: real kits stay out of the WS tests — tests that need them build `LibraryService` themselves.
         None,
-        Arc::new(TestServerHarnesses),
+        harnesses.clone(),
         control,
         AcpPorts::storeless(control_registry.clone()),
         flush_tx.clone(),
@@ -1207,7 +1219,7 @@ async fn start_test_server_inner(
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
-        Arc::new(TestServerHarnesses),
+        harnesses,
         // ADR-0469: no runtime store — `runtime.status` answers `Unavailable("prefetch off")`, and no folder or request is made.
         runtime_wiring::RuntimeHandle::prefetch_off().status_port(),
     )));
@@ -1683,7 +1695,7 @@ mod tests {
             engram_dashboard_agent::harness_lookup::HarnessUnavailable,
         > {
             if self.loaded.load(std::sync::atomic::Ordering::SeqCst) {
-                return engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx);
+                return engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx);
             }
             let until = (std::time::Instant::now()
                 + engram_dashboard_agent::harness_lookup::LOADING_WAIT)
@@ -1695,10 +1707,10 @@ mod tests {
             &self,
             id: &str,
         ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
-            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
         }
         fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
-            engram_dashboard_agent::backend::native::NativeHarnesses.list()
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.list()
         }
     }
 
@@ -2004,7 +2016,7 @@ mod tests {
     fn production_wiring(layout: &DataLayout) -> DaemonWiring {
         production_wiring_over(
             layout,
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
         )
     }
 

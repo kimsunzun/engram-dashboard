@@ -1,6 +1,5 @@
 //! codex launch: [`materialize`] turns a real launch kit into what the launch carries, and [`terminal_launch`]
-//! builds the terminal command line — ports of the agent crate's `backend/codex/launch.rs` and the terminal branch of
-//! `CodexBackend::build_spec`.
+//! builds the terminal command line.
 //!
 //! - Both modes: the preset `-c` lines through the hook assembly ([`cmdline::assembled`] — the same call the check
 //!   makes): the raw settings minus their hooks lines, and the hook output the plan's hook components and the raw hooks

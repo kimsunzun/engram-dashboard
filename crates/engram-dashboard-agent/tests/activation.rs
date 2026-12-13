@@ -10,6 +10,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use engram_dashboard_agent::backend;
+use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
 use engram_dashboard_agent::commands::{
     make_table, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat, LibraryAddMountOk,
     LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk,
@@ -104,7 +105,8 @@ fn make_manager_with_store(
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = AgentManager::new_with_control(sink_dyn, profiles.clone(), tracker, control);
+    let manager = AgentManager::new_with_control(sink_dyn, profiles.clone(), tracker, control)
+        .with_harnesses(Arc::new(StandInHarnesses));
     (manager, sink, profiles, store)
 }
 
@@ -422,8 +424,7 @@ fn spawn_registers_the_incarnation_in_the_turn_table() {
 
 /// ★ADR-0084 regression guard★ — reactivating a corpse in the same slot changes the incarnation marker.
 ///
-/// A shell has both session axes false, so `--resume` assembly is not reached (that is
-///   `backend::claude::tests::build_command_spec_resume_emits_resume_flag_with_sid`); "reactivation = map replacement = new marker" holds
+/// A shell has both session axes false, so `--resume` assembly is not reached (that is the harness's own argv); "reactivation = map replacement = new marker" holds
 ///   for any backend.
 ///   ★Measures only **difference**, not growth★: the marker is random per incarnation (`ProfileRegistry::epoch_for_spawn`); `assert!(new >
 ///   old)` would be red half the time.
@@ -484,8 +485,7 @@ fn reactivate_after_kill_bumps_epoch() {
 /// ★ADR-0083 regression guard★ — a user kill that deleted the profile would break reactivation with "profile not found" (the old reaper
 ///   did exactly that via UserKill → DeleteProfile, taking the backend_session_id).
 ///
-/// Proves only that **the profile lookup path is intact**; the `--resume <sid>` assembly is
-///   `backend::claude::tests::build_command_spec_resume_emits_resume_flag_with_sid`.
+/// Proves only that **the profile lookup path is intact**; the `--resume <sid>` assembly is the harness's own argv.
 #[test]
 fn user_kill_then_reactivate_finds_profile_and_resumes() {
     let (manager, _sink, profiles) = make_manager("kill-reactivate");
@@ -775,7 +775,7 @@ impl ControlChannel for FailingControl {
 ///   row green. Those guards: `manager`'s `only_a_backend_that_assigns_ids_gets_one_handed_over` (the decision) and
 ///   `the_first_submission_latch_is_wired_through_the_spawn_path` (spawn uses it).
 /// ★No control group for 「we drew it and handed it over」★ — the drawn value is not persisted before the first submission; counterparts:
-///   `fresh_claude_spec_carries_the_minted_session_id` (in argv) and `d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission`.
+///   `d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission` (the drawn id in the argv the fake received).
 /// ★② catches this item idling★ — if spawn dies **before** the clearing, ① stays green but the old value does not enter history.
 ///
 /// ★spawn is driven to fail **without launching a process** yet still passes the clearing point★ (clearing comes **before** link creation).
@@ -851,50 +851,6 @@ fn a_fresh_spawn_persists_no_session_id_and_moves_the_old_handle_to_history() {
         "a session id remained on disk — if a 0-turn session's id is persisted, the next activation fails to resume with that id"
     );
 }
-
-/// ★Measures reaching the issuing point without persistence★ — the drawn value is not in the registry before the first submission, so 「we
-///   drew it and handed it over」 shows only in argv. A pure function; no process.
-// ADR-0226
-#[test]
-fn fresh_claude_spec_carries_the_minted_session_id() {
-    let minted = ProfileRegistry::mint_session_id();
-    // Chat mode only: the terminal launch is the built-in plugin's since S52.3b (its `--session-id` is pinned by the argv
-    //   golden replay in plugin-host `tests/builtin.rs`).
-    for output_format in [AgentOutputFormat::StreamJson] {
-        let command = AgentLaunch::harness("claude", output_format, vec![]);
-        let spec = backend::build_command_spec(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
-            &command,
-            SpawnMode::Fresh,
-            Some(minted.clone()),
-            None,
-            std::env::temp_dir(),
-            vec![],
-            None,
-            &LaunchArtifacts::default(),
-            &engram_dashboard_agent::backend::CallCtx::capped(),
-        )
-        .expect("a native harness builds its spec");
-        let at = spec
-            .args
-            .iter()
-            .position(|a| a == "--session-id")
-            .unwrap_or_else(|| panic!("{command:?}: no `--session-id`: {:?}", spec.args));
-        assert_eq!(
-            spec.args.get(at + 1),
-            Some(&minted.as_str().to_owned()),
-            "{command:?}: the drawn value was not put in: {:?}",
-            spec.args
-        );
-        assert!(
-            !spec.args.iter().any(|a| a == "--resume"),
-            "{command:?}: Fresh, yet a resume flag was put in: {:?}",
-            spec.args
-        );
-    }
-}
-
 /// ★The handle is read once inside spawn and that read is authoritative (ADR-0226)★ — empty, a backend that resumes with the stored handle
 ///   refuses **before launching the process**.
 ///
@@ -965,11 +921,11 @@ fn a_resume_whose_handle_is_gone_is_refused_before_any_process() {
 /// Makes a folder holding a fake claude — `claude.cmd` on Windows, an executable `claude` sh script elsewhere. Returns: (that folder,
 ///   argument record file).
 ///
-/// Putting it in front of `PATH` in the profile env makes the backend's `cmd.exe /c claude …` (Windows) or `claude …` find it (the
-///   backend passes only the name, resolved through the child's `PATH`; real claude is not launched).
+/// Putting it in front of `PATH` in the profile env makes the stand-in's `cmd.exe /c claude …` (Windows) or `claude …` find it (the
+///   stand-in passes only the name, resolved through the child's `PATH`; real claude is not launched).
 /// ★Records each received argument line in the record file★ — the fake's stdout goes to the PTY and the test cannot read it.
-/// ★With `--resume` it prints the real claude's refusal phrase and exits 1, otherwise lives reading input★ (phrase · exit code: the phrase
-///   constant's doc in `backend::claude`).
+/// ★With `--resume` it prints the real claude's refusal phrase and exits 1, otherwise lives reading input★ (the phrase the stand-in
+///   reads: `backend::stand_in::NO_CONVERSATION_MARKER`).
 /// ★The agent cwd must **differ** from this folder★ — cmd looks in the current folder before `PATH`, which would hide whether `PATH` took
 ///   effect.
 fn fake_claude_dir(tag: &str) -> (PathBuf, PathBuf) {
@@ -1159,11 +1115,10 @@ fn d1_a_fresh_claude_persists_its_minted_id_only_after_the_first_submission() {
         "the id is on disk before submission"
     );
 
-    // The first submission — after this call returns it must have settled in both the registry and the disk. (A chat-mode
-    //   launch since S52.3b: every write is one turn; the terminal mode's 「key input without CR opens no turn」 is the
-    //   session's Raw encoder rule, pinned by the session tests.)
+    // The first submission — after this call returns it must have settled in both the registry and the disk. (The stand-in
+    //   runs in a PTY: a write is a turn only with its CR — the session's Raw encoder rule, pinned by the session tests.)
     manager
-        .write_stdin(id, b"hello", InputOrigin::User)
+        .write_stdin(id, b"hello\r", InputOrigin::User)
         .expect("submit");
     assert_eq!(
         profiles.get(id).and_then(|p| p.backend_session_id),
@@ -1816,7 +1771,7 @@ fn the_bus_spawn_delivers_the_notices_and_answers_a_block_with_its_reasons() {
         Arc::new(NoRoster),
         Arc::new(NoUsage),
         Arc::new(NoLibrary),
-        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        Arc::new(StandInHarnesses),
         Arc::new(NoRuntime::new("no store in this test")),
     );
     let spawn = || {
@@ -2036,15 +1991,21 @@ fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
     let _ = std::fs::remove_file(&batch);
 }
 
-/// A folder that does not exist is a failure after the add: the row stays asleep, marked `SpawnFailed`. The profile is
-/// the bus create's shape — a claude JSON agent (stdio transport, which sets the child's working folder; the PTY
-/// transport was observed to start anyway with a missing folder — where it runs is unverified), with a fake claude first on `PATH` so nothing real could start.
+/// A folder that does not exist is a failure after the add: the row stays asleep, marked `SpawnFailed`. The agent is a chat
+/// launch over ACP ([`PipedChat`] — the piped spawn sets the child's working folder; the PTY transport was observed to start
+/// anyway with a missing folder — where it runs is unverified), and its program is the fake ACP agent, so nothing real could
+/// start.
 #[test]
 fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
     let (manager, _sink, profiles) = make_manager("create-missing-cwd");
-    let (fake_dir, args_log) = fake_claude_dir("create-missing-cwd");
-    let (mut profile, made_cwd) = claude_on_fake_path("create-missing-cwd", &fake_dir);
-    profile.command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
+    let manager = manager.with_harnesses(Arc::new(PipedChatPort));
+    let mut profile = AgentProfile::new(
+        "create-missing-cwd".into(),
+        AgentLaunch::harness(PIPED_CHAT, AgentOutputFormat::StreamJson, vec![]),
+        std::env::temp_dir().join(format!("engram-missing-cwd-{}", Uuid::new_v4())),
+        vec![],
+        false,
+    );
     profile.cwd = std::env::temp_dir().join(format!("engram-missing-cwd-{}", Uuid::new_v4()));
     assert!(!profile.cwd.exists(), "premise: the folder is missing");
     let id = profile.id;
@@ -2058,9 +2019,118 @@ fn a_create_in_a_missing_folder_leaves_an_asleep_row_marked_spawn_failed() {
         Some(AgentFailureKind::SpawnFailed)
     );
     assert!(manager.list_agents().is_empty(), "asleep — no process");
-    assert!(fake_spawns(&args_log).is_empty(), "the fake never ran");
-    let _ = std::fs::remove_dir_all(&fake_dir);
-    let _ = std::fs::remove_dir_all(&made_cwd);
+}
+
+/// The id of [`PipedChat`].
+const PIPED_CHAT: &str = "piped-chat";
+
+/// A chat harness over ACP whose program is the fake ACP agent with no script — the spawn is what a test looks at.
+struct PipedChat;
+
+impl backend::AgentHarness for PipedChat {
+    fn assigns_session_id(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn can_resume_stored_session(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn supports_control_channel(&self) -> bool {
+        false
+    }
+    fn accepts_mcp_config(&self, _: &AgentLaunch) -> bool {
+        false
+    }
+    fn build_spec(
+        &self,
+        _: &AgentLaunch,
+        _: SpawnMode,
+        _: Option<SessionId>,
+        _: Option<SessionId>,
+        _: PathBuf,
+        _: Vec<(String, String)>,
+        _: Option<ControlEndpoint>,
+        _: &LaunchArtifacts,
+        _: &backend::CallCtx,
+    ) -> Result<engram_dashboard_agent::types::CommandSpec, backend::HarnessCallError> {
+        Err(backend::HarnessCallError::Refused("chat only".into()))
+    }
+    fn capabilities(&self, _: &AgentLaunch) -> engram_dashboard_agent::types::BackendCaps {
+        engram_dashboard_agent::types::BackendCaps {
+            session: engram_dashboard_agent::types::SessionCaps {
+                resume: false,
+                snapshot: false,
+                cwd_env: true,
+            },
+            model: engram_dashboard_agent::types::ModelCaps {
+                select: false,
+                temperature: false,
+                max_tokens: false,
+            },
+        }
+    }
+    fn transport_shape(&self, _: &AgentLaunch) -> backend::TransportShape {
+        backend::TransportShape::Acp
+    }
+    fn chat_launch(
+        &self,
+        _: &AgentLaunch,
+        _: Option<engram_dashboard_agent::runtime::store::AdapterLaunch>,
+        _: Option<&SessionId>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+        _: Option<&ControlEndpoint>,
+        _: &LaunchArtifacts,
+        _: &backend::CallCtx,
+    ) -> Result<engram_dashboard_agent::acp::ChatLaunch, backend::HarnessCallError> {
+        Ok(engram_dashboard_agent::acp::ChatLaunch {
+            spec: engram_dashboard_agent::types::CommandSpec {
+                program: env!("CARGO_BIN_EXE_engram-fake-acp").to_owned(),
+                args: Vec::new(),
+                console_line: None,
+                env,
+                env_remove: Vec::new(),
+                cwd,
+            },
+            session_meta: None,
+            additional_dirs: Vec::new(),
+            additional_dirs_meta: None,
+            config_options: Vec::new(),
+            system_prompt: None,
+            mcp: None,
+            roles: engram_dashboard_agent::acp::LaunchRoles::default(),
+        })
+    }
+}
+
+/// The port that answers only [`PipedChat`].
+struct PipedChatPort;
+
+impl engram_dashboard_agent::harness_lookup::HarnessLookup for PipedChatPort {
+    fn get(
+        &self,
+        id: &str,
+        _: &backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::harness_lookup::HarnessHandle,
+        engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+    > {
+        self.known(id)?;
+        Ok(engram_dashboard_agent::harness_lookup::HarnessHandle::new(
+            PIPED_CHAT,
+            Arc::new(PipedChat),
+        ))
+    }
+    fn known(
+        &self,
+        id: &str,
+    ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+        (id == PIPED_CHAT)
+            .then_some(())
+            .ok_or(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Unknown)
+    }
+    fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+        Vec::new()
+    }
 }
 
 /// An id already in the roster is refused before anything runs — a create never turns into a wake that merges the

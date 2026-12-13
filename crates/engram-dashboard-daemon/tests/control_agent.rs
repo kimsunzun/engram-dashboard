@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use engram_dashboard_agent::backend::native::NativeHarnesses;
+use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{
     BlockReason, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts,
@@ -315,7 +315,7 @@ async fn fixture(tag: &str) -> Fixture {
 
 /// `with_table = false` reproduces an assembly where the table is not yet plugged in (the 503 contract); otherwise the table is plugged in as in production.
 async fn fixture_with_table(tag: &str, with_table: bool) -> Fixture {
-    fixture_assembled(tag, with_table, None, Arc::new(NativeHarnesses)).await
+    fixture_assembled(tag, with_table, None, Arc::new(StandInHarnesses)).await
 }
 
 /// Builds the launch-kit source of a fixture from its profile registry (a race needs to change it mid-check).
@@ -370,7 +370,10 @@ async fn fixture_assembled(
             Arc::new(|_, _| {}),
         )),
         control,
-    );
+    )
+    .with_harnesses(Arc::new(
+        engram_dashboard_agent::backend::stand_in::StandInHarnesses,
+    ));
     if let Some(kits) = kits {
         manager = manager.with_launch_ports(LaunchPorts {
             kits: kits(profiles),
@@ -2204,7 +2207,7 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
         ),
     ];
     for (tag, kits, args, ending) in cases {
-        let f = fixture_assembled(tag, true, Some(kits), Arc::new(NativeHarnesses)).await;
+        let f = fixture_assembled(tag, true, Some(kits), Arc::new(StandInHarnesses)).await;
         seed_shell_agent(&f.manager, "worker");
 
         let (status, body) = f

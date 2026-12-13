@@ -602,18 +602,18 @@ mod tests {
                 provision_test_channel_with_send(Some(PathBuf::from(CLI_EXE_NAME)));
             let needs = ControlChannelNeeds {
                 accepts_mcp_config: accepts_mcp_config(
-                    engram_dashboard_agent::backend::native::native_harness(&command)
-                        .expect("a native launch"),
+                    engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                        .expect("a test harness"),
                     &command,
                 ),
                 writes_mcp_config_file: writes_mcp_config_file(
-                    engram_dashboard_agent::backend::native::native_harness(&command)
-                        .expect("a native launch"),
+                    engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                        .expect("a test harness"),
                     &command,
                 ),
                 uses_mail: uses_mail(
-                    engram_dashboard_agent::backend::native::native_harness(&command)
-                        .expect("a native launch"),
+                    engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                        .expect("a test harness"),
                 ),
             };
             assert!(
@@ -739,93 +739,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Measures daemon→backend end to end that the knob turning off MCP mail reaches codex too (found 2026-09-20): the decision is [`DaemonControlChannel::build_grants`], but codex's
-    /// MCP attachment once looked only at the control channel's existence, so the knob closed only claude while codex stayed open with `eg_send` auto-approved.
-    /// Backend unit tests alone cannot stand this axis (hand-made endpoint); the two tests guard half each. The on row must stand together: off alone stays green
-    /// even if the attachment is removed, which removes codex mail's only physical wiring.
-    // ADR-0094
-    // ADR-0209
-    #[test]
-    fn disallowing_mcp_send_reaches_the_codex_argv_too() {
-        use engram_dashboard_agent::backend::{
-            accepts_mcp_config, uses_mail, writes_mcp_config_file, AgentHarness, CodexBackend,
-        };
-        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
-
-        let _g = lock_env();
-        assert!(std::env::var(FORCE_CLI_ENV).is_err() && std::env::var(DISALLOW_MCP_ENV).is_err());
-
-        // The chat launch: the native codex harness builds only its app-server line since S52.3b, and the attachment rides
-        //   it the same way (the terminal line is the built-in plugin's).
-        let command = AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]);
-        let needs = ControlChannelNeeds {
-            accepts_mcp_config: accepts_mcp_config(
-                engram_dashboard_agent::backend::native::native_harness(&command)
-                    .expect("a native launch"),
-                &command,
-            ),
-            writes_mcp_config_file: writes_mcp_config_file(
-                engram_dashboard_agent::backend::native::native_harness(&command)
-                    .expect("a native launch"),
-                &command,
-            ),
-            uses_mail: uses_mail(
-                engram_dashboard_agent::backend::native::native_harness(&command)
-                    .expect("a native launch"),
-            ),
-        };
-        // Feed it to the real backend — the contract is "does it reach argv", not "was it carried in the endpoint".
-        let attaches_mcp = |ep: ControlEndpoint| -> bool {
-            CodexBackend
-                .build_spec(
-                    &command,
-                    SpawnMode::Fresh,
-                    None,
-                    None,
-                    PathBuf::from("."),
-                    vec![],
-                    Some(ep),
-                    &engram_dashboard_agent::launch::LaunchArtifacts::default(),
-                    &engram_dashboard_agent::backend::CallCtx::capped(),
-                )
-                .expect("a native harness builds its spec")
-                .args
-                .iter()
-                .any(|a| a.contains("mcp_servers."))
-        };
-
-        let (channel, data_dir) =
-            provision_test_channel_with_send(Some(PathBuf::from(CLI_EXE_NAME)));
-
-        let on = channel
-            .provision(AgentId::new_v4(), 0, needs)
-            .expect("provision ok")
-            .expect("endpoint");
-        assert!(
-            attaches_mcp(on),
-            "the codex attachment dropped out in the production default — this backend's send entrance becomes 0"
-        );
-
-        std::env::set_var(DISALLOW_MCP_ENV, "1");
-        let off = channel.provision(AgentId::new_v4(), 0, needs);
-        std::env::remove_var(DISALLOW_MCP_ENV);
-        let off = off.expect("provision ok").expect("endpoint");
-        assert!(
-            off.grants.is_empty(),
-            "the knob is on but a send grant remains (this test's premise): {:?}",
-            off.grants
-        );
-        assert!(
-            !attaches_mcp(off),
-            "the knob is on but the MCP attachment was carried in the codex argv — the daemon's block bypasses only this backend"
-        );
-
-        let _ = std::fs::remove_dir_all(&data_dir);
-    }
-
     // ── ADR-0133: wiring for everyone, only mail splits (both branches end to end) ─────────────────────────
 
-    /// Feeds a real backend, not a dummy endpoint: the contract is "does it reach the spawn env", and a hand-made endpoint cannot catch half of provision being cut.
+    /// Feeds a harness's real `build_spec` (the stand-in's, which lays the CLI entrance the shared way), not a dummy endpoint: the contract is "does it reach the spawn env", and a hand-made endpoint cannot catch half of provision being cut.
     ///
     /// `profile_env` = the profile env the spawn path puts in before the backend. It must be non-empty — with 0 entries nothing shows "we neither added nor removed" for the PATH-interference assertion.
     fn spawn_spec_from(
@@ -833,10 +749,10 @@ mod tests {
         ep: ControlEndpoint,
         profile_env: Vec<(String, String)>,
     ) -> engram_dashboard_agent::types::CommandSpec {
-        use engram_dashboard_agent::backend::{AgentHarness, ClaudeBackend};
+        use engram_dashboard_agent::backend::AgentHarness;
         use engram_dashboard_agent::launch::LaunchArtifacts;
         use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
-        ClaudeBackend
+        engram_dashboard_agent::backend::stand_in::STAND_INS[0]
             .build_spec(
                 &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
                 SpawnMode::Fresh,
@@ -848,7 +764,7 @@ mod tests {
                 &LaunchArtifacts::default(),
                 &engram_dashboard_agent::backend::CallCtx::capped(),
             )
-            .expect("a native harness builds its spec")
+            .expect("the stand-in builds its spec")
     }
 
     /// Checks end to end that the two branches get the same wiring (real backend, down to the spawn env). Not covered: the boot sibling exe search (`lib.rs::locate_send_exe`).

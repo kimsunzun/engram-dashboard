@@ -1,6 +1,5 @@
 //! codex's active usage query: [`probe_spec`] asks the host to start a short-lived `codex app-server --stdio` and
-//! exchange `initialize` → `initialized` → `account/rateLimits/read`, and [`parse`] decodes what the host saw. A port
-//! of the agent crate's `backend/codex/usage_probe.rs` and the bucket rules of `backend/codex/usage.rs`.
+//! exchange `initialize` → `initialized` → `account/rateLimits/read`, and [`parse`] decodes what the host saw.
 //!
 //! No model turn — no thread is opened. The response's `accountId` is never read, so it reaches no observation and no
 //! error. Upstream text goes only into `usage-detail.upstream` (the RPC `error.message`) and short display names (plan,

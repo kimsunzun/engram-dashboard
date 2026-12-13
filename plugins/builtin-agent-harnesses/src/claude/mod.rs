@@ -1,8 +1,7 @@
 //! The claude policy — launch materials, the terminal command line, the ACP chat launch and its live usage, the
-//! resume-failure word, the settings checks and the usage query. The terminal side is ported from the agent crate's
-//! `backend/claude` and guarded by its goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by
-//! `tests/golden.rs`); the native copy stays, unreached in production since S52.5 U5b-2, until U7 removes it, so a change to
-//! one side that is not a change to the goldens is drift. The chat side (`chat.rs`, `live_usage.rs`) serves the ACP bridge (ADR-0475).
+//! resume-failure word, the settings checks and the usage query. The terminal side is guarded by the frozen goldens
+//! (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`, replayed by `tests/golden.rs`), so a change to it that is
+//! not a change to the goldens is drift. The chat side (`chat.rs`, `live_usage.rs`) serves the ACP bridge (ADR-0475).
 // ADR-0004
 // ADR-0436
 // ADR-0441

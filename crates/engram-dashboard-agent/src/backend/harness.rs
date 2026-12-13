@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use uuid::Uuid;
-
 use super::{
     no_turn_signals, FirstTurnSink, InputEncoder, SessionIdSink, SettingsView, SpawnParts,
     TransportShape, TurnClassifier,
@@ -25,11 +23,8 @@ use crate::runtime::store::AdapterLaunch;
 use crate::session_id::SessionId;
 use crate::session_tracker::SessionIdSource;
 use crate::transport::pty::PtyTransport;
-use crate::transport::{LinkSink, OutputDecoder};
-use crate::types::{
-    AgentId, BackendCaps, CommandSpec, ControlEndpoint, DeliveryAck, MidTurnPolicy, OutputEvent,
-    PtyError,
-};
+use crate::transport::LinkSink;
+use crate::types::{AgentId, BackendCaps, CommandSpec, ControlEndpoint, MidTurnPolicy, PtyError};
 use crate::usage::UsageProbe;
 
 /// The cap of one harness call when the caller carries no deadline of its own — the plugin host's call cap.
@@ -235,7 +230,7 @@ pub trait AgentHarness: Send + Sync {
     /// cwd and env are passed as values the manager normalized.
     ///
     /// `control` (ADR-0086): the control channel endpoint the daemon issued (an abstract descriptor). If present the backend injects it
-    ///   into the command line its program's way (claude=`--mcp-config <path>` — that knowledge is `backend/claude/` alone, ADR-0004);
+    ///   into the command line its program's way (a config file path, an override — that knowledge is the harness's alone, ADR-0004);
     ///   None, or a backend not using
     ///   the control channel (shell), ignores it.
     ///
@@ -246,8 +241,8 @@ pub trait AgentHarness: Send + Sync {
     ///   value we passed would be
     ///   carried in the argv of a backend whose issuing axis is off.
     /// ★**The same value** as the field of the same name in [`AgentHarness::open_spawn`]★ — only **what is done** differs: a backend
-    ///   resuming by command line (codex terminal) assembles argv here, one whose link requests the resume (codex app-server) picks the
-    ///   first request there.
+    ///   resuming by command line (codex terminal) assembles argv here, one whose link requests the resume picks the first request
+    ///   there.
     /// ★Looking at the mode together is legitimate here, unlike `open_spawn`★: this place receives `mode`, and **Fresh and Resume argv
     ///   differ anyway** (claude's `--session-id` ↔ `--resume`); the assembly point passes this field empty on Fresh.
     ///
@@ -399,8 +394,7 @@ pub trait AgentHarness: Send + Sync {
     /// ★The assembly point does not know the returned link's actual type★ (`Box<dyn AgentTransport>`).
     /// ★Aspects are gathered in one dispatch★: caps, encoder, turn classifier and mail eligibility stay owned by their own methods and are
     ///   **only gathered** here, so the assembly point does not ride the same switch per aspect.
-    /// ★The link implementation hardcoding `output.structured` is still forbidden (ADR-0044/0030)★ — the backend that chose the structured
-    ///   pipe injects it. `cols`/`rows` are for terminal links only (a pipe ignores them).
+    /// `cols`/`rows` are for terminal links only.
     ///
     /// `sid_sink` = where a backend whose other side **issues** the session id sends it back ([`SessionIdSink`]); `None` = the assembly
     ///   point gave no recording means. ★A backend that does not receive the id itself ignores it★ (claude observes its own file via the
@@ -420,12 +414,11 @@ pub trait AgentHarness: Send + Sync {
     ///   link requests the resume**.
     /// ★Default = PTY + the values each aspect reports★: a backend not building its own link launches as a terminal (as the
     ///   [`AgentHarness::transport_shape`] default); other fields carry their own methods' output.
-    /// ★But this default **does not read** `transport_shape`★: reporting a pipe while not implementing this method silently launches a
-    ///   terminal, and the declaration-table tripwire (`tests::expected_codec_axis`) measures only the reported value, so it cannot see
-    ///   that mismatch.
+    /// ★But this default **does not read** `transport_shape`★: reporting another shape while not implementing this method silently
+    ///   launches a terminal.
     ///
     /// `control` = the **same endpoint** [`AgentHarness::build_spec`] received — for a backend whose channel needs
-    ///   control-plane data when it opens (claude's leftover cleaner reads the agent id from it).
+    ///   control-plane data when it opens.
     /// ★Do not send again here what `build_spec` already put on the command line★ — when one spawn sends the same
     ///   value by two means, our behavior hangs on how the other side merges them. Each mode has one assembly point
     ///   (the same rule that splits `resume_session_id` between argv and the handshake).
@@ -470,7 +463,6 @@ pub trait AgentHarness: Send + Sync {
             turn_classifier: self.turn_classifier(),
             reads_messages: self.reads_messages(),
             mid_turn: MidTurnPolicy::None,
-            delivery_ack: Arc::new(DeliveryAck::new()),
         })
     }
 
@@ -553,52 +545,6 @@ pub trait AgentHarness: Send + Sync {
         InputEncoder::Raw
     }
 
-    /// Wraps one text turn into this backend's structured input line — the real thing behind [`InputEncoder::encode`].
-    ///
-    /// `msg_uuid` **must be the same** as the value passed to [`AgentHarness::input_echo_event`] (generated once, passed to both — the
-    ///   dedup key).
-    /// ★Default = no wrapping★: for a `Raw` backend [`crate::backend::native::harness_for_encoder`] gives `None` and this path is never taken; a placeholder
-    ///   keeping the contract total, emitting the same bytes as `Raw`.
-    fn wrap_input_turn(&self, text: &str, _msg_uuid: Uuid) -> Vec<u8> {
-        text.as_bytes().to_vec()
-    }
-
-    /// The input-time user echo event the session layer emits right after input succeeds. `None` = none made.
-    ///
-    /// ★The event shape must equal what that backend's decoder makes for a replay★ — the frontend merges the two by uuid, and a divergence
-    ///   leaves two on screen; the implementation owns the shape.
-    /// ★Default = none★: where the PTY echoes locally, a synthetic echo would duplicate.
-    // ADR-0044
-    // ADR-0045
-    fn input_echo_event(&self, _text: &str, _msg_uuid: Uuid) -> Option<OutputEvent> {
-        None
-    }
-
-    /// The output refining decoder plugged in before pump→core. `None` = bytes pass straight through.
-    ///
-    /// The output-direction pair of [`AgentHarness::input_encoder`] — the side that wraps also owns the side that unwraps. ★Default =
-    ///   none★ (terminal and plain text unchanged).
-    // ADR-0004
-    // ADR-0044
-    fn output_decoder(&self, _command: &AgentLaunch) -> Option<Box<dyn OutputDecoder>> {
-        None
-    }
-
-    /// The event list restoring this command's past conversation on a resume spawn. An empty Vec = no seed.
-    ///
-    /// The transcript's file layout and format belong to the implementation; the manager only calls this. ★Default = empty Vec★ (fresh
-    ///   buffer behavior).
-    // ADR-0004
-    // ADR-0079
-    fn resume_transcript_events(
-        &self,
-        _command: &AgentLaunch,
-        _cwd: &std::path::Path,
-        _session_id: &SessionId,
-    ) -> Vec<OutputEvent> {
-        Vec::new()
-    }
-
     /// Whether **a change of this incarnation's session id can be recognized from outside** — and if so, that observer.
     ///
     /// The sid we set at spawn can change inside the program (claude switches with `/clear`·`/resume` while the process stays — spike
@@ -633,8 +579,7 @@ pub trait AgentHarness: Send + Sync {
 
     /// This harness's usage-limit prober. `Ok(None)` = it reports no usage. The daemon takes its usage probers from the
     ///   harness registry through this method; the usage wire still maps its vendor words through
-    ///   [`super::usage_vendor_keys`] until it is rewritten (S52.6). The native harnesses answer none — the built-in ids'
-    ///   probers are the built-in plugin's (S52.3b).
+    ///   [`super::usage_vendor_keys`] until it is rewritten (S52.6). The built-in ids' probers are the built-in plugin's.
     /// ★Default = none★.
     // ADR-0441
     fn usage_probe(&self, _ctx: &CallCtx) -> Result<Option<Arc<dyn UsageProbe>>, HarnessCallError> {

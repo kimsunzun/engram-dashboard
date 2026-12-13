@@ -23,8 +23,8 @@ test-harness = [
     # ADR-0110: forwards to the same-named feature (harness seam) that the messaging kernel declares itself.
     "engram-dashboard-messaging/test-harness",
 ]
-# A feature that opens the in-process test server (`start_test_server*` · `TestServerHandle`). Default OFF, so production builds do not
-#   have those functions. ★It must stay empty★ — it does not turn on features of other crates. Using the `test-harness` above instead would
+# A feature that opens the in-process test server (`start_test_server*` · `TestServerHandle`; the doors that default to the agent's
+#   stand-in harnesses need `test-harness` too). Default OFF, so production builds do not have those functions. ★It must stay empty★ — it does not turn on features of other crates. Using the `test-harness` above instead would
 #   also turn on the seams inside the production code of daemon · agent · messaging in shell test builds. The only place that turns it on is the dev dependency (the
 #   self-dev-dependency below). ★Do not put it in `default`★ — there is no CI gate dedicated to this feature: the ways for a current member to depend on the daemon in
 #   production are blocked by other gates · the dependency cycle, and the paths left unblocked are `default` and a new package that depends on the daemon in production.

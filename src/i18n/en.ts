@@ -74,9 +74,9 @@ export const en = {
     spawn: 'Create agent (spawn)',
     create: 'Create agent', // ADR-0078: create-submenu container label; the value is reused
     createTerminal: 'Claude Code terminal', // Always created in Terminal render mode (xterm PTY) (ADR-0078).
-    createJson: 'Claude Code JSON', // Always created in StreamJson render mode (headless NDJSON → RichSlot) (ADR-0078).
+    createJson: 'Claude Code JSON', // Always created in StreamJson render mode (chat over ACP → RichSlot) (ADR-0078).
     createCodex: 'Codex terminal', // Always created in Terminal output mode (interactive TUI).
-    createCodexJson: 'Codex JSON', // Always created in StreamJson output mode (resident `codex app-server` JSON server).
+    createCodexJson: 'Codex JSON', // Always created in StreamJson output mode (chat over ACP).
     spawnInto: 'Spawn + place',
     kill: 'Stop agent',
     monitor: 'Monitor agent',

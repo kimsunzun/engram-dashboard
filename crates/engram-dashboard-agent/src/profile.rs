@@ -1,6 +1,6 @@
 //! Agent profiles — the single source of truth for restart and session restore.
 //!
-//! Transport- and claude-neutral: claude-only argument assembly (`--session-id` / `--resume`) lives in `backend/claude/`; here only
+//! Transport- and harness-neutral: a harness's own argument assembly (`--session-id` / `--resume`) is the harness's; here only
 //!   neutral data about
 //! "what to run and which session to resume". Zero tauri imports.
 

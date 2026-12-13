@@ -1,8 +1,7 @@
 //! The codex hook assembly — the one function ([`hook_assembly`]) that turns a launch's hook inputs into what codex
 //! reads: the plan's hook components, the raw settings hooks lines folded with codex's own last-wins rule, and a trust
 //! entry for every handler Engram writes. The check (`settings-command-line-fits`) and `materialize` call it through
-//! [`super::cmdline::assembled`], so the check counts exactly what goes on the line. A port of the agent crate's
-//! `backend/codex/hook_assembly.rs`.
+//! [`super::cmdline::assembled`], so the check counts exactly what goes on the line.
 //!
 //! - **Only what codex reads is written** — codex's 14 events ([`EVENTS`]), a group's `matcher` and `hooks`, and the
 //!   typed handler fields codex normalizes. A handler Engram cannot trust (another event, a type other than

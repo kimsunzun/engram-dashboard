@@ -353,7 +353,8 @@ mod tests {
             .with_launch_ports(LaunchPorts {
                 kits,
                 fs: fs.clone(),
-            });
+            })
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses));
             let (tx, specs) = channel();
             *sync::lock(&manager.spec_probe) = Some(tx);
             Self {
@@ -643,8 +644,8 @@ mod tests {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
-    /// The golden's commands a native harness launches — the name is the head of the golden case name. Its terminal cases
-    ///   are the built-in plugin's since S52.3b (plugin-host `tests/builtin.rs` replays them).
+    /// The commands the Noop regression launches — a name heads its case name: a program's cases are the golden's, a harness
+    ///   launch's are the stand-in argv [`expected`] writes out.
     fn golden_commands() -> Vec<(&'static str, AgentLaunch)> {
         vec![
             (
@@ -844,12 +845,40 @@ mod tests {
         )
     }
 
-    fn assert_golden(case: &str, path: &str, spec: &CommandSpec) {
-        assert_eq!(
-            shape(spec),
-            golden(case),
-            "the argv of the {path} path differs from the golden `{case}` — Noop launch materials must not change a spawn by a single byte"
-        );
+    /// The argv a Noop spawn of `case` must produce: the golden's case for a program; for a harness launch, the stand-in
+    ///   harness's argv written out (its id behind the console wrapping, the session words of its flavour, then the extra
+    ///   args) — the built-in ids' own argv is the built-in plugin's, replayed by plugin-host `tests/builtin.rs`.
+    fn expected(case: &str, command: &AgentLaunch, env: Vec<(String, String)>) -> Shape {
+        if matches!(command, AgentLaunch::Program { .. }) {
+            return golden(case);
+        }
+        let (fresh, stored) = (FRESH_SID.to_string(), STORED_SID.to_string());
+        let (program, args): (&str, Vec<&str>) = match case {
+            "claude-json/fresh/no-endpoint" | "smoke-bin/claude-json/fresh/no-endpoint" => (
+                "claude",
+                vec!["--session-id", &fresh, "--model", "golden-model"],
+            ),
+            "claude-json/resume/no-endpoint" => (
+                "claude",
+                vec!["--resume", &stored, "--model", "golden-model"],
+            ),
+            "codex-json/fresh/no-endpoint" => ("codex", vec!["-c", "model=golden-model"]),
+            "codex-json/resume/no-endpoint" => {
+                ("codex", vec!["resume", &stored, "-c", "model=golden-model"])
+            }
+            "spawn-by-cwd/claude/fresh/no-endpoint" => ("claude", vec!["--session-id", &fresh]),
+            "spawn-by-cwd/codex/fresh/no-endpoint" => ("codex", vec![]),
+            other => panic!("no written-out stand-in argv for `{other}`"),
+        };
+        let (program, args) = console_command(program, strings(&args));
+        shape(&CommandSpec {
+            program,
+            args,
+            env,
+            cwd: PathBuf::from(WORK),
+            console_line: None,
+            env_remove: Vec::new(),
+        })
     }
 
     // ── Noop regression ──
@@ -860,9 +889,13 @@ mod tests {
     // TRD S25 §4 「agent manager」 · §5-2 4
     #[test]
     fn noop_spawn_paths_produce_todays_argv() {
-        fn assert_noop(rig: &Rig, case: &str, path: &str) {
+        fn assert_noop(rig: &Rig, case: &str, path: &str, expected: Shape) {
             let (spec, artifacts) = rig.assembled();
-            assert_golden(case, path, &spec);
+            assert_eq!(
+                shape(&spec),
+                expected,
+                "the argv of the {path} path differs from `{case}` — Noop launch materials must not change a spawn by a single byte"
+            );
             assert_eq!(artifacts, LaunchArtifacts::default(), "{path} · {case}");
             assert_eq!(
                 rig.fs_calls(),
@@ -873,42 +906,48 @@ mod tests {
 
         for (name, command) in golden_commands() {
             let fresh = format!("{name}/fresh/no-endpoint");
+            let resume = format!("{name}/resume/no-endpoint");
 
             let rig = Rig::noop();
             let mut p = profile_of(command.clone(), golden_env());
             p.presets = attachments(true, &["/team/a.md"]).presets;
             rig.manager.profiles.upsert(p.clone());
             let _ = rig.manager.activate_profile(&p, SpawnMode::Fresh);
-            assert_noop(&rig, &fresh, "activation");
+            let want = expected(&fresh, &command, golden_env());
+            assert_noop(&rig, &fresh, "activation", want);
 
             let rig = Rig::noop();
             let mut p = profile_of(command.clone(), golden_env());
             p.presets = attachments(true, &["/team/a.md"]).presets;
             if backend::can_resume_stored_session(
-                crate::backend::native::native_harness(&command).expect("a native launch"),
+                crate::backend::stand_in::harness_for(&command).expect("a test harness"),
                 &command,
             ) {
                 p.backend_session_id = Some(SessionId::from(STORED_SID));
             }
             rig.manager.profiles.upsert(p.clone());
             let _ = rig.manager.activate_profile(&p, SpawnMode::Resume);
-            assert_noop(&rig, &format!("{name}/resume/no-endpoint"), "wake-up");
+            let want = expected(&resume, &command, golden_env());
+            assert_noop(&rig, &resume, "wake-up", want);
 
             let rig = Rig::noop();
-            let p = profile_of(command, golden_env());
+            let p = profile_of(command.clone(), golden_env());
             let _ = rig.manager.spawn_agent(&p, SpawnMode::Fresh);
-            assert_noop(&rig, &fresh, "on-the-spot creation");
+            let want = expected(&fresh, &command, golden_env());
+            assert_noop(&rig, &fresh, "on-the-spot creation", want);
         }
 
         for (name, command) in spawn_path_commands() {
             let rig = Rig::noop();
-            let p = profile_of(command, Vec::new());
+            let p = profile_of(command.clone(), Vec::new());
             assert!(
                 p.default_preset,
                 "the constructor attaches 「Default」 — Noop does not read it"
             );
             let _ = rig.manager.spawn_agent(&p, SpawnMode::Fresh);
-            assert_noop(&rig, &format!("{name}/fresh/no-endpoint"), name);
+            let case = format!("{name}/fresh/no-endpoint");
+            let want = expected(&case, &command, Vec::new());
+            assert_noop(&rig, &case, name, want);
         }
     }
 
@@ -2322,13 +2361,13 @@ mod tests {
                 "self.open_acp(",
                 "control_endpoint.as_ref(),&artifacts)",
                 "launch_lease:kit_guard.lease()",
-                "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation,publication)?;",
+                "self.spawn_session(profile.id,spec,parts,epoch,incarnation,publication)?;",
                 "kit_guard.disarm();",
             ],
         );
         // TRD S25 §5-2 4 (c2) ①
         let handoff = spawn
-            .split("self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation,publication)?;")
+            .split("self.spawn_session(profile.id,spec,parts,epoch,incarnation,publication)?;")
             .nth(1)
             .and_then(|rest| rest.split("kit_guard.disarm();").next())
             .expect("the session registration ~ disarm span");

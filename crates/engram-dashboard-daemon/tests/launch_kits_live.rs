@@ -763,8 +763,7 @@ async fn claude_l8_terminal_launch_goes_through_the_builtin_plugin() {
 }
 
 /// Codex L8 — codex terminal, one fresh launch with real kits, a library hook component, a raw hooks line and no model
-///   turn (moved here from the agent crate's `codex_launch_live` L4 and H-b in S52.3b, when the native terminal mode went):
-///   the launch goes through the built-in plugin (nothing but the prepared instructions file in the volatile folder — the
+///   turn: the launch goes through the built-in plugin (nothing but the prepared instructions file in the volatile folder — the
 ///   terminal translation writes nothing, the hook lines go on the command line), the TUI comes up (the OSC 7501 idle
 ///   signal codex sends once the composer is up; a settings asset turns the startup update check off so its modal cannot
 ///   hold the composer back), and the command line carries the working folder and, in order, the preset `-c` lines, the
@@ -1889,7 +1888,7 @@ async fn codex_l3_real_kits_carry_the_builtin_priming() {
 #[ignore = "real codex — 1 model turn, one thread left in ~/.codex"]
 async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
     let root = scene_root("codex-missing");
-    // `'` is refused by the codex terminal command line (agent `backend/codex/cmdline.rs`), so the named note cannot
+    // `'` is refused by the codex terminal command line (the codex guest's `cmdline.rs`), so the named note cannot
     //   go there whatever the folder path's separator.
     let (lib, gone, absent) = missing_items_library(&root, "it's-gone");
     let live = live(&root, Some(lib)).await;

@@ -1576,22 +1576,15 @@ jobs:
           actual=$(os_cfg_files crates src-tauri -g '*.rs' -g '!crates/engram-dashboard-platform/**') || { echo "FAIL — rg errored"; exit 1; }
           expected=$(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' <<'OS_CFG_FILES' | LC_ALL=C sort
           # test branches only
+          crates/engram-dashboard-agent/src/acp/births.rs
           crates/engram-dashboard-agent/src/acp/tests.rs
-          crates/engram-dashboard-agent/src/backend/claude/leftover.rs
-          crates/engram-dashboard-agent/src/backend/claude/mod.rs
-          crates/engram-dashboard-agent/src/backend/codex/cmdline.rs
-          crates/engram-dashboard-agent/src/backend/codex/launch.rs
-          crates/engram-dashboard-agent/src/backend/codex/mod.rs
-          crates/engram-dashboard-agent/src/backend/codex/transport.rs
           crates/engram-dashboard-agent/src/backend/mod.rs
           crates/engram-dashboard-agent/src/manager.rs
           crates/engram-dashboard-agent/src/mechanisms/held_file.rs
           crates/engram-dashboard-agent/src/runtime/npm.rs
-          crates/engram-dashboard-agent/src/session.rs
           crates/engram-dashboard-agent/src/transport/process_group.rs
           crates/engram-dashboard-agent/src/transport/pty.rs
           crates/engram-dashboard-agent/src/transport/spawn.rs
-          crates/engram-dashboard-agent/src/transport/stdio.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/logging/mod.rs
@@ -1603,13 +1596,10 @@ jobs:
           src-tauri/src/discovery/tests.rs
           # integration tests (`tests/`)
           crates/engram-dashboard-agent/tests/activation.rs
-          crates/engram-dashboard-agent/tests/backend_contract.rs
-          crates/engram-dashboard-agent/tests/codex_launch_live.rs
           crates/engram-dashboard-agent/tests/common/mod.rs
           crates/engram-dashboard-agent/tests/pump_panic_cli_cleanup.rs
           crates/engram-dashboard-agent/tests/reaper.rs
           crates/engram-dashboard-agent/tests/runtime_npm.rs
-          crates/engram-dashboard-agent/tests/stdio_smoke.rs
           crates/engram-dashboard-daemon/tests/launch_kits_live.rs
           crates/engram-dashboard-daemon/tests/ws_e2e.rs
           crates/engram-dashboard-daemon/tests/ws_spawn_by_cwd.rs
@@ -1695,14 +1685,12 @@ jobs:
           }
           list=$(cat <<'STD_OS_FILES'
           # test branches only (inside `#[cfg(test)]` modules)
-          crates/engram-dashboard-agent/src/backend/codex/launch.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/logging/mod.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-plugin-host/src/settings_view.rs
           # integration tests (`tests/`)
-          crates/engram-dashboard-agent/tests/codex_launch_live.rs
           # examples
           crates/engram-dashboard-agent/examples/spike_breakaway.rs
           STD_OS_FILES

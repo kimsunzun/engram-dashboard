@@ -165,7 +165,6 @@ impl Backends for AgentBackends {
 pub(crate) mod fake {
     use std::path::Path;
 
-    use engram_dashboard_agent::backend::native::{native_listings, native_registration};
     use engram_dashboard_agent::backend::settings_check::{
         CommandLine, ConfigOrigin, FolderEntry, FolderLoad, FolderLoadKind, FolderLoadSet,
         FolderMalformed, FolderSkillName, FolderUnsure, FrontMatterParser, InstructionLoad,
@@ -175,14 +174,17 @@ pub(crate) mod fake {
         AgentHarness, CallCtx, HarnessCallError, SettingsView, ShellBackend,
     };
     use engram_dashboard_agent::harness_lookup::{
-        HarnessHandle, HarnessListing, HarnessLookup, HarnessUnavailable,
+        HarnessHandle, HarnessListState, HarnessListing, HarnessLookup, HarnessSource,
+        HarnessUnavailable,
     };
     use engram_dashboard_agent::launch::{
         LaunchArtifacts, Notice, Reason, CODEX_SAME_NAME_SKILLS, CODEX_TERMINAL_FOLDER_OMITTED,
         CODEX_TERMINAL_OMITTED,
     };
-    use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
-    use engram_dashboard_agent::types::{AgentId, BackendCaps, CommandSpec, ControlEndpoint};
+    use engram_dashboard_agent::profile::{
+        fold_harness_id, AgentLaunch, AgentOutputFormat, SpawnMode,
+    };
+    use engram_dashboard_agent::types::{BackendCaps, CommandSpec, ControlEndpoint};
     use serde_json::Value;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -583,24 +585,47 @@ pub(crate) mod fake {
         }
     }
 
-    /// A harness port that admits the built-in ids ([`native_registration`] folds and trims them) and lists their rows,
-    ///   each handle's harness answering a [`Scripted`] view of its id — the port [`super::AgentBackends`] reads in its
-    ///   tests. No other harness call is answered.
+    /// The built-in harness ids, in built-in order.
+    pub(crate) const BUILTIN_IDS: [&str; 2] = ["claude", "codex"];
+
+    /// The built-in id `id` names, folded and trimmed like every id entry (ADR-0441).
+    fn builtin_id(id: &str) -> Option<&'static str> {
+        let id = fold_harness_id(id);
+        BUILTIN_IDS.into_iter().find(|builtin| *builtin == id)
+    }
+
+    /// A harness port that admits the built-in ids ([`BUILTIN_IDS`], folded and trimmed) and lists their rows, each
+    ///   handle's harness answering a [`Scripted`] view of its id — the port [`super::AgentBackends`] reads in its tests.
+    ///   No other harness call is answered.
     pub(crate) struct ViewPort;
 
     impl HarnessLookup for ViewPort {
         fn get(&self, id: &str, _: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
-            native_registration(id)
-                .map(|r| HarnessHandle::new(r.id, Arc::new(ViewHarness(r.id))))
+            builtin_id(id)
+                .map(|id| HarnessHandle::new(id, Arc::new(ViewHarness(id))))
                 .ok_or(HarnessUnavailable::Unknown)
         }
         fn known(&self, id: &str) -> Result<(), HarnessUnavailable> {
-            native_registration(id)
+            builtin_id(id)
                 .map(|_| ())
                 .ok_or(HarnessUnavailable::Unknown)
         }
         fn list(&self) -> Vec<HarnessListing> {
-            native_listings()
+            BUILTIN_IDS
+                .iter()
+                .map(|id| HarnessListing {
+                    id: (*id).to_owned(),
+                    name: (*id).to_owned(),
+                    source: HarnessSource::Builtin,
+                    selectable: true,
+                    selectable_why: None,
+                    modes: vec!["terminal".to_owned(), "chat".to_owned()],
+                    plugin: None,
+                    folder: None,
+                    state: HarnessListState::Ready,
+                    icon: None,
+                })
+                .collect()
         }
     }
 
@@ -1295,7 +1320,7 @@ pub(crate) mod fake {
 mod tests {
     use super::*;
     use crate::backends::fake::ViewPort;
-    use engram_dashboard_agent::backend::native::registrations;
+    use crate::backends::fake::BUILTIN_IDS;
     use engram_dashboard_agent::harness_lookup::{HarnessHandle, HarnessListing};
 
     /// The registry over a port admitting the built-in ids.
@@ -1306,7 +1331,7 @@ mod tests {
     #[test]
     fn all_is_the_agent_registry_in_its_order() {
         let ours = builtin_port().all(&CallCtx::capped());
-        let ids: Vec<&str> = registrations().iter().map(|r| r.id).collect();
+        let ids: Vec<&str> = BUILTIN_IDS.to_vec();
         assert_eq!(
             ours.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
             ids
@@ -1321,20 +1346,20 @@ mod tests {
     #[test]
     fn for_word_answers_like_the_agent_registry_in_any_case() {
         let backends = builtin_port();
-        for r in registrations() {
+        for id in BUILTIN_IDS {
             for spelled in [
-                r.id.to_owned(),
-                r.id.to_ascii_uppercase(),
-                capitalized(r.id),
-                format!(" {} ", r.id),
+                id.to_owned(),
+                id.to_ascii_uppercase(),
+                capitalized(id),
+                format!(" {id} "),
             ] {
                 assert!(backends.knows(&spelled), "{spelled:?}");
                 let view = backends
                     .for_word(&spelled, &CallCtx::capped())
                     .ready()
                     .unwrap_or_else(|| panic!("{spelled:?}"));
-                assert_eq!(view.backend(), r.id, "{spelled:?}");
-                assert_eq!(known_id(&backends, &spelled).as_deref(), Some(r.id));
+                assert_eq!(view.backend(), id, "{spelled:?}");
+                assert_eq!(known_id(&backends, &spelled).as_deref(), Some(id));
             }
         }
     }

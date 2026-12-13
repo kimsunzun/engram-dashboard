@@ -1,6 +1,5 @@
 //! The birth record of one process group and its listener thread — the only reader of the group's join-notification port.
-//!   Moved out of `backend/claude/leftover.rs`, which uses it until the claude path goes; the ACP sweep (`sweep.rs`) is the other
-//!   user.
+//!   Its user is the ACP sweep (`sweep.rs`).
 //!
 //! - [`Recorder`]: numbered records; one is on between [`Recorder::start`] and [`Recorder::stop`], and a joined member is pinned
 //!   and put in only while one is on; [`BIRTH_MAX`] bounds one record.
@@ -35,7 +34,7 @@ use crate::transport::process_group::{
 };
 use crate::types::AgentId;
 
-/// Cap on births put into one record — those over it are not put in and [`Recorder::full`] is raised.
+/// Cap on births put into one record — those over it are not put in.
 // ADR-0475 decision 15
 pub(crate) const BIRTH_MAX: usize = 512;
 
@@ -235,15 +234,6 @@ impl Recorder {
         inner.births.clone()
     }
 
-    /// In the last record turned on, there was a birth that could not be put in because the cap was reached.
-    pub(crate) fn full(&self) -> bool {
-        self.lock().full
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.lock().births.len()
-    }
-
     pub(crate) fn port_failed(&self) -> bool {
         self.port_failed.load(Ordering::Acquire)
     }
@@ -399,7 +389,16 @@ impl Recorder {
 
 #[cfg(test)]
 impl Recorder {
-    /// The record lock itself — the leftover cleaner's tests check whether it is held during a call, and poison it.
+    /// In the last record turned on, there was a birth that could not be put in because the cap was reached.
+    pub(crate) fn full(&self) -> bool {
+        self.lock().full
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.lock().births.len()
+    }
+
+    /// The record lock itself — the birth tests check whether it is held during a call, and poison it.
     pub(crate) fn record_lock(&self) -> &Mutex<RecInner> {
         &self.inner
     }
@@ -407,11 +406,6 @@ impl Recorder {
     /// From now on a record holds at most `cap` births.
     pub(crate) fn cap_at(&self, cap: usize) {
         self.cap.store(cap, Ordering::Release);
-    }
-
-    /// The number the last [`Self::start`] gave.
-    pub(crate) fn last_record(&self) -> u64 {
-        self.lock().next_rec
     }
 }
 
@@ -436,7 +430,6 @@ impl LogTag {
 /// What the listener thread, the port acquisition and the readers ask the group — the real thing = [`ProcessGroup`]. Tests swap in
 ///   a fake.
 pub(crate) trait Group: Send + Sync + 'static {
-    fn member_pids(&self) -> io::Result<Vec<u32>>;
     fn pin(&self, pid: u32, kill: bool) -> io::Result<Option<Box<dyn Pinned>>>;
     fn watch_births(&self, start: impl FnOnce(Arc<dyn Births>) -> io::Result<()>)
         -> io::Result<()>;
@@ -447,10 +440,6 @@ pub(crate) trait Group: Send + Sync + 'static {
 
 // A path call picks the inherent method first — it does not come back to this trait method.
 impl Group for ProcessGroup {
-    fn member_pids(&self) -> io::Result<Vec<u32>> {
-        ProcessGroup::member_pids(self)
-    }
-
     fn pin(&self, pid: u32, kill: bool) -> io::Result<Option<Box<dyn Pinned>>> {
         ProcessGroup::pin(self, pid, kill)
     }
@@ -926,9 +915,6 @@ mod tests {
         fn exited(&self) -> io::Result<bool> {
             Ok(false)
         }
-        fn wait_exit(&self, _: Duration) -> io::Result<bool> {
-            Ok(false)
-        }
         fn facts(&self) -> &ProcessFacts {
             &self.0
         }
@@ -949,9 +935,6 @@ mod tests {
     }
 
     impl Group for FakeGroup {
-        fn member_pids(&self) -> io::Result<Vec<u32>> {
-            Ok(Vec::new())
-        }
         fn pin(&self, pid: u32, _kill: bool) -> io::Result<Option<Box<dyn Pinned>>> {
             Ok(self
                 .ours
@@ -1224,5 +1207,925 @@ mod tests {
     fn now_on_the_creation_time_scale_is_after_1970() {
         let now = now_filetime().expect("a clock after 1970");
         assert!(now > UNIX_EPOCH_FILETIME);
+    }
+}
+
+#[cfg(test)]
+mod birth_tests {
+    //! The birth record and its listener thread against a fake group and port.
+
+    use super::*;
+
+    use std::collections::HashMap;
+    use std::panic;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::Sender;
+    use std::sync::{PoisonError, TryLockError};
+    use std::thread::{self, JoinHandle};
+
+    use tracing::Level;
+
+    use crate::log_capture::{Capture, Line};
+    use crate::transport::process_group::MemberKill;
+
+    /// How long the test waits for the listener thread — over that, it is hung.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    const ROOT: u32 = 7;
+
+    // ── Fakes ──────────────────────────────────────────────────────────────────────────
+
+    /// Counts whether the record lock was held when a pinned item dropped or the group was asked (the tests do not overlap other
+    ///   threads, so a held lock was held by the calling thread).
+    struct Probe {
+        recorder: Weak<Recorder>,
+        drops: AtomicUsize,
+        held_drops: AtomicUsize,
+        held_calls: AtomicUsize,
+    }
+
+    impl Probe {
+        fn new(recorder: &Arc<Recorder>) -> Arc<Self> {
+            Arc::new(Self {
+                recorder: Arc::downgrade(recorder),
+                drops: AtomicUsize::new(0),
+                held_drops: AtomicUsize::new(0),
+                held_calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn held(&self) -> bool {
+            self.recorder.upgrade().is_some_and(|recorder| {
+                matches!(
+                    recorder.record_lock().try_lock(),
+                    Err(TryLockError::WouldBlock)
+                )
+            })
+        }
+
+        fn drops(&self) -> usize {
+            self.drops.load(Ordering::SeqCst)
+        }
+
+        fn held_drops(&self) -> usize {
+            self.held_drops.load(Ordering::SeqCst)
+        }
+
+        fn held_calls(&self) -> usize {
+            self.held_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A pinned process that never exits and cannot be killed — on drop it records whether the record lock was held.
+    struct FakePin {
+        facts: ProcessFacts,
+        probe: Arc<Probe>,
+    }
+
+    impl FakePin {
+        fn new(facts: ProcessFacts, probe: &Arc<Probe>) -> Self {
+            Self {
+                facts,
+                probe: Arc::clone(probe),
+            }
+        }
+    }
+
+    impl Pinned for FakePin {
+        fn exited(&self) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        fn facts(&self) -> &ProcessFacts {
+            &self.facts
+        }
+
+        fn terminate_raw(&self, _: u32) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        }
+
+        fn classify(&self, raw: io::Result<()>) -> io::Result<MemberKill> {
+            raw.map(|()| MemberKill::Terminated)
+        }
+    }
+
+    impl Drop for FakePin {
+        fn drop(&mut self) {
+            self.probe.drops.fetch_add(1, Ordering::SeqCst);
+            if self.probe.held() {
+                self.probe.held_drops.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn facts(ppid: u32, create: u64) -> ProcessFacts {
+        ProcessFacts {
+            ppid,
+            create,
+            image: r"C:\Program Files\Git\usr\bin\bash.exe".to_owned(),
+            cmdline: "bash x.sh".to_owned(),
+        }
+    }
+
+    fn caught(pid: u32, create: u64, probe: &Arc<Probe>) -> Caught {
+        Caught {
+            pid,
+            facts: facts(1, create),
+            pin: Box::new(FakePin::new(facts(1, create), probe)),
+            killable: true,
+        }
+    }
+
+    fn recorded(recorder: &Recorder, r: u64, c: Caught) -> u64 {
+        match recorder.admit(r, c) {
+            Admit::Recorded { seq } => seq,
+            _ => panic!("a birth that should have gone in did not"),
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Call {
+        Port,
+        Spawn,
+        Attach,
+        Unwatch,
+        Pin(u32, bool),
+        PortDrop,
+    }
+
+    type Calls = Arc<Mutex<Vec<Call>>>;
+
+    fn push(calls: &Calls, call: Call) {
+        calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+
+    enum Feed {
+        Event(PortEvent),
+        Fail,
+    }
+
+    /// A port the test feeds notifications to one at a time — each time it enters take-out, it tells the test the Job's strong count at
+    ///   that moment.
+    struct FakePort {
+        feed: Mutex<mpsc::Receiver<Feed>>,
+        waiting: Sender<usize>,
+        job: Weak<()>,
+        calls: Calls,
+    }
+
+    impl Births for FakePort {
+        fn next(&self, _: Duration) -> io::Result<PortEvent> {
+            let _ = self.waiting.send(self.job.strong_count());
+            let fed = self
+                .feed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(PATIENCE);
+            match fed {
+                Ok(Feed::Event(event)) => Ok(event),
+                Ok(Feed::Fail) => Err(io::Error::other("imitated take failure")),
+                // There is no one to feed — it loops on timeouts like the real one (resting a little so it does not spin).
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(10));
+                    Ok(PortEvent::Timeout)
+                }
+            }
+        }
+    }
+
+    impl Drop for FakePort {
+        fn drop(&mut self) {
+            push(&self.calls, Call::PortDrop);
+        }
+    }
+
+    #[derive(Clone)]
+    enum Answer {
+        Ours(ProcessFacts),
+        Denied,
+        Panic,
+    }
+
+    /// Like the real handle, it holds the Job weakly and upgrades it only while called. Records the call order.
+    struct FakeGroup {
+        job: Weak<()>,
+        retiring: Arc<AtomicBool>,
+        port: Mutex<Option<Arc<FakePort>>>,
+        answers: Mutex<HashMap<(u32, bool), Answer>>,
+        refuse_watch: Mutex<Option<io::ErrorKind>>,
+        attach_fails: AtomicBool,
+        unwatch_fails: AtomicBool,
+        probe: Arc<Probe>,
+        calls: Calls,
+    }
+
+    impl Group for FakeGroup {
+        fn pin(&self, pid: u32, kill: bool) -> io::Result<Option<Box<dyn Pinned>>> {
+            let Some(_job) = self.job.upgrade() else {
+                return Ok(None);
+            };
+            if self.probe.held() {
+                self.probe.held_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            push(&self.calls, Call::Pin(pid, kill));
+            let answer = self.answers.lock().unwrap().get(&(pid, kill)).cloned();
+            match answer {
+                None => Ok(None),
+                Some(Answer::Ours(facts)) => Ok(Some(Box::new(FakePin::new(facts, &self.probe)))),
+                Some(Answer::Denied) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                Some(Answer::Panic) => panic!("imitated hold panic"),
+            }
+        }
+
+        fn watch_births(
+            &self,
+            start: impl FnOnce(Arc<dyn Births>) -> io::Result<()>,
+        ) -> io::Result<()> {
+            let refused = *self.refuse_watch.lock().unwrap();
+            if let Some(kind) = refused {
+                return Err(io::Error::new(kind, "imitated missing group"));
+            }
+            let port = self
+                .port
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the port is created only once");
+            push(&self.calls, Call::Port);
+            let shared: Arc<dyn Births> = Arc::clone(&port) as Arc<dyn Births>;
+            start(shared)?;
+            push(&self.calls, Call::Attach);
+            let attached = if self.attach_fails.load(Ordering::SeqCst) {
+                Err(io::Error::other("imitated attach failure"))
+            } else {
+                Ok(())
+            };
+            drop(port);
+            attached
+        }
+
+        fn unwatch_births(&self) -> io::Result<()> {
+            push(&self.calls, Call::Unwatch);
+            if self.job.strong_count() == 0 {
+                Err(io::Error::new(GROUP_GONE, "imitated missing group"))
+            } else if self.unwatch_fails.load(Ordering::SeqCst) {
+                Err(io::Error::other("imitated detach failure"))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn is_gone(&self) -> bool {
+            self.job.strong_count() == 0
+        }
+
+        fn retiring(&self) -> RetiringSignal {
+            RetiringSignal::of(&self.retiring)
+        }
+    }
+
+    // ── Pass ────────────────────────────────────────────────────────────────────────────
+
+    /// A set of fake group · port · record · port acquisition. The listener thread runs one round per notification the test feeds, and the
+    ///   test reads the state after seeing that
+    /// thread enter the next take-out — the two never run overlapped.
+    struct Rig {
+        job: Option<Arc<()>>,
+        group: Arc<FakeGroup>,
+        recorder: Arc<Recorder>,
+        probe: Arc<Probe>,
+        port: Weak<FakePort>,
+        watch: BirthWatch,
+        feed: Sender<Feed>,
+        waits: mpsc::Receiver<usize>,
+        thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+        done_tx: Sender<()>,
+        done: mpsc::Receiver<()>,
+        lines: Arc<Mutex<Vec<Line>>>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let job = Arc::new(());
+            let recorder = Arc::new(Recorder::new());
+            let probe = Probe::new(&recorder);
+            let calls = Calls::default();
+            let (feed, fed) = mpsc::channel();
+            let (waiting, waits) = mpsc::channel();
+            let port = Arc::new(FakePort {
+                feed: Mutex::new(fed),
+                waiting,
+                job: Arc::downgrade(&job),
+                calls: Arc::clone(&calls),
+            });
+            let group = Arc::new(FakeGroup {
+                job: Arc::downgrade(&job),
+                retiring: Arc::default(),
+                port: Mutex::new(Some(Arc::clone(&port))),
+                answers: Mutex::default(),
+                refuse_watch: Mutex::default(),
+                attach_fails: AtomicBool::new(false),
+                unwatch_fails: AtomicBool::new(false),
+                probe: Arc::clone(&probe),
+                calls,
+            });
+            let (done_tx, done) = mpsc::channel();
+            Self {
+                job: Some(job),
+                group,
+                recorder,
+                probe,
+                port: Arc::downgrade(&port),
+                watch: BirthWatch::new(),
+                feed,
+                waits,
+                thread: Arc::default(),
+                done_tx,
+                done,
+                lines: Arc::default(),
+            }
+        }
+
+        /// Start the listener thread as the test's thread — collect that thread's logs, and signal when the body ends.
+        fn spawner(&self) -> impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()> {
+            let calls = Arc::clone(&self.group.calls);
+            let lines = Arc::clone(&self.lines);
+            let slot = Arc::clone(&self.thread);
+            let done = self.done_tx.clone();
+            move |body| {
+                push(&calls, Call::Spawn);
+                let handle = thread::Builder::new().spawn(move || {
+                    tracing::subscriber::with_default(Capture(lines), body);
+                    let _ = done.send(());
+                })?;
+                *slot.lock().unwrap() = Some(handle);
+                Ok(())
+            }
+        }
+
+        fn failing_spawner(&self) -> impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()> {
+            let calls = Arc::clone(&self.group.calls);
+            move |body| {
+                push(&calls, Call::Spawn);
+                drop(body);
+                Err(io::Error::other("imitated start failure"))
+            }
+        }
+
+        fn ensure(
+            &self,
+            spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+        ) -> Result<(), ()> {
+            tracing::subscriber::with_default(Capture(Arc::clone(&self.lines)), || {
+                self.watch.ensure_with(
+                    &self.group,
+                    &self.recorder,
+                    &LogTag::new(None, ROOT),
+                    spawn,
+                    None,
+                )
+            })
+        }
+
+        /// Until it has acquired and the listener thread enters its first take-out.
+        fn listening(&self) {
+            assert_eq!(self.ensure(self.spawner()), Ok(()));
+            self.wait_next();
+        }
+
+        /// Until the listener thread enters take-out — the handling of the previous notification is all done. Then give the Job's strong count.
+        fn wait_next(&self) -> usize {
+            self.waits
+                .recv_timeout(PATIENCE)
+                .expect("the listening thread did not come back to take")
+        }
+
+        fn feed(&self, event: PortEvent) -> usize {
+            self.feed.send(Feed::Event(event)).expect("feed");
+            self.wait_next()
+        }
+
+        /// Feed one take-out error, and wait for the thread to enter the next take-out without ending.
+        fn fail_take(&self) {
+            self.feed.send(Feed::Fail).expect("feed");
+            self.wait_next();
+        }
+
+        fn feed_last(&self, feed: Feed) {
+            self.feed.send(feed).expect("feed");
+            self.ended();
+        }
+
+        fn ended(&self) {
+            self.done
+                .recv_timeout(PATIENCE)
+                .expect("the listening thread did not end");
+            let handle = self.thread.lock().unwrap().take();
+            if let Some(handle) = handle {
+                handle
+                    .join()
+                    .expect("the listening thread died with a panic");
+            }
+        }
+
+        fn answer(&self, pid: u32, kill: bool, answer: Answer) {
+            self.group
+                .answers
+                .lock()
+                .unwrap()
+                .insert((pid, kill), answer);
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.group.calls.lock().unwrap().clone()
+        }
+
+        fn pins(&self) -> Vec<Call> {
+            self.calls()
+                .into_iter()
+                .filter(|call| matches!(call, Call::Pin(..)))
+                .collect()
+        }
+
+        /// The path releases the Job — the group disappears.
+        fn vanish(&mut self) {
+            self.job = None;
+        }
+
+        fn retire(&self) {
+            self.group.retiring.store(true, Ordering::Release);
+        }
+
+        fn count(&self, level: Level) -> usize {
+            self.lines
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(l, _)| *l == level)
+                .count()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            // If a listener thread is still running, make it end — remove the group and run one round.
+            self.job = None;
+            let _ = self.feed.send(Feed::Event(PortEvent::Timeout));
+        }
+    }
+
+    // ── Birth record ─────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_record_takes_each_pid_create_pair_once_in_seq_order() {
+        let recorder = Arc::new(Recorder::new());
+        let probe = Probe::new(&recorder);
+        assert_eq!(recorder.active(), 0);
+        let (r, left) = recorder.start();
+        assert_ne!(r, 0);
+        assert!(left.is_empty());
+        assert_eq!(recorder.active(), r);
+
+        let first = recorded(&recorder, r, caught(10, 100, &probe));
+        let second = recorded(&recorder, r, caught(10, 200, &probe));
+        assert!(first < second);
+        match recorder.admit(r, caught(10, 100, &probe)) {
+            Admit::Known(again) => drop(again),
+            _ => panic!("the same (pid, creation) went in twice"),
+        }
+        assert_eq!(probe.drops(), 1);
+
+        let births = recorder.copy(r);
+        let got: Vec<_> = births
+            .iter()
+            .map(|b| (b.pid, b.facts.create, b.seq))
+            .collect();
+        assert_eq!(got, [(10, 100, first), (10, 200, second)]);
+        assert_eq!(
+            (births[0].pid, births[0].seq, births[0].killable),
+            (10, first, true)
+        );
+        assert_eq!(recorder.len(), 2);
+        drop(births);
+        assert_eq!(probe.held_drops(), 0);
+    }
+
+    /// Those over the cap are not put in and `full` is raised (only the first overflow is `first`). A new record lowers `full` and hands
+    ///   back the remaining record,
+    /// and when the receiver drops it — outside the lock — the handles close.
+    #[test]
+    fn a_full_record_refuses_past_the_cap_and_a_new_record_clears_it() {
+        let recorder = Arc::new(Recorder::new());
+        let probe = Probe::new(&recorder);
+        let (r, _) = recorder.start();
+        for pid in 0..BIRTH_MAX as u32 {
+            recorded(&recorder, r, caught(pid, 1, &probe));
+        }
+        assert!(!recorder.full());
+        for (pid, expect_first) in [(9_999, true), (9_998, false)] {
+            match recorder.admit(r, caught(pid, 1, &probe)) {
+                Admit::Full { caught, first } => {
+                    assert_eq!(first, expect_first);
+                    drop(caught);
+                }
+                _ => panic!("went in past the cap"),
+            }
+        }
+        assert!(recorder.full());
+        assert_eq!(recorder.len(), BIRTH_MAX);
+
+        let (next, left) = recorder.start();
+        assert_ne!(next, r);
+        assert!(!recorder.full());
+        assert_eq!(recorder.len(), 0);
+        assert_eq!(left.len(), BIRTH_MAX);
+        let before = probe.drops();
+        drop(left);
+        assert_eq!(probe.drops() - before, BIRTH_MAX);
+        assert_eq!(probe.held_drops(), 0);
+    }
+
+    #[test]
+    fn only_the_running_record_is_copied_stopped_or_admitted() {
+        let recorder = Arc::new(Recorder::new());
+        let probe = Probe::new(&recorder);
+        let (old, _) = recorder.start();
+        recorded(&recorder, old, caught(1, 1, &probe));
+        let (r, left) = recorder.start();
+        assert_eq!(left.len(), 1);
+        drop(left);
+
+        assert!(recorder.copy(old).is_empty());
+        assert!(recorder.stop(old).is_empty());
+        assert_eq!(recorder.active(), r);
+        match recorder.admit(old, caught(2, 1, &probe)) {
+            Admit::Stale(late) => drop(late),
+            _ => panic!("went into a record that was off"),
+        }
+        recorded(&recorder, r, caught(3, 1, &probe));
+        assert_eq!(recorder.copy(r).len(), 1);
+        assert!(recorder.copy(0).is_empty());
+        assert!(recorder.stop(0).is_empty());
+
+        let stopped = recorder.stop(r);
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(recorder.active(), 0);
+        assert!(recorder.copy(r).is_empty());
+        match recorder.admit(r, caught(4, 1, &probe)) {
+            Admit::Stale(late) => drop(late),
+            _ => panic!("went into a record that was turned off"),
+        }
+        drop(stopped);
+        assert_eq!(probe.held_drops(), 0);
+    }
+
+    #[test]
+    fn a_poisoned_record_lock_still_records() {
+        let recorder = Arc::new(Recorder::new());
+        let probe = Probe::new(&recorder);
+        let poisoned = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _held = recorder.record_lock().lock();
+            panic!("imitated poison");
+        }));
+        assert!(poisoned.is_err());
+        assert!(recorder.record_lock().is_poisoned());
+
+        let (r, _) = recorder.start();
+        recorded(&recorder, r, caught(1, 1, &probe));
+        assert_eq!(recorder.copy(r).len(), 1);
+        assert_eq!(recorder.len(), 1);
+        assert!(!recorder.full());
+        assert_eq!(recorder.stop(r).len(), 1);
+        assert_eq!(recorder.active(), 0);
+    }
+
+    // ── Listener thread ──────────────────────────────────────────────────────────────────
+
+    /// Only joins while the record is on are held right away with kill access and put in — while it is off, it does not even hold; those
+    ///   outside the group · exited ·
+    /// other notifications are dropped. Holding is outside the record lock, and on entering take-out the Job is not held strongly.
+    #[test]
+    fn the_listener_pins_joined_members_with_the_kill_right_only_while_recording() {
+        let rig = Rig::new();
+        rig.answer(10, true, Answer::Ours(facts(5, 100)));
+        rig.listening();
+
+        assert_eq!(rig.feed(PortEvent::Joined(10)), 1);
+        assert!(rig.pins().is_empty(), "held while off");
+
+        let (r, _) = rig.recorder.start();
+        for event in [
+            PortEvent::Joined(10),
+            PortEvent::Joined(11),
+            PortEvent::Other,
+            PortEvent::Timeout,
+        ] {
+            assert_eq!(
+                rig.feed(event),
+                1,
+                "held the Job strongly when entering take"
+            );
+        }
+        assert_eq!(rig.pins(), [Call::Pin(10, true), Call::Pin(11, true)]);
+        let births = rig.recorder.copy(r);
+        assert_eq!(births.len(), 1);
+        let birth = &births[0];
+        assert_eq!(
+            (birth.pid, birth.killable, &birth.facts),
+            (10, true, &facts(5, 100))
+        );
+        assert_eq!(rig.probe.held_calls(), 0);
+        assert_eq!(rig.probe.held_drops(), 0);
+    }
+
+    /// If kill access is refused, hold again with query access only and put it in without the kill right — the sweep keeps it as a chain
+    ///   link only. If even that cannot be held, drop it.
+    #[test]
+    fn a_member_refused_the_kill_right_is_recorded_without_it() {
+        let rig = Rig::new();
+        rig.answer(20, true, Answer::Denied);
+        rig.answer(20, false, Answer::Ours(facts(5, 100)));
+        rig.answer(21, true, Answer::Denied);
+        rig.answer(21, false, Answer::Denied);
+        rig.answer(22, true, Answer::Denied);
+        rig.listening();
+        let (r, _) = rig.recorder.start();
+        for pid in [20, 21, 22] {
+            rig.feed(PortEvent::Joined(pid));
+        }
+
+        assert_eq!(
+            rig.pins(),
+            [
+                Call::Pin(20, true),
+                Call::Pin(20, false),
+                Call::Pin(21, true),
+                Call::Pin(21, false),
+                Call::Pin(22, true),
+                Call::Pin(22, false),
+            ]
+        );
+        let births = rig.recorder.copy(r);
+        assert_eq!(births.len(), 1);
+        assert_eq!((births[0].pid, births[0].killable), (20, false));
+    }
+
+    #[test]
+    fn the_listener_releases_the_record_and_ends_once_the_group_is_gone() {
+        let mut rig = Rig::new();
+        rig.answer(10, true, Answer::Ours(facts(5, 100)));
+        rig.listening();
+        rig.recorder.start();
+        rig.feed(PortEvent::Joined(10));
+        assert_eq!(rig.recorder.len(), 1);
+
+        rig.vanish();
+        rig.feed_last(Feed::Event(PortEvent::Timeout));
+        assert_eq!(rig.recorder.active(), 0);
+        assert_eq!(rig.recorder.len(), 0);
+        assert_eq!(rig.probe.drops(), 1);
+        assert_eq!(rig.probe.held_drops(), 0);
+        assert!(!rig.calls().contains(&Call::Unwatch));
+        assert!(
+            rig.port.upgrade().is_none(),
+            "the ended thread is holding the port"
+        );
+        assert!(!rig.recorder.port_failed());
+        assert_eq!(rig.ensure(rig.spawner()), Ok(()));
+        assert_eq!(rig.count(Level::WARN) + rig.count(Level::ERROR), 0);
+    }
+
+    #[test]
+    fn a_retiring_group_is_detached_before_the_port_is_let_go() {
+        let rig = Rig::new();
+        rig.answer(10, true, Answer::Ours(facts(5, 100)));
+        rig.listening();
+        rig.recorder.start();
+        rig.feed(PortEvent::Joined(10));
+
+        rig.retire();
+        rig.feed_last(Feed::Event(PortEvent::Timeout));
+        assert_eq!(rig.recorder.active(), 0);
+        assert_eq!(rig.probe.drops(), 1);
+        assert!(rig.calls().ends_with(&[Call::Unwatch, Call::PortDrop]));
+        assert!(!rig.recorder.port_failed());
+    }
+
+    #[test]
+    fn a_failed_take_latches_the_port_stops_the_record_and_detaches() {
+        let rig = Rig::new();
+        rig.answer(10, true, Answer::Ours(facts(5, 100)));
+        rig.listening();
+        rig.recorder.start();
+        rig.feed(PortEvent::Joined(10));
+
+        rig.feed_last(Feed::Fail);
+        assert!(rig.recorder.port_failed());
+        assert_eq!(rig.recorder.active(), 0);
+        assert_eq!(rig.probe.drops(), 1);
+        assert_eq!(rig.probe.held_drops(), 0);
+        assert!(rig.calls().ends_with(&[Call::Unwatch, Call::PortDrop]));
+        assert_eq!(rig.count(Level::WARN), 1);
+        assert_eq!(rig.count(Level::ERROR), 0);
+
+        assert_eq!(rig.ensure(rig.spawner()), Err(()));
+        let ports = rig.calls().iter().filter(|c| **c == Call::Port).count();
+        assert_eq!(ports, 1, "created the port twice");
+    }
+
+    /// If even detaching fails in the failure mode, it does not end and only takes out and discards (it does not put into a record turned
+    ///   on later either) — it ends when the group
+    /// disappears.
+    #[test]
+    fn a_failed_detach_drains_without_recording_until_the_group_is_gone() {
+        let mut rig = Rig::new();
+        rig.group.unwatch_fails.store(true, Ordering::SeqCst);
+        rig.answer(10, true, Answer::Ours(facts(5, 100)));
+        rig.listening();
+        rig.recorder.start();
+
+        rig.fail_take();
+        assert!(rig.recorder.port_failed());
+        assert_eq!(rig.recorder.active(), 0);
+
+        let (r, _) = rig.recorder.start();
+        rig.feed(PortEvent::Joined(10));
+        assert!(rig.pins().is_empty(), "held while only draining");
+        assert_eq!(rig.recorder.len(), 0);
+        assert_eq!(rig.recorder.active(), r);
+
+        rig.vanish();
+        rig.feed_last(Feed::Event(PortEvent::Timeout));
+        assert_eq!(rig.recorder.active(), 0);
+        let unwatches = rig.calls().iter().filter(|c| **c == Call::Unwatch).count();
+        assert_eq!(unwatches, 1);
+        assert!(rig.port.upgrade().is_none());
+        assert_eq!(rig.count(Level::WARN), 1);
+    }
+
+    #[test]
+    fn a_panicking_round_latches_the_port_like_a_failed_take() {
+        let rig = Rig::new();
+        rig.answer(10, true, Answer::Panic);
+        rig.listening();
+        rig.recorder.start();
+
+        rig.feed_last(Feed::Event(PortEvent::Joined(10)));
+        assert!(rig.recorder.port_failed());
+        assert_eq!(rig.recorder.active(), 0);
+        assert!(rig.calls().ends_with(&[Call::Unwatch, Call::PortDrop]));
+        assert_eq!(rig.count(Level::ERROR), 1);
+        assert_eq!(rig.count(Level::WARN), 0);
+    }
+
+    #[test]
+    fn a_lost_attached_sender_keeps_the_listener_running() {
+        let mut rig = Rig::new();
+        rig.answer(10, true, Answer::Ours(facts(5, 100)));
+        let port = rig.group.port.lock().unwrap().take().expect("port");
+        let (attached_tx, attached) = mpsc::sync_channel::<bool>(1);
+        drop(attached_tx);
+        let listener = Listener {
+            port,
+            attached,
+            group: Arc::clone(&rig.group),
+            recorder: Arc::clone(&rig.recorder),
+            tag: LogTag::new(None, ROOT),
+            on_recorded: None,
+        };
+        (rig.spawner())(Box::new(move || listen(listener))).expect("start");
+        rig.wait_next();
+
+        let (r, _) = rig.recorder.start();
+        rig.feed(PortEvent::Joined(10));
+        assert_eq!(rig.recorder.copy(r).len(), 1);
+
+        rig.vanish();
+        rig.feed_last(Feed::Event(PortEvent::Timeout));
+        assert_eq!(rig.recorder.active(), 0);
+    }
+
+    // ── Port acquisition ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_port_comes_first_then_the_listener_then_the_attach() {
+        let rig = Rig::new();
+        assert_eq!(rig.ensure(rig.spawner()), Ok(()));
+        rig.wait_next();
+        assert_eq!(rig.calls(), [Call::Port, Call::Spawn, Call::Attach]);
+
+        assert_eq!(rig.ensure(rig.spawner()), Ok(()));
+        assert_eq!(rig.calls(), [Call::Port, Call::Spawn, Call::Attach]);
+        assert!(!rig.recorder.port_failed());
+        assert_eq!(rig.count(Level::WARN), 0);
+    }
+
+    #[test]
+    fn a_listener_that_fails_to_start_is_never_attached_and_latches() {
+        let rig = Rig::new();
+        assert_eq!(rig.ensure(rig.failing_spawner()), Err(()));
+        assert_eq!(rig.calls(), [Call::Port, Call::Spawn, Call::PortDrop]);
+        assert!(rig.recorder.port_failed());
+        assert_eq!(rig.count(Level::WARN), 1);
+
+        assert_eq!(rig.ensure(rig.spawner()), Err(()));
+        assert_eq!(rig.calls(), [Call::Port, Call::Spawn, Call::PortDrop]);
+    }
+
+    #[test]
+    fn a_failed_attach_latches_and_the_listener_ends_without_detaching() {
+        let rig = Rig::new();
+        rig.group.attach_fails.store(true, Ordering::SeqCst);
+        assert_eq!(rig.ensure(rig.spawner()), Err(()));
+        rig.ended();
+
+        assert!(
+            rig.waits.try_recv().is_err(),
+            "took from a port that was not attached"
+        );
+        assert_eq!(
+            rig.calls(),
+            [Call::Port, Call::Spawn, Call::Attach, Call::PortDrop]
+        );
+        assert!(rig.recorder.port_failed());
+        assert_eq!(rig.count(Level::WARN), 1);
+    }
+
+    #[test]
+    fn a_missing_group_fails_the_episode_without_latching() {
+        for kind in [GROUP_GONE, io::ErrorKind::Unsupported] {
+            let rig = Rig::new();
+            *rig.group.refuse_watch.lock().unwrap() = Some(kind);
+            assert_eq!(rig.ensure(rig.spawner()), Err(()), "{kind:?}");
+            assert!(rig.calls().is_empty(), "{kind:?}: {:?}", rig.calls());
+            assert!(!rig.recorder.port_failed(), "{kind:?}");
+            assert_eq!(rig.count(Level::WARN), 0, "{kind:?}");
+        }
+    }
+
+    // ── Real processes (Windows) ───────────────────────────────────────────────────────────
+
+    #[cfg(windows)]
+    #[test]
+    fn a_birth_in_the_job_is_recorded_with_its_facts_through_the_real_port() {
+        use crate::transport::process_group::tests::new_group;
+        use engram_dashboard_platform::testing::{open_gate, spawn_gated_cmd, wait_until};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let (job, group) = new_group();
+        let group = Arc::new(group);
+        let mut x = spawn_gated_cmd("ping -n 30 127.0.0.1", CREATE_NO_WINDOW);
+        job.adopt(x.id()).expect("adopt into Job");
+        let recorder = Arc::new(Recorder::new());
+        let watch = BirthWatch::new();
+        assert_eq!(
+            watch.ensure_with(
+                &group,
+                &recorder,
+                &LogTag::new(None, x.id()),
+                |body| thread::Builder::new()
+                    .name("test-births".into())
+                    .spawn(body)
+                    .map(drop),
+                None,
+            ),
+            Ok(())
+        );
+        let (r, _) = recorder.start();
+        open_gate(&mut x);
+
+        let ping = wait_until("recorded ping", || {
+            recorder
+                .copy(r)
+                .into_iter()
+                .find(|b| b.facts.image.to_ascii_lowercase().ends_with("\\ping.exe"))
+        });
+        assert_eq!(ping.facts.ppid, x.id(), "parent: {:?}", ping.facts);
+        assert_ne!(ping.facts.create, 0);
+        assert!(
+            ping.facts.cmdline.contains("ping"),
+            "command line: {:?}",
+            ping.facts
+        );
+        assert!(ping.killable);
+        assert!(!ping.pin.exited().expect("exited?"));
+        drop(ping);
+        drop(recorder.stop(r));
+
+        job.terminate(1).expect("end the Job");
+        let _ = x.wait();
+        // Turn the record on **before** releasing the Job — the listener thread turns off only the record that was on when it saw the
+        //   group disappear. If it is turned on after releasing,
+        // a thread that woke in between may end without a record on, and nobody is left to turn off a record turned on later.
+        let (after, _) = recorder.start();
+        drop(job);
+        wait_until(
+            "a record the listening thread turned off because the group disappeared",
+            || (recorder.active() != after).then_some(()),
+        );
+        assert_eq!(recorder.active(), 0);
+        assert!(!recorder.port_failed());
     }
 }

@@ -231,7 +231,7 @@ async fn fixture(tag: &str) -> Fixture {
         Arc::new(NoInputLeases),
         Arc::new(NoUsageLimits),
         Arc::new(NoLibrary),
-        Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+        Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
         Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
             "no runtime store in this assembly",
         )),
@@ -512,18 +512,18 @@ async fn a_credential_minted_by_the_real_provision_path_is_refused_end_to_end() 
     let command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]);
     let needs = ControlChannelNeeds {
         accepts_mcp_config: accepts_mcp_config(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
+            engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                .expect("a test harness"),
             &command,
         ),
         writes_mcp_config_file: writes_mcp_config_file(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
+            engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                .expect("a test harness"),
             &command,
         ),
         uses_mail: uses_mail(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
+            engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                .expect("a test harness"),
         ),
     };
     assert!(
@@ -670,18 +670,18 @@ fn codex_mails_over_mcp_and_the_cli_mirror_closes() {
     let command = AgentLaunch::harness("codex", AgentOutputFormat::Terminal, vec![]);
     let needs = ControlChannelNeeds {
         accepts_mcp_config: accepts_mcp_config(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
+            engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                .expect("a test harness"),
             &command,
         ),
         writes_mcp_config_file: writes_mcp_config_file(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
+            engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                .expect("a test harness"),
             &command,
         ),
         uses_mail: uses_mail(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
+            engram_dashboard_agent::backend::stand_in::harness_for(&command)
+                .expect("a test harness"),
         ),
     };
     assert!(needs.uses_mail, "premise: codex is inside the mail plane");

@@ -27,7 +27,7 @@ import type { TurnOutcome } from "./TurnOutcome";
  */
 export type StructuredEvent = { "type": "TextDelta", text: string, turn_id: string | null, message_id: string | null, } | { "type": "ToolCall", name: string, args_json: string, 
 /**
- * Call identifier (for permission UX · result matching). claude tool_use id etc.
+ * Call identifier (for permission UX · result matching) — the agent's tool call id (ACP `toolCallId`).
  */
 id: string | null, turn_id: string | null, message_id: string | null, 
 /**

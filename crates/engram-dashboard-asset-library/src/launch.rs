@@ -5365,8 +5365,84 @@ mod tests {
         );
     }
 
+    /// A harness whose `materialize` writes one file into the kit's volatile folder — what a real translation leaves for
+    ///   the release to take back.
+    struct WritesOneFile;
+
+    use engram_dashboard_agent::launch::LaunchArtifacts;
+
+    impl engram_dashboard_agent::backend::AgentHarness for WritesOneFile {
+        fn assigns_session_id(&self, _: &AgentLaunch) -> bool {
+            false
+        }
+        fn can_resume_stored_session(&self, _: &AgentLaunch) -> bool {
+            false
+        }
+        fn supports_control_channel(&self) -> bool {
+            false
+        }
+        fn accepts_mcp_config(&self, _: &AgentLaunch) -> bool {
+            false
+        }
+        fn materialize(
+            &self,
+            _: &AgentLaunch,
+            kit: &LaunchKit,
+            _: &Path,
+            fs: &dyn LaunchFs,
+            _: &CallCtx,
+        ) -> Result<LaunchArtifacts, engram_dashboard_agent::backend::HarnessCallError> {
+            let dir = kit
+                .volatile_dir
+                .as_ref()
+                .expect("a real kit has a volatile folder");
+            fs.write_file(&dir.join("materialized"), b"x")
+                .map_err(|e| {
+                    engram_dashboard_agent::backend::HarnessCallError::Refused(e.to_string())
+                })?;
+            Ok(LaunchArtifacts {
+                real: kit.plan.real,
+                ..LaunchArtifacts::default()
+            })
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn build_spec(
+            &self,
+            _: &AgentLaunch,
+            _: engram_dashboard_agent::profile::SpawnMode,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
+            _: Option<engram_dashboard_agent::session_id::SessionId>,
+            _: PathBuf,
+            _: Vec<(String, String)>,
+            _: Option<engram_dashboard_agent::types::ControlEndpoint>,
+            _: &LaunchArtifacts,
+            _: &CallCtx,
+        ) -> Result<
+            engram_dashboard_agent::types::CommandSpec,
+            engram_dashboard_agent::backend::HarnessCallError,
+        > {
+            Err(engram_dashboard_agent::backend::HarnessCallError::Refused(
+                "materialize only".into(),
+            ))
+        }
+        fn capabilities(&self, _: &AgentLaunch) -> engram_dashboard_agent::types::BackendCaps {
+            engram_dashboard_agent::types::BackendCaps {
+                session: engram_dashboard_agent::types::SessionCaps {
+                    resume: false,
+                    snapshot: false,
+                    cwd_env: true,
+                },
+                model: engram_dashboard_agent::types::ModelCaps {
+                    select: false,
+                    temperature: false,
+                    max_tokens: false,
+                },
+            }
+        }
+    }
+
     #[test]
-    fn a_real_kit_materializes_for_each_registered_backend_and_release_takes_it_back() {
+    fn a_real_kit_materializes_through_a_harness_and_release_takes_it_back() {
         for command in [claude(JSON), codex(JSON)] {
             let w = World::new();
             let skill_md = w.put("lib/skills/alpha/SKILL.md", &skill("alpha"));
@@ -5379,10 +5455,8 @@ mod tests {
             let profile = with_default(agent(command.clone(), &["library/P.yaml"], &cwd));
             let plan = w.svc.check(&profile).unwrap();
             let kit = w.svc.prepare(plan, profile.id, 1).unwrap();
-            let harness = engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch");
             let artifacts = materialize(
-                harness,
+                &WritesOneFile,
                 &command,
                 &kit,
                 &cwd,
@@ -5391,6 +5465,9 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{command:?}: {e}"));
             assert!(artifacts.real, "{command:?}");
+            assert!(volatile_dir(&w.at("launch"), profile.id, 1)
+                .join("materialized")
+                .exists());
             w.svc.release(profile.id, 1);
             assert!(!volatile_dir(&w.at("launch"), profile.id, 1).exists());
             assert!(skill_md.exists(), "the library skill survives the release");
@@ -5438,7 +5515,8 @@ mod tests {
         .with_launch_ports(LaunchPorts {
             kits: Arc::clone(&w.svc) as Arc<dyn LaunchKitSource>,
             fs: Arc::new(StdLaunchFs),
-        });
+        })
+        .with_harnesses(Arc::new(crate::backends::fake::ViewPort));
         (manager, profiles)
     }
 

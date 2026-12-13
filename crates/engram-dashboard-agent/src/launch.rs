@@ -182,13 +182,13 @@ pub struct LaunchPlan {
     /// Real materials? `false` → the backend translation carries no material at all (the Noop argv golden,
     /// `tests/launch_argv_golden.rs`).
     pub real: bool,
-    /// Folder entries — absolute normalized paths in expansion order, deduplicated. Only `backend/claude` reads them
+    /// Folder entries — absolute normalized paths in expansion order, deduplicated. Only the claude harness reads them
     /// (the backend loads each folder itself). Empty in a Noop plan.
     // ADR-0341
     pub folders: Vec<PathBuf>,
     /// Extra skill roots that codex JSON appends to its skill roots as they are (the folder entries' `.agents/skills`
     /// and `.codex/skills` that exist). Roots, not named skills — they join neither [`LaunchPlan::skills`] nor the
-    /// conflict check. Only `backend/codex` reads them. Empty in a Noop plan.
+    /// conflict check. Only the codex harness reads them. Empty in a Noop plan.
     // ADR-0341
     pub extra_skill_roots: Vec<PathBuf>,
     /// What the check read of the plan's sources, for [`LaunchKitSource::prepare`] to tell a changed source
@@ -211,7 +211,7 @@ pub struct LaunchKit {
     pub instructions_hash: Option<String>,
     /// The hash of the instructions the agent's conversation last received
     /// ([`AgentProfile::last_applied_instructions_hash`]). [`LaunchKitSource::prepare`] leaves it `None`; the manager
-    /// fills it from the registry re-read right after `prepare`. Read only by `backend/codex` (the resume context).
+    /// fills it from the registry re-read right after `prepare`. Read by the harness's translation (the resume context).
     // ADR-0337
     pub last_applied_instructions_hash: Option<String>,
 }
@@ -1330,17 +1330,6 @@ impl LaunchFs for VolatileOnly<'_> {
     }
 }
 
-/// Where a backend placement links the kit's skills: `<volatile>/<SKILL_LINKS_PARENT>/<SKILL_LINKS_DIR>/<name>`, one
-/// directory link (Windows: a junction) per skill. claude passes `<volatile>/<SKILL_LINKS_PARENT>` as its plugin
-/// folder; codex passes `<volatile>/<SKILL_LINKS_PARENT>/<SKILL_LINKS_DIR>` as one extra skill root. One definition,
-/// so the links of both backends sit at the same depth. A release outside this crate cannot see these constants;
-/// it must detach every directory link under the volatile folder whatever its depth.
-// ADR-0316
-// ADR-0337
-pub(crate) const SKILL_LINKS_PARENT: &str = "engram";
-/// See [`SKILL_LINKS_PARENT`].
-pub(crate) const SKILL_LINKS_DIR: &str = "skills";
-
 /// The result of backend placement — the paths and argument pieces that backend puts on its command line · channel. Default = nothing to carry.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchArtifacts {
@@ -1388,8 +1377,7 @@ pub struct LaunchArtifacts {
     // ADR-0337
     pub instructions_override: Option<String>,
     /// codex JSON: the merged instructions text (read from [`LaunchKit::instructions_file`]). `None` = none or blank.
-    /// Sent as `developerInstructions` on `thread/start`, and on a `thread/resume` when the transport's version gate
-    /// lets it through (`RESUME_INSTRUCTIONS_FLOOR` in `backend/codex/transport.rs`).
+    /// The harness's chat launch hands it to the agent.
     // ADR-0337
     pub instructions_text: Option<String>,
     /// codex JSON: there is instructions text ([`LaunchArtifacts::instructions_text`] is `Some`), and the kit's

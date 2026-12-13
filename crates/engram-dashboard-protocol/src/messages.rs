@@ -785,7 +785,7 @@ pub enum StructuredEvent {
     ToolCall {
         name: String,
         args_json: String,
-        /// Call identifier (for permission UX · result matching). claude tool_use id etc.
+        /// Call identifier (for permission UX · result matching) — the agent's tool call id (ACP `toolCallId`).
         id: Option<String>,
         turn_id: Option<String>,
         message_id: Option<String>,

@@ -1,6 +1,5 @@
 //! claude's active usage query: [`probe_spec`] asks the host to send one `get_usage` control request line to a short-lived
-//! `claude -p` (stream-json), and [`parse`] decodes what the host saw. A port of the agent crate's
-//! `backend/claude/usage_probe.rs`.
+//! `claude -p` (stream-json), and [`parse`] decodes what the host saw.
 //!
 //! No model call — not one user message line is written: only one control request goes to stdin, kept open until the
 //! response arrives (closing may end the CLI first); after the answer the host closes stdin and gives the CLI

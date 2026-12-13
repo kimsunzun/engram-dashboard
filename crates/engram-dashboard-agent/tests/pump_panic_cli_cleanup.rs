@@ -1,15 +1,15 @@
-//! CLI cleanup after a contained pump panic — per pump kind (PTY · stdio · codex reader), raise a panic inside the contained pump of an agent
+//! CLI cleanup after a contained pump panic — raise a panic inside the contained pump (PTY) of an agent
 //! launched with the operating manager and measure whether the existing cleanup path alone (`finish` → `Failed` → reaper removes the
 //! session → last `Arc` drop → link drop → group owner drop → Job `KILL_ON_JOB_CLOSE`), with no explicit termination, makes the whole CLI
 //! tree (root `cmd /c`, the CLI, the CLI's grandchild) disappear within the deadline.
 //!
 //! Entry = `AgentManager::spawn_agent(Fresh)`. Panics inside the activation entry's decision window (`early_activation_verdict` ·
-//! `link_activation_verdict`) and during the codex handshake are not measured.
+//! `link_activation_verdict`) are not measured.
 //!
 //! ★The test turns nothing off until the decision is over★ — no kill · shutdown call; `Cleanup` runs only in the drop after the decision.
 //! Otherwise something the test turned off could be the ground for passing.
 //!
-//! The fake CLI is a PowerShell script (no real claude · codex).
+//! The fake CLI is a PowerShell script.
 //!
 //! Windows only: the measured end link (Job) and the tree-viewing means (`engram_dashboard_platform::process`) exist only there. Elsewhere
 //! the group owner is a no-op and the CLI likely remains (not measured — TRD S21-panic-policy §7 「accepted residue」); the `#[ignore]`
@@ -32,9 +32,7 @@ mod on_windows {
 
     use engram_dashboard_agent::manager::AgentManager;
     use engram_dashboard_agent::persistence::FileProfileStore;
-    use engram_dashboard_agent::profile::{
-        AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
-    };
+    use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
     use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
     use engram_dashboard_agent::types::{
         AgentId, AgentInfo, AgentStatus, OutputFrame, OutputSink, SinkError, SinkId, StatusSink,
@@ -64,10 +62,8 @@ mod on_windows {
     const PANIC_MARK: &str = "U4: subscriber panic inside the contained pump";
 
     /// The fake CLI. It launches a grandchild (a long `ping`), announces its own and the grandchild's identity (PID · start time) in a
-    /// marker file, answers the two handshake requests if codex, then emits one line every 200 ms forever (so the pump emits after any
-    ///   subscription · arming).
-    /// ★stdout is raw bytes★ — `Write-Output` encoding · BOM can make the first line not JSON (as the fake app-server in
-    ///   `backend/codex/mod.rs`).
+    /// marker file, then emits one line every 200 ms forever (so the pump emits after any subscription · arming).
+    /// ★stdout is raw bytes★ — `Write-Output` encoding · BOM would change the line.
     /// ★The marker is written by a rename **after** launching the grandchild★ — when the test reads it, the content is complete. If the marker
     /// cannot be left, it turns off the grandchild and ends (an unknown-identity grandchild would live for an hour).
     /// ★Start times come from each process's own handle★, so the marker identity stays theirs after PID reuse. `StartTime` is the creation
@@ -99,19 +95,6 @@ try {
   try { $sleeper.Kill() } catch { }
   exit 1
 }
-if ($Mode -eq 'codex') {
-  while ($null -ne ($line = [Console]::In.ReadLine())) {
-    if ($line -match '"id":(-?\d+)') {
-      $rid = $Matches[1]
-      if ($line -match '"method":"initialize"') {
-        Send ('{"id":' + $rid + ',"result":{"codexHome":"h","platformFamily":"windows","platformOs":"windows","userAgent":"engram-fake/0"}}')
-      } elseif ($line -match '"method":"thread/start"') {
-        Send ('{"id":' + $rid + ',"result":{"thread":{"id":"u4-fake-thread","cliVersion":"0.0.0-fake"}}}')
-        break
-      }
-    }
-  }
-}
 while ($true) {
   Send 'TICK_PLACEHOLDER'
   Start-Sleep -Milliseconds 200
@@ -121,47 +104,30 @@ while ($true) {
     #[derive(Clone, Copy)]
     enum Pump {
         Pty,
-        Stdio,
-        Codex,
     }
 
     impl Pump {
         fn tag(self) -> &'static str {
             match self {
                 Pump::Pty => "pty",
-                Pump::Stdio => "stdio",
-                Pump::Codex => "codex",
             }
         }
 
-        /// A line link's decoder turns into an event — other lines make no pump emit (claude decoder drops non-JSON, codex reader drops
-        ///   non-notifications).
+        /// The line the fake CLI repeats — a PTY pump emits it as terminal bytes.
         fn tick(self) -> &'static str {
             match self {
                 Pump::Pty => "tick",
-                Pump::Stdio => {
-                    r#"{"type":"assistant","message":{"id":"u4-tick","content":[{"type":"text","text":"tick"}]}}"#
-                }
-                Pump::Codex => {
-                    r#"{"method":"error","params":{"error":{"message":"tick"},"willRetry":false}}"#
-                }
             }
         }
 
-        /// claude · codex: the backend fixes the name as `cmd.exe /c claude|codex`, so the shim must have that name.
         fn shim(self) -> &'static str {
             match self {
                 Pump::Pty => "cli.cmd",
-                Pump::Stdio => "claude.cmd",
-                Pump::Codex => "codex.cmd",
             }
         }
 
         fn profile(self, cli_dir: &Path) -> AgentProfile {
-            // ★The child's PATH and working folder hold only the fakes★ — cmd finds `claude` · `codex` only there, so the real CLI is
-            //   unreachable (as `claude_profile_that_cannot_launch` in the `manager.rs` tests). PTY calls the shim by absolute path, so
-            //   PATH stays untouched — emptied, portable-pty cannot find `cmd.exe`.
-            let only_fakes = vec![("PATH".to_string(), cli_dir.to_string_lossy().into_owned())];
+            // PTY calls the shim by absolute path, so PATH stays untouched — emptied, portable-pty cannot find `cmd.exe`.
             let (command, env) = match self {
                 Pump::Pty => (
                     AgentLaunch::Program {
@@ -172,14 +138,6 @@ while ($true) {
                         ],
                     },
                     vec![],
-                ),
-                Pump::Stdio => (
-                    AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
-                    only_fakes,
-                ),
-                Pump::Codex => (
-                    AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
-                    only_fakes,
                 ),
             };
             AgentProfile::new(
@@ -613,16 +571,6 @@ while ($true) {
         a_contained_pump_panic_ends_the_whole_cli_tree(Pump::Pty);
     }
 
-    #[test]
-    fn a_contained_stdio_pump_panic_ends_the_whole_cli_tree() {
-        a_contained_pump_panic_ends_the_whole_cli_tree(Pump::Stdio);
-    }
-
-    #[test]
-    fn a_contained_codex_reader_panic_ends_the_whole_cli_tree() {
-        a_contained_pump_panic_ends_the_whole_cli_tree(Pump::Codex);
-    }
-
     // ── Control group: without a group (Job), the grandchild lives past the bound ──
     //
     // Releasing everything else the contained panic path releases (output read end · stdin · root · PTY console) without a group still
@@ -711,11 +659,11 @@ while ($true) {
     fn without_a_job_the_grandchild_outlives_lost_pipes_and_a_dead_root() {
         use std::process::{Command, Stdio};
 
-        let scratch = Scratch::new(Pump::Stdio);
+        let scratch = Scratch::new(Pump::Pty);
         let mut cleanup = Cleanup::new(None);
         let mut cmd = Command::new("cmd.exe");
         cmd.arg("/c")
-            .arg(scratch.cli.join(Pump::Stdio.shim()))
+            .arg(scratch.cli.join(Pump::Pty.shim()))
             .current_dir(&scratch.cli)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

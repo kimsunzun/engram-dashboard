@@ -74,8 +74,6 @@ impl RetiringSignal {
 pub(crate) trait Pinned: Send + Sync {
     /// Has it ended now — does not wait. `Err` = failure of the wait query itself.
     fn exited(&self) -> io::Result<bool>;
-    /// Wait until `d` for it to end — `true` if it ended. `Err` = failure of the wait query itself.
-    fn wait_exit(&self, d: Duration) -> io::Result<bool>;
     fn facts(&self) -> &ProcessFacts;
     /// One ending call that gives `exit_code` — it does not wait for the target to end. One held without ending permission is always `Err`.
     fn terminate_raw(&self, exit_code: u32) -> io::Result<()>;
@@ -199,10 +197,6 @@ impl Pinned for Member {
         self.pin.exited()
     }
 
-    fn wait_exit(&self, d: Duration) -> io::Result<bool> {
-        self.pin.wait_exit(d)
-    }
-
     fn facts(&self) -> &ProcessFacts {
         &self.facts
     }
@@ -283,7 +277,7 @@ pub(crate) mod tests {
         assert!(group.retiring().is_set());
     }
 
-    /// A real group and the handle on it — used by the real-process test of claude residue cleanup. If the owner is released, the handle
+    /// A real group and the handle on it — used by the real-process test of the birth record. If the owner is released, the handle
     /// sees a vanished group. Nobody sets the retiring marker.
     #[cfg(windows)]
     pub(crate) fn new_group() -> (GroupOwner, ProcessGroup) {

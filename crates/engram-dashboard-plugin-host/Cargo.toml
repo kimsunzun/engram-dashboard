@@ -44,6 +44,8 @@ wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2"
 
 [dev-dependencies]
 engram-dashboard-plugin-host = { path = ".", features = ["test-support"] }
+# The agent crate's test seams — `transport::spawn_piped_for_tests` (the chat adapter's piped spawn path, `tests/adapter.rs`).
+engram-dashboard-agent = { path = "../engram-dashboard-agent", features = ["test-support"] }
 engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }
 # The store-limit tests write components in wasmtime's text format (`wat`) — tests only.
 wasmtime = { version = "51.0.0", default-features = false, features = ["wat"] }

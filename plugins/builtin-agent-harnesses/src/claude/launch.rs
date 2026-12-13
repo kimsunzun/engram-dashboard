@@ -1,6 +1,5 @@
 //! claude launch: [`materialize`] turns a real launch kit into the writes and artifacts the launch carries (both modes; chat
-//! takes them in `chat.rs`), and [`terminal_launch`] builds the terminal command line from them — ports of the agent crate's
-//! `backend/claude/launch.rs` and the terminal branch of `ClaudeBackend::build_spec`.
+//! takes them in `chat.rs`), and [`terminal_launch`] builds the terminal command line from them.
 //!
 //! Launch-folder layout (every write is an `fs-op` relative to the launch folder; the host performs it confined there):
 //! - `settings.json` = the raw claude settings merged in attach order, then one `{"hooks": …}` layer per hook component

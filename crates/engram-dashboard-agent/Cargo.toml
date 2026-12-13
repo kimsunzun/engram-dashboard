@@ -39,21 +39,20 @@ test = false
 #   declaring `agent.*` needs tools, and getting them from protocol would make the core see wire types too.
 #   The tools crate blocks that inflow. (ADR-0155)
 engram-dashboard-command = { path = "../engram-dashboard-command" }
-# `mask_secrets` of `transport::stdio` — the old `crate::logging` moved to the leaf crate (ADR-0175 decision 1).
-#   The general helpers `path::normalize_spelling` (typed cwd) · `time::now_epoch_ms` (profile times) also come from here (ADR-0269).
+# The general helpers `path::normalize_spelling` (typed cwd) · `time::now_epoch_ms` (profile times) also come from here (ADR-0269).
 #   The data-file rules of the profile file (`file` — read decision · atomic write · damaged copy · temp sweep) also
 #   come from here (ADR-0291).
-#   Lock poison recovery (`sync::lock` etc. — ADR-0275) also comes from here. The super-
-#   trait `time::Clock` of the leftover cleanup clock `LeftoverClock` and the production implementation `time::SystemClock` (ADR-0275 decision 6) also come from here.
+#   Lock poison recovery (`sync::lock` etc. — ADR-0275) also comes from here. The clock
+#   trait `time::Clock` and its production implementation `time::SystemClock` (ADR-0275 decision 6) also come from here.
 engram-dashboard-base = { path = "../engram-dashboard-base" }
 # The OS layer (ADR-0266) — PID helpers such as `process::{process_creation_time, pid_alive_with_start_time}`. Used by the codex session id
 #   reclamation to decide the child's identity by PID+start time (ADR-0218 decision 2). The lock file holder lookup of the same reclamation
 #   (`file_holders::holders_of`) and our process tree (`process::subtree`) also come from here (ADR-0218 decision 1).
-#   The console wrapping every CLI spawn passes through (`shell::console_command` — claude · codex spawns and usage queries) ·
+#   The console wrapping of the test stand-in harness (`shell::console_command`) ·
 #   the home directory (`env::home_dir` — the claude settings folder · codex home) · environment variable name comparison (`env::env_key_eq` — the CLI
-#   entry's PATH injection · finding `CODEX_HOME` for the codex lock folder · finding `MAX_THINKING_TOKENS` for claude spawns) also come
-#   from here (ADR-0230). The owner of the process group the three links launched (`group::GroupOwner`) and
-#   the weak handle the leftover cleanup receives (`group::GroupRef` — wrapped by `transport::process_group`) · launching without a window
+#   entry's PATH injection · finding `CODEX_HOME` for the codex lock folder) also come
+#   from here (ADR-0230). The owner of the process group the links launched (`group::GroupOwner`) and
+#   the weak group handle (`group::GroupRef` — wrapped by `transport::process_group`) · launching without a window
 #   (`spawn::hide_console_window`) · the tree root of the usage query and its kill handle · the 「missing program」 decision
 #   (`spawn::{prepare_tree_root, TreeRoot, MissingProgramCheck}`) also come from here (ADR-0275). Tests also use the default shell
 #   (`shell::default_shell`). The OS share the profile store hands to base `file` (`fs::{retry_busy,
@@ -67,13 +66,11 @@ thiserror = "1.0"
 tracing = "0.1"
 dunce = "1.0"
 ts-rs = "10"   # the declaration macro puts the TS derive on argument/return structs (output = bindings/, TRD §2-4 ①)
-# The codex hook trust hash (`backend/codex/hook_assembly.rs` — codex hashes each hook handler with sha256, ADR-0420)
-#   and the ACP mapper's stable surrogate for over-long peer ids (`acp/map.rs`, ADR-0475 — keep it when the codex path
-#   goes). A version already in the lock file (asset-library links it) — no new package.
+# The ACP mapper's stable surrogate for over-long peer ids (`acp/map.rs`, ADR-0475) and the runtime downloader's digests
+#   (`runtime/fetch.rs`). A version already in the lock file (asset-library links it) — no new package.
 sha2 = "0.10"
-# Parse-only reading of a codex settings asset's raw `-c hooks…` values (`backend/codex/hook_assembly.rs`, the codex
-#   backend only). No writer, no schema check: the line writer is Engram's own (ADR-0359, amended by ADR-0420). A
-#   version already in the lock file — no new package.
+# Parse-only reading of the runtime locks (`runtime/lock.rs`, ADR-0469). A version already in the lock file — no new
+#   package.
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse"] }
 # The runtime store's npm lock validation (`runtime/lock.rs`, ADR-0469): `url` compares a tarball URL's origin with the
 #   registry's by the WHATWG rules npm itself parses with, and `base64` decodes the sha512 `integrity`. Both versions are

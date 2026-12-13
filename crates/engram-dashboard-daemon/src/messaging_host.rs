@@ -710,8 +710,9 @@ fn advance_lane(
 /// while it keeps emptying `lane_rx`. Breaking that brings head-of-line blocking straight back.
 /// Appear is not folded: queueing is lossless (a flush drains the recipient's parked mail whole), while dropping it would strand that id's
 /// mail until the TTL. Coalescing is for the notifying-side Idle only (`IdleCoalescer`).
-/// spawn_blocking isolation (executor starvation): the `inject` inside `flush_for` is transport.send_input = a synchronous blocking
-/// write_all+flush to the child stdin pipe (`PtyTransport`/`StdioTransport::send_input`). Called directly in an async task it occupies a
+/// spawn_blocking isolation (executor starvation): the `inject` inside `flush_for` is `AgentManager::submit_stdin_observed` = a
+/// synchronous call that can block (on a PTY it waits for the write to land, up to the session's flush
+/// budget). Called directly in an async task it occupies a
 /// runtime worker; on a current-thread/single-worker runtime that starves other tasks (`shutdown_all`, the 5s join belt). So each flush runs on
 /// `spawn_blocking`: the write occupies the blocking pool, the dispatcher stays at the select's `.await` so abort acts at once, and the belt
 /// and shutdown task keep being polled. This fixes only executor starvation — the dependence on shutdown order remains (`FlushWorkerHandles::shutdown`).

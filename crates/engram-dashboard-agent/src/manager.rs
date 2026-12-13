@@ -45,8 +45,8 @@ use crate::transport::{LinkResolution, LinkSink};
 use crate::turn::TurnObservations;
 use crate::types::{
     AgentId, AgentInfo, AgentStatus, CancelError, CancelOutcome, CommandSpec, ControlChannel,
-    InputOrigin, NoopControlChannel, OutputChunk, OutputEvent, OutputSink, PtyError, ReapMsg,
-    SinkId, StatusSink, SubscribeReply, TerminalReason, TerminationIntent,
+    InputOrigin, NoopControlChannel, OutputChunk, OutputSink, PtyError, ReapMsg, SinkId,
+    StatusSink, SubscribeReply, TerminalReason, TerminationIntent,
 };
 
 mod acp_launch;
@@ -73,9 +73,9 @@ pub(crate) const EARLY_EXIT_WINDOW: Duration = Duration::from_secs(3);
 /// A liveness backstop used only when the link **never produces the connection outcome**.
 ///
 /// ★Not a decision window — the decision is the connection itself★: resume success is 「the agent signaled it is ready to take input」
-/// (codex: handshake completion, `Link::Up`) and a refusal is answered at once, so [`AgentManager::early_activation_verdict`] returns the
+/// (ACP: handshake completion) and a refusal is answered at once, so [`AgentManager::early_activation_verdict`] returns the
 /// moment the outcome exists. Do not bring back the old 15-second connection decision window.
-/// ★The one reason this value remains★: the link's handshake cap ([`crate::backend::codex`]) bounds waiting for **responses**, not
+/// ★The one reason this value remains★: the link's handshake budget (`acp/`) bounds waiting for **responses**, not
 /// **writes** — a peer that does not read our stdin hangs `write_all` and leaves the link in `Connecting`, so `activate_profile` would block
 /// **forever** (one daemon dispatch worker). So this is 「giving up」, not 「deciding」: reaching it is a failure and **triggers the teardown
 /// below** (that kill also releases the hung write).
@@ -204,7 +204,7 @@ enum EarlyVerdict {
     /// **Still alive**, but the diagnostic stream already said a known failure — settled without waiting for death.
     Diagnosed(AgentFailureKind),
     /// It passed the window and no evidence stood = activation holds. ★**Weak** success evidence★ — only 「did not die within N seconds」;
-    /// links without a connection axis (claude · shell · stdio) have only this.
+    /// links without a connection axis (shell · terminal mode) have only this.
     Alive,
     /// The agent **signaled it is ready to take input** = activation holds. Split from `Alive` because ① this is a positive signal (codex
     /// handshake completion) with nothing to wait for, and ② this optimistic success **does not clear** the last-failure record (the clearing
@@ -755,7 +755,7 @@ pub struct AgentManager {
     name_allocation: Arc<Mutex<()>>,
 
     /// The turn observation table (the ADR-0113 fact layer) — shared by every `OutputCore` this manager launched. Written by `OutputCore::emit`
-    /// (★two calling threads★: the output pump and the injection thread emitting the input echo — turn.rs header), cleaned by
+    /// (★several calling threads★ — turn.rs header), cleaned by
     /// `OutputCore::finish` (★not the reaper★: the late-emit race must close at the finalize flag — ADR-0127 decision 5), read by consumers (the
     /// mail idle gate). ★A leaf★: nothing takes sessions/profiles while holding it (ADR-0006).
     // ADR-0113
@@ -1817,7 +1817,7 @@ impl AgentManager {
             .get(profile.id)
             .ok_or_else(|| profile_vanished_mid_spawn(profile.id, "roster reread"))?;
         let profile = &reread;
-        // ADR-0337: the stored hash from this re-read — the value the codex translation compares against to decide
+        // ADR-0337: the stored hash from this re-read — the value a harness's translation compares against to decide
         //   whether to resend the instructions (the first-turn recording writes the new hash under the registry lock).
         kit.last_applied_instructions_hash = profile.last_applied_instructions_hash.clone();
 
@@ -2023,26 +2023,15 @@ impl AgentManager {
         #[cfg(test)]
         self.probe_spec(&spec, &artifacts)?;
 
-        // ADR-0079: only json-mode claude actually reads the transcript — the terminal is restored by TUI PTY repaint
-        //   and shell has no conversation, so other backends return an empty Vec.
-        let seed_events = match mode {
-            SpawnMode::Resume => match &sid {
-                Some(s) => backend::resume_transcript_events(harness, &profile.command, &cwd, s),
-                None => Vec::new(),
-            },
-            SpawnMode::Fresh => Vec::new(),
-        };
-
         // ADR-0191: the backend hands out the real link and the session-carried values (caps · encoder · turn classifier · mail eligibility) **in one
         //   dispatch**; this place does not know the link's real type. Mail eligibility rides the session so a live session keeps it after profile
         //   deletion (`AgentManager::reads_messages`).
-        // ★This call launches the child — after the transcript read above★ (else the file is read while the program runs).
         // ADR-0185: where a backend that **fetches** the session id (codex) announces it — this incarnation's first-submission latch (ADR-0226), which writes
         //   the roster right before the first user turn. ★Handed unconditionally on purpose — no `receives_session_id()` axis★: it has no effect on
         //   backends that do not read it (unlike tokens/config files), so a declaration table would duplicate the impl's decision. The commit port binds the
         //   `epoch` above so a record after this spawn died cannot overwrite the next incarnation.
-        // ★The delivery port only for backends declaring a connection★ — elsewhere the supervisor would wait on a channel nobody calls (claude · shell ·
-        //   stdio · codex terminal get `None` and stay byte-identical). ★The marker is stamped **here**★ (`link_verdict_sink` has the reason).
+        // ★The delivery port only for backends declaring a connection★ — elsewhere the supervisor would wait on a channel nobody calls (shell ·
+        //   terminal mode get `None` and stay byte-identical). ★The marker is stamped **here**★ (`link_verdict_sink` has the reason).
         let (link_sink, link_rx) = if backend::declares_link(harness, &profile.command) {
             let (tx, rx) = std::sync::mpsc::channel();
             (Some(link_verdict_sink(tx, epoch)), Some(rx))
@@ -2120,15 +2109,8 @@ impl AgentManager {
             open,
             retire_handle,
         });
-        let (session, child_pid) = self.spawn_session(
-            profile.id,
-            spec,
-            parts,
-            epoch,
-            seed_events,
-            incarnation,
-            publication,
-        )?;
+        let (session, child_pid) =
+            self.spawn_session(profile.id, spec, parts, epoch, incarnation, publication)?;
 
         if let Some(g) = provision_guard.as_mut() {
             g.disarm();
@@ -2180,8 +2162,8 @@ impl AgentManager {
     /// 2. **Fresh (truly new — no session)** — `spawn_fresh_settled`; normal creation, not a failure fallback (ADR-0076).
     /// 3. **Resume** — `resume_no_fallback` only; its Failed outcome is exposed as `Err`.
     ///
-    /// ★blocking★ is decided by the link's connection axis, not the mode: links not declaring a connection (claude · shell · stdio · codex terminal) —
-    /// Resume polls up to EARLY_EXIT_WINDOW (3s), Fresh returns at once; links declaring one (codex app-server) — **both** wait for the connection
+    /// ★blocking★ is decided by the link's connection axis, not the mode: links not declaring a connection (shell · terminal mode) —
+    /// Resume polls up to EARLY_EXIT_WINDOW (3s), Fresh returns at once; links declaring one (ACP chat) — **both** wait for the connection
     /// outcome, a **signal** (ADR-0201) returning immediately normally (~130ms), capped by [`LINK_RESOLUTION_BACKSTOP`] (giving up, not deciding).
     /// The reactivation and in-flight guards return at once on either axis. A failure can return sooner when the diagnostic stream speaks first.
     /// **Contract: call only on a blocking pool** — worst case is the backstop (15 s) plus the teardown's `session.kill` (pump join ≤ 5 s) with **no
@@ -2649,7 +2631,6 @@ impl AgentManager {
         spec: CommandSpec,
         parts: backend::SpawnParts,
         epoch: u32,
-        seed_events: Vec<OutputEvent>,
         incarnation: SpawnIncarnation,
         pending: Option<PendingPublication>,
     ) -> Result<(Arc<AgentSession>, Option<u32>), OpenFailure> {
@@ -2669,7 +2650,6 @@ impl AgentManager {
             turn_classifier,
             reads_messages,
             mid_turn,
-            delivery_ack,
         } = parts;
 
         // ADR-0113: plug in the shared turn observation table + this backend's signal classifier together — without them only this session falls out of observation.
@@ -2688,21 +2668,6 @@ impl AgentManager {
             }),
         );
         let hold_core = handshake_hold.then(|| core.clone());
-
-        // 2.1. ★ADR-0079 seed-before-publish (load-bearing order)★: seed the restored past events of resume into the core Ring **before the session becomes
-        //      observable** (before the sessions map insert) — the core is still this function's local Arc, unreachable by subscribe/emit paths. Closes (a)
-        //      empty-ring replay: a reconnecting subscription slipping in between would replay an empty Ring and, since seed does not fan out, lose the past
-        //      permanently; (b) seq interleave: concurrent emits would break Ring order ([0,2,1]) and replay's `partition_point` premise. Still before
-        //      `start_pump`. Empty `seed_events` (Fresh · non-json · no transcript) is a no-op.
-        if !seed_events.is_empty() {
-            tracing::info!(
-                agent = %id,
-                epoch,
-                count = seed_events.len(),
-                "ADR-0079: resume transcript seed (before publish)"
-            );
-            core.seed(seed_events);
-        }
 
         // ★ADR-0019 finish-snapshot hook★: called once on the finalize winner path of core.finish; snapshots intent · shutting_down **at that moment** and sends ReapMsg (no live read at reap time — avoids the
         //   crash→user-kill misclassification race). A send failure (reaper ended) is ignored.
@@ -2744,7 +2709,7 @@ impl AgentManager {
             // TRD S25 §5-2 4 (c2) ②: omitting this still compiles with no error — nobody reclaims the launched incarnation's volatile folder.
             .with_launch_lease(launch_lease)
             // ADR-0231: omitting this still compiles with no error — all of this incarnation's input goes to today's path.
-            .with_mid_turn(mid_turn, delivery_ack),
+            .with_mid_turn(mid_turn),
         );
 
         // ADR-0475: the publication is one pending-lock section — for a pending launch's open it checks the entry, publishes and
@@ -3112,7 +3077,7 @@ impl AgentManager {
             }
             EarlyVerdict::Alive => {
                 // ★Passed the early-exit window with silent diagnostics = the conversation to resume really existed★ — the ground of 「clearing」 (`note_activation_result`).
-                // ★Only **links without a connection axis** reach here★ (claude · shell · stdio); connection-declaring links split at `Ready`/`LinkFailed` above.
+                // ★Only **links without a connection axis** reach here★ (shell · terminal mode); connection-declaring links split at `Ready`/`LinkFailed` above.
                 self.note_activation_result(profile.id, Some(spawned.epoch), None);
                 (RestoreOutcome::Resumed, Some(spawned), launched)
             }
@@ -3193,7 +3158,7 @@ impl AgentManager {
                 }
             }
         };
-        // ★Only links **without** a connection axis come here★ (claude · shell · stdio · codex terminal); the axis side waits for delivery in [`AgentManager::link_activation_verdict`]. **Byte for byte** as before
+        // ★Only links **without** a connection axis come here★ (shell · terminal mode); the axis side waits for delivery in [`AgentManager::link_activation_verdict`]. **Byte for byte** as before
         //   round 2 (one window, outcome `Alive`).
         let deadline = Instant::now() + window;
         // One log line per activation, not one per 100 ms poll.
@@ -3233,8 +3198,8 @@ impl AgentManager {
     /// reason string and the `matches!(status, AgentStatus::Killed)` decision (same as `early_activation_verdict`'s `"session gone"`).
     /// ★It means 「the user decided to interrupt」, not 「already dead」★ (`session.kill()` may still be running); the caller only uses it to 「not record a failure」.
     /// ★The reason of the intercepted delivery is **not carried here — nowhere to carry it**★: `spawn_fresh_settled` · `resume_no_fallback` record nothing and do not read
-    /// `evidence` in the `Killed` branch, and the text already remains (the link `tracing::warn!`s it in the failure branch — `writer_loop` of
-    /// `backend/codex/transport.rs` — before `deliver_link`, not suppressed by the exit latch). ★Nor dump the tail to the log★: up to 4 KiB of possible conversation body
+    /// `evidence` in the `Killed` branch, and the text already remains (the link logs it in its failure branch before `deliver_link`, not
+    /// suppressed by the exit latch). ★Nor dump the tail to the log★: up to 4 KiB of possible conversation body
     /// per user turn-off, for nothing.
     fn cancelled_verdict(session: &AgentSession) -> EarlyVerdict {
         EarlyVerdict::Terminal {
@@ -3797,7 +3762,7 @@ mod tests {
 
     // ── ADR-0185: the record verb for 「the fetched session id」 ────────────────────────────────────────────
     //
-    // Measured here: the one verb `session_id_sink` builds; that it is carried on spawn is measured by `backend/codex/mod.rs`'s app-server end-to-end entry.
+    // Measured here: the one verb `session_id_sink` builds; that the ACP link carries it is measured by the `acp/` tests.
 
     /// ★The store being **memory** is intended★ — these entries assert only the registry's decision; file storage (as `bare_manager`) leaves a temp folder per call (9 piled up in one regression run).
     fn sink_fixture() -> (Arc<crate::profile::ProfileRegistry>, AgentId, u32) {
@@ -3854,7 +3819,7 @@ mod tests {
         for c in [codex(Fmt::Terminal), codex(Fmt::StreamJson)] {
             assert!(
                 fresh_spawn_release_session_id(
-                    crate::backend::native::native_harness(&c).expect("a native launch"),
+                    crate::backend::stand_in::harness_for(&c).expect("a test harness"),
                     &c,
                     SpawnMode::Fresh
                 ),
@@ -3863,7 +3828,7 @@ mod tests {
             // ★Resume **never** clears★ — that field is the handle to resume (ADR-0083).
             assert!(
                 !fresh_spawn_release_session_id(
-                    crate::backend::native::native_harness(&c).expect("a native launch"),
+                    crate::backend::stand_in::harness_for(&c).expect("a test harness"),
                     &c,
                     SpawnMode::Resume
                 ),
@@ -3873,24 +3838,24 @@ mod tests {
 
         // There is no report path at all — clearing would make a hand-planted value disappear with nobody filling it.
         assert!(!fresh_spawn_release_session_id(
-            crate::backend::native::native_harness(&shell).expect("a native launch"),
+            crate::backend::stand_in::harness_for(&shell).expect("a test harness"),
             &shell,
             SpawnMode::Fresh
         ));
         assert!(!fresh_spawn_release_session_id(
-            crate::backend::native::native_harness(&shell).expect("a native launch"),
+            crate::backend::stand_in::harness_for(&shell).expect("a test harness"),
             &shell,
             SpawnMode::Resume
         ));
 
         // The side we issue for — the new value is written only at the first submission, so Fresh also starts from an empty field (ADR-0226).
         assert!(fresh_spawn_release_session_id(
-            crate::backend::native::native_harness(&claude).expect("a native launch"),
+            crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
             &claude,
             SpawnMode::Fresh
         ));
         assert!(!fresh_spawn_release_session_id(
-            crate::backend::native::native_harness(&claude).expect("a native launch"),
+            crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
             &claude,
             SpawnMode::Resume
         ));
@@ -4021,7 +3986,7 @@ mod tests {
     }
 
     /// `false` first → nothing is recorded, so the stored value stays the old one and the next launch's translation
-    /// still sees a change (`the_stored_instructions_hash_reaches_the_codex_translation`); a later `true` through the same
+    /// still sees a change (`the_stored_instructions_hash_reaches_the_harness_materials`); a later `true` through the same
     /// port records nothing either — the latch keeps the first report.
     #[test]
     fn an_undelivered_first_turn_records_nothing_even_if_a_true_follows() {
@@ -4098,7 +4063,7 @@ mod tests {
             for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
                 assert_eq!(
                     session_id_to_hand_over(
-                        crate::backend::native::native_harness(&c).expect("a native launch"),
+                        crate::backend::stand_in::harness_for(&c).expect("a test harness"),
                         &c,
                         mode,
                         stored.map(SessionId::from)
@@ -4113,7 +4078,7 @@ mod tests {
             let claude = AgentLaunch::harness("claude", format, vec![]);
             assert_eq!(
                 session_id_to_hand_over(
-                    crate::backend::native::native_harness(&claude).expect("a native launch"),
+                    crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
                     &claude,
                     SpawnMode::Resume,
                     stored.map(SessionId::from)
@@ -4122,7 +4087,7 @@ mod tests {
                 "{claude:?}: Resume hands over the stored value read"
             );
             let minted = session_id_to_hand_over(
-                crate::backend::native::native_harness(&claude).expect("a native launch"),
+                crate::backend::stand_in::harness_for(&claude).expect("a test harness"),
                 &claude,
                 SpawnMode::Fresh,
                 stored.map(SessionId::from),
@@ -4235,8 +4200,7 @@ mod tests {
     }
 
     /// ★An opaque id the peer answers on a resume replaces the stored one★ — the link talks in that id from then on, so the next resume
-    ///   must open it, not the old one (ADR-0475 decision 9). Pair: `backend/codex/mod.rs`
-    ///   `tests::a_resume_target_makes_the_handshake_issue_thread_resume` (its fake answers `resumed-<uuid>`).
+    ///   must open it, not the old one (ADR-0475 decision 9).
     #[test]
     fn a_non_uuid_thread_id_replaces_the_stored_one() {
         let (profiles, id, epoch) = sink_fixture();
@@ -4258,36 +4222,10 @@ mod tests {
         );
     }
 
-    // ── ADR-0044/0191: what the link the backend handed over carries ──────────────────────────────
+    // ── ADR-0191: what the link the backend handed over carries ──────────────────────────────
     //
-    // ★Measured by the caps the link reports, not its **type**★ (the building code lives in `backend/<name>/`, ADR-0191). `probe_spec` launches an immediately-ending probe through that
-    //   backend's link choice and looks only at which implementation was chosen (ADR-0012, no real claude).
-    #[cfg(windows)]
-    #[test]
-    fn stream_json_backend_hands_over_structured_pipe() {
-        let parts = backend::open_spawn(
-            crate::backend::native::native_harness(&claude_stream_json_command())
-                .expect("a native launch"),
-            &claude_stream_json_command(),
-            &probe_spec(),
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
-        .expect("open_spawn");
-        let caps = parts.transport.capabilities();
-        assert!(
-            caps.output.structured && !caps.output.terminal_bytes,
-            "stream-json → structured pipe (structured output, not terminal bytes)"
-        );
-        assert!(!caps.control.resize, "a pipe cannot resize");
-        parts.transport.shutdown();
-    }
+    // ★Measured by the caps the link reports, not its **type**★. `probe_spec` launches an immediately-ending probe through that
+    //   backend's link choice and looks only at which implementation was chosen (ADR-0012).
 
     // ── Regression ──
     #[cfg(windows)]
@@ -4300,7 +4238,7 @@ mod tests {
             args: vec![],
         };
         let parts = backend::open_spawn(
-            crate::backend::native::native_harness(&program).expect("a native launch"),
+            crate::backend::stand_in::harness_for(&program).expect("a test harness"),
             &program,
             &probe_spec(),
             DEFAULT_COLS,
@@ -4442,6 +4380,7 @@ mod tests {
             Arc::new(|_, _| {}),
         ));
         AgentManager::new_with_control(Arc::new(NoopStatus), profiles, tracker, control)
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses))
     }
 
     /// Reinserting the same id = imitating a restart (incarnation replacement).
@@ -4695,7 +4634,7 @@ mod tests {
         tx.send(LinkVerdict {
             epoch: 3,
             resolution: LinkResolution::Failed {
-                reason: "thread/resume: -32600 no rollout found for thread id".into(),
+                reason: "session/load: no conversation found with this session id".into(),
             },
         })
         .expect("deliver");
@@ -4706,7 +4645,7 @@ mod tests {
             panic!("the delivered failure was not read as a failure");
         };
         assert_eq!(
-            backend::resume_failure_kind(crate::backend::native::native_harness(&codex_app_server_command()).expect("a native launch"), &reason, &crate::backend::CallCtx::capped()),
+            backend::resume_failure_kind(crate::backend::stand_in::harness_for(&codex_app_server_command()).expect("a test harness"), &reason, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the reason does not reach the classification — then the contextual default is stamped as the last failure instead of the cause"
         );
@@ -4865,41 +4804,6 @@ mod tests {
                 }
             ),
             "a queued ready signal beat the user's cancellation — it reports an agent the user just turned off as success: got {verdict:?}"
-        );
-    }
-
-    /// ★★Even if the cancellation intercepts the delivery, **its reason already remains in the link's log**★★ — the ground for not carrying it. Two properties: ① on entering the failure branch the reason is
-    /// **logged** ② **before** `deliver_link` (after it, the reason vanishes when the exit latch suppresses delivery). ★Measured in the source★: the crate has no `tracing` collector, and what must be
-    /// measured is **the order of two lines**.
-    #[test]
-    fn the_transport_logs_the_rejection_reason_before_it_may_be_suppressed() {
-        // ★Comments are stripped before scanning — else **a comment line poses as a real call**★: that branch's comments quote the names they guard, so a `deliver_link(` mention before the log line would make this
-        //   **green while measuring nothing** (two link-side order guards were empty this way). Another file's `writer_loop_code` is unreachable here, so the stripping is copied.
-        let src = include_str!("backend/codex/transport.rs");
-        let production = src.split("mod tests {").next().expect("production section");
-        let failure_arm: String = production
-            .split("fn writer_loop(")
-            .nth(1)
-            .expect("`writer_loop` body")
-            .split("Err(failure) => {")
-            .nth(1)
-            .expect("handshake failure branch")
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let logged = failure_arm
-            .find("tracing::warn!(\"{}: {reason}\", failure.headline());")
-            .expect(
-                "the link does not log the failure reason — the ground for the supervisor not carrying it disappears",
-            );
-        let delivered = failure_arm
-            .find("deliver_link(")
-            .expect("the failure branch does not deliver — this entry's premise is stale");
-        assert!(
-            logged < delivered,
-            "the reason log is after the delivery — in the interleaving where the exit latch suppresses delivery, that text remains nowhere (what is suppressed is the delivery, not the log)"
         );
     }
 
@@ -5833,7 +5737,7 @@ mod tests {
         tx.send(LinkVerdict {
             epoch: 9,
             resolution: LinkResolution::Failed {
-                reason: "thread/resume: -32600 no rollout found for thread id".into(),
+                reason: "session/load: no conversation found with this session id".into(),
             },
         })
         .expect("deliver");
@@ -5848,7 +5752,7 @@ mod tests {
             other => panic!("premise: observed as a failure — got {other:?}"),
         };
         assert_eq!(
-            backend::resume_failure_kind(crate::backend::native::native_harness(&codex_app_server_command()).expect("a native launch"), &carried, &crate::backend::CallCtx::capped()),
+            backend::resume_failure_kind(crate::backend::stand_in::harness_for(&codex_app_server_command()).expect("a test harness"), &carried, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "the delivered reason did not get out of the decision — the contextual default (early exit) is stamped as the last failure instead of the cause: verdict={verdict:?}"
         );
@@ -5866,15 +5770,6 @@ mod tests {
         crate::profile::AgentLaunch::harness(
             "claude",
             crate::profile::AgentOutputFormat::Terminal,
-            vec![],
-        )
-    }
-
-    #[cfg(windows)]
-    fn claude_stream_json_command() -> crate::profile::AgentLaunch {
-        crate::profile::AgentLaunch::harness(
-            "claude",
-            crate::profile::AgentOutputFormat::StreamJson,
             vec![],
         )
     }
@@ -5897,8 +5792,8 @@ mod tests {
         //   out "passing by hitting the deadline" (cost: a slow red on regression).
         let verdict = manager.early_activation_verdict(
             id,
-            crate::backend::native::native_harness(&claude_terminal_command())
-                .expect("a native launch"),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
             &launch_budget(),
             Duration::from_secs(30),
             LINK_RESOLUTION_BACKSTOP,
@@ -5940,8 +5835,8 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            crate::backend::native::native_harness(&claude_terminal_command())
-                .expect("a native launch"),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
             &launch_budget(),
             Duration::from_millis(250),
             LINK_RESOLUTION_BACKSTOP,
@@ -5998,7 +5893,7 @@ mod tests {
                 &self,
                 command: &crate::profile::AgentLaunch,
             ) -> crate::types::BackendCaps {
-                crate::backend::ClaudeBackend.capabilities(command)
+                crate::backend::stand_in::STAND_INS[0].capabilities(command)
             }
             fn resume_failure_kind(
                 &self,
@@ -6111,8 +6006,8 @@ mod tests {
 
         let verdict = manager.early_activation_verdict(
             id,
-            crate::backend::native::native_harness(&claude_terminal_command())
-                .expect("a native launch"),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
             &launch_budget(),
             Duration::from_secs(5),
             LINK_RESOLUTION_BACKSTOP,
@@ -6132,7 +6027,7 @@ mod tests {
             ),
         };
         assert_eq!(
-            backend::resume_failure_kind(crate::backend::native::native_harness(&claude_terminal_command()).expect("a native launch"), &evidence, &crate::backend::CallCtx::capped()),
+            backend::resume_failure_kind(crate::backend::stand_in::harness_for(&claude_terminal_command()).expect("a test harness"), &evidence, &crate::backend::CallCtx::capped()),
             Some(AgentFailureKind::NoConversationToResume),
             "even with the console ring empty, stderr must set up the classification — got evidence {evidence:?}"
         );
@@ -6508,6 +6403,7 @@ mod tests {
             Arc::new(|_, _| {}),
         ));
         AgentManager::new(Arc::new(NoopStatus), profiles, tracker)
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses))
     }
 
     /// Fills up to just below the cap. The uniqueness-bypassing seam is used only for speed (the normal path scans the roster per registration, O(n²)).
@@ -7740,8 +7636,8 @@ mod tests {
         // ★A shell profile, so the diagnostic buffer is empty (the PTY merges stderr into the console)★ — the evidence here is solely **the console tail**, which this test measures.
         let EarlyVerdict::Terminal { status, evidence } = manager.early_activation_verdict(
             profile.id,
-            crate::backend::native::native_harness(&claude_terminal_command())
-                .expect("a native launch"),
+            crate::backend::stand_in::harness_for(&claude_terminal_command())
+                .expect("a test harness"),
             &launch_budget(),
             Duration::from_secs(10),
             LINK_RESOLUTION_BACKSTOP,
@@ -7762,8 +7658,8 @@ mod tests {
         // That tail actually continues into the classification (claude vocabulary — runs only dispatch without a real claude).
         assert_eq!(
             backend::resume_failure_kind(
-                crate::backend::native::native_harness(&claude_terminal_command())
-                    .expect("a native launch"),
+                crate::backend::stand_in::harness_for(&claude_terminal_command())
+                    .expect("a test harness"),
                 &evidence,
                 &crate::backend::CallCtx::capped()
             ),
@@ -7778,7 +7674,7 @@ mod tests {
     /// between **the previous incarnation's marker** stands and a late record of it is **not refused**; cwd normalization (a syscall) or the Fresh clearing (whole profile-file write) in between would open the interval.
     /// 2. The resume handle read is **after** `epoch_for_spawn`: until this spawn hands over the record port no record passes, so the roster value is frozen and 「read = resumed」 holds.
     /// ★The read must be **from the roster**★ — the caller snapshot would miss the thread id the peer gave meanwhile. ★Measured in the source★: running needs a real codex and a window for a late record; a divergence is
-    /// **a low-probability silent miswrite**. Precedent: `backend::codex::transport::tests::the_session_id_is_recorded_before_the_gate_opens`.
+    /// **a low-probability silent miswrite**.
     #[test]
     fn the_resume_handle_is_read_from_the_roster_after_the_incarnation_tag_is_stamped() {
         let src = include_str!("manager.rs");
@@ -8069,8 +7965,8 @@ mod tests {
             "the spawn core is not plugged with this incarnation's new registry + the manager's waiting-list table"
         );
         assert!(
-            session.contains(".with_mid_turn(mid_turn,delivery_ack)"),
-            "the mid-turn input policy and ack value the backend reported are not carried on the session — all input goes to today's path"
+            session.contains(".with_mid_turn(mid_turn)"),
+            "the mid-turn input policy the backend reported is not carried on the session — all input goes to today's path"
         );
         let register = session
             .find("self.inputs_pending.register(id,epoch);")
@@ -8152,7 +8048,7 @@ mod tests {
         );
         assert!(
             spawning.contains(
-                "self.spawn_session(profile.id,spec,parts,epoch,seed_events,incarnation,publication)"
+                "self.spawn_session(profile.id,spec,parts,epoch,incarnation,publication)"
             ),
             "`SpawnIncarnation` does not go to `spawn_session`"
         );
@@ -8285,7 +8181,8 @@ mod tests {
             },
             Arc::new(|_, _| {}),
         ));
-        let manager = AgentManager::new(Arc::new(NoopStatus), profiles, tracker);
+        let manager = AgentManager::new(Arc::new(NoopStatus), profiles, tracker)
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses));
         (manager, store)
     }
 
@@ -8814,9 +8711,9 @@ mod tests {
         }
     }
 
-    // ── ADR-0337: the stored instructions hash reaches the codex translation ──
+    // ── ADR-0337: the stored instructions hash reaches the harness's materials ──
 
-    /// A real codex kit hashed `k` whose merged instructions file is `.0`; `prepare` leaves the stored hash `None`, as
+    /// A real kit hashed `k` whose merged instructions file is `.0`; `prepare` leaves the stored hash `None`, as
     /// every kit source does.
     struct HashedKits(std::path::PathBuf);
 
@@ -8846,11 +8743,11 @@ mod tests {
     }
 
     /// ★The manager fills the kit's stored hash from the registry re-read★, not from the caller's copy — observed
-    /// through the real codex `materialize`: a stored `h` against the kit's `k` is a change, a stored `k` is not. The
+    /// through the stand-in harness's `materialize`: a stored `h` against the kit's `k` is a change, a stored `k` is not. The
     /// caller's copy holds the other hash each time (the registration keeps the live value), so reading it fails.
     // ADR-0337
     #[test]
-    fn the_stored_instructions_hash_reaches_the_codex_translation() {
+    fn the_stored_instructions_hash_reaches_the_harness_materials() {
         let instructions =
             std::env::temp_dir().join(format!("engram-hash-instructions-{}.md", Uuid::new_v4()));
         std::fs::write(&instructions, "merged instructions").unwrap();

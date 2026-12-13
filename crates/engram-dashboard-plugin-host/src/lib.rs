@@ -53,7 +53,6 @@ mod harness;
 mod imports;
 pub mod manifest;
 mod registry;
-mod routed;
 mod runtime;
 mod scan_fault;
 mod secret;
@@ -65,7 +64,6 @@ pub use harness::{GuestAnswer, PluginHarness};
 pub use registry::{
     HarnessRegistry, HarnessRow, PluginFolders, Trust, BUILTIN_PLUGIN_FOLDER, NOT_TRUSTED,
 };
-pub use routed::RoutedHarness;
 pub use runtime::{CallError, HostEngine, PluginState, CALL_CAP, FUEL_PER_CALL, MAX_WAITING};
 /// Test seam: the store limits and a store's size as its limiter saw it (`PluginHarness::last_store_use`).
 #[cfg(feature = "test-support")]

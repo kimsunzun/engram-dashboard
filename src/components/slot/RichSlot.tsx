@@ -284,7 +284,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   }
 
   const send = (): void => {
-    // 1 send == 1 completed user turn (ADR-0044): the whole text is sent at once; the backend encoder wraps it in a claude user JSON line, so raw text bytes only.
+    // 1 send == 1 completed user turn (ADR-0044): the whole text is sent at once as raw text bytes; the agent side wraps it into one prompt.
     // ★The send gate does not check turnDone — intended★ (ADR-0044 mechanism A: mid-turn guidance injection while streaming). Do not add a turn lock.
     // Blocking condition = the curtain's (agentUnavailable): the curtain is pointer-events-none and `disabled` cannot stop programmatic key events, so exit alone would let a
     //   send from a disconnected slot fail, shaking only the wait indicator while the user sees no response.

@@ -252,9 +252,11 @@ fn make_manager_with(control: Arc<dyn ControlChannel>) -> Arc<AgentManager> {
         },
         Arc::new(|_, _| {}),
     ));
-    Arc::new(AgentManager::new_with_control(
-        status_dyn, profiles, tracker, control,
-    ))
+    Arc::new(
+        AgentManager::new_with_control(status_dyn, profiles, tracker, control).with_harnesses(
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+        ),
+    )
 }
 
 #[test]

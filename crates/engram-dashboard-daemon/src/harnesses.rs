@@ -350,13 +350,22 @@ mod tests {
     use engram_dashboard_agent::harness_lookup::door_ids;
     use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
 
-    /// The reserved ids are the built-in harness ids (the native chat paths' registrations) and the program word — what the
+    /// The reserved ids are the built-in harness ids (the repo's built-in plugin manifest) and the program word — what the
     ///   scan refuses a third-party plugin.
     #[test]
     fn the_reserved_ids_are_the_builtin_ids_and_the_program_word() {
-        let mut ids: Vec<&str> = engram_dashboard_agent::backend::native::registrations()
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER)
+            .join(engram_dashboard_plugin_host::manifest::MANIFEST_FILE);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let manifest = engram_dashboard_plugin_host::manifest::parse_manifest(&text)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut ids: Vec<&str> = manifest
+            .agent_harnesses
             .iter()
-            .map(|r| r.id)
+            .map(|h| h.id.as_str())
             .collect();
         ids.push(PROGRAM_WORD);
         assert_eq!(RESERVED_IDS.to_vec(), ids);
@@ -619,7 +628,7 @@ mod tests {
             Ok(())
         }
         fn list(&self) -> Vec<HarnessListing> {
-            let mut rows = engram_dashboard_agent::backend::native::native_listings();
+            let mut rows = engram_dashboard_agent::backend::stand_in::stand_in_listings();
             rows.truncate(1);
             rows
         }
@@ -805,7 +814,7 @@ mod tests {
             Ok(())
         }
         fn list(&self) -> Vec<HarnessListing> {
-            let mut rows = engram_dashboard_agent::backend::native::native_listings();
+            let mut rows = engram_dashboard_agent::backend::stand_in::stand_in_listings();
             rows.truncate(1);
             rows
         }

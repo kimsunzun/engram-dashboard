@@ -1,5 +1,5 @@
 //! A test child as the root of a process tree (`platform::spawn`): launch it, then cut the child and every descendant.
-//! Shared by `tests/codex_launch_live.rs` and `tests/runtime_real_hosts.rs`.
+//! Used by `tests/runtime_real_hosts.rs` and `tests/acp_record.rs`, and by the daemon crate's `tests/acp_chat_live.rs` (`#[path]`).
 
 use std::process::{Child, Command};
 use std::time::Duration;

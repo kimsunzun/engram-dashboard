@@ -19,16 +19,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use uuid::Uuid;
 
-use engram_dashboard_agent::backend::{output_decoder, AgentHarness, CallCtx};
-use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
+use engram_dashboard_agent::backend::{AgentHarness, CallCtx};
 use engram_dashboard_agent::usage::{
     ExitInfo, OsProbeSpawner, ProbeChild, ProbeCommand, ProbeEnv, ProbeError, ProbeFailure,
-    ProbeSpawner, ScratchDir, UsageObservation, UsageProbe, UsageSource, WindowObs, KILL_WAIT,
+    ProbeSpawner, UsageObservation, UsageProbe, UsageSource, WindowObs, KILL_WAIT,
 };
-use engram_dashboard_platform::shell::console_command;
 use engram_dashboard_plugin_host::{
     HarnessRegistry, HostEngine, LiveBearers, PluginFolders, PluginState, Trust,
     BUILTIN_PLUGIN_FOLDER,
@@ -36,12 +34,6 @@ use engram_dashboard_plugin_host::{
 
 /// The bound within which one query must return = deadline + the child drop's wait for exit ([`UsageProbe::query`] contract) + leeway.
 const RETURN_SLACK: Duration = Duration::from_secs(3);
-
-/// The deadline of one model turn for the pickup-shape collection.
-const TURN_TIMEOUT: Duration = Duration::from_secs(120);
-/// Time to wait further for a notification that arrives late after the turn ends.
-const TURN_TAIL: Duration = Duration::from_millis(1500);
-const TURN_PROMPT: &str = "Reply with just OK.";
 
 // ── Production-path query ─────────────────────────────────────────────────────
 
@@ -356,108 +348,6 @@ impl ProbeChild for PatientChild {
     }
 }
 
-// ── Pickup-shape collection — feeds the raw lines of a short real turn to the pickup interpreter ─────────
-
-#[test]
-#[ignore = "uses one real claude model turn"]
-fn claude_stream_turn_rate_limit_event_through_the_passive_parser() {
-    let root = TempTree::fresh("claude-turn");
-    let scratch = ScratchDir::create(root.path()).expect("scratch folder");
-    let started = Instant::now();
-    let lines = claude_turn_lines(scratch.path(), started + TURN_TIMEOUT).expect("claude turn");
-    let elapsed = started.elapsed();
-    drop(scratch);
-
-    let events: Vec<&String> = lines
-        .iter()
-        .filter(|line| kind_of(line) == "rate_limit_event")
-        .collect();
-    eprintln!(
-        "[claude turn] {} ms · {} stdout lines · kinds = {:?}",
-        elapsed.as_millis(),
-        lines.len(),
-        line_kinds(&lines)
-    );
-    eprintln!("[claude turn] rate_limit_event lines: {}", events.len());
-    for line in &events {
-        eprintln!("[claude turn]   shape = {}", shape_of_line(line));
-        eprintln!("[claude turn]   values = {}", rate_limit_info_values(line));
-    }
-
-    let mut decoder = output_decoder(
-        engram_dashboard_agent::backend::native::native_harness(&AgentLaunch::harness(
-            "claude",
-            AgentOutputFormat::StreamJson,
-            vec![],
-        ))
-        .expect("a native launch"),
-        &AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
-    )
-    .expect("stream-json decoder");
-    for line in &lines {
-        decoder.decode(format!("{line}\n").as_bytes());
-    }
-    decoder.flush();
-    let observed = decoder.take_usage();
-    eprintln!("[claude turn] passive observations: {}", observed.len());
-    for obs in &observed {
-        eprintln!("{}", summarize(obs));
-    }
-    eprintln!("[claude turn] leftover scratch: {:?}", root.entries());
-}
-
-#[test]
-#[ignore = "uses one real codex model turn"]
-fn codex_turn_rate_limits_updated_through_the_passive_parser() {
-    let root = TempTree::fresh("codex-turn");
-    let scratch = ScratchDir::create(root.path()).expect("scratch folder");
-    let started = Instant::now();
-    let lines = codex_turn_lines(scratch.path(), started + TURN_TIMEOUT).expect("codex turn");
-    let elapsed = started.elapsed();
-    drop(scratch);
-
-    let updates: Vec<&String> = lines
-        .iter()
-        .filter(|line| kind_of(line) == "account/rateLimits/updated")
-        .collect();
-    eprintln!(
-        "[codex turn] {} ms · {} stdout lines · kinds = {:?}",
-        elapsed.as_millis(),
-        lines.len(),
-        line_kinds(&lines)
-    );
-    eprintln!(
-        "[codex turn] account/rateLimits/updated lines: {}",
-        updates.len()
-    );
-    for line in &updates {
-        eprintln!("[codex turn]   shape = {}", shape_of_line(line));
-        eprintln!("[codex turn]   limitId = {}", codex_limit_id(line));
-    }
-
-    let mut decoder = output_decoder(
-        engram_dashboard_agent::backend::native::native_harness(&AgentLaunch::harness(
-            "codex",
-            AgentOutputFormat::StreamJson,
-            vec![],
-        ))
-        .expect("a native launch"),
-        &AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, vec![]),
-    )
-    .expect("app-server decoder");
-    // In the production path the wait ticket takes our response and passes the remaining lines to the translator — response lines are not fed.
-    for line in lines.iter().filter(|line| !is_rpc_response(line)) {
-        decoder.decode(format!("{line}\n").as_bytes());
-    }
-    decoder.flush();
-    let observed = decoder.take_usage();
-    eprintln!("[codex turn] passive observations: {}", observed.len());
-    for obs in &observed {
-        eprintln!("{}", summarize(obs));
-    }
-    eprintln!("[codex turn] leftover scratch: {:?}", root.entries());
-}
-
 // ── Query driving ─────────────────────────────────────────────────────────────
 
 /// Env adjustments added to the query command — layered on the command the querier made (`env_set` is applied later).
@@ -474,13 +364,20 @@ struct ProbeRun {
 }
 
 /// The ids the daemon reserves for the built-in plugin — daemon `harnesses::RESERVED_IDS`, which this crate cannot reach,
-///   derived the way the daemon's own test pins that list: the built-in harness ids (the native registrations) and the
-///   program word.
-fn reserved_ids() -> Vec<&'static str> {
-    engram_dashboard_agent::backend::native::registrations()
-        .iter()
-        .map(|r| r.id)
-        .chain([engram_dashboard_agent::profile::PROGRAM_WORD])
+///   derived the way the daemon's own test pins that list: the built-in manifest's harness ids and the program word.
+fn reserved_ids() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins")
+        .join(BUILTIN_PLUGIN_FOLDER)
+        .join(engram_dashboard_plugin_host::manifest::MANIFEST_FILE);
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    engram_dashboard_plugin_host::manifest::parse_manifest(&text)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .agent_harnesses
+        .into_iter()
+        .map(|h| h.id)
+        .chain([engram_dashboard_agent::profile::PROGRAM_WORD.to_owned()])
         .collect()
 }
 
@@ -580,8 +477,14 @@ fn builtin() -> &'static HarnessRegistry {
             data_root: root.join("data"),
         };
         fs::create_dir_all(&folders.data_root).expect("data folder");
-        let registry =
-            HarnessRegistry::scan_reserving(&folders, &reserved_ids(), Trust::BuiltinOnly);
+        let registry = HarnessRegistry::scan_reserving(
+            &folders,
+            &reserved_ids()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            Trust::BuiltinOnly,
+        );
         assert!(registry.set_live_bearers(Arc::new(NoLiveTokens)));
         let cache = std::env::temp_dir().join("engram-usage-smoke-wasm-cache");
         let engine = HostEngine::new(Some(&cache)).expect("engine");
@@ -831,162 +734,6 @@ impl Drop for RecordingChild {
     }
 }
 
-// ── Real turn for pickup-shape collection ─────────────────────────────────────
-
-/// Same rule as the querier's daemon-env strip — keys starting with `CLAUDE` other than the two default logins (a parent claude session's
-/// marker env changes the child CLI's behavior).
-fn claude_env_to_strip() -> Vec<String> {
-    std::env::vars_os()
-        .filter_map(|(key, _)| key.into_string().ok())
-        .filter(|key| {
-            key.get(..6)
-                .is_some_and(|head| head.eq_ignore_ascii_case("CLAUDE"))
-        })
-        .filter(|key| {
-            !["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]
-                .iter()
-                .any(|kept| key.eq_ignore_ascii_case(kept))
-        })
-        .collect()
-}
-
-/// All stdout lines of one stream-json turn — the core stream-json arguments of agent spawn + the same hook · MCP blocking as the querier.
-fn claude_turn_lines(scratch: &Path, deadline: Instant) -> Result<Vec<String>, ProbeError> {
-    let settings = scratch.join("settings.json");
-    let mcp = scratch.join("mcp.json");
-    fs::write(&settings, r#"{"disableAllHooks":true}"#).expect("settings file");
-    fs::write(&mcp, r#"{"mcpServers":{}}"#).expect("MCP settings file");
-    let path = |p: &Path| p.to_str().expect("Unicode path").to_owned();
-    let mut args: Vec<String> = [
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--replay-user-messages",
-        "--verbose",
-        "--no-session-persistence",
-        "--settings",
-    ]
-    .iter()
-    .map(|a| (*a).to_owned())
-    .collect();
-    args.push(path(&settings));
-    args.push("--strict-mcp-config".to_owned());
-    // `--mcp-config` is a flag that takes several values, so put it at the very end (the comment at the same place in the querier).
-    args.push("--mcp-config".to_owned());
-    args.push(path(&mcp));
-    let (program, args) = console_command("claude", args);
-    let mut child = OsProbeSpawner.spawn(
-        &ProbeCommand {
-            program,
-            args,
-            cwd: scratch.to_path_buf(),
-            env_set: Vec::new(),
-            env_remove: claude_env_to_strip(),
-        },
-        deadline,
-    )?;
-    let user = json!({
-        "type": "user",
-        "message": {"role": "user", "content": [{"type": "text", "text": TURN_PROMPT}]},
-    });
-    child.write_line(&user.to_string(), deadline)?;
-    let mut lines = Vec::new();
-    read_until(child.as_mut(), &mut lines, deadline, |line| {
-        kind_of(line).starts_with("result")
-    })?;
-    read_tail(child.as_mut(), &mut lines);
-    Ok(lines)
-}
-
-/// All stdout lines of one app-server turn — handshake → thread → turn → `turn/completed`.
-///
-/// ★The thread's working folder = the repository root★ — codex writes a first-seen folder into its config as trusted (codex policy comment in
-/// `commands.rs` — measured 0.155.1); a fresh temp folder each time would pile deleted paths into the user's config.
-fn codex_turn_lines(scratch: &Path, deadline: Instant) -> Result<Vec<String>, ProbeError> {
-    let (program, args) =
-        console_command("codex", vec!["app-server".to_owned(), "--stdio".to_owned()]);
-    let mut child = OsProbeSpawner.spawn(
-        &ProbeCommand {
-            program,
-            args,
-            cwd: scratch.to_path_buf(),
-            env_set: Vec::new(),
-            env_remove: Vec::new(),
-        },
-        deadline,
-    )?;
-    let mut lines = Vec::new();
-    let initialize = json!({"id": 1, "method": "initialize",
-        "params": {"clientInfo": {"name": "engram-dashboard-smoke", "version": "0"}}});
-    child.write_line(&initialize.to_string(), deadline)?;
-    read_until(child.as_mut(), &mut lines, deadline, |l| {
-        is_response_to(l, 1)
-    })?;
-    child.write_line(&json!({"method": "initialized"}).to_string(), deadline)?;
-    let cwd = repo_root().to_str().expect("Unicode path").to_owned();
-    let start = json!({"id": 2, "method": "thread/start",
-        "params": {"cwd": cwd, "approvalPolicy": "never", "sandbox": "read-only"}});
-    child.write_line(&start.to_string(), deadline)?;
-    read_until(child.as_mut(), &mut lines, deadline, |l| {
-        is_response_to(l, 2)
-    })?;
-    let thread_id = lines
-        .iter()
-        .rev()
-        .find(|l| is_response_to(l, 2))
-        .and_then(|l| serde_json::from_str::<Value>(l).ok())
-        .and_then(|v| v.pointer("/result/thread/id")?.as_str().map(str::to_owned))
-        .ok_or_else(|| {
-            ProbeError::Parse("the thread/start response has no thread.id".to_owned())
-        })?;
-    let turn = json!({"id": 3, "method": "turn/start",
-        "params": {"threadId": thread_id, "input": [{"type": "text", "text": TURN_PROMPT}]}});
-    child.write_line(&turn.to_string(), deadline)?;
-    read_until(child.as_mut(), &mut lines, deadline, |l| {
-        kind_of(l) == "turn/completed"
-    })?;
-    read_tail(child.as_mut(), &mut lines);
-    Ok(lines)
-}
-
-/// Reads up to the `done` line (inclusive). A server **request** (id + method) gets a refusal — unanswered, the other side stalls.
-fn read_until(
-    child: &mut dyn ProbeChild,
-    lines: &mut Vec<String>,
-    deadline: Instant,
-    done: impl Fn(&str) -> bool,
-) -> Result<(), ProbeError> {
-    loop {
-        let Some(line) = child.read_line(deadline)? else {
-            return Err(ProbeError::Upstream(
-                "the line waited for until stdout ended did not come".to_owned(),
-            ));
-        };
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            if let (Some(id), Some(_)) = (value.get("id"), value.get("method")) {
-                let refusal =
-                    json!({"id": id, "error": {"code": -32601, "message": "smoke refuses"}});
-                child.write_line(&refusal.to_string(), deadline)?;
-            }
-        }
-        let finished = done(&line);
-        lines.push(line);
-        if finished {
-            return Ok(());
-        }
-    }
-}
-
-/// Picks up lines arriving late after the end signal for [`TURN_TAIL`]. Exceeding the deadline cuts the child — here that is the end.
-fn read_tail(child: &mut dyn ProbeChild, lines: &mut Vec<String>) {
-    let until = Instant::now() + TURN_TAIL;
-    while let Ok(Some(line)) = child.read_line(until) {
-        lines.push(line);
-    }
-}
-
 // ── Masked summary ────────────────────────────────────────────────────────────
 
 fn summarize(obs: &UsageObservation) -> String {
@@ -1083,11 +830,6 @@ fn line_kinds(lines: &[String]) -> Vec<String> {
     lines.iter().map(|line| kind_of(line)).collect()
 }
 
-fn is_response_to(line: &str, id: i64) -> bool {
-    serde_json::from_str::<Value>(line)
-        .is_ok_and(|v| v.get("method").is_none() && v.get("id").and_then(Value::as_i64) == Some(id))
-}
-
 fn is_rpc_response(line: &str) -> bool {
     serde_json::from_str::<Value>(line)
         .is_ok_and(|v| v.get("id").is_some() && v.get("method").is_none())
@@ -1141,43 +883,6 @@ fn shape(value: &Value, key: Option<&str>) -> String {
                 .collect();
             format!("{{{}}}", fields.join(", "))
         }
-    }
-}
-
-fn rate_limit_info_values(line: &str) -> String {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return "non-json".to_owned();
-    };
-    let Some(info) = value.get("rate_limit_info").and_then(Value::as_object) else {
-        return "no rate_limit_info".to_owned();
-    };
-    let pick = |k: &str| info.get(k).map_or_else(|| "-".to_owned(), Value::to_string);
-    format!(
-        "rateLimitType={} status={} utilization={} resetsAt={}",
-        pick("rateLimitType"),
-        pick("status"),
-        pick("utilization"),
-        pick("resetsAt")
-    )
-}
-
-/// Whether `params.rateLimits.limitId` exists · what it is (the value is shown only when it is a short identifying word).
-fn codex_limit_id(line: &str) -> String {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return "non-json".to_owned();
-    };
-    match value.pointer("/params/rateLimits/limitId") {
-        None => "ABSENT (field missing)".to_owned(),
-        Some(Value::Null) => "null".to_owned(),
-        Some(Value::String(id))
-            if id.len() <= 40
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') =>
-        {
-            format!("{id:?}")
-        }
-        Some(other) => format!("present but not a short id ({})", shape(other, None)),
     }
 }
 

@@ -1376,9 +1376,6 @@ mod tests {
         fn exited(&self) -> io::Result<bool> {
             Ok(self.proc.exited.load(Ordering::SeqCst))
         }
-        fn wait_exit(&self, _: Duration) -> io::Result<bool> {
-            self.exited()
-        }
         fn facts(&self) -> &ProcessFacts {
             &self.facts
         }

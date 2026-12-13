@@ -17,7 +17,7 @@ use engram_dashboard_base::panic::uncontained;
 
 use crate::backend::TurnClassifier;
 use crate::inputs_pending::InputsPendingTable;
-use crate::queued_input::{QueuedInputs, RowPhase};
+use crate::queued_input::QueuedInputs;
 use crate::turn::{TurnEndKind, TurnObservations, TurnSignal};
 use crate::types::{
     AgentId, AgentStatus, DropCause, OutputChunk, OutputEvent, OutputFrame, OutputPayload,
@@ -29,11 +29,10 @@ type OnTerminalHook = Box<dyn Fn(TerminalReason) + Send + Sync>;
 
 /// The cap of the diagnostic stream buffer — it holds only this much of this incarnation's stderr, counted **from the end**.
 ///
-/// ★Not the output ring — do not merge them★: the ring is consumed by the terminal screen and the stream-json parser **together**, so
-///   stderr mixed in would wedge a non-JSON line into NDJSON, breaking the parser and leaking diagnostics onto the screen (grounds: the
-///   ADR-0044 comment in `transport::stdio`).
-/// ★Size★: the only reader is activation-failure classification (`AgentManager` early decision), looking for claude's one-line diagnostic
-///   text; a few KB keeps it from being pushed out by later output. ★Do not remove the cap★ — the buffer grows for the session's life and
+/// ★Not the output ring — do not merge them★: the ring is the screen's and replay's, so stderr mixed in would leak diagnostics onto the
+///   screen.
+/// ★Size★: the only reader is activation-failure classification (`AgentManager` early decision), looking for a harness's one-line
+///   diagnostic text; a few KB keeps it from being pushed out by later output. ★Do not remove the cap★ — the buffer grows for the session's life and
 ///   an agent spewing progress logs would leak memory.
 // ADR-0172
 pub(crate) const DIAGNOSTIC_CAP_BYTES: usize = 8 * 1024;
@@ -110,8 +109,6 @@ struct ListStep {
     classify_at: Option<usize>,
     /// This event emptied the registry — with that seq write 「became empty」 and ring the doorbell (outside the lock, after turn observation).
     drained_at: Option<u64>,
-    /// This span was the first to reduce this incarnation's 「acceptance-impossible finding」 — leave the decision log once outside the lock.
-    ack_unavailable_judged: bool,
 }
 
 /// One set of turn-observation wiring (ADR-0113) — the table (where to accumulate) and the classifier (what is a signal) are always
@@ -234,40 +231,6 @@ impl OutputCore {
         *self.on_terminal.lock().expect("on_terminal poisoned") = Some(hook);
     }
 
-    /// ADR-0079: on a resume spawn, **seed** the replay buffer with past events restored from the `.jsonl` transcript.
-    ///
-    /// ★seed-before-publish invariant (ADR-0079, load-bearing)★: manager.spawn_session calls this **before inserting this core into the
-    ///   sessions map** (before the session is observable). Subscribe and emit both go through the sessions map lookup (get_session), so
-    ///   before the insert no other thread can reach this core —
-    ///   closing the windows where a reconnecting subscription during seeding replays an empty Ring (seed does not fanout → past lost
-    ///   permanently) or a concurrent emit scrambles seq (Ring order [0,2,1]). Before the insert is naturally before the pump starts — no
-    ///   subscribers or live events yet.
-    ///
-    /// ★No fanout (seed-time property)★: unlike emit it sends to no subscribers — none exist yet, and seed is a "buffer pre-load"
-    ///   delivered only through the replay path (subscribe→replay). It takes only the replay lock briefly, pushes to the Ring and advances
-    ///   seq (ADR-0006 lock discipline — the subscribers lock is not taken).
-    ///
-    /// ★seq continuity★: each seeded event gets seq via `seq.fetch_add(1)` like emit, so the first live emit continues at last seed seq +
-    ///   1 (no gap or duplicate). It does not touch finalize · status (ADR-0005 — seed is not a terminal transition).
-    ///
-    /// ★Does not touch turn observation — do not revive (ADR-0113)★: the transcript is a **past record** possibly cut mid-turn (killed
-    ///   incarnation), ending with progress signals and no end signal; fed as observation, the new incarnation would be "in turn" and that
-    ///   turn's end **never comes**, stalling consumers waiting on it (mail
-    ///   parking, etc.). Observation starts only from live emit.
-    pub fn seed(&self, events: Vec<OutputEvent>) {
-        let mut replay = self.replay.lock().expect("replay poisoned");
-        for event in events {
-            debug_assert_not_list_event(&event);
-            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-            let cost_bytes = estimate_cost_bytes(&event);
-            replay.push(StoredOutput {
-                seq,
-                event,
-                cost_bytes,
-            });
-        }
-    }
-
     /// **payload-generic (S15 B4)** — takes every OutputEvent variant (console bytes + structured), stores it in the Ring and fans out
     ///   payload-generically (ADR-0002, no assumption on output kind).
     ///
@@ -276,57 +239,33 @@ impl OutputCore {
     /// - The replay lock and subscribers lock are not held at the same time (each briefly); holding both is an exception for subscribe
     ///   alone and strictly forbidden in emit.
     pub fn emit(&self, event: OutputEvent) {
-        self.emit_inner(event, true);
+        self.emit_inner(event);
     }
 
-    /// Emit the same event **exactly the same**, but ★do not count this line as 「evidence that this incarnation is in a turn」★ (nothing is
-    ///   written to ADR-0113's fact layer).
+    /// Emit **several items as one chunk**, the same as [`Self::emit`] would each, but ★do not count them as 「evidence that this
+    ///   incarnation is in a turn」★ (nothing is written to ADR-0113's fact layer) — ★and no other emit can slip in between★.
     ///
-    /// ★Why★: 「must be visible on screen」 and 「this incarnation is in a turn」 are different facts. A line of a **turn we never opened**
-    ///   that the peer leaks must be visible (dropping is silent loss), but recorded as progress, that turn's end — not ours — is blocked
-    ///   by the attribution gate and with nobody able to undo that fact mail stays blocked
-    ///   until the 30-minute fail-open valve.
-    /// ★An end that must move the turn table does not go through this door★ — it also skips the doorbell (`StatusSink::turn_ended`), so
-    ///   our turn's end sent here leaves the turn table at 「in turn」 and the waiting consumer unwoken. ★One exception, a screen-only
-    ///   boundary★ — a `TurnEnd{turn_id: None}` (③ below) turning off only the frontend's
-    ///   wait indicator where the turn table is already idle (nothing to write, no consumer to wake); through the normal door the
-    ///   classifier would fold it into a clean end and erase the earlier error end (`last_end_failed`), letting mail that should stay
-    ///   stopped flow. **This door writes nothing to the turn table — neither progress nor end.**
+    /// ★Why no observation★: 「must be visible on screen」 and 「this incarnation is in a turn」 are different facts — the ACP link's
+    ///   handshake history, a cancel hold's events and its synthetic end go here (`Route::Unobserved` in `acp/`); recorded as progress,
+    ///   mail stays blocked until the 30-minute fail-open valve. ★An end that must move the turn table does not go through this door★ — it
+    ///   also skips the doorbell (`StatusSink::turn_ended`). **This door writes nothing to the turn table — neither progress nor end.**
     /// ★Do not add cleanup callers (ADR-0127)★ — it writes no observation, so there is nothing to erase; `finish` + the finalize recheck
     ///   in `apply_turn_signal` (behind `emit` and `observe_turn_signal`) stay as they are.
-    /// ★Three callers, **all in `backend/codex/transport.rs`**★: ① unattributed lines the peer leaks (including a late receipt outside our
-    ///   turn, and its bubble) ② the user bubble the path synthesizes when idle (ADR-0127 — through the normal door the classifier records
-    ///   progress, so a rejected `turn/start` leaves a never-opened turn
-    ///   「in progress」) ③ the screen-only boundary after a receipt that arrived with no open turn (the exception above — ADR-0231).
-    ///   ★The past screen fetched as a page right after resume (ADR-0203) comes through [`Self::emit_batch_without_turn_observation`], not
-    ///   here★ — it must load as one chunk so the ring does not split it. It goes through a fanout door rather than `seed` **because the
-    ///   timing differs**: `seed` is right only before the session is on the
-    ///   registry, while that chunk comes after the handshake when subscribers may already be attached — a no-fanout door would leave them
-    ///   replaying an empty ring and **never seeing** the past screen.
-    // ADR-0113
-    // ADR-0127
-    pub(crate) fn emit_without_turn_observation(&self, event: OutputEvent) {
-        self.emit_inner(event, false);
-    }
-
-    /// Emit **several items as one chunk** through the same door — ★no other emit can slip in between★.
-    ///
-    /// ★Sole reason to exist = 「cannot slip in」★: single calls take the replay lock separately, so at each gap the pump's live emit can
-    ///   take a seq and a new line lands **in the middle** of the restored conversation (why ADR-0203's history restore uses this door).
-    ///   Consecutive seq within one lock span keeps the chunk contiguous in the ring.
+    /// ★「Cannot slip in」★: single calls take the replay lock separately, so at each gap the pump's live emit can take a seq and a new line
+    ///   lands **in the middle** of the restored conversation. Consecutive seq within one lock span keeps the chunk contiguous in the ring.
     /// ★★「Cannot slip in」 holds **only inside the ring** — not delivery★★: fanout happens after the lock is released (discipline:
     ///   [`Self::emit`]), so **already attached** subscribers can receive [chunk seq N] → [live seq N+k] → [chunk seq N+1]. The outcome is
     ///   **reordering on the frontend**, not discarding — it passes only `last+1`
     ///   to the view, holds frames after a gap and passes them in seq order once filled (`src/api/protocolClient.ts`, ADR-0231; past the
     ///   hold cap it returns to the buffer phase and asks for a full replay), so the screen stands in ring order and only wire arrival
     ///   order scrambles. ★**Later-attached** subscribers are unaffected★ (replay from the ring).
-    /// ★It cannot block a live line that arrived **before the chunk** either★. ★So what this door sells is only 「history is not split
-    ///   inside the ring」★ — delivery order and 「history at the very front」 need the live emit held at the producer side up to the gate (a
-    ///   queue with cap and overflow handling — **closed as not to be
-    ///   built**: ADR-0205; the limitation stays open).
+    /// ★It cannot block a live line that arrived **before the chunk** either★ — delivery order and 「history at the very front」 need the live
+    ///   emit held at the producer side up to the gate (a queue with cap and overflow handling — **closed as not to be built**: ADR-0205;
+    ///   the limitation stays open).
     /// ★Lock discipline as [`Self::emit`] (ADR-0006)★ — issue · push inside the replay lock, fanout without the lock on the subscribers
-    ///   snapshot, the two locks never together. ★Not touching observation · status · finalize is the same as the single-item door★
-    ///   (ADR-0005/0113/0127).
+    ///   snapshot, the two locks never together. Observation · status · finalize are not touched (ADR-0005/0113/0127).
+    // ADR-0113
+    // ADR-0127
     // ADR-0203
     // ADR-0205
     pub(crate) fn emit_batch_without_turn_observation(&self, events: Vec<OutputEvent>) {
@@ -357,7 +296,7 @@ impl OutputCore {
     }
 
     /// Send several lines through the subscribers snapshot without a lock — dead sinks are reaped in one go
-    /// the same way as the single-item door. The caller calls it after releasing the replay lock (ADR-0006).
+    /// the same way as [`Self::emit`]. The caller calls it after releasing the replay lock (ADR-0006).
     fn fan_out(&self, numbered: &[(u64, OutputEvent)]) {
         if numbered.is_empty() {
             return;
@@ -396,8 +335,8 @@ impl OutputCore {
         }
     }
 
-    /// Pass the usage observation the decoder yielded to the status sink — the output pump hands over the decoder's `take_usage` result as
-    ///   is ([`crate::transport::OutputDecoder::take_usage`]).
+    /// Pass usage observations to the status sink as is — the ACP link's worker hands over what the harness guest read from the
+    ///   adapter's usage metadata (`acp/worker.rs`).
     /// ★Touches no ring · seq · subscribers · turn observation★ — usage is account-level state, not this incarnation's output. ★Called
     ///   holding no lock at all★ — where the sink contract (non-blocking, non-reentrant) is trusted.
     pub(crate) fn report_usage(&self, observations: Vec<crate::usage::UsageObservation>) {
@@ -410,9 +349,9 @@ impl OutputCore {
         });
     }
 
-    fn emit_inner(&self, event: OutputEvent, observe_turn: bool) {
+    fn emit_inner(&self, event: OutputEvent) {
         let event = match event {
-            OutputEvent::QueuedInput(op) => return self.emit_list_event(op, observe_turn),
+            OutputEvent::QueuedInput(op) => return self.emit_list_event(op),
             other => other,
         };
         let cost_bytes = estimate_cost_bytes(&event);
@@ -421,12 +360,11 @@ impl OutputCore {
         //   matters (gap prevention)**: replay.push before fanout, so a subscribe slipping in between still receives this seq from replay
         //   (worst case dup, absorbed by the frontend's seq dedup); reversed, a gap occurs.
         //
-        // ★ADR-0079: issue seq inside the replay lock right before the push★ — the pump thread (transport stdio/pty) and write_input's
-        //   synthetic user-echo (session.rs) call emit concurrently; a `fetch_add` outside the lock gives N/N+1 yet lock-entry order can
+        // ★ADR-0079: issue seq inside the replay lock right before the push★ — the pump thread and the other emitters (the ACP link's
+        //   threads, the session's list events) call emit concurrently; a `fetch_add` outside the lock gives N/N+1 yet lock-entry order can
         //   flip, pushing N+1 before N and breaking the ring's seq ordering, and
         //    subscribe_from cuts the replay slice with `partition_point(|c| c.seq <= s)` (assuming ascending), so a non-monotonic ring
-        //   collapses replay slicing. Issue+push in one lock span makes lock acquisition order the seq order = the ring always monotonic
-        //   (seed() issues inside the lock too).
+        //   collapses replay slicing. Issue+push in one lock span makes lock acquisition order the seq order = the ring always monotonic.
         //    Ordering::Relaxed kept: the lock provides happens-before, the atomic is responsible only for uniqueness.
         let seq;
         {
@@ -439,9 +377,7 @@ impl OutputCore {
             });
         }
 
-        if observe_turn {
-            self.record_turn_signal(seq, &event);
-        }
+        self.record_turn_signal(seq, &event);
 
         let payload = match &event {
             OutputEvent::TerminalBytes(v) => OutputPayload::Bytes(v),
@@ -477,84 +413,31 @@ impl OutputCore {
         }
     }
 
-    /// The door for a list event (`QueuedInput`) — the single-item door's stages with registry reduction and the pending-list table write
+    /// The door for a list event (`QueuedInput`) — [`Self::emit`]'s stages with registry reduction and the pending-list table write
     ///   inserted.
     ///
-    /// ★Inside the replay lock (one span)★: seal → rewrite after decision → fill the `AckUnavailable` copy → issue · push · reduce →
-    ///   「became full」. The registry is fed in this span so registry = the reduced value of the ring prefix, and seal · rewrite decisions
-    ///   follow ring order (they do not read the atomic `DeliveryAck` — else ring replay and
-    ///   registry would see different orders).
+    /// ★Inside the replay lock (one span)★: seal → issue · push · reduce → 「became full」. The registry is fed in this span so registry =
+    ///   the reduced value of the ring prefix, and the seal decision follows ring order.
     /// ★Outside the lock★: turn observation (only the original event, not the rewritten) → 「became empty」 + doorbell → fanout. 「Empty」 is
-    ///   written **after** turn observation: the claude `Delivered` emptying the list is that turn's progress, so written inside the lock
+    ///   written **after** turn observation: a `Delivered` emptying the list is that turn's progress (to a classifier that counts it), so written inside the lock
     ///   there is a moment before the progress reaches the table when both facts say
     ///   「idle」 and mail asking about busyness gets folded into the user's turn. 「Filled」 is the opposite, inside the lock — delayed, mail
     ///   would read idle even after `Queued` stands in the ring and reach stdin before the user's text. A deferred 「empty」 does not
     ///   overwrite another thread's later 「filled」 (the table's seq rule).
     // ADR-0231
-    fn emit_list_event(&self, op: QueuedInputEvent, observe_turn: bool) {
+    fn emit_list_event(&self, op: QueuedInputEvent) {
         let step = {
             let mut replay = self.replay.lock().expect("replay poisoned");
             self.record_list_event(&mut replay, op)
         };
-        self.finish_list_step(step, observe_turn);
-    }
-
-    /// The door for a cancel request — the registry check and the `CancelRequested` record are **one replay span**.
-    ///
-    /// ★The pump's outcome (`Delivered`, etc.) cannot slip between check and record★: the registry changes only by the reduction inside
-    ///   the replay lock, so check-then-emit outside it would answer `Requested` for an item closed in that gap and even send the cancel
-    ///   line to the vendor. Here we record only when the check saw `Queued`.
-    // ADR-0231
-    pub(crate) fn emit_cancel_request(&self, id: &str) -> CancelRequest {
-        let step = {
-            let mut replay = self.replay.lock().expect("replay poisoned");
-            let phase = self
-                .queued_inputs
-                .lock()
-                .rows()
-                .iter()
-                .find(|row| row.id == id)
-                .map(|row| row.phase);
-            match phase {
-                None => return CancelRequest::NotListed,
-                Some(RowPhase::Cancelling { .. }) => return CancelRequest::AlreadyCancelling,
-                Some(RowPhase::Queued) => self.record_list_event(
-                    &mut replay,
-                    QueuedInputEvent::CancelRequested { id: id.to_owned() },
-                ),
-            }
-        };
-        self.finish_list_step(step, true);
-        CancelRequest::Recorded
-    }
-
-    /// The busyness the session classification reads — the pending-list table says 「full」 or turn observation says in a turn. It does not
-    ///   read the registry.
-    ///
-    /// ★Table first, turn observation later★: the `Delivered` emit emptying the list writes 「became empty」 **after** recording turn
-    ///   observation's progress, so a read in this order that saw 「empty」 also sees that progress; the reverse order, or reading the
-    ///   registry, would classify input arriving mid-emit as idle (「empty + no turn」).
-    /// ★An assembly without the table (harness) reads the list as always empty★ — only turn observation remains.
-    // ADR-0231
-    pub(crate) fn classified_input_busy(&self) -> bool {
-        pending_then_in_turn(self)
+        self.finish_list_step(step);
     }
 
     /// Finish one span of a list event outside the lock — turn observation → 「became empty」 + doorbell → fanout.
-    fn finish_list_step(&self, step: ListStep, observe_turn: bool) {
-        if step.ack_unavailable_judged {
-            // ADR-0231: the old-CLI decision is once per incarnation (one span where the registry's finding marker goes false → true).
-            tracing::info!(
-                agent = %self.id,
-                epoch = self.epoch,
-                "ack-unavailable decision — this incarnation takes today's path without a waiting list"
-            );
-        }
-        if observe_turn {
-            if let Some(at) = step.classify_at {
-                let (seq, event) = &step.numbered[at];
-                self.record_turn_signal(*seq, event);
-            }
+    fn finish_list_step(&self, step: ListStep) {
+        if let Some(at) = step.classify_at {
+            let (seq, event) = &step.numbered[at];
+            self.record_turn_signal(*seq, event);
         }
         if let Some(seq) = step.drained_at {
             self.write_drained(seq);
@@ -563,16 +446,13 @@ impl OutputCore {
     }
 
     /// The list stage inside the replay lock span. The caller holds the replay lock.
-    // ADR-0231: lock order = (session `input_order` →) replay → registry → pending-list table. The registry guard is taken only inside
-    //   this replay span, the table is a leaf, and `StatusSink` is called holding no lock (`write_drained`). A place taking the registry
-    //   first and waiting for replay would deadlock — registry-only readers
-    //   (list query · cancel validation of the path policy) take only the registry lock and do not emit, and the session classification's
-    //   cancel validation reads under the replay lock (`emit_cancel_request`).
+    // ADR-0231: lock order = replay → registry → pending-list table. The registry guard is taken only inside this replay span, the table
+    //   is a leaf, and `StatusSink` is called holding no lock (`write_drained`). A place taking the registry first and waiting for replay
+    //   would deadlock — registry-only readers (list query · cancel validation) take only the registry lock and do not emit.
     fn record_list_event(&self, replay: &mut Ring, op: QueuedInputEvent) -> ListStep {
         let mut registry = self.queued_inputs.lock();
         let was_empty = registry.is_empty();
-        let was_judged = registry.ack_unavailable_seen();
-        // The seal comes before the rewrite — a `Queued` after termination is not a receipt but a drop.
+        // A `Queued` after termination is not a receipt but a drop.
         let (events, classify_at) = match op {
             QueuedInputEvent::Queued { id, .. } if self.sealed.load(Ordering::Relaxed) => {
                 // This is a place where the user's text is dropped without delivery, so we leave a trace — the body is not put in (id only).
@@ -590,27 +470,10 @@ impl OutputCore {
                     None,
                 )
             }
-            // A `Queued` after the finding is closed on the spot as a receipt — the reason we chain an `AckUnavailable` carrying the copy
-            //   rather than a `Delivered`:
-            //   even if the ring cap cuts between the two lines, the closing line holds the body.
-            queued @ QueuedInputEvent::Queued { .. } if registry.ack_unavailable_seen() => (
-                vec![
-                    queued,
-                    QueuedInputEvent::AckUnavailable {
-                        delivered: Vec::new(),
-                    },
-                ],
-                Some(0),
-            ),
             other => (vec![other], Some(0)),
         };
         let mut numbered = Vec::with_capacity(events.len());
-        for mut op in events {
-            // ★The core always fills the copy★ (the decoder emits it empty) — the open item **before** the reduction is the item that reduction
-            //   closes with a receipt.
-            if let QueuedInputEvent::AckUnavailable { delivered } = &mut op {
-                *delivered = registry.open_copies();
-            }
+        for op in events {
             let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             registry.reduce(seq, &op);
             let event = OutputEvent::QueuedInput(op);
@@ -623,7 +486,6 @@ impl OutputCore {
             numbered.push((seq, event));
         }
         let now_empty = registry.is_empty();
-        let ack_unavailable_judged = !was_judged && registry.ack_unavailable_seen();
         drop(registry);
 
         let last_seq = numbered
@@ -638,14 +500,12 @@ impl OutputCore {
                 }
             }
             (false, true) => drained_at = Some(last_seq),
-            // A rewrite after the decision is empty → empty — nobody sees the moment the list was full, so there is nothing to write or ring.
             _ => {}
         }
         ListStep {
             numbered,
             classify_at,
             drained_at,
-            ack_unavailable_judged,
         }
     }
 
@@ -696,12 +556,12 @@ impl OutputCore {
         // ★ADR-0113 turn observation★: update the table **before fanout · notification** — the consumer notified queries the table at once
         //   (doorbell→flush), so reversed it would see the pre-update value. The table update takes only its own lock briefly (not the
         //   core lock); the notification follows after releasing it.
-        // ★Carry the **output order (seq)** on the signal★: two emit callers (the pump · the injection thread that produced the input
-        //   echo) running in parallel can flip the table's apply order against emission order; seq is issued inside the replay lock
+        // ★Carry the **output order (seq)** on the signal★: two emit callers (the pump · another emitting thread, such as the ACP
+        //   link's) running in parallel can flip the table's apply order against emission order; seq is issued inside the replay lock
         //   and is the **canonical output order**, so the table filters late signals with it (turn.rs).
         self.turn.table.observe(self.id, self.epoch, seq, signal);
-        // ★A late emit after termination must not revive a ghost entry (load-bearing)★: while the injection thread is blocked on the
-        //   transport write, the pump can pass EOF→`finish` and empty the table, and the echo waking afterwards recreates the entry
+        // ★A late emit after termination must not revive a ghost entry (load-bearing)★: while another emitter is blocked (on a
+        //   transport write, say), the pump can pass EOF→`finish` and empty the table, and that emitter's late emit recreates the entry
         //   with the **same epoch** (the table's drop-smaller-epochs rule cannot stop it) — it never gets an end signal.
         //   ★What creates the order = **the table's mutex** (do not delete this argument)★: it puts our insert and `finish`'s forget
         //   in a **total order**. Forget first: forget's unlock (release) synchronizes-with our lock (acquire), so the `finalized`
@@ -1098,7 +958,7 @@ impl OutputCore {
         buf.push('\n');
         if buf.len() > DIAGNOSTIC_CAP_BYTES {
             // ★Push the cut position up to a **char boundary**★: byte-only cutting splits a multibyte character, breaks the `String`
-            //   invariant and `drain` panics — it hits when Korean · emoji are mixed into claude's diagnostics.
+            //   invariant and `drain` panics — it hits when Korean · emoji are mixed into a harness's diagnostics.
             let cut = buf.ceil_char_boundary(buf.len() - DIAGNOSTIC_CAP_BYTES);
             buf.drain(..cut);
         }
@@ -1167,7 +1027,7 @@ mod diagnostic_tests {
     /// Even past the cap the **latest line stays**, and no multibyte character is split.
     ///
     /// ★The latter is the panic regression★: byte-position cutting breaks the `String` invariant and `drain` panics (Korean · emoji in
-    ///   claude's diagnostics). That panic happens on the stderr drain thread (outside the containment marker), so in the production
+    ///   a harness's diagnostics). That panic happens on the stderr drain thread (outside the containment marker), so in the production
     ///   process a hook ends the daemon (ADR-0292) — in a test build without the hook
     /// only diagnostic capture silently dies.
     #[test]
@@ -1218,7 +1078,7 @@ pub struct StoredOutput {
     pub cost_bytes: usize,
 }
 
-/// A list event enters the ring only through the single-item door that feeds the registry (the `emit` family) — via `seed` or the chunk
+/// A list event enters the ring only through the single-item door that feeds the registry (the `emit` family) — via the chunk
 ///   door the registry would no longer be the ring prefix's reduced value (that line would stand only in the ring, unknown to the registry).
 // ADR-0231
 fn debug_assert_not_list_event(event: &OutputEvent) {
@@ -1228,58 +1088,12 @@ fn debug_assert_not_list_event(event: &OutputEvent) {
     );
 }
 
-/// The answer of [`OutputCore::emit_cancel_request`] — the result of seeing the registry check and record in one replay span.
-// ADR-0231
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CancelRequest {
-    /// It was `Queued` — `CancelRequested` was put in the ring. The vendor cancel line is written by the caller.
-    Recorded,
-    /// It is already waiting for cancel — nothing was put in (idempotent).
-    AlreadyCancelling,
-    /// It is not in the list (unknown · already resolved) — nothing was put in.
-    NotListed,
-}
-
-/// The two tables the session classification reads — one name per read. The order is decided in one place, [`pending_then_in_turn`], not
-///   by the caller (no room to swap the two reads at the call site).
-// ADR-0231
-trait BusyReads {
-    /// Did the pending-list table record this incarnation as 「full」. An assembly without the table (harness) is `false`.
-    fn read_pending_listed(&self) -> bool;
-    /// Did the turn-observation table record this incarnation as in a turn.
-    fn read_in_turn(&self) -> bool;
-}
-
-impl BusyReads for OutputCore {
-    fn read_pending_listed(&self) -> bool {
-        self.inputs_pending
-            .as_ref()
-            .and_then(|table| table.get(self.id, self.epoch))
-            .unwrap_or(false)
-    }
-
-    fn read_in_turn(&self) -> bool {
-        self.turn.table.is_in_turn(self.id, self.epoch)
-    }
-}
-
-/// Do the session classification's two reads **in this order** — if the pending-list table is true, turn observation is not read. Grounds:
-///   [`OutputCore::classified_input_busy`].
-// ADR-0231
-fn pending_then_in_turn(reads: &impl BusyReads) -> bool {
-    reads.read_pending_listed() || reads.read_in_turn()
-}
-
 /// An **eviction-budget** size approximation of an OutputEvent.
 ///
 /// ★Why an approximation (TRD core)★: the core cannot serialize (ADR-0003 — wire conversion is the daemon adapter's), so no exact wire
 ///   byte count; but counting large `args_json` · `json` (Structured) events as "count 1" would bypass the max_bytes (2MB) cap and let the
 ///   buffer grow without bound. So we approximate the **sum of byte lengths of the payload
 /// string fields** for the budget — for eviction decisions only, not the exact serialized size (tag · delimiter · escape overhead ignored).
-/// ★`pub(crate)` because **someone outside the ring must be able to count 「this much fills the ring」**★: a backend that **requests**
-///   restored history from the peer (codex app-server) decides how many items to fetch, the ceiling is [`REPLAY_MAX_BYTES`] ·
-///   [`REPLAY_MAX_EVENTS`] and this function is the weight axis; another axis would fetch more
-/// than the ring keeps (cost) or less than it can load (screen loss). (ADR-0203)
 pub(crate) fn estimate_cost_bytes(event: &OutputEvent) -> usize {
     match event {
         OutputEvent::TerminalBytes(v) => v.len(),
@@ -1351,8 +1165,7 @@ pub struct Ring {
     max_events: usize,
 }
 
-/// The byte ceiling of the ring. ★A constant for the same reason as [`estimate_cost_bytes`]★ — a backend requesting history decides 「this
-///   much is enough to receive」 with it (ADR-0203); the ring itself uses it only in [`Ring::new`] below.
+/// The byte ceiling of the ring — the ring uses it in [`Ring::new`] below.
 /// ★Change with the web★: `src/api/protocolClient.ts` `VIEW_BUFFER_MAX_*` are 2× the two ring ceilings and `HELD_MAX_*` stay below them.
 pub(crate) const REPLAY_MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -1557,8 +1370,8 @@ mod tests {
 
     // ── ADR-0113: emit → turn observation table + turn end push ───────────────────────────────────
 
-    /// A core with the table + claude classifier plugged in (same shape as the production spawn_session wiring — taken through the same
-    ///   dispatch).
+    /// A core with the table + the stand-in harness's classifier plugged in (same shape as the production spawn_session
+    ///   wiring — taken through the same dispatch).
     fn core_with_turns(
         status_sink: Arc<dyn StatusSink>,
         epoch: u32,
@@ -1573,12 +1386,12 @@ mod tests {
             TurnWiring::new(
                 turns.clone(),
                 crate::backend::turn_classifier(
-                    crate::backend::native::native_harness(&AgentLaunch::harness(
+                    crate::backend::stand_in::harness_for(&AgentLaunch::harness(
                         "claude",
                         AgentOutputFormat::StreamJson,
                         vec![],
                     ))
-                    .expect("a native launch"),
+                    .expect("a stand-in launch"),
                 ),
             ),
         );
@@ -1741,7 +1554,7 @@ mod tests {
     ///   written (test only).
     static PARK_ERROR: Mutex<Option<Park>> = Mutex::new(None);
 
-    /// Error line = `Failed` (caught) · input echo = progress · turn end = clean end.
+    /// Error line = `Failed` (caught) · a structured line = progress · turn end = clean end.
     fn classify_parking_error(event: &OutputEvent) -> Option<TurnSignal> {
         use crate::turn::TurnEndKind;
         match event {
@@ -1790,7 +1603,7 @@ mod tests {
         entered_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the seq of the error line was held after being issued");
-        // The injection thread's input echo.
+        // A second emitting thread's progress line.
         core.emit(OutputEvent::Structured {
             kind: "user".into(),
             json: "{}".into(),
@@ -1833,7 +1646,7 @@ mod tests {
         let sink = MockSink::new();
         core.subscribe(sink.clone());
 
-        core.emit_without_turn_observation(delta());
+        core.emit_batch_without_turn_observation(vec![delta()]);
         assert_eq!(
             turns.get(id, 3),
             None,
@@ -1922,12 +1735,12 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         let turns = Arc::new(TurnObservations::new());
         let classify = crate::backend::turn_classifier(
-            crate::backend::native::native_harness(&AgentLaunch::harness(
+            crate::backend::stand_in::harness_for(&AgentLaunch::harness(
                 "claude",
                 AgentOutputFormat::StreamJson,
                 vec![],
             ))
-            .expect("a native launch"),
+            .expect("a stand-in launch"),
         );
         let wiring = |t: &Arc<TurnObservations>| TurnWiring::new(t.clone(), classify);
 
@@ -2012,21 +1825,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn seed_never_bootstraps_turn_observation_from_a_transcript() {
-        let sink = MockStatusSink::new();
-        let (core, turns, id) = core_with_turns(sink.clone(), 0);
-        core.seed(vec![delta(), message_done(), delta()]);
-        assert_eq!(turns.get(id, 0), None, "seed is not an observation");
-        assert!(
-            sink.turn_ends().is_empty(),
-            "seed emits no notification either"
-        );
-        // Observation starts from live emit (it is not that seed blocks observation either).
-        core.emit(delta());
-        assert!(turns.is_in_turn(id, 0));
-    }
-
     /// The chunk door's basic contract — it enters the ring, goes out **in order** to attached subscribers, and seq continues.
     #[test]
     fn a_batch_lands_in_the_ring_and_fans_out_in_order() {
@@ -2058,8 +1856,8 @@ mod tests {
         assert_eq!(sink.seqs(), vec![0]);
     }
 
-    /// Like the single-item door, the chunk door **writes no observation** — if a past record made the new incarnation 「in a turn」,
-    /// the end of that turn would never come (ADR-0113/0127 · the same discipline `seed` kept).
+    /// The chunk door **writes no observation** — if a past record made the new incarnation 「in a turn」, the end of that turn would
+    /// never come (ADR-0113/0127).
     #[test]
     fn a_batch_never_bootstraps_turn_observation() {
         let sink = MockStatusSink::new();
@@ -2191,80 +1989,6 @@ mod tests {
             assert!(!ev[1].2);
             assert_eq!(ev[1].1, b"raw");
         }
-    }
-
-    #[test]
-    fn seed_pushes_to_ring_in_order_without_fanout_then_live_seq_continues() {
-        let core = new_core(MockStatusSink::new());
-
-        // (1) Seed 3 past events with no subscribers (= imitating the .jsonl restore on resume).
-        core.seed(vec![
-            OutputEvent::Structured {
-                kind: "user".into(),
-                json: r#"{"type":"text","text":"past question"}"#.into(),
-            },
-            OutputEvent::TextDelta {
-                text: "past answer".into(),
-                turn_id: None,
-                message_id: None,
-            },
-            OutputEvent::MessageDone {
-                turn_id: None,
-                message_id: None,
-            },
-        ]);
-
-        // Check they were loaded into the Ring in order as seq 0,1,2 (snapshot converts only TerminalBytes, so seq is verified through
-        // the late subscriber replay below — snapshot() skips structured events).
-        let late = MockSink::new();
-        core.subscribe(late.clone());
-        assert_eq!(
-            late.seqs(),
-            vec![0, 1, 2],
-            "the 3 seeded past items must be in the Ring in order as seq 0,1,2 and be delivered by replay"
-        );
-
-        core.emit(OutputEvent::TextDelta {
-            text: "new live token".into(),
-            turn_id: None,
-            message_id: None,
-        });
-        assert_eq!(
-            late.seqs(),
-            vec![0, 1, 2, 3],
-            "the seq of a live emit after the seed must continue from the seed's last+1 (no gaps, no duplicates)"
-        );
-    }
-
-    #[test]
-    fn seed_does_not_fanout_to_existing_subscriber() {
-        let core = new_core(MockStatusSink::new());
-        // (An abnormal order, but for defensive verification) attach a subscriber first and then seed.
-        let sink = MockSink::new();
-        core.subscribe(sink.clone());
-
-        core.seed(vec![OutputEvent::TextDelta {
-            text: "seed".into(),
-            turn_id: None,
-            message_id: None,
-        }]);
-
-        assert_eq!(
-            sink.len(),
-            0,
-            "seed must not fan out to existing subscribers"
-        );
-
-        core.emit(OutputEvent::TextDelta {
-            text: "live".into(),
-            turn_id: None,
-            message_id: None,
-        });
-        assert_eq!(
-            sink.seqs(),
-            vec![1],
-            "only live emits fan out, and the seq follows the seed"
-        );
     }
 
     #[test]
@@ -2813,9 +2537,9 @@ mod queued_tests {
     use std::cell::RefCell;
     use std::sync::mpsc;
 
-    use crate::queued_input::{CancelAnswer, QueuedRow, Registry, RowPhase};
+    use crate::queued_input::{QueuedRow, Registry};
     use crate::turn::TurnEndKind;
-    use crate::types::{AgentInfo, DeliveredCopy, SinkError};
+    use crate::types::{AgentInfo, SinkError};
 
     const EPOCH: u32 = 5;
     /// The cap for test threads waiting on each other — past it, the test fails instead of hanging.
@@ -2849,12 +2573,6 @@ mod queued_tests {
         OutputEvent::QueuedInput(QueuedInputEvent::AckUnavailable {
             delivered: Vec::new(),
         })
-    }
-    fn copy(id: &str, text: &str) -> DeliveredCopy {
-        DeliveredCopy {
-            id: id.into(),
-            text: text.into(),
-        }
     }
     fn ended(id: &str) -> QueuedInputEvent {
         QueuedInputEvent::Dropped {
@@ -2938,15 +2656,15 @@ mod queued_tests {
         }
     }
 
-    fn claude_classifier() -> TurnClassifier {
+    fn stand_in_classifier() -> TurnClassifier {
         use crate::profile::{AgentLaunch, AgentOutputFormat};
         crate::backend::turn_classifier(
-            crate::backend::native::native_harness(&AgentLaunch::harness(
+            crate::backend::stand_in::harness_for(&AgentLaunch::harness(
                 "claude",
                 AgentOutputFormat::StreamJson,
                 vec![],
             ))
-            .expect("a native launch"),
+            .expect("a stand-in launch"),
         )
     }
 
@@ -3036,7 +2754,7 @@ mod queued_tests {
     #[test]
     fn the_registry_snapshot_is_the_reduction_of_the_ring_prefix_it_names() {
         let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
+        let core = fx.core(Arc::new(Quiet), stand_in_classifier());
         let stop = Arc::new(AtomicBool::new(false));
 
         let reader = {
@@ -3112,7 +2830,7 @@ mod queued_tests {
     #[test]
     fn without_list_events_the_snapshot_has_no_seq() {
         let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
+        let core = fx.core(Arc::new(Quiet), stand_in_classifier());
         assert_eq!(core.queued_inputs().snapshot(), (vec![], None));
         core.emit(delta());
         assert_eq!(core.queued_inputs().snapshot(), (vec![], None));
@@ -3155,7 +2873,7 @@ mod queued_tests {
             lines: Mutex::new(Vec::new()),
         });
         let fx = Fixture::new();
-        let core = fx.core(log.clone(), claude_classifier());
+        let core = fx.core(log.clone(), stand_in_classifier());
         core.emit(queued("a", "A"));
         core.emit(queued("b", "B"));
         core.emit(cancel_requested("b"));
@@ -3199,7 +2917,7 @@ mod queued_tests {
     #[test]
     fn a_queued_after_finish_lands_in_the_ring_as_agent_ended() {
         let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
+        let core = fx.core(Arc::new(Quiet), stand_in_classifier());
         core.finish(TerminalReason::Killed);
         let sink = Recorder::new();
         core.subscribe(sink.clone());
@@ -3217,7 +2935,7 @@ mod queued_tests {
     #[test]
     fn finish_synthesis_and_seal_are_one_lock_section() {
         let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
+        let core = fx.core(Arc::new(Quiet), stand_in_classifier());
         let (ready_tx, ready_rx) = mpsc::channel();
         let emitter = {
             let core = core.clone();
@@ -3277,135 +2995,6 @@ mod queued_tests {
         );
     }
 
-    // ── Rewriting after the decision · copy ─────────────────────────────────────────────────────────────
-
-    /// A `Queued` that stood before the finding is written as is and the finding moves it · a `Queued` after the finding is a `Queued` +
-    ///   an `AckUnavailable`
-    /// carrying one copy of that item (two seqs) — the registry result is a receipt and the list was never full.
-    #[test]
-    fn a_queued_after_the_ack_verdict_is_closed_by_its_own_copy_in_the_same_lock() {
-        let fx = Fixture::new();
-        let probe = fx.probe();
-        let core = fx.core(probe.clone(), claude_classifier());
-        core.emit(queued("a", "A"));
-        core.emit(ack_unavailable());
-        assert_eq!(fx.pending(), Some(false));
-
-        core.emit(queued("b", "B"));
-
-        let queued_op = |id: &str, text: &str| QueuedInputEvent::Queued {
-            id: id.into(),
-            text: text.into(),
-        };
-        let ack_op = |copies| QueuedInputEvent::AckUnavailable { delivered: copies };
-        assert_eq!(
-            ring_ops(&core),
-            vec![
-                (0, queued_op("a", "A")),
-                (1, ack_op(vec![copy("a", "A")])),
-                (2, queued_op("b", "B")),
-                (3, ack_op(vec![copy("b", "B")])),
-            ]
-        );
-        let registry = core.queued_inputs().lock();
-        assert!(registry.is_empty());
-        assert_eq!(registry.tombstone("b"), Some(false), "closed as accepted");
-        assert_eq!(registry.as_of_seq(), Some(3));
-        drop(registry);
-        assert_eq!(fx.pending(), Some(false));
-        assert_eq!(
-            probe.drains().len(),
-            1,
-            "a rewrite from empty → empty does not ring the doorbell"
-        );
-    }
-
-    #[test]
-    fn the_seal_comes_before_the_ack_rewrite() {
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
-        core.emit(ack_unavailable());
-        core.finish(TerminalReason::Killed);
-
-        core.emit(queued("c", "C"));
-
-        let ops = ring_ops(&core);
-        assert_eq!(ops.len(), 2);
-        assert_eq!(
-            ops[1],
-            (1, ended("c")),
-            "a Queued after the seal is a drop, not an acceptance"
-        );
-    }
-
-    /// Into a finding the decoder emitted empty, the core fills the copies of the items that reduction closes with a receipt (`Queued` ·
-    ///   cancel-pending could not be removed · no response) in list order — none closed by cancel · what the decoder filled is overwritten
-    ///   · the ring weight counts the copy body.
-    #[test]
-    fn the_core_fills_the_ack_copies_from_the_rows_it_closes_as_delivered() {
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
-        core.emit(queued("a", "AAAA"));
-        core.emit(queued("b", "BBBB"));
-        core.emit(cancel_requested("b"));
-        core.emit(queued("c", "CCCC"));
-        core.emit(cancel_requested("c"));
-        core.emit(cancel_answered("c", false));
-        core.emit(queued("d", "DDDD"));
-        core.emit(cancel_requested("d"));
-        core.emit(cancel_answered("d", true));
-        assert_eq!(
-            rows(&core)
-                .iter()
-                .map(|r| (r.id.as_str(), r.phase))
-                .collect::<Vec<_>>(),
-            vec![
-                ("a", RowPhase::Queued),
-                (
-                    "b",
-                    RowPhase::Cancelling {
-                        answer: CancelAnswer::Unanswered,
-                        vendor_closed: false
-                    }
-                ),
-                (
-                    "c",
-                    RowPhase::Cancelling {
-                        answer: CancelAnswer::NotRemoved,
-                        vendor_closed: false
-                    }
-                ),
-            ]
-        );
-
-        core.emit(OutputEvent::QueuedInput(QueuedInputEvent::AckUnavailable {
-            delivered: vec![copy("zz", "what the decoder filled")],
-        }));
-
-        let stored = ring(&core).pop().expect("settled");
-        let filled = QueuedInputEvent::AckUnavailable {
-            delivered: vec![copy("a", "AAAA"), copy("b", "BBBB"), copy("c", "CCCC")],
-        };
-        assert!(
-            matches!(&stored.event, OutputEvent::QueuedInput(op) if *op == filled),
-            "the copy is not the list-order body of the closed entry: {:?}",
-            stored.event
-        );
-        assert_eq!(
-            stored.cost_bytes,
-            estimate_cost_bytes(&OutputEvent::QueuedInput(filled))
-        );
-        assert!(stored.cost_bytes > estimate_cost_bytes(&ack_unavailable()));
-        let registry = core.queued_inputs().lock();
-        assert!(registry.is_empty());
-        assert_eq!(
-            registry.tombstone("zz"),
-            None,
-            "an overwritten decoder copy is not reduced"
-        );
-        assert!(registry.ack_unavailable_seen());
-    }
-
     // ── Turn observation guard ─────────────────────────────────────────────────────────────────────────
 
     thread_local! {
@@ -3415,18 +3004,14 @@ mod queued_tests {
     fn record_classified(event: &OutputEvent) -> Option<TurnSignal> {
         let label = match event {
             OutputEvent::QueuedInput(QueuedInputEvent::Queued { id, .. }) => format!("Queued {id}"),
-            OutputEvent::QueuedInput(QueuedInputEvent::AckUnavailable { .. }) => {
-                "AckUnavailable".into()
-            }
             other => format!("{other:?}"),
         };
         CLASSIFIED.with(|c| c.borrow_mut().push(label));
         None
     }
 
-    /// Events the core rewrote or built (the seal's `Dropped` · the `AckUnavailable` chained after a decision · terminal synthesis) do not
-    ///   pass through
-    /// the classifier — they are not facts of vendor output. The original event (including the decoder's finding) passes.
+    /// Events the core rewrote or built (the seal's `Dropped` · terminal synthesis) do not pass through the classifier — they are not facts
+    ///   of vendor output.
     #[test]
     fn events_the_core_writes_itself_never_reach_the_turn_classifier() {
         let classified = || CLASSIFIED.with(|c| std::mem::take(&mut *c.borrow_mut()));
@@ -3448,28 +3033,14 @@ mod queued_tests {
             vec!["Queued x"],
             "the exit synthesis and seal went through the classifier"
         );
-
-        // Rewriting after the decision — only the original event (including the decoder's finding) passes.
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), record_classified);
-        core.emit(queued("a", "A"));
-        core.emit(ack_unavailable());
-        core.emit(queued("b", "B"));
-        assert_eq!(ring_ops(&core).len(), 4);
-        assert_eq!(
-            classified(),
-            vec!["Queued a", "AckUnavailable", "Queued b"],
-            "the AckUnavailable that follows the decision went through the classifier"
-        );
     }
 
-    /// With the production claude classifier — except for the receipt (`Delivered`), list events do not turn on turn observation
-    ///   (including rewritten events).
+    /// With a classifier that counts the receipt (`Delivered`) as progress — the other list events do not turn on turn observation.
     #[test]
     fn list_events_other_than_delivered_never_turn_on_the_turn_observation() {
         let fx = Fixture::new();
         let probe = fx.probe();
-        let core = fx.core(probe.clone(), claude_classifier());
+        let core = fx.core(probe.clone(), stand_in_classifier());
         core.emit(queued("a", "A"));
         core.emit(cancel_requested("a"));
         core.emit(cancel_answered("a", false));
@@ -3514,7 +3085,7 @@ mod queued_tests {
             }
         }
         let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
+        let core = fx.core(Arc::new(Quiet), stand_in_classifier());
         let sink = Arc::new(ReadsPendingOnQueued {
             id: uuid::Uuid::new_v4(),
             agent: fx.id,
@@ -3540,14 +3111,14 @@ mod queued_tests {
         assert_eq!(probe.drains(), vec![(Some(false), false)]);
     }
 
-    /// The claude `Delivered` that empties the list (progress of the drain turn) — at the moment the table turns false, turn observation
+    /// A `Delivered` that empties the list (progress of the drain turn, as the stand-in classifier counts it) — at the moment the table turns false, turn observation
     ///   is already progress.
     /// An observer reading nonstop in the same order as the adapter (table first, turn observation later) never sees 「both idle」 even once.
     #[test]
-    fn a_draining_claude_delivery_is_never_observed_idle_on_both_facts() {
+    fn a_draining_delivery_is_never_observed_idle_on_both_facts() {
         let fx = Fixture::new();
         let probe = fx.probe();
-        let core = fx.core(probe.clone(), claude_classifier());
+        let core = fx.core(probe.clone(), stand_in_classifier());
         let stop = Arc::new(AtomicBool::new(false));
         let (filled_tx, filled_rx) = mpsc::channel();
         let observer = {
@@ -3580,19 +3151,12 @@ mod queued_tests {
         assert_eq!(probe.drains(), vec![(Some(false), true)]);
     }
 
-    /// A door that does not pass through turn observation also, when it empties the list, writes and rings right after releasing the lock
-    ///   · a terminal synthesis chunk
-    /// does not ring even if it empties the list and only reaps from the table.
+    /// A terminal synthesis chunk that empties the list does not ring the drain doorbell — it only reaps the pending-list table entry.
     #[test]
-    fn unobserved_emits_drain_and_ring_but_the_finish_batch_only_forgets() {
+    fn the_finish_batch_empties_the_list_without_ringing_and_forgets_the_table_entry() {
         let fx = Fixture::new();
         let probe = fx.probe();
-        let core = fx.core(probe.clone(), claude_classifier());
-        core.emit_without_turn_observation(queued("a", "A"));
-        assert_eq!(fx.pending(), Some(true));
-        core.emit_without_turn_observation(delivered("a"));
-        assert_eq!(probe.drains(), vec![(Some(false), false)]);
-
+        let core = fx.core(probe.clone(), stand_in_classifier());
         core.emit(queued("b", "B"));
         assert_eq!(fx.pending(), Some(true));
         core.finish(TerminalReason::Killed);
@@ -3601,11 +3165,10 @@ mod queued_tests {
             "the exit synthesis emptied the list (premise)"
         );
         // ADR-0231: terminal synthesis does not ring the doorbell — the pending-list table entry is reaped right away, and the doorbell
-        //   would be a stimulus to flow mail into an incarnation about to make its
-        //   terminal transition (parked mail is carried by the next incarnation's appearance flush).
-        assert_eq!(
-            probe.drains().len(),
-            1,
+        //   would be a stimulus to flow mail into an incarnation about to make its terminal transition (parked mail is carried by the
+        //   next incarnation's appearance flush).
+        assert!(
+            probe.drains().is_empty(),
             "the exit synthesis rang the doorbell for the dying incarnation"
         );
         assert_eq!(fx.pending(), None, "collected from the table");
@@ -3670,7 +3233,7 @@ mod queued_tests {
     fn the_drain_doorbell_rings_once_per_drain() {
         let fx = Fixture::new();
         let probe = fx.probe();
-        let core = fx.core(probe.clone(), claude_classifier());
+        let core = fx.core(probe.clone(), stand_in_classifier());
         core.emit(queued("a", "A"));
         core.emit(queued("b", "B"));
         core.emit(delivered("a"));
@@ -3692,8 +3255,8 @@ mod queued_tests {
         );
     }
 
-    /// A core without the registry plugged in has the same ring shape (seal · rewriting · copy) — only table writes and the doorbell are
-    ///   missing.
+    /// A core without the registry plugged in has the same ring shape (drain · terminal synthesis · seal) — only table writes and the
+    ///   doorbell are missing.
     #[test]
     fn a_core_without_queued_wiring_shapes_the_ring_the_same_but_rings_nothing() {
         struct CountsDrains(AtomicU64);
@@ -3712,8 +3275,7 @@ mod queued_tests {
             TurnWiring::detached(),
         );
         core.emit(queued("a", "A"));
-        core.emit(ack_unavailable());
-        core.emit(queued("b", "B"));
+        core.emit(delivered("a"));
         core.emit(queued("open", "O"));
         core.finish(TerminalReason::Killed);
         core.emit(queued("c", "C"));
@@ -3721,10 +3283,7 @@ mod queued_tests {
             .into_iter()
             .map(|(_, op)| match op {
                 QueuedInputEvent::Queued { id, .. } => format!("Queued {id}"),
-                QueuedInputEvent::AckUnavailable { delivered } => format!(
-                    "Ack {:?}",
-                    delivered.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()
-                ),
+                QueuedInputEvent::Delivered { id } => format!("Delivered {id}"),
                 QueuedInputEvent::Dropped { id, cause } => format!("Dropped {id} {cause:?}"),
                 other => format!("{other:?}"),
             })
@@ -3733,11 +3292,9 @@ mod queued_tests {
             kinds,
             vec![
                 "Queued a",
-                "Ack [\"a\"]",
-                "Queued b",
-                "Ack [\"b\"]",
+                "Delivered a",
                 "Queued open",
-                "Ack [\"open\"]",
+                "Dropped open AgentEnded",
                 "Dropped c AgentEnded",
             ]
         );
@@ -3787,7 +3344,7 @@ mod queued_tests {
             got: Mutex::new(Vec::new()),
         });
         let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
+        let core = fx.core(Arc::new(Quiet), stand_in_classifier());
         core.subscribe(held.clone());
 
         let first = {
@@ -3813,171 +3370,6 @@ mod queued_tests {
             late.seqs(),
             vec![0, 1, 2],
             "a new sink receives everything through replay + live"
-        );
-    }
-
-    // TRD §7-1: classification reads in the order pending-list table → turn observation (the read order is recorded) · if the table is
-    //   true, turn observation is not read.
-    #[test]
-    fn the_classification_reads_the_pending_table_before_the_turn_table() {
-        for (pending, in_turn, busy, reads) in [
-            (true, false, true, vec!["pending"]),
-            (true, true, true, vec!["pending"]),
-            (false, true, true, vec!["pending", "turn"]),
-            (false, false, false, vec!["pending", "turn"]),
-        ] {
-            struct Scripted {
-                pending: bool,
-                in_turn: bool,
-                log: RefCell<Vec<&'static str>>,
-            }
-            impl BusyReads for Scripted {
-                fn read_pending_listed(&self) -> bool {
-                    self.log.borrow_mut().push("pending");
-                    self.pending
-                }
-                fn read_in_turn(&self) -> bool {
-                    self.log.borrow_mut().push("turn");
-                    self.in_turn
-                }
-            }
-            let reads_of = Scripted {
-                pending,
-                in_turn,
-                log: RefCell::new(Vec::new()),
-            };
-            let got = pending_then_in_turn(&reads_of);
-            assert_eq!(got, busy, "({pending}, {in_turn})");
-            assert_eq!(reads_of.log.into_inner(), reads, "({pending}, {in_turn})");
-        }
-    }
-
-    /// The two reads each read only their own table — a swap between the table the name points to and the table actually read breaks here
-    ///   (the order assertion above leans on the names; this is its pair).
-    // ADR-0231
-    #[test]
-    fn each_busy_reader_reads_only_its_own_table() {
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
-        assert!(!core.read_pending_listed() && !core.read_in_turn());
-
-        fx.pending.set(fx.id, EPOCH, 100, true);
-        assert!(core.read_pending_listed(), "only the table is filled");
-        assert!(
-            !core.read_in_turn(),
-            "turn observation does not read the table"
-        );
-
-        fx.pending.set(fx.id, EPOCH, 101, false);
-        core.emit(OutputEvent::TextDelta {
-            text: "thinking".into(),
-            turn_id: None,
-            message_id: None,
-        });
-        assert!(
-            core.read_in_turn(),
-            "only the turn observation is in a turn"
-        );
-        assert!(
-            !core.read_pending_listed(),
-            "the list read does not read the turn observation"
-        );
-    }
-
-    /// The old-CLI decision log stands only in the one span where the registry's finding marker changes false → true — no second decision,
-    ///   and no `AckUnavailable` chained onto a `Queued` after the finding is raised again.
-    // ADR-0231
-    #[test]
-    fn the_ack_unavailable_verdict_is_flagged_once_per_incarnation() {
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
-        let judged = |op: QueuedInputEvent| {
-            let mut replay = core.replay.lock().unwrap();
-            core.record_list_event(&mut replay, op)
-                .ack_unavailable_judged
-        };
-        let unavailable = || QueuedInputEvent::AckUnavailable {
-            delivered: Vec::new(),
-        };
-        let queued_op = |id: &str| QueuedInputEvent::Queued {
-            id: id.into(),
-            text: "t".into(),
-        };
-
-        assert!(!judged(queued_op("q1")));
-        assert!(judged(unavailable()), "first decision");
-        assert!(
-            !judged(unavailable()),
-            "the second decision does not set it again"
-        );
-        assert!(!judged(queued_op("q2")), "a rewrite after settling");
-    }
-
-    #[test]
-    fn classified_input_busy_reads_the_two_tables_of_this_incarnation() {
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
-        assert!(!core.classified_input_busy(), "empty list · no turn = idle");
-        core.emit(queued("q1", "one"));
-        assert!(core.classified_input_busy(), "the list is filled");
-        core.emit(delivered("q1"));
-        assert_eq!(fx.pending(), Some(false));
-        assert!(
-            core.classified_input_busy(),
-            "accepted = progress — in a turn"
-        );
-
-        let detached = OutputCore::new(fx.id, EPOCH, Arc::new(Quiet), TurnWiring::detached());
-        detached.emit(queued("q1", "one"));
-        assert!(
-            !detached.classified_input_busy(),
-            "an assembly without a table reads the list as empty"
-        );
-    }
-
-    // The door for a cancel request — sets `CancelRequested` only on a `Queued` row, and otherwise does not touch the ring.
-    #[test]
-    fn a_cancel_request_is_recorded_only_for_a_queued_row() {
-        let fx = Fixture::new();
-        let core = fx.core(Arc::new(Quiet), claude_classifier());
-        core.emit(queued("q1", "one"));
-        core.emit(queued("done", "two"));
-        core.emit(delivered("done"));
-        let before = ring_ops(&core).len();
-
-        assert_eq!(core.emit_cancel_request("never"), CancelRequest::NotListed);
-        assert_eq!(core.emit_cancel_request("done"), CancelRequest::NotListed);
-        assert_eq!(
-            ring_ops(&core).len(),
-            before,
-            "an id outside the list sets nothing up in the ring"
-        );
-
-        assert_eq!(core.emit_cancel_request("q1"), CancelRequest::Recorded);
-        let ops = ring_ops(&core);
-        assert_eq!(ops.len(), before + 1);
-        assert_eq!(
-            ops.last().unwrap().1,
-            QueuedInputEvent::CancelRequested { id: "q1".into() }
-        );
-        assert!(matches!(
-            core.queued_inputs().lock().rows()[0].phase,
-            RowPhase::Cancelling { .. }
-        ));
-
-        assert_eq!(
-            core.emit_cancel_request("q1"),
-            CancelRequest::AlreadyCancelling
-        );
-        assert_eq!(
-            ring_ops(&core).len(),
-            before + 1,
-            "idempotent — the second request does not touch the ring"
-        );
-        assert_eq!(
-            fx.pending(),
-            Some(true),
-            "a pending cancel is also part of the list"
         );
     }
 }

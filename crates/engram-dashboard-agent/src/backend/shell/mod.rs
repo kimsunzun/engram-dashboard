@@ -1,7 +1,7 @@
 //! ShellBackend — the native implementation of `Program` launches: produces the CommandSpec for arbitrary programs only.
 //!
-//! ★The rule this folder sets = shell knowledge lives only here (ADR-0004)★. Grounds, gates and what the gates cannot see: the
-//! `backend/claude/mod.rs` header (read it with names swapped). The only surface out is the one [`crate::backend::AgentHarness`] implementation.
+//! ★The rule this folder sets = shell knowledge lives only here (ADR-0004)★. The only surface out is the one
+//! [`crate::backend::AgentHarness`] implementation.
 //!
 //! tauri import 0.
 

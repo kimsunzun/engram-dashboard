@@ -112,7 +112,7 @@ pub fn insert_terminal_seam_recipient(manager: &Arc<AgentManager>, name: &str) -
         24,
         Arc::new(AtomicU8::new(0)),
         backend_caps(),
-        InputEncoder::ClaudeStreamJson,
+        InputEncoder::TransportFramed,
         true,
         core,
         Box::new(SeamTransport {
@@ -145,13 +145,13 @@ pub fn insert_seam_recipient_named(
         id,
         name,
         core,
-        InputEncoder::ClaudeStreamJson,
+        InputEncoder::TransportFramed,
         true,
     );
     (agent, captured)
 }
 
-/// Specifies the recipient's carrier kind — contrasts a terminal claude stand-in (`Raw` + no turn signal) with a json claude stand-in (`ClaudeStreamJson` + a turn signal) in one test (other helpers are fixed to json).
+/// Specifies the recipient's carrier kind — contrasts a terminal stand-in (`Raw` + no turn signal) with a structured stand-in (`TransportFramed` + a turn signal) in one test (other helpers are fixed to structured).
 /// The two axes are tied in one encoder because they move together in reality; taking them separately could create a nonexistent combination.
 pub fn insert_seam_recipient_with_encoder(
     manager: &Arc<AgentManager>,
@@ -165,7 +165,7 @@ pub fn insert_seam_recipient_with_encoder(
         Arc::new(NoopStatus),
         TurnWiring::detached(),
     ));
-    let structured = encoder == InputEncoder::ClaudeStreamJson;
+    let structured = encoder == InputEncoder::TransportFramed;
     let (agent, captured, _core) =
         insert_seam_with_core(manager, false, id, &name, core, encoder, structured);
     (agent, captured)
@@ -182,14 +182,14 @@ pub fn insert_observed_seam_recipient(
         id,
         0,
         engram_dashboard_agent::backend::turn_classifier(
-            engram_dashboard_agent::backend::native::native_harness(
+            engram_dashboard_agent::backend::stand_in::harness_for(
                 &engram_dashboard_agent::profile::AgentLaunch::harness(
                     "claude",
                     engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
                     vec![],
                 ),
             )
-            .expect("a native launch"),
+            .expect("a test harness"),
         ),
     );
     insert_seam_with_core(
@@ -198,7 +198,7 @@ pub fn insert_observed_seam_recipient(
         id,
         &name,
         core,
-        InputEncoder::ClaudeStreamJson,
+        InputEncoder::TransportFramed,
         true,
     )
 }

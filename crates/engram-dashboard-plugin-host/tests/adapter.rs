@@ -2362,7 +2362,7 @@ fn a_removal_reaches_the_child_on_both_spawn_paths() {
 #[test]
 fn removal_scenario_child() {
     use engram_dashboard_agent::transport::pty::PtyTransport;
-    use engram_dashboard_agent::transport::stdio::StdioTransport;
+    use engram_dashboard_agent::transport::spawn_piped_for_tests;
     use engram_dashboard_agent::transport::AgentTransport;
     use engram_dashboard_base::testing::wait_until;
     use engram_dashboard_platform::env::env_key_eq;
@@ -2407,12 +2407,12 @@ fn removal_scenario_child() {
             &ctx(),
         )
         .expect("a chat launch");
-    let (transport, _) = StdioTransport::open(&launch.spec, false, None).expect("the piped spawn");
+    let piped = spawn_piped_for_tests(&launch.spec).expect("the piped spawn");
     assert!(
         wait_until(Duration::from_secs(60), || probed(&chat_out).is_some()),
         "the chat child never wrote its environment"
     );
-    transport.shutdown();
+    drop(piped);
     let names = probed(&chat_out).unwrap();
     assert!(
         held(&names, "ADAPTER_ENV_PROBE"),

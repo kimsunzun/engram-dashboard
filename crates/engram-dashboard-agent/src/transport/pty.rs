@@ -1,4 +1,5 @@
-//! PtyTransport — the AgentTransport implementation shared by console backends (claude/codex/gemini). Zero tauri imports, zero unsafe.
+//! PtyTransport — the AgentTransport implementation shared by console programs (the shell, and claude · codex in terminal mode). Zero
+//!   tauri imports, zero unsafe.
 
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,8 +35,7 @@ pub struct PtyTransport {
     ///
     /// ★Owned, not `Arc<Mutex<…>>`★: `portable_pty`'s writer **can be taken only once** (trait doc; unix `bail!`, Windows ConPTY
     ///   `Option::take()`) and is `Send` but not `Sync`, so it belongs to **one thread**, the writer. A console-line spawn stores
-    ///   its input pipe `File` here the same way. This differs from the
-    ///   stdio side's `Arc<Mutex<Option<ChildStdin>>>` (there `shutdown()`'s `try_lock` cleanup requires sharing).
+    ///   its input pipe `File` here the same way.
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     input: Arc<InputQueue>,
     child: Arc<Mutex<PtyChild>>,
@@ -61,7 +61,7 @@ pub struct PtyTransport {
 }
 
 impl PtyTransport {
-    /// **The pump is not launched yet** (in start). Also returns child_pid (for claude session tracking by the caller).
+    /// **The pump is not launched yet** (in start). Also returns child_pid (for the caller's process tracking).
     pub fn open(
         spec: &CommandSpec,
         cols: u16,

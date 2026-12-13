@@ -73,8 +73,8 @@ use crate::transport::spawn::{
 };
 use crate::transport::{AgentTransport, LinkResolution, LinkSink};
 use crate::types::{
-    AgentId, CommandSpec, ControlCaps, DeliveryAck, InputCaps, InputEvent, InputOrigin, OutputCaps,
-    OutputEvent, PtyError, TransportCaps, TurnInput, Withdraw, TOKEN_ENV,
+    AgentId, CommandSpec, ControlCaps, InputCaps, InputEvent, InputOrigin, OutputCaps, OutputEvent,
+    PtyError, TransportCaps, TurnInput, Withdraw, TOKEN_ENV,
 };
 
 /// The failure reason of a contained panic in a link thread; the details are in the panic hook's log line.
@@ -656,12 +656,9 @@ pub(crate) fn open(
         #[cfg(test)]
         seams: TestSeams::default(),
     };
-    let delivery_ack = Arc::new(DeliveryAck::new());
-    delivery_ack.set_available();
     Ok((
         AcpLink {
             inner: Arc::new(inner),
-            delivery_ack,
         },
         Some(pid),
     ))
@@ -669,16 +666,6 @@ pub(crate) fn open(
 
 pub(crate) struct AcpLink {
     inner: Arc<Inner>,
-    /// Per-entry acks are always available on an ACP link: the prompt write is the hand-over (ADR-0475 decision 12).
-    delivery_ack: Arc<DeliveryAck>,
-}
-
-impl AcpLink {
-    /// The value `SpawnParts::delivery_ack` carries for this incarnation.
-    // ADR-0231
-    pub(crate) fn delivery_ack(&self) -> Arc<DeliveryAck> {
-        self.delivery_ack.clone()
-    }
 }
 
 impl fmt::Debug for AcpLink {

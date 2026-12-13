@@ -9,9 +9,9 @@
 //! ★The event→signal **mapping is not here** (ADR-0004/0110 decision 4)★: which output event is turn progress is backend knowledge
 //!   (`backend::AgentHarness::turn_classifier`); this module knows only the signal vocabulary (`TurnSignal`) and accumulation.
 //!
-//! ★The write path = `OutputCore::emit` alone, but with **two callers** (load-bearing)★: ① the output pump thread ② the input echo path
-//!   (`AgentSession::write_input_observed` — the injecting thread: the mail flush lane's blocking thread · the MCP HTTP handler · the Tauri
-//!   command thread). A "single thread" argument does not hold. Instead: the table's mutex is a **leaf** (never held with another lock, no
+//! ★The write path = `OutputCore::emit` alone, but with **several calling threads** (load-bearing)★: ① the output pump and the ACP
+//!   link's own threads ② the injecting thread, through the link's `Queued` list event (`acp/turn.rs` `accept` — the mail flush lane's
+//!   blocking thread · the MCP HTTP handler · the Tauri command thread). A "single thread" argument does not hold. Instead: the table's mutex is a **leaf** (never held with another lock, no
 //!   outside call while held, so no cycle in the lock order — ADR-0006), and the critical section is a few hash-map operations (mandatory:
 //!   one caller is the **output pump**, whose whole output stream would back up behind a longer one).
 //!
@@ -168,7 +168,7 @@ impl TurnObservations {
     /// ★Filters late signals of an old incarnation (secondary defense)★: right after a swap the old `OutputCore` drains queued events for
     ///   a moment; accepting such a signal revives an entry destined to vanish, whose end signal **never comes** — a ghost entry no one
     ///   can erase.
-    /// ★The blocked range is narrow (no overclaiming)★: late signals with the **same** marker — notably an input echo arriving **after**
+    /// ★The blocked range is narrow (no overclaiming)★: late signals with the **same** marker — notably one emitted **after**
     ///   `forget` — cannot be blocked here; the caller (`OutputCore::apply_turn_signal`, behind `emit` and `observe_turn_signal`) blocks them with the finalize flag (its comment is canonical),
     ///   the main defense.
     /// ★Marker differs → **discard unconditionally**, never compare size★ (random number; `AgentProfile::epoch`). Only [`Self::register`]
@@ -177,9 +177,8 @@ impl TurnObservations {
     /// ★No entry at all → accept★: assemblies skipping registration (harnesses · hand-built `OutputCore`) stay observable. In production a
     ///   late signal after `finish` may enter here, and the caller's finalize recheck takes it back out.
     ///
-    /// ★Within the same marker, **seq sets the order** (load-bearing)★: emit has two callers (pump · the injecting thread of the input
-    ///   echo), so **emit order and apply order can diverge** — the injecting thread emits progress seq N and pauses, the pump applies the
-    ///   end seq N+1, and
+    /// ★Within the same marker, **seq sets the order** (load-bearing)★: emit runs on several threads (the turn.rs header), so
+    ///   **emit order and apply order can diverge** — one thread emits progress seq N and pauses, another applies the end seq N+1, and
     ///   the late progress would **turn the ended turn back to in-progress** (mail to that receiver parked again up to the bound). seq is
     ///   issued inside the replay lock (output_core.rs emit) and is the canonical order, so lower seqs are ignored.
     /// ★seq is valid **only within the same marker**★: a new incarnation is a new `OutputCore` counting from 0, so seq is not looked at

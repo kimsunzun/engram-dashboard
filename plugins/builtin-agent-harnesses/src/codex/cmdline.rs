@@ -1,11 +1,9 @@
 //! The codex command-line guard and budget — what a codex launch command line can carry and whether it fits in cmd's
 //! 8191 UTF-16 units. Shared by the settings checks (`settings.rs`) and the launch (`launch.rs`), so the check and
 //! the launch count the same line the same way: both call [`assembled`], which counts the line the hook assembly gives
-//! (`hook_assembly.rs`) — the raw settings without their hooks lines, then the terminal hook lines. A port of the agent
-//! crate's `backend/codex/cmdline.rs`.
+//! (`hook_assembly.rs`) — the raw settings without their hooks lines, then the terminal hook lines.
 //!
-//! The count mirrors the native budget (the agent crate's count, so the goldens hold) rather than the line the host
-//! builds: per argument its UTF-16 length, plus 1 for every `"` and every `\` (a `"` gets a `\` before it;
+//! The count is the one the goldens pin rather than the line the host builds: per argument its UTF-16 length, plus 1 for every `"` and every `\` (a `"` gets a `\` before it;
 //! backslashes before a `"` or the closing quote are doubled), plus 3 (two wrapping quotes and the separator). The
 //! priming value's backslashes are not doubled (see [`needed_with`]). Pieces only the launch knows (the program path,
 //! the resume id, the control URL) are counted at a fixed bound, and the wrapper at the native `cmd /c` share

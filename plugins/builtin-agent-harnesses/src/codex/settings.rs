@@ -54,8 +54,7 @@ const SKILL_ROOTS: [[&str; 2]; 2] = [[".agents", "skills"], [".codex", "skills"]
 /// `default_project_root_markers()` (`codex-rs/config/src/project_root_markers.rs`).
 const PROJECT_ROOT_MARKERS: [&str; 1] = [".git"];
 
-/// The variable that moves codex's home, and the home folder's name under the user home (the agent crate's usage gate
-/// names the same variable: `backend/codex/usage.rs` `CODEX_HOME_ENV`).
+/// The variable that moves codex's home, and the home folder's name under the user home.
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 const CODEX_HOME_SUBDIR: &str = ".codex";
 

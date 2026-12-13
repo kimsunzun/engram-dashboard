@@ -64,9 +64,9 @@ export const ko = {
     spawn: '에이전트 생성(spawn)',
     create: '에이전트 생성', // Reuses the value of the ADR-0078 create submenu container label.
     createTerminal: '클로드코드 터미널', // Always created in render mode Terminal (xterm PTY) (ADR-0078).
-    createJson: '클로드코드 JSON', // Always created in render mode StreamJson (headless NDJSON→RichSlot) (ADR-0078).
+    createJson: '클로드코드 JSON', // Always created in render mode StreamJson (chat over ACP → RichSlot) (ADR-0078).
     createCodex: '코덱스 터미널', // Always created in output mode Terminal (interactive TUI).
-    createCodexJson: '코덱스 JSON', // Always created in output mode StreamJson (`codex app-server` resident JSON server).
+    createCodexJson: '코덱스 JSON', // Always created in output mode StreamJson (chat over ACP).
     spawnInto: '스폰 + 배치',
     kill: '에이전트 종료',
     monitor: '에이전트 모니터링',

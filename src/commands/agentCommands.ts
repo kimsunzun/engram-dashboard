@@ -215,9 +215,9 @@ register({
   id: 'agentlist.createCodexJson',
   title: () => t('agent.createCodexJson'),
   category: 'agent',
-  // ★The door where a human picks the codex resident JSON server (`codex app-server`)★ — the same harness as the sibling `createCodex`;
-  //   only the output mode tells them apart. The place where that mode also decides the link, the input encoding and the output decoder
-  //   is `backend::codex::is_app_server` in `engram-dashboard-agent`.
+  // ★The door where a human picks codex chat★ — the same harness as the sibling `createCodex`; only the output mode tells them
+  //   apart. Chat mode runs over ACP: the agent crate's `acp/` (`engram-dashboard-agent`) carries the link, the input framing and
+  //   the output mapping.
   // ★Same contract as ADR-0078★: the mode is fixed at creation time and immutable afterwards (no activation-time override).
   // ★`humanOnly` was lifted the same day as the sibling `createCodex` (2026-09-22)★ — the two doors carry the same gate, so
   //   opening only one of them is itself a regression (where that is measured = `agentCommands.test.ts`).

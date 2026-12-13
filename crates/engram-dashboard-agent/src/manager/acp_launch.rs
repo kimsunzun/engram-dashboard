@@ -131,7 +131,6 @@ impl AgentManager {
                 clock: Arc::new(SystemClock),
             },
         )?;
-        let delivery_ack = link.delivery_ack();
         Ok(SpawnParts {
             transport: Box::new(link),
             child_pid,
@@ -140,7 +139,6 @@ impl AgentManager {
             turn_classifier: acp::map::classify_turn,
             reads_messages: harness.reads_messages(),
             mid_turn: MidTurnPolicy::TransportOwned,
-            delivery_ack,
         })
     }
 }

@@ -22,10 +22,8 @@ pub fn default_shell() -> &'static str {
 /// - **CLI (shim) only** — not for an executable launchable directly (`cmd.exe` itself and the like).
 /// - **Known limitation — arguments are not escaped by cmd rules.** On Windows arguments ride as is on `cmd.exe`'s command line, so an
 ///   argument with cmd metacharacters (`%NAME%` — expanded even inside quotes · `& ^ | < >`) or the `"` and `\` cmd
-///   counts as quotes may arrive changed. The decision not to fix it and its rationale are canonical in the 「Known limit — a path
-///   containing `%VAR%` gets substituted while passing the shim」 comment in `build_spec` of agent `backend/codex/mod.rs`.
-///   The caller mitigates per value — e.g. [`path_is_cli_safe`] · [`text_is_cli_safe`], codex's `cmdline::priming_value` ·
-///   `mcp_attachment` rejection, claude `--settings` as a file path instead of inline JSON.
+///   counts as quotes may arrive changed (decided not to fix). The caller mitigates per value — e.g. [`path_is_cli_safe`] ·
+///   [`text_is_cli_safe`].
 /// - A process launched with this command is, on Windows, the `cmd.exe` wrapper, not the CLI — the CLI is a descendant under it.
 // ADR-0230
 pub fn console_command(program: &str, args: Vec<String>) -> (String, Vec<String>) {

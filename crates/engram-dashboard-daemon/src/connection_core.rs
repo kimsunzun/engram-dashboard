@@ -3027,7 +3027,7 @@ mod tests {
                     Arc::new(multiview.clone()),
                     Arc::new(crate::control::commands::NoUsageLimits),
                     Arc::new(crate::control::commands::NoLibrary),
-                    Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+                    Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
                     Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                         "no runtime store in this assembly",
                     )),
@@ -3160,7 +3160,9 @@ mod tests {
             TrackerConfig::default(),
             Arc::new(|_aid, _sid| {}),
         ));
-        let mut manager = AgentManager::new(status_sink, profiles, tracker);
+        let mut manager = AgentManager::new(status_sink, profiles, tracker).with_harnesses(
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+        );
         if let Some(kits) = kits {
             manager = manager.with_launch_ports(engram_dashboard_agent::launch::LaunchPorts {
                 kits,
@@ -4024,7 +4026,7 @@ mod tests {
                         max_tokens: false,
                     },
                 },
-                InputEncoder::ClaudeStreamJson,
+                InputEncoder::TransportFramed,
                 true,
                 core,
                 Box::new(transport),
@@ -4965,7 +4967,7 @@ mod tests {
             Arc::new(core.multiview().clone()),
             Arc::new(crate::control::commands::NoUsageLimits),
             Arc::new(crate::control::commands::NoLibrary),
-            Arc::new(engram_dashboard_agent::backend::native::NativeHarnesses),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
             Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                 "no runtime store in this assembly",
             )),
@@ -5967,19 +5969,19 @@ mod tests {
             engram_dashboard_agent::harness_lookup::HarnessHandle,
             engram_dashboard_agent::harness_lookup::HarnessUnavailable,
         > {
-            engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx)
         }
 
         fn known(
             &self,
             id: &str,
         ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
-            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
         }
 
         fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
             self.lists.fetch_add(1, Ordering::SeqCst);
-            engram_dashboard_agent::backend::native::native_listings()
+            engram_dashboard_agent::backend::stand_in::stand_in_listings()
         }
     }
 
@@ -6055,7 +6057,7 @@ mod tests {
             engram_dashboard_agent::harness_lookup::HarnessUnavailable,
         > {
             self.known(id)?;
-            engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx)
         }
 
         fn known(
@@ -6065,11 +6067,11 @@ mod tests {
             if fold_harness_id(id) == "gemini" {
                 return Err(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Untrusted);
             }
-            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
         }
 
         fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
-            let mut rows = engram_dashboard_agent::backend::native::native_listings();
+            let mut rows = engram_dashboard_agent::backend::stand_in::stand_in_listings();
             rows.push(engram_dashboard_agent::harness_lookup::HarnessListing {
                 id: "gemini".into(),
                 name: "Gemini".into(),
@@ -6155,18 +6157,18 @@ mod tests {
             engram_dashboard_agent::harness_lookup::HarnessHandle,
             engram_dashboard_agent::harness_lookup::HarnessUnavailable,
         > {
-            engram_dashboard_agent::backend::native::NativeHarnesses.get(id, ctx)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx)
         }
 
         fn known(
             &self,
             id: &str,
         ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
-            engram_dashboard_agent::backend::native::NativeHarnesses.known(id)
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
         }
 
         fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
-            let mut rows = engram_dashboard_agent::backend::native::native_listings();
+            let mut rows = engram_dashboard_agent::backend::stand_in::stand_in_listings();
             for row in rows.iter_mut().filter(|row| row.id == "claude") {
                 row.modes = vec!["chat".into()];
             }

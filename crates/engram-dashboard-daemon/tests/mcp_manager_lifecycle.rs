@@ -143,7 +143,9 @@ fn make_manager_with_injected(
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = AgentManager::new_with_control(sink, profiles, tracker, control);
+    let manager = AgentManager::new_with_control(sink, profiles, tracker, control).with_harnesses(
+        Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+    );
 
     (manager, registry, data_dir, handle)
 }

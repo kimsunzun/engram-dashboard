@@ -4400,14 +4400,9 @@ mod tests {
         }
     }
 
-    /// The built-in rows as the daemon's registry lists them — the native chat paths' rows with the terminal mode the
-    ///   built-in plugin adds (the native rows alone list chat only since S52.3b).
+    /// The built-in rows as the daemon's registry lists them — the stand-ins' rows (terminal and chat).
     fn builtin_rows() -> Vec<HarnessListing> {
-        let mut rows = crate::backend::native::native_listings();
-        for row in &mut rows {
-            row.modes = vec!["terminal".to_owned(), "chat".to_owned()];
-        }
-        rows
+        crate::backend::stand_in::stand_in_listings()
     }
 
     /// Fake harness registry port — answers the planted rows (the built-in ones by default); an id the doors accept is one
@@ -4448,7 +4443,7 @@ mod tests {
         ) -> Result<crate::harness_lookup::HarnessHandle, crate::harness_lookup::HarnessUnavailable>
         {
             self.known(id)?;
-            crate::backend::native::NativeHarnesses.get(id, ctx)
+            crate::backend::stand_in::StandInHarnesses.get(id, ctx)
         }
 
         fn known(&self, id: &str) -> Result<(), crate::harness_lookup::HarnessUnavailable> {
@@ -4770,8 +4765,8 @@ mod tests {
             profile: &AgentProfile,
             _: &CallCtx,
         ) -> Result<SpawnMode, PtyError> {
-            // The native harness answers, as the manager's port would.
-            let resumes = crate::backend::native::native_harness(&profile.command)
+            // The stand-in harness answers, as the manager's port would.
+            let resumes = crate::backend::stand_in::harness_for(&profile.command)
                 .is_some_and(|harness| crate::backend::can_resume_profile(harness, profile));
             Ok(if resumes {
                 SpawnMode::Resume
@@ -5156,17 +5151,20 @@ mod tests {
             }
         }
 
-        let manager = Arc::new(AgentManager::new(
-            Arc::new(NoStatus),
-            Arc::new(ProfileRegistry::new(Arc::new(NewerAgents))),
-            Arc::new(SessionTracker::new(
-                TrackerConfig {
-                    enabled: false,
-                    poll_interval: std::time::Duration::from_secs(1),
-                },
-                Arc::new(|_, _| {}),
-            )),
-        ));
+        let manager = Arc::new(
+            AgentManager::new(
+                Arc::new(NoStatus),
+                Arc::new(ProfileRegistry::new(Arc::new(NewerAgents))),
+                Arc::new(SessionTracker::new(
+                    TrackerConfig {
+                        enabled: false,
+                        poll_interval: std::time::Duration::from_secs(1),
+                    },
+                    Arc::new(|_, _| {}),
+                )),
+            )
+            .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses)),
+        );
         let table = make_table(
             manager as Arc<dyn AgentCommandHost>,
             Arc::new(FakeNotify::default()) as Arc<dyn RosterChanged>,
@@ -7543,17 +7541,20 @@ mod tests {
                 _ => ErrorCode::Conflict,
             };
             let store = ScriptedStore::new();
-            let manager = Arc::new(AgentManager::new(
-                Arc::new(NoStatus),
-                Arc::new(ProfileRegistry::new(store.clone())),
-                Arc::new(SessionTracker::new(
-                    TrackerConfig {
-                        enabled: false,
-                        poll_interval: std::time::Duration::from_secs(1),
-                    },
-                    Arc::new(|_, _| {}),
-                )),
-            ));
+            let manager = Arc::new(
+                AgentManager::new(
+                    Arc::new(NoStatus),
+                    Arc::new(ProfileRegistry::new(store.clone())),
+                    Arc::new(SessionTracker::new(
+                        TrackerConfig {
+                            enabled: false,
+                            poll_interval: std::time::Duration::from_secs(1),
+                        },
+                        Arc::new(|_, _| {}),
+                    )),
+                )
+                .with_harnesses(Arc::new(crate::backend::stand_in::StandInHarnesses)),
+            );
             let program = format!("engram-not-a-real-program-{}.exe", uuid::Uuid::new_v4());
             let shell = |name: &str| {
                 let cwd = format!("C:/bus-store/{name}");
@@ -7707,10 +7708,10 @@ mod tests {
             );
         }
 
-        // ── Harness ids: every native registration builds a launch that stores and reads back under its own id ──
+        // ── Harness ids: every stand-in id builds a launch that stores and reads back under its own id ──
         // ADR-0441: the closed backend vocabulary is gone — the ids come from the registry, and the profile file stores the id
         //   as the `harness` field of a `Harness` launch (a changed field name would be an old build unable to read the file).
-        for registration in crate::backend::native::registrations() {
+        for registration in crate::backend::stand_in::STAND_INS {
             let built = AgentLaunch::harness(registration.id, NEW_AGENT_OUTPUT_FORMAT, vec![]);
             let stored = serde_json::to_value(&built).expect("core serialization");
             assert_eq!(
@@ -9486,18 +9487,14 @@ mod tests {
             .all(|(_, id)| id == "codex"));
     }
 
-    /// ★Any bus spelling of an id reaches the same field key as the wire word (lowercase)★ — every native harness. Building the key
-    /// from the incoming spelling would have the two entries hit different fields (TRD §3 #43).
+    /// ★Any bus spelling of an id reaches the same field key as the wire word (lowercase)★ — every built-in harness id. Building the
+    /// key from the incoming spelling would have the two entries hit different fields (TRD §3 #43).
     #[test]
     fn every_declared_backend_reaches_the_usage_key_its_wire_word_reaches() {
-        for registration in crate::backend::native::registrations() {
-            let wire = crate::backend::usage_vendor_key(registration.id)
-                .unwrap_or_else(|| panic!("the usage key of {}", registration.id));
-            for spelling in [
-                registration.id.to_owned(),
-                registration.id.to_ascii_uppercase(),
-                format!(" {} ", registration.id),
-            ] {
+        for id in crate::backend::builtin_harness_ids() {
+            let wire = crate::backend::usage_vendor_key(&id)
+                .unwrap_or_else(|| panic!("the usage key of {id}"));
+            for spelling in [id.clone(), id.to_ascii_uppercase(), format!(" {id} ")] {
                 let bus = usage_vendor_of(&spelling)
                     .unwrap_or_else(|| panic!("the usage key of {spelling:?}"));
                 assert_eq!(bus, wire, "{spelling:?}");

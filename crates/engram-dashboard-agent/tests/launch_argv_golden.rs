@@ -5,9 +5,9 @@
 //! ★Measures argv only (calls `build_command_spec` directly)★ — whether the manager's spawn paths (activation · wake-up · on-the-spot
 //! creation) produce the same argv is checked against this golden by the manager-level Noop regression (`src/manager/prelaunch.rs` tests) (TRD S25 §5-2 4).
 //!
-//! ★The terminal cases are fixed answers since S52.3b★ — the native harnesses refuse a terminal launch, and plugin-host
-//! `tests/builtin.rs` replays those cases against the built-in plugin. This file keeps pinning the chat cases (the native
-//! chat path, unreached in production since S52.5 U5b-2 and removed in U7) and the program launch; regeneration keeps the recorded terminal cases.
+//! ★The terminal cases of the built-in ids are fixed answers★ — plugin-host `tests/builtin.rs` replays them against the built-in
+//! plugin. This file pins the program launch; regeneration keeps the recorded terminal cases. (Chat launches of the built-in ids
+//! go over ACP and have no argv here.)
 //!
 //! The two things the OS decides are written OS-neutral in the golden — console wrapping (the `console` field · re-wrapped with platform
 //! `console_command` when comparing) and the PATH separator (written as `;`). Fixed paths use only `/`, the same text on both OSes. So
@@ -17,9 +17,8 @@
 use std::path::PathBuf;
 
 use engram_dashboard_agent::backend;
-use engram_dashboard_agent::commands::NEW_AGENT_OUTPUT_FORMAT;
 use engram_dashboard_agent::launch::LaunchArtifacts;
-use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, SpawnMode};
 use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::{CommandSpec, ControlEndpoint, ToolGrant};
 use engram_dashboard_platform::shell::console_command;
@@ -55,49 +54,7 @@ type Command = (
 
 fn commands() -> Vec<Command> {
     let strings = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let claude_endpoints = || {
-        vec![
-            ("endpoint", full_endpoint()),
-            ("endpoint-mcp-grant-only", claude_mcp_grant_only_endpoint()),
-        ]
-    };
     vec![
-        (
-            "claude-terminal",
-            AgentLaunch::harness(
-                "claude",
-                AgentOutputFormat::Terminal,
-                strings(&["--model", "golden-model"]),
-            ),
-            claude_endpoints(),
-        ),
-        (
-            "claude-json",
-            AgentLaunch::harness(
-                "claude",
-                AgentOutputFormat::StreamJson,
-                strings(&["--model", "golden-model"]),
-            ),
-            claude_endpoints(),
-        ),
-        (
-            "codex-terminal",
-            AgentLaunch::harness(
-                "codex",
-                AgentOutputFormat::Terminal,
-                strings(&["-c", "model=golden-model"]),
-            ),
-            vec![("endpoint", codex_endpoint())],
-        ),
-        (
-            "codex-json",
-            AgentLaunch::harness(
-                "codex",
-                AgentOutputFormat::StreamJson,
-                strings(&["-c", "model=golden-model"]),
-            ),
-            vec![("endpoint", codex_endpoint())],
-        ),
         // shell gets no control channel in production (`supports_control_channel` = false, so the daemon does not provision one).
         //   This `endpoint` shape is not a production shape but a marker guarding 「shell ignores the control channel」.
         (
@@ -111,34 +68,6 @@ fn commands() -> Vec<Command> {
     ]
 }
 
-/// The command shape of the on-the-spot creation paths (wire `SpawnByCwd` — `commands::create_and_start` → `AgentManager::create_and_activate`
-/// Fresh · smoke bin — a profile not in the roster spawned Fresh with `spawn_agent`). The env is
-/// empty, so only the `no-endpoint` control-channel shape is generated — when a control channel puts the CLI entry on PATH it reads this
-/// process's PATH, which is not deterministic.
-// TRD S25 §5-2 4 「put those two paths in the golden」
-fn spawn_path_commands() -> Vec<(&'static str, AgentLaunch)> {
-    vec![
-        // The default command of `commands::create_and_start` — the received backend · the common default mode · no args.
-        (
-            "spawn-by-cwd/claude",
-            AgentLaunch::harness("claude", NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
-        ),
-        (
-            "spawn-by-cwd/codex",
-            AgentLaunch::harness("codex", NEW_AGENT_OUTPUT_FORMAT, Vec::new()),
-        ),
-        // Harness bins (`saturation_pilot` etc.) — claude JSON carrying `--model <m>`.
-        (
-            "smoke-bin/claude-json",
-            AgentLaunch::harness(
-                "claude",
-                AgentOutputFormat::StreamJson,
-                vec!["--model".to_string(), "golden-model".to_string()],
-            ),
-        ),
-    ]
-}
-
 fn mcp_send_grant() -> ToolGrant {
     ToolGrant::Mcp {
         server: "engram".to_string(),
@@ -146,8 +75,7 @@ fn mcp_send_grant() -> ToolGrant {
     }
 }
 
-/// Every field filled. The CLI grant is not in production's claude branch (a backend that takes the MCP config gets no
-/// CLI grant — the daemon's `build_grants`).
+/// Every field filled.
 fn full_endpoint() -> ControlEndpoint {
     ControlEndpoint {
         agent_id: AGENT_ID,
@@ -163,24 +91,6 @@ fn full_endpoint() -> ControlEndpoint {
                 exe: "engram".to_string(),
             },
         ],
-    }
-}
-
-/// The shape the daemon gives claude — the MCP send grant only (the daemon's `control/mod.rs` provision).
-fn claude_mcp_grant_only_endpoint() -> ControlEndpoint {
-    ControlEndpoint {
-        grants: vec![mcp_send_grant()],
-        ..full_endpoint()
-    }
-}
-
-/// The shape the daemon gives codex — a backend that takes no file (`writes_mcp_config_file` = false), so the config
-/// path is empty.
-fn codex_endpoint() -> ControlEndpoint {
-    ControlEndpoint {
-        config_path: None,
-        grants: vec![mcp_send_grant()],
-        ..full_endpoint()
     }
 }
 
@@ -246,28 +156,6 @@ fn actual_cases() -> Vec<(String, CommandSpec)> {
                 out.push((format!("{name}/{mode_name}/{endpoint_name}"), spec));
             }
         }
-    }
-    for (name, command) in spawn_path_commands() {
-        let spec = backend::build_command_spec(
-            engram_dashboard_agent::backend::native::native_harness(&command)
-                .expect("a native launch"),
-            &command,
-            SpawnMode::Fresh,
-            backend::assigns_session_id(
-                engram_dashboard_agent::backend::native::native_harness(&command)
-                    .expect("a native launch"),
-                &command,
-            )
-            .then_some(SessionId::from(FRESH_SID)),
-            None,
-            PathBuf::from("/golden/work"),
-            Vec::new(),
-            None,
-            &LaunchArtifacts::default(),
-            &engram_dashboard_agent::backend::CallCtx::capped(),
-        )
-        .expect("a native harness builds its spec");
-        out.push((format!("{name}/fresh/no-endpoint"), spec));
     }
     out
 }
