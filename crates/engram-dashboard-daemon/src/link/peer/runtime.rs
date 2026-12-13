@@ -215,7 +215,9 @@ pub(crate) enum EndpointView {
 pub(crate) enum EndpointError {
     /// A stored relay or address-lookup URL the link adapter refuses — the settings must change; n0's servers are never used instead.
     HelperRefused(String),
-    /// Binding failed (e.g. the port is in use) — retried every [`BIND_RETRY`]. Not shown during the quick retries after a restart.
+    /// Binding failed (e.g. the port is in use) — retried every [`BIND_RETRY`]. Not shown during the quick retries right after an
+    ///   endpoint closed to start another (about 3 s; it may hold the port a moment longer), nor when the settings wanted once the bind
+    ///   failed differ from the ones it bound for — those are started instead ([`Actor::bring_up`]).
     Bind(String),
 }
 
@@ -519,6 +521,9 @@ struct Core {
     /// Tests: the next endpoint start, once its bind succeeded, tells `reached` and waits for `release` before it goes on.
     #[cfg(test)]
     bind_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    /// Tests: the next endpoint start, once its bind failed, tells `reached` and waits for `release` before it judges the failure.
+    #[cfg(test)]
+    bind_error_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     /// Tests: the next address check, once it read the addresses and found the link still up, sends them on the first and waits on the
     ///   second before it notes them.
     #[cfg(test)]
@@ -983,6 +988,8 @@ impl PeerLink {
             added_hold: Mutex::new(None),
             #[cfg(test)]
             bind_hold: Mutex::new(None),
+            #[cfg(test)]
+            bind_error_hold: Mutex::new(None),
             #[cfg(test)]
             addr_note_hold: Mutex::new(None),
             #[cfg(test)]
@@ -2114,8 +2121,8 @@ impl Actor {
         self.bring_up(want, &published).await
     }
 
-    /// Starts the endpoint for `want` — `false` = what is published wants something else once the bind and the subscription are done
-    ///   (nothing was started; decide again).
+    /// Starts the endpoint for `want` — `false` = what is published wants something else once the bind (and, when it succeeded, the
+    ///   subscription) is done (nothing was started and no bind error shown; decide again).
     async fn bring_up(&mut self, want: Want, published: &Published) -> bool {
         let Some(secret) = published.key.clone() else {
             return true;
@@ -2141,6 +2148,20 @@ impl Actor {
             match IrohEndpoint::bind(config, accept, self.core.clock.clone()).await {
                 Ok(bound) => bound,
                 Err(e) => {
+                    #[cfg(test)]
+                    {
+                        let hold = lock(&self.core.bind_error_hold).take();
+                        if let Some((reached, release)) = hold {
+                            let _ = reached.send(());
+                            let _ = release.await;
+                        }
+                    }
+                    // The same re-check as after a successful bind below: when the settings wanted now differ from the ones bound for, the
+                    //   failure is not shown and the quick retries left stay for the settings wanted now.
+                    if self.core.published().want(self.core.settings.dev).as_ref() != Some(&want) {
+                        tracing::debug!("peer link bind failure for stale settings discarded: {e}");
+                        return false;
+                    }
                     let error = EndpointError::Bind(e.to_string());
                     if self.quick_binds > 0 {
                         // Just restarted — the old endpoint may hold the port a moment longer; the view stays as it is.
@@ -2175,7 +2196,7 @@ impl Actor {
             None
         };
         // A change saved during the bind or the subscription (the switch off) wins: no accept, dial or `Up` from the settings read
-        //   before them.
+        //   before them. The failed bind above makes the same check.
         if self.core.published().want(self.core.settings.dev).as_ref() != Some(&want) {
             tracing::debug!(
                 "the peer link settings changed while the endpoint started — closing it unused"

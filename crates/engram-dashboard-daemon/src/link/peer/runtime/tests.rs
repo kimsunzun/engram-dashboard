@@ -1345,6 +1345,149 @@ async fn a_switch_off_during_a_start_s_bind_starts_nothing() {
     a.stop().await;
 }
 
+/// A change saved while a start's bind fails wins over the failure: no bind error is shown for the settings no longer wanted — a first
+///   start has no quick retries left, so it would be — and the start for the new ones follows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bind_failure_of_settings_changed_meanwhile_shows_no_error_and_the_new_ones_start() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    // Another socket holds the port of the first start, so its bind fails …
+    let port = free_port();
+    let held = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    let (failed_tx, failed) = oneshot::channel();
+    let (release_failure, failure_rx) = oneshot::channel();
+    *lock(&a.core.bind_error_hold) = Some((failed_tx, failure_rx));
+    a.set_network(quiet(port)).unwrap();
+    tokio::time::timeout(PATIENCE, failed)
+        .await
+        .expect("the start's bind failed")
+        .unwrap();
+    // … and the port changes before the failure is judged.
+    let moved = free_port();
+    a.set_network(quiet(moved)).unwrap();
+    // The start for the new port is held once it bound — the failure was judged by then.
+    let (bound_tx, bound) = oneshot::channel();
+    let (release_bound, bound_rx) = oneshot::channel();
+    *lock(&a.core.bind_hold) = Some((bound_tx, bound_rx));
+    release_failure.send(()).unwrap();
+    tokio::time::timeout(PATIENCE, bound)
+        .await
+        .expect("the new port's start reached its bind")
+        .unwrap();
+    assert_eq!(
+        a.snapshot().endpoint,
+        EndpointView::Off,
+        "no bind error shown for the settings no longer wanted"
+    );
+    release_bound.send(()).unwrap();
+    wait_until(&a, "endpoint up on the new port", PATIENCE, |s| {
+        matches!(&s.endpoint, EndpointView::Up { addrs } if addrs.iter().any(|x| x.port() == moved))
+    })
+    .await;
+    drop(held);
+    a.stop().await;
+}
+
+/// A port change saved while a start is held after its bind, the switch staying on: that endpoint is closed unused, and the
+///   replacement's bind onto a port still held for a moment is retried quickly without showing an error, then comes up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_during_a_start_s_bind_retries_the_replacement_quickly_without_showing_an_error() {
+    let dir = TempDir::new();
+    let (a, clock, _) = knock_rows::manual_link(&dir, false).await;
+    let (bound_tx, bound) = oneshot::channel();
+    let (release_bound, bound_rx) = oneshot::channel();
+    *lock(&a.core.bind_hold) = Some((bound_tx, bound_rx));
+    a.set_network(quiet(free_port())).unwrap();
+    tokio::time::timeout(PATIENCE, bound)
+        .await
+        .expect("the start reached its bind")
+        .unwrap();
+    // The port changes while that start is held; another socket holds the new port for a moment, as a closing endpoint can.
+    let port = free_port();
+    let held = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    a.set_network(quiet(port)).unwrap();
+    let (failed_tx, failed) = oneshot::channel();
+    let (release_failure, failure_rx) = oneshot::channel();
+    *lock(&a.core.bind_error_hold) = Some((failed_tx, failure_rx));
+    release_bound.send(()).unwrap();
+    tokio::time::timeout(PATIENCE, failed)
+        .await
+        .expect("the replacement's bind failed")
+        .unwrap();
+    assert_eq!(bring_ups(&a), 0, "the held start was closed unused");
+    drop(held);
+    release_failure.send(()).unwrap();
+    // Checkpoint: the actor judged the failure — a quick retry, no error shown.
+    settled(&a).await;
+    assert_eq!(
+        a.snapshot().endpoint,
+        EndpointView::Off,
+        "no error shown for the quick retry"
+    );
+    knock_rows::actor_sleeps_toward(&a, &clock, clock.now() + QUICK_BIND_RETRY).await;
+    clock.advance(QUICK_BIND_RETRY);
+    wait_until(&a, "endpoint up on the freed port", PATIENCE, |s| {
+        matches!(&s.endpoint, EndpointView::Up { addrs } if addrs.iter().any(|x| x.port() == port))
+    })
+    .await;
+    // `Up` is published before the start is counted — sampled once the actor finished that start.
+    settled(&a).await;
+    assert_eq!(bring_ups(&a), 1);
+    a.stop().await;
+}
+
+/// The quick retries left after a restart stay when the bind fails for settings changed meanwhile: the bind for the settings wanted
+///   now, failing once onto a port still held, is retried quickly without showing an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bind_failure_of_settings_changed_meanwhile_keeps_the_quick_retries_of_a_restart() {
+    let dir = TempDir::new();
+    let (a, clock, _) = knock_rows::manual_link(&dir, true).await;
+    let before = bring_ups(&a);
+    // A port change restarts the endpoint (quick retries armed); another socket holds the new port, so its bind fails …
+    let first = free_port();
+    let held_first = UdpSocket::bind(("127.0.0.1", first)).unwrap();
+    let (first_failed_tx, first_failed) = oneshot::channel();
+    let (release_first, first_rx) = oneshot::channel();
+    *lock(&a.core.bind_error_hold) = Some((first_failed_tx, first_rx));
+    a.set_network(quiet(first)).unwrap();
+    tokio::time::timeout(PATIENCE, first_failed)
+        .await
+        .expect("the restart's bind failed")
+        .unwrap();
+    // … and the port changes again, to one also held for a moment, before the failure is judged.
+    let port = free_port();
+    let held = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    a.set_network(quiet(port)).unwrap();
+    let (failed_tx, failed) = oneshot::channel();
+    let (release_failure, failure_rx) = oneshot::channel();
+    *lock(&a.core.bind_error_hold) = Some((failed_tx, failure_rx));
+    release_first.send(()).unwrap();
+    tokio::time::timeout(PATIENCE, failed)
+        .await
+        .expect("the bind for the port wanted now failed")
+        .unwrap();
+    drop(held);
+    release_failure.send(()).unwrap();
+    // Checkpoint: the actor judged the failure — a quick retry, no error shown.
+    settled(&a).await;
+    assert_eq!(
+        a.snapshot().endpoint,
+        EndpointView::Off,
+        "no error shown while quick retries are left"
+    );
+    knock_rows::actor_sleeps_toward(&a, &clock, clock.now() + QUICK_BIND_RETRY).await;
+    clock.advance(QUICK_BIND_RETRY);
+    wait_until(&a, "endpoint up on the freed port", PATIENCE, |s| {
+        matches!(&s.endpoint, EndpointView::Up { addrs } if addrs.iter().any(|x| x.port() == port))
+    })
+    .await;
+    // `Up` is published before the start is counted — sampled once the actor finished that start.
+    settled(&a).await;
+    assert_eq!(bring_ups(&a), before + 1);
+    drop(held_first);
+    a.stop().await;
+}
+
 /// An address check of a linked PC that is removed after the check read its addresses writes nothing back — not even until the
 ///   actor syncs the list (that sync drops it again); the removal took its entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1501,7 +1644,10 @@ mod knock_rows {
 
     /// A peer link on a hand-moved clock (the transport's `testing::ManualClock`) with its endpoint up (`up`) or never brought up, and
     ///   the actor settled — time stands still unless the test advances it, and every ring before this point is read.
-    async fn manual_link(dir: &TempDir, up: bool) -> (PeerLink, ManualClock, watch::Receiver<u64>) {
+    pub(super) async fn manual_link(
+        dir: &TempDir,
+        up: bool,
+    ) -> (PeerLink, ManualClock, watch::Receiver<u64>) {
         let clock = ManualClock::new();
         let link = start_test_link_on(
             dir.path(),
@@ -1538,7 +1684,7 @@ mod knock_rows {
     /// Waits until the actor sleeps toward its deadline `due`. The actor's queue is drained first ([`settled`]), so no message in
     ///   hand (a `Msg::Wake`) can replace the sleeper once it is seen; no other sleeper on this clock shares the deadline (no PC is
     ///   listed). The real-time limit is a hang guard only.
-    async fn actor_sleeps_toward(link: &PeerLink, clock: &ManualClock, due: Instant) {
+    pub(super) async fn actor_sleeps_toward(link: &PeerLink, clock: &ManualClock, due: Instant) {
         settled(link).await;
         sleeper_registered(clock, due).await;
     }
