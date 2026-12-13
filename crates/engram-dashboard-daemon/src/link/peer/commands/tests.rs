@@ -57,7 +57,7 @@ fn agent() -> PeerCaller {
 /// What `call_daemon_command` does for a `peer.*` name: argument check, gate, then the handler — which must finish on its first poll.
 fn run(rig: &Rig, name: &str, args: Value, caller: &PeerCaller) -> Result<Value, CommandError> {
     let mut args = args;
-    rig.commands.check_args(name, &args)?;
+    rig.commands.check_args(name, &args, caller)?;
     match rig.commands.call(name, &mut args, caller)? {
         PeerCall::Answered(answer) => Ok(answer),
         PeerCall::Run(future) => future
@@ -88,11 +88,11 @@ fn the_table_declares_every_peer_command_and_each_declaration_lints() {
     assert_eq!(
         names,
         [
-            "peer.acceptNew",
             "peer.add",
             "peer.approve",
             "peer.deny",
             "peer.edit",
+            "peer.ignore",
             "peer.list",
             "peer.redial",
             "peer.regenerateKey",
@@ -498,7 +498,7 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
         &human(),
     )
     .unwrap();
-    rig.ops.with(|state| state.knocks.push(knock(pc(0x55))));
+    rig.ops.with(|state| knock(state, pc(0x55)));
     run(&rig, SET_NETWORK, json!({ "relay_on": true }), &agent()).unwrap();
 
     let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
@@ -513,7 +513,6 @@ fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
     assert_eq!(
         keys,
         [
-            "accept_new",
             "actions",
             "addresses",
             "endpoint",
@@ -712,7 +711,7 @@ fn the_first_peer_call_creates_this_pcs_identity() {
 #[test]
 fn peer_list_by_id_finds_a_pc_that_only_knocked() {
     let rig = rig();
-    rig.ops.with(|state| state.knocks.push(knock(pc(0x55))));
+    rig.ops.with(|state| knock(state, pc(0x55)));
     let one = run(&rig, LIST, json!({ "id": id_text(0x55) }), &agent()).unwrap();
     assert_eq!(one["knocks"][0]["id"], id_text(0x55));
     assert!(one["pcs"].as_array().unwrap().is_empty());
@@ -1007,10 +1006,6 @@ fn the_app_state_serializes_like_the_peer_list_answer() {
             addresses: vec!["10.0.0.4:5000".to_string()],
             last_seen_ms: 8,
         }],
-        accept_new: PeerAcceptNewRow {
-            open: true,
-            closes_in_s: Some(9),
-        },
         requests: vec![PeerRequestRow {
             request: "q".to_string(),
             kind: "add".to_string(),
@@ -1258,7 +1253,7 @@ fn peer_list_shows_the_name_the_last_link_up_the_nearby_pcs_and_a_knocks_announc
     rig.ops.with(|state| {
         state.name = Some("DESKTOP-1".to_string());
         state.last_connected.insert(pc(0x11), 1_700_000_000_000);
-        state.knocks = vec![knock(pc(0x33))];
+        knock(state, pc(0x33));
         state.nearby = vec![NearbyPc {
             id: pc(0x33),
             name: Some("laptop".to_string()),
@@ -1320,116 +1315,7 @@ fn redial_with_the_peer_link_not_running_is_a_conflict_that_says_how_to_start_it
     );
 }
 
-// ── the accept-new window and the add dialog's entry token ──
-
-fn endpoint_up(rig: &Rig) {
-    rig.ops.with(|state| {
-        state.endpoint = EndpointView::Up {
-            addrs: vec!["127.0.0.1:47121".parse().unwrap()],
-        }
-    });
-}
-
-/// ADR-0466 d5: opening needs the endpoint up — otherwise CONFLICT with the turn-on hint and no countdown runs.
-#[test]
-fn accept_new_open_with_the_endpoint_not_up_is_a_conflict_and_starts_no_countdown() {
-    let rig = rig();
-    let refused = run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap_err();
-    assert_eq!(refused.code(), ErrorCode::Conflict);
-    assert!(
-        refused.message().contains("Connect with other PCs"),
-        "{}",
-        refused.message()
-    );
-    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
-    assert_eq!(
-        listed["accept_new"],
-        json!({ "open": false, "closes_in_s": null })
-    );
-    // An agent's open is not even recorded as a request then — an approval would fail the same way.
-    let refused = run(&rig, ACCEPT_NEW, json!({ "open": true }), &agent()).unwrap_err();
-    assert_eq!(refused.code(), ErrorCode::Conflict);
-    assert!(run(&rig, LIST, json!({}), &human()).unwrap()["requests"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-}
-
-/// A human opens and closes the window; `peer.list` shows it with its countdown.
-#[test]
-fn a_human_opens_and_closes_the_accept_window() {
-    let rig = rig();
-    endpoint_up(&rig);
-    let opened = run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap();
-    assert_eq!(opened["outcome"], "applied");
-    assert_eq!(
-        opened["accept_new"],
-        json!({ "open": true, "closes_in_s": 300 })
-    );
-    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
-    assert_eq!(
-        listed["accept_new"],
-        json!({ "open": true, "closes_in_s": 300 })
-    );
-    let closed = run(&rig, ACCEPT_NEW, json!({ "open": false }), &human()).unwrap();
-    assert_eq!(closed["accept_new"]["open"], false);
-    assert_eq!(
-        run(&rig, LIST, json!({}), &human()).unwrap()["accept_new"]["open"],
-        false
-    );
-}
-
-/// ADR-0466 d5: an agent's open is a request (kind acceptNew); its close applies — it narrows.
-#[test]
-fn an_agents_open_is_a_request_and_its_close_applies() {
-    let rig = rig();
-    endpoint_up(&rig);
-    let answer = run(&rig, ACCEPT_NEW, json!({ "open": true }), &agent()).unwrap();
-    assert_eq!(answer["outcome"], "requested");
-    assert_eq!(answer["accept_new"]["open"], false, "nothing opened");
-    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
-    assert_eq!(listed["requests"][0]["kind"], "acceptNew");
-    assert_eq!(listed["accept_new"]["open"], false);
-    assert!(rig.ops.calls().iter().all(|call| call != "acceptNew true"));
-
-    run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap();
-    let closed = run(&rig, ACCEPT_NEW, json!({ "open": false }), &agent()).unwrap();
-    assert_eq!(closed["outcome"], "applied");
-    assert_eq!(closed["accept_new"]["open"], false);
-}
-
-/// An incoming card is listed as kind incoming (no agent) with an action line; only a human answers it.
-#[test]
-fn an_incoming_card_is_listed_and_only_a_human_answers_it() {
-    let rig = rig();
-    endpoint_up(&rig);
-    run(&rig, ACCEPT_NEW, json!({ "open": true }), &human()).unwrap();
-    rig.ops.with(|state| state.knocks.push(knock(pc(0x33))));
-    rig.commands.approvals.sync_state(&rig.ops.snapshot());
-    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
-    let card = &listed["requests"][0];
-    assert_eq!(card["kind"], "incoming");
-    assert_eq!(card["agent_id"], Value::Null);
-    assert!(
-        card["lines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|line| line.as_str().unwrap().contains(&pc(0x33).grouped())),
-        "{card}"
-    );
-    assert!(listed["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|a| a.as_str().unwrap().contains("asked to connect")));
-    let request = card["request"].as_str().unwrap().to_string();
-    let refused = run(&rig, APPROVE, json!({ "request": request }), &agent()).unwrap_err();
-    assert_eq!(refused.code(), ErrorCode::Conflict);
-    let approved = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap();
-    assert_eq!(approved["outcome"], "applied");
-    assert_eq!(rig.ops.state.lock().unwrap().peers[0].id, pc(0x33));
-}
+// ── the add dialog's entry token ──
 
 fn add_entry(rig: &Rig, byte: u8, name: &str) -> String {
     let added = run(
@@ -1552,4 +1438,252 @@ fn an_entry_goes_with_the_id_not_the_name() {
     .unwrap_err();
     assert_eq!(refused.code(), ErrorCode::InvalidArgument);
     assert_eq!(rig.ops.state.lock().unwrap().peers.len(), 1);
+}
+
+// ── peer.ignore (ADR-0506) ──
+
+/// A PC ID that is none of the one-byte test PCs — the n-th of many.
+fn many(n: u32) -> PeerId {
+    let mut bytes = [0x9Cu8; 32];
+    bytes[..4].copy_from_slice(&n.to_le_bytes());
+    PeerId::from_bytes(bytes)
+}
+
+/// Runs `peer.ignore --id` inside a log capture (every run of that log line is captured — `log_capture` observation rule ①).
+fn ignore(
+    rig: &Rig,
+    id: &PeerId,
+    caller: &PeerCaller,
+) -> (Result<Value, CommandError>, Vec<String>) {
+    let mut out = None;
+    let logged = crate::log_capture::capture_levels(|| {
+        out = Some(run(rig, IGNORE, json!({ "id": id.to_text() }), caller));
+    });
+    let lines = logged.into_iter().map(|(_, line)| line).collect();
+    (out.expect("ran"), lines)
+}
+
+/// ADR-0506 decisions 4 · 5: an agent may ignore a row (it only narrows) — the row goes, and the call is logged with the caller.
+#[test]
+fn an_agent_ignores_a_row_and_the_call_is_logged_with_its_caller() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        knock(state, pc(0x55));
+        knock(state, pc(0x56));
+    });
+    let (answer, lines) = ignore(&rig, &pc(0x55), &agent());
+    let answer = answer.unwrap();
+    assert_eq!(answer["ignored"], true);
+    assert!(answer["message"]
+        .as_str()
+        .unwrap()
+        .contains("until the daemon restarts"));
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let knocks: Vec<&str> = listed["knocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(knocks, [id_text(0x56)], "only that row went");
+    let line = lines
+        .iter()
+        .find(|line| line.contains("peer.ignore applied"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        line.contains("caller=6f1c2a90-0000-4000-8000-000000000001"),
+        "{line}"
+    );
+    assert!(line.contains(&format!("pc={}", id_text(0x55))), "{line}");
+
+    let (_, lines) = ignore(&rig, &pc(0x56), &human());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("peer.ignore applied") && line.contains("caller=human")),
+        "{lines:?}"
+    );
+}
+
+/// No row has that ID: NOT_FOUND, logged with the caller like every call.
+#[test]
+fn ignoring_an_id_without_a_row_is_not_found() {
+    let rig = rig();
+    let (refused, lines) = ignore(&rig, &pc(0x55), &agent());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::NotFound);
+    assert!(
+        refused.message().contains("knocks"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("peer.ignore refused") && line.contains("caller=6f1c2a90")),
+        "{lines:?}"
+    );
+}
+
+/// ADR-0506 decision 4: the 256th ignore is taken, the 257th is CONFLICT saying a restart clears the list, and nothing changes.
+#[test]
+fn the_ignore_after_the_256th_is_a_conflict_and_changes_nothing() {
+    let rig = rig();
+    for n in 0..256 {
+        rig.ops.with(|state| knock(state, many(n)));
+        let (answer, _) = ignore(&rig, &many(n), &human());
+        assert_eq!(answer.unwrap()["ignored"], true, "ignore {n}");
+    }
+    rig.ops.with(|state| knock(state, many(256)));
+    let (refused, _) = ignore(&rig, &many(256), &human());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused
+            .message()
+            .contains("restarting the daemon clears the list"),
+        "{}",
+        refused.message()
+    );
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(
+        listed["knocks"][0]["id"],
+        many(256).to_text(),
+        "its row stays"
+    );
+    let ignored: std::collections::HashSet<PeerId> = rig
+        .ops
+        .state
+        .lock()
+        .unwrap()
+        .knocks
+        .ignored()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        ignored,
+        (0..256).map(many).collect(),
+        "all 256 still ignored — none evicted"
+    );
+}
+
+/// ADR-0506 decision 5: a `peer.ignore` the argument check rejects (no ID, an undeclared field) is logged with its caller and the
+///   refusal code too, as is one the handler refuses (an ID that does not parse).
+#[test]
+fn a_rejected_ignore_call_is_logged_with_its_caller() {
+    let rig = rig();
+    for args in [
+        json!({}),
+        json!({ "id": id_text(0x55), "extra": 1 }),
+        json!({ "id": "not an id" }),
+    ] {
+        let mut out = None;
+        let logged = crate::log_capture::capture_levels(|| {
+            out = Some(run(&rig, IGNORE, args.clone(), &agent()));
+        });
+        let refused = out.expect("ran").unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
+        assert!(
+            logged
+                .iter()
+                .any(|(_, line)| line.contains("peer.ignore refused")
+                    && line.contains("caller=6f1c2a90-0000-4000-8000-000000000001")
+                    && line.contains("InvalidArgument")),
+            "{args}: {logged:?}"
+        );
+    }
+}
+
+/// ADR-0506 decision 4: adding an ignored PC ends its ignore — once removed again, its attempts are rows again.
+#[test]
+fn a_later_add_ends_the_ignore() {
+    let rig = rig();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    ignore(&rig, &pc(0x55), &human()).0.unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    assert!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["knocks"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "ignored: no row"
+    );
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x55), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    run(&rig, REMOVE, json!({ "id": id_text(0x55) }), &human()).unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    assert_eq!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["knocks"][0]["id"],
+        id_text(0x55),
+        "a row again"
+    );
+}
+
+/// ADR-0506 decision 4: a row left for a PC now listed (a refusal recorded before its add published, not yet forgotten) is never
+///   shown, and `peer.ignore` of it is CONFLICT and changes nothing.
+#[test]
+fn a_listed_pc_shows_no_knock_and_ignoring_it_is_a_conflict() {
+    let rig = rig();
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x55), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    rig.ops.with(|state| {
+        state.knocks.knock(
+            pc(0x55),
+            std::time::Instant::now(),
+            std::time::SystemTime::now(),
+            false,
+        );
+    });
+    assert!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["knocks"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "a listed PC is not a knock"
+    );
+    let (refused, _) = ignore(&rig, &pc(0x55), &agent());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused.message().contains("is on the trusted list"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        rig.ops.state.lock().unwrap().knocks.ignored().is_empty(),
+        "nothing ignored"
+    );
+}
+
+/// ADR-0506 decision 4: a listed PC with no row is NOT_FOUND, as for any ID without a row — and its refusals record none.
+#[test]
+fn ignoring_a_listed_pc_without_a_row_is_not_found() {
+    let rig = rig();
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x55), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    let (refused, _) = ignore(&rig, &pc(0x55), &agent());
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::NotFound);
+}
+
+/// ADR-0506 decision 2: the accept-new window's command is gone — not in the table, so the entrance answers it as unknown.
+#[test]
+fn peer_accept_new_is_not_a_command() {
+    let rig = rig();
+    assert!(!rig.commands.contains("peer.acceptNew"));
 }

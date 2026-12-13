@@ -29,16 +29,8 @@ fn text(heading: &str, lang: &str) -> QuestionText {
 fn question(kind: &'static str, heading: &str) -> Question {
     Question {
         kind,
-        class: QuestionClass::Any,
         en: text(heading, "en"),
         ko: text(heading, "ko"),
-    }
-}
-
-fn app_only(kind: &'static str, heading: &str) -> Question {
-    Question {
-        class: QuestionClass::AppOnly,
-        ..question(kind, heading)
     }
 }
 
@@ -258,30 +250,6 @@ fn one_dialog_at_a_time_counts_the_others_and_answers_only_the_one_shown() {
     assert_eq!(third.body, "body of q3 (en)", "nothing else waits");
     third.answer(ApprovalAnswer::Deny);
     assert_eq!(next_answer(&rig), (3, Answer::Deny));
-}
-
-/// ADR-0468 d4: an app-only question never goes to the OS dialog — the dialog skips it for a later question it may show, does not count
-///   it among the ones waiting, and it stays open (a withdrawal still finds it).
-#[test]
-fn an_app_only_question_is_never_shown_in_the_dialog() {
-    let rig = rig();
-    rig.ask.ask(1, app_only("incoming", "card"));
-    rig.ask.ask(2, question("a", "q2"));
-    // The checkpoint: the dialog shows the oldest question it may show — the later one, so the earlier was passed over.
-    let shown = next_dialog(&rig.shown);
-    assert_eq!(shown.heading, "q2");
-    assert_eq!(
-        shown.body, "body of q2 (en)",
-        "the card is not counted as waiting"
-    );
-    shown.answer(ApprovalAnswer::Deny);
-    assert_eq!(next_answer(&rig), (2, Answer::Deny));
-    rig.ask.route_changed();
-    no_dialog(&rig.shown);
-    assert!(
-        lock(&rig.ask.shared.state).open.contains_key(&1),
-        "still open for the app"
-    );
 }
 
 #[test]
@@ -605,33 +573,6 @@ fn a_question_whose_dialog_ends_unanswered_goes_to_the_app_at_its_kinds_pace() {
         eventually("the app shows it", || rig.ask.app_showing() == Some(1));
         no_answer(&rig);
     }
-}
-
-/// ADR-0468 d4: an app-only question is shown on the app route; when the route drops it stays open and never reaches the dialog, and
-///   the app shows it again when it returns.
-#[test]
-fn an_app_only_question_stays_open_for_the_app_when_the_route_drops() {
-    let clock = Arc::new(ManualClock::new());
-    let rig = rig_with(clock.clone());
-    attach(&rig);
-    rig.ask.ask(1, app_only("incoming", "card"));
-    app_settled(&rig);
-    assert_eq!(rig.ask.app_showing(), Some(1));
-
-    detach(&rig);
-    clock.advance(DIALOG_RATE);
-    rig.ask.route_changed();
-    settled(&rig);
-    assert_eq!(rig.ask.app_showing(), None, "the slot goes with the route");
-    assert_eq!(rig.dialogs.asked(), 0, "never the dialog's");
-    assert!(
-        lock(&rig.ask.shared.state).open.contains_key(&1),
-        "still open"
-    );
-
-    attach(&rig);
-    app_settled(&rig);
-    assert_eq!(rig.ask.app_showing(), Some(1), "shown again in the app");
 }
 
 /// ADR-0468 d3: the shown-set callback rings on every change of the app-shown question — shown, shown by the rate timer, withdrawn

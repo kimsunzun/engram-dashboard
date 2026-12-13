@@ -17,17 +17,8 @@
 //!   each). They stand while the state needs them. The accept question: "not now" holds it back for [`NOT_NOW_HOLD`], "not this run"
 //!   until the daemon restarts. The adopt question: deny = "not this run" for the question as a whole, its third answer = "start fresh"
 //!   (a new identity instead of the saved one).
-//! - ★Incoming cards★ derived from the peer state too (ADR-0466 d6), never raised by the gate: while the accept-new window is open
-//!   ([`super::accept`]), a PC that knocked at or after it opened gets a card — at most [`MAX_INCOMING`] at once, oldest knock first; an
-//!   admitted card stays until it is answered or the window closes (a later knock never replaces it), the rest stay knock rows. Its
-//!   name is frozen when it is admitted — the name that ID announces nearby, else its ID end, with the fallback its add applies
-//!   (`accept::incoming_name`: the ID end, then `-2`… for an invalid name or one already listed or on another card). Every card is withdrawn when its window
-//!   closes, for any reason (another generation, or none, in the state). Approving adds the PC only while that window still admits it
-//!   (`PeerLink::accept_incoming`); a deny — with or without "don't ask again" — ignores that ID for the rest of that window only, held
-//!   here under this module's lock like the holds, and no run-wide hold is written. An approved card's ID is not admitted again in its
-//!   window either, so a snapshot read before the add finished cannot raise a second card — also when the add then fails (a save
-//!   error): that PC is added with `peer.add` or in a new window. Cards are app only (`QuestionClass::AppOnly`,
-//!   ADR-0468) and need no expiry — the window bounds them.
+//! - ★A PC that tried to connect raises no question★ (ADR-0506 decision 2): it is a knock row only — [Add] opens the add dialog,
+//!   [Ignore] is `peer.ignore` — so nothing here derives a request from the knocks.
 //!
 //! ★Shutdown★ ([`Approvals::stop`]): every answer holds the read side of the stop gate from its consume through its apply; `stop` first
 //!   lets nothing new through, then waits for the write side — an answer being applied — at most [`STOP_WAIT`], and drops every request.
@@ -52,8 +43,6 @@ use engram_dashboard_base::sync::{lock, read};
 use engram_dashboard_transport::Clock;
 use tokio::sync::watch;
 
-use super::accept::{incoming_name, AcceptOpen, ACCEPT_WINDOW};
-use super::gate::Knock;
 use super::id::PeerId;
 use super::runtime::{PeerLink, PeerSnapshot, Redialed};
 use super::store::{PeerEdit, PeerError, PeerStatus, Regenerated, Removal};
@@ -75,8 +64,6 @@ pub(crate) const MAX_PENDING: usize = 8;
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// A system question held back by "not now" returns after this. Agent requests have no such hold (ADR-0467).
 const NOT_NOW_HOLD: Duration = Duration::from_secs(10 * 60);
-/// Incoming cards at most at once — the rest of the knocks stay knock rows (ADR-0466 d6).
-pub(crate) const MAX_INCOMING: usize = 3;
 
 /// Who calls a `peer.*` command — the typed caller as the peer module sees it (no agent-crate types here).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,8 +94,6 @@ pub(crate) enum Change {
         id: PeerId,
         edit: PeerEdit,
     },
-    /// Opening the accept-new window (closing it is open to agents — it narrows).
-    AcceptNew,
 }
 
 /// The kind of a request — its `peer.list` word, also the dialog rate key (`Question::kind`).
@@ -122,10 +107,6 @@ pub(crate) enum Kind {
     Rename,
     AcceptList,
     Adopt,
-    /// Opening the accept-new window.
-    AcceptNew,
-    /// A PC that tried to connect while the accept-new window was open — add it or not.
-    Incoming,
 }
 
 impl Kind {
@@ -138,8 +119,6 @@ impl Kind {
             Self::Rename => "rename",
             Self::AcceptList => "acceptList",
             Self::Adopt => "adopt",
-            Self::AcceptNew => "acceptNew",
-            Self::Incoming => "incoming",
         }
     }
 }
@@ -152,7 +131,6 @@ impl Change {
             Self::SetNetwork(_) => Kind::SetNetwork,
             Self::RegenerateKey => Kind::RegenerateKey,
             Self::Edit { .. } => Kind::Rename,
-            Self::AcceptNew => Kind::AcceptNew,
         }
     }
 }
@@ -177,15 +155,8 @@ pub(crate) trait TrustOps: Send + Sync {
         asked: &NetworkSettings,
         asked_id: Option<PeerId>,
     ) -> Result<NetworkSettings, PeerError>;
-    /// Opens or closes the accept-new window ([`PeerLink::accept_new`]).
-    fn accept_new(&self, open: bool) -> Result<Option<AcceptOpen>, PeerError>;
-    /// Adds the PC of an approved incoming card while its window admits it ([`PeerLink::accept_incoming`]); returns the name used.
-    fn accept_incoming(
-        &self,
-        generation: u64,
-        id: &PeerId,
-        shown: &str,
-    ) -> Result<String, PeerError>;
+    /// Ignores a PC that tried to connect until the daemon restarts — it narrows, never a trust change ([`PeerLink::ignore`]).
+    fn ignore(&self, id: &PeerId) -> Result<(), PeerError>;
     fn regenerate(&self) -> Result<Regenerated, PeerError>;
     fn accept_list(&self) -> Result<(), PeerError>;
     fn adopt(&self, machine: &str) -> Result<(), PeerError>;
@@ -224,16 +195,8 @@ impl TrustOps for PeerLink {
     ) -> Result<NetworkSettings, PeerError> {
         PeerLink::patch_network_as_asked(self, patch, asked, asked_id)
     }
-    fn accept_new(&self, open: bool) -> Result<Option<AcceptOpen>, PeerError> {
-        PeerLink::accept_new(self, open)
-    }
-    fn accept_incoming(
-        &self,
-        generation: u64,
-        id: &PeerId,
-        shown: &str,
-    ) -> Result<String, PeerError> {
-        PeerLink::accept_incoming(self, generation, id, shown)
+    fn ignore(&self, id: &PeerId) -> Result<(), PeerError> {
+        PeerLink::ignore(self, id)
     }
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         PeerLink::regenerate(self)
@@ -287,7 +250,6 @@ pub(crate) fn apply(ops: &dyn TrustOps, change: &Change) -> Result<Applied, Peer
             PeerStatus::AdoptOrFresh { .. } => ops.start_fresh().map(Applied::Fresh),
             _ => ops.regenerate().map(Applied::Regenerated),
         },
-        Change::AcceptNew => ops.accept_new(true).map(|_| Applied::Done),
     }
 }
 
@@ -379,13 +341,6 @@ enum Asked {
         id_then: Option<PeerId>,
     },
     System(SystemKey),
-    /// An incoming card: the PC `id` knocked while window `generation` was open; `name` = the name the card shows, frozen when it
-    ///   was admitted.
-    Incoming {
-        generation: u64,
-        id: PeerId,
-        name: String,
-    },
 }
 
 /// What a "not now" / "not this run" holds back — the adopt question as a whole, not one machine id.
@@ -435,11 +390,6 @@ struct Inner {
     origins: HashMap<String, String>,
     /// Lowercase PC name → the ID that held it, as seen this run — an add of that name for another ID says so.
     seen_names: HashMap<String, PeerId>,
-    /// Incoming cards denied: (window generation, PC) — no new card for that PC in that window; dropped when the window closes.
-    ignored: HashSet<(u64, PeerId)>,
-    /// Incoming cards approved, the same way: a snapshot read before the add finished (the knock still in it, the PC not yet listed)
-    ///   must not admit that PC again.
-    answered: HashSet<(u64, PeerId)>,
 }
 
 impl Inner {
@@ -730,10 +680,6 @@ impl Approvals {
     fn consume(&self, inner: &mut Inner, at: usize, decision: Decision, now: Instant) -> Request {
         let request = inner.pending.remove(at);
         match (&request.asked, decision) {
-            // An approved card is not admitted again in its window, whatever the snapshot `sync_state` reads next (module head).
-            (Asked::Incoming { generation, id, .. }, Decision::Approve | Decision::StartFresh) => {
-                inner.answered.insert((*generation, *id));
-            }
             // ADR-0467: a plain deny of an agent's request records nothing — no per-agent cooldown.
             (_, Decision::Approve | Decision::StartFresh)
             | (Asked::Change { .. }, Decision::Deny) => {}
@@ -762,10 +708,6 @@ impl Approvals {
             }
             (Asked::System(key), Decision::DenyAndStop) => {
                 inner.held_back.insert(key.hold(), None);
-            }
-            // ADR-0466 d6: ignored for the rest of that window only — no run-wide hold, the next window asks again.
-            (Asked::Incoming { generation, id, .. }, Decision::Deny | Decision::DenyAndStop) => {
-                inner.ignored.insert((*generation, *id));
             }
         }
         request
@@ -816,16 +758,6 @@ impl Approvals {
             (Asked::System(SystemKey::Adopt(machine)), _) => {
                 ops.adopt(machine).map(|()| Applied::Done)
             }
-            (
-                Asked::Incoming {
-                    generation,
-                    id,
-                    name,
-                },
-                _,
-            ) => ops
-                .accept_incoming(*generation, id, name)
-                .map(|_| Applied::Done),
         };
         match applied {
             Ok(applied) => Answered::Applied(applied),
@@ -860,7 +792,6 @@ impl Approvals {
                     ),
                     Asked::System(SystemKey::AcceptList) => (Kind::AcceptList, None, None, None),
                     Asked::System(SystemKey::Adopt(_)) => (Kind::Adopt, None, None, None),
-                    Asked::Incoming { .. } => (Kind::Incoming, None, None, None),
                 };
                 PendingRow {
                     id: r.id.clone(),
@@ -976,113 +907,10 @@ impl Approvals {
             self.ask.ask(question, text);
             changed = true;
         }
-        changed |= self.sync_incoming(&mut inner, snapshot, now);
         drop(inner);
         if changed {
             self.bump();
         }
-    }
-
-    /// The incoming cards the accept-new window wants now (module head) — under this module's lock. Returns whether any changed.
-    // ADR-0466 decision 6
-    fn sync_incoming(&self, inner: &mut Inner, snapshot: &PeerSnapshot, now: Instant) -> bool {
-        let window = snapshot.accept_new;
-        let listed = |id: &PeerId| snapshot.peers.iter().any(|row| row.peer.id == *id);
-        let this_window =
-            |(generation, _): &(u64, PeerId)| window.is_some_and(|w| w.generation == *generation);
-        inner.ignored.retain(this_window);
-        inner.answered.retain(this_window);
-        // Withdrawn: every card of a window that closed (or of an earlier opening), and a card whose PC is listed now.
-        let stale: Vec<QuestionId> = inner
-            .pending
-            .iter()
-            .filter(|r| match &r.asked {
-                Asked::Incoming { generation, id, .. } => {
-                    window.map_or(true, |w| w.generation != *generation) || listed(id)
-                }
-                _ => false,
-            })
-            .map(|r| r.question)
-            .collect();
-        let mut changed = !stale.is_empty();
-        if changed {
-            inner.pending.retain(|r| !stale.contains(&r.question));
-            for question in stale {
-                self.ask.withdraw(question);
-            }
-        }
-        let Some(window) = window else {
-            return changed;
-        };
-        let carded: HashSet<PeerId> = inner
-            .pending
-            .iter()
-            .filter_map(|r| match &r.asked {
-                Asked::Incoming { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        // ★Admitted cards are stable★: new knocks only fill the free places, oldest first.
-        let mut admit: Vec<&Knock> = snapshot
-            .knocks
-            .iter()
-            .filter(|knock| {
-                knock.last >= window.opened_at
-                    && Some(knock.id) != snapshot.id
-                    && !listed(&knock.id)
-                    && !carded.contains(&knock.id)
-                    && !inner.ignored.contains(&(window.generation, knock.id))
-                    && !inner.answered.contains(&(window.generation, knock.id))
-            })
-            .collect();
-        admit.sort_by_key(|knock| (knock.first, *knock.id.as_bytes()));
-        admit.truncate(MAX_INCOMING.saturating_sub(carded.len()));
-        // The names taken now: the listed PCs' and the other cards' — a card shows the name its add would store.
-        let mut taken: Vec<String> = snapshot
-            .peers
-            .iter()
-            .map(|row| row.peer.name.clone())
-            .chain(inner.pending.iter().filter_map(|r| match &r.asked {
-                Asked::Incoming { name, .. } => Some(name.clone()),
-                _ => None,
-            }))
-            .collect();
-        for knock in admit {
-            // Frozen here (a question applies exactly what it showed — ADR-0394 d6): the name that ID announces nearby, else its ID end,
-            //   with the fallback the add applies for an invalid or taken name (the add checks again under the store lock).
-            let announced = snapshot
-                .nearby
-                .iter()
-                .find(|pc| pc.id == knock.id)
-                .and_then(|pc| pc.name.clone())
-                .unwrap_or_else(|| knock.id.end());
-            let name = incoming_name(&taken, &announced, &knock.id);
-            taken.push(name.clone());
-            let id = request_id(inner);
-            let question = next_question(inner);
-            let text = text::incoming_question(&name, &knock.id, &id);
-            tracing::info!(request = %id, pc = %knock.id, "a PC tried to connect while new PCs are allowed — asking the user");
-            inner.pending.push(Request {
-                id,
-                question,
-                text: text.clone(),
-                summary: format!(
-                    "PC {} ({}) asked to connect",
-                    quote(&name),
-                    knock.id.grouped()
-                ),
-                asked: Asked::Incoming {
-                    generation: window.generation,
-                    id: knock.id,
-                    name,
-                },
-                at: now,
-                at_wall: SystemTime::now(),
-            });
-            self.ask.ask(question, text);
-            changed = true;
-        }
-        changed
     }
 
     fn bump(&self) {
@@ -1153,10 +981,6 @@ fn change_summary(change: &Change) -> String {
             Some(name) => format!("rename PC {} to {}", id.grouped(), quote(name)),
             None => format!("change PC {}", id.grouped()),
         },
-        Change::AcceptNew => format!(
-            "allow new PCs to ask to connect for {} minutes",
-            ACCEPT_WINDOW.as_secs() / 60
-        ),
     }
 }
 
@@ -1182,7 +1006,7 @@ fn change_question(
     let asked = match change {
         Change::Add(peer) => text::Asked::Add {
             peer,
-            knocked: snapshot.is_some_and(|s| s.knocks.iter().any(|k| k.id == peer.id)),
+            knocked: snapshot.is_some_and(|s| s.knocked(&peer.id)),
             name_was: seen_names
                 .get(&peer.name.to_lowercase())
                 .copied()
@@ -1211,7 +1035,6 @@ fn change_question(
                 to_address: edit.address,
             }
         }
-        Change::AcceptNew => text::Asked::AcceptNew,
     };
     text::change_question(&asked, &agent.id, agent.name.as_deref(), origin, request)
 }

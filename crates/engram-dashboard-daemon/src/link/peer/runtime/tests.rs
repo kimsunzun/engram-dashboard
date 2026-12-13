@@ -1335,7 +1335,7 @@ async fn a_switch_off_during_a_start_s_bind_starts_nothing() {
     .unwrap();
     release.send(()).unwrap();
     settled(&a).await;
-    // Counted after the accept task, the dialing, the window's endpoint-up and `Up` are installed — none of them ran.
+    // Counted after the accept task, the dialing and `Up` are installed — none of them ran.
     assert_eq!(
         bring_ups(&a),
         before,
@@ -1488,39 +1488,20 @@ async fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
     a.stop().await;
 }
 
-// ── the accept-new window (ADR-0466) ──
+// ── knock rows and the network ring (ADR-0506) ──
 
-mod accept_window {
-    use std::sync::OnceLock;
+mod knock_rows {
+    use std::collections::HashSet;
 
     use engram_dashboard_transport::testing::ManualClock;
 
     use super::*;
-    use crate::ask_user::fakes::{FakeApp, FakeDialogs, FakeLanguage};
-    use crate::link::peer::accept::{ACCEPT_WINDOW, WINDOW_CLOSED};
-    use crate::link::peer::approvals::{Answered, Applied, Approvals, Decision, Kind};
+    use crate::link::peer::gate::{MAX_KNOCKS, NET_RING_MIN};
     use crate::link::peer::testing::start_test_link_on;
 
-    /// Approvals over a real peer link, with the app taking the questions (no dialog).
-    fn approvals_over(link: &PeerLink) -> Arc<Approvals> {
-        let slot = Arc::new(OnceLock::new());
-        let _ = slot.set(link.clone());
-        let (dialogs, _shown) = FakeDialogs::new();
-        let app = Arc::new(FakeApp::default());
-        app.set_present(true);
-        Approvals::start(
-            slot,
-            dialogs,
-            app,
-            Arc::new(FakeLanguage::default()),
-            Arc::new(ManualClock::new()),
-            &crate::ask_user::fakes::runtime(),
-        )
-    }
-
-    /// A peer link on a hand-moved clock (the transport's `testing::ManualClock`) with its endpoint up — time stands still unless
-    ///   the test advances it.
-    async fn on_manual_clock(dir: &TempDir) -> (PeerLink, ManualClock) {
+    /// A peer link on a hand-moved clock (the transport's `testing::ManualClock`) with its endpoint up (`up`) or never brought up, and
+    ///   the actor settled — time stands still unless the test advances it, and every ring before this point is read.
+    async fn manual_link(dir: &TempDir, up: bool) -> (PeerLink, ManualClock, watch::Receiver<u64>) {
         let clock = ManualClock::new();
         let link = start_test_link_on(
             dir.path(),
@@ -1530,269 +1511,585 @@ mod accept_window {
             clock.handle(),
         )
         .await;
-        link.set_network(quiet(free_port())).unwrap();
-        link.ensure_identity().unwrap();
-        wait_until(&link, "endpoint up", PATIENCE, is_up).await;
-        (link, clock)
+        if up {
+            link.set_network(quiet(free_port())).unwrap();
+            link.ensure_identity().unwrap();
+            wait_until(&link, "endpoint up", PATIENCE, is_up).await;
+        }
+        settled(&link).await;
+        let mut changes = link.changes();
+        changes.borrow_and_update();
+        (link, clock, changes)
     }
 
-    /// AC10 over loopback: with the window closed an unlisted PC's attempt is a knock and no card; with it open its next attempt is a
-    ///   card; adding it (approve) links the two PCs, and that first pairing closes the window.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_knock_is_a_card_only_while_the_window_is_open_and_adding_it_links() {
-        let (da, dc) = (TempDir::new(), TempDir::new());
-        let (a, a_id, a_addr) = pc(&da).await;
-        let (c, c_id, _) = pc(&dc).await;
-        wait_until(&a, "endpoint up", PATIENCE, is_up).await;
-        let approvals = approvals_over(&a);
-
-        c.add(entry(a_id, "ay", Some(a_addr))).unwrap();
-        wait_until(&a, "the knock recorded", PATIENCE, |s| {
-            s.knocks.iter().any(|k| k.id == c_id)
-        })
-        .await;
-        approvals.sync_state(&a.snapshot());
-        assert!(approvals.pending().is_empty(), "closed: a knock only");
-
-        let opened = a.accept_new(true).unwrap().expect("the endpoint is up");
-        // C's own add re-arms its refused dialing handle, so it tries again now.
-        c.add(bystander(93)).unwrap();
-        wait_until(&a, "a knock after the window opened", PATIENCE, |s| {
-            s.knocks
-                .iter()
-                .any(|k| k.id == c_id && k.last >= opened.opened_at)
-        })
-        .await;
-        approvals.sync_state(&a.snapshot());
-        let card = approvals
-            .pending()
-            .into_iter()
-            .find(|row| row.kind == Kind::Incoming)
-            .expect("open: a card");
-        assert!(
-            card.text.body.contains(&c_id.grouped()),
-            "{}",
-            card.text.body
-        );
-
-        let answering = approvals.clone();
-        let answered =
-            tokio::task::spawn_blocking(move || answering.answer(&card.id, Decision::Approve))
-                .await
-                .unwrap();
-        assert_eq!(answered, Ok(Answered::Applied(Applied::Done)));
-        let listed = a.snapshot();
-        let row = listed.peers.iter().find(|p| p.peer.id == c_id).unwrap();
-        assert_eq!(row.peer.name, c_id.end(), "no name nearby: the ID end");
-
-        c.add(bystander(94)).unwrap();
-        wait_online(&a, &c_id).await;
-        wait_online(&c, &a_id).await;
-        wait_until(&a, "the first pairing closed the window", PATIENCE, |s| {
-            s.accept_new.is_none()
-        })
-        .await;
-        tokio::task::spawn_blocking(move || approvals.stop())
-            .await
-            .unwrap();
-        a.stop().await;
-        c.stop().await;
+    async fn on_manual_clock(dir: &TempDir) -> (PeerLink, ManualClock, watch::Receiver<u64>) {
+        manual_link(dir, true).await
     }
 
-    /// While the window is open every knock rings the change signal, the folded ones too; while it is closed a folded knock waits for
-    ///   the refusal-log window's trailing tick. On a hand-moved clock, so every knock here falls in one refusal-log window.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn while_the_window_is_open_a_folded_knock_rings_the_change_signal() {
-        let dir = TempDir::new();
-        let (a, _clock) = on_manual_clock(&dir).await;
-        let stranger = [0x5A; 32];
-        let mut changes = a.changes();
-        assert!(!a.core.gate(&stranger), "refused");
-        a.core.gate(&stranger);
-        settled(&a).await;
-        changes.borrow_and_update();
-        a.core.gate(&stranger);
-        assert!(
-            !changes.has_changed().unwrap(),
-            "closed: a folded knock does not ring"
-        );
-
-        a.accept_new(true).unwrap();
-        settled(&a).await;
-        changes.borrow_and_update();
-        a.core.gate(&stranger);
-        assert!(changes.has_changed().unwrap(), "open: a folded knock rings");
-        a.stop().await;
+    /// Waits until the actor sleeps toward the armed trailing ring — an advance made before that sleep is registered would be lost
+    ///   (`ManualClock::sleeper_due_in`).
+    async fn trailing_ring_scheduled(link: &PeerLink, clock: &ManualClock) {
+        let due = lock(&link.core.net_ring)
+            .due()
+            .expect("a trailing ring is armed");
+        actor_sleeps_toward(link, clock, due).await;
     }
 
-    /// The window's deadline is an actor timer: it closes the window at its deadline, not before, and a watcher is told then (the ring
-    ///   is the actor's timer tick — the window is open only while the endpoint runs).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn the_window_closes_at_its_deadline_not_before_and_the_change_signal_rings() {
-        let dir = TempDir::new();
-        let (a, clock) = on_manual_clock(&dir).await;
-        a.accept_new(true).unwrap().expect("open");
-        // The actor took the wake-up and armed the deadline (it arms it before every wait, so a later advance is seen either way).
-        settled(&a).await;
-        clock.advance(ACCEPT_WINDOW - Duration::from_millis(1));
-        settled(&a).await;
-        assert!(a.snapshot().accept_new.is_some(), "not before its deadline");
+    /// Waits until the actor sleeps toward its deadline `due`. The actor's queue is drained first ([`settled`]), so no message in
+    ///   hand (a `Msg::Wake`) can replace the sleeper once it is seen; no other sleeper on this clock shares the deadline (no PC is
+    ///   listed). The real-time limit is a hang guard only.
+    async fn actor_sleeps_toward(link: &PeerLink, clock: &ManualClock, due: Instant) {
+        settled(link).await;
+        sleeper_registered(clock, due).await;
+    }
 
-        let mut changes = a.changes();
-        changes.borrow_and_update();
-        clock.advance(Duration::from_millis(1));
+    /// Waits until a sleeper is due at `due` — seen once; the caller makes sure no message can still replace it.
+    async fn sleeper_registered(clock: &ManualClock, due: Instant) {
+        let guard = tokio::time::Instant::now() + PATIENCE;
+        while !clock.sleeper_due_in(due.saturating_duration_since(clock.now())) {
+            assert!(
+                tokio::time::Instant::now() < guard,
+                "the actor never slept toward its deadline"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Moves the clock by `d` — once the actor sleeps toward the trailing ring when one is armed ahead (`trailing_ring_scheduled`).
+    async fn advance(link: &PeerLink, clock: &ManualClock, d: Duration) {
+        let armed = lock(&link.core.net_ring).due();
+        if armed.is_some_and(|due| due > clock.now()) {
+            trailing_ring_scheduled(link, clock).await;
+        }
+        clock.advance(d);
+    }
+
+    /// Advances to the armed trailing ring once the actor sleeps toward it, and returns how many times the change signal rang for it —
+    ///   read after the actor handled the timer (a checkpoint).
+    async fn rings_of_the_trailing_ring(
+        link: &PeerLink,
+        clock: &ManualClock,
+        changes: &mut watch::Receiver<u64>,
+    ) -> u64 {
+        let before = *changes.borrow_and_update();
+        let due = lock(&link.core.net_ring)
+            .due()
+            .expect("a trailing ring is armed");
+        trailing_ring_scheduled(link, clock).await;
+        clock.advance(due.saturating_duration_since(clock.now()));
         tokio::time::timeout(PATIENCE, changes.changed())
             .await
-            .expect("the change signal rang at the deadline")
+            .expect("the trailing ring at its mark")
+            .unwrap();
+        settled(link).await;
+        let after = *changes.borrow_and_update();
+        after.wrapping_sub(before)
+    }
+
+    fn stranger(n: u8) -> [u8; 32] {
+        [n; 32]
+    }
+
+    /// Whether the change signal rang since the last look — read after the actor handled everything sent before (a checkpoint).
+    async fn rang(link: &PeerLink, changes: &mut watch::Receiver<u64>) -> bool {
+        settled(link).await;
+        let rang = changes.has_changed().unwrap();
+        changes.borrow_and_update();
+        rang
+    }
+
+    /// Runs the gate for `key` on the blocking pool while the network ring limiter is held, so the refusal stops at its ask: returns
+    ///   once its row is recorded (it must be, before any ring could be asked for) with the gate's verdict still to come, nothing rung.
+    ///   The real-time limit is a hang guard only.
+    fn gate_up_to_its_ask(
+        a: &PeerLink,
+        key: [u8; 32],
+        changes: &watch::Receiver<u64>,
+    ) -> tokio::task::JoinHandle<bool> {
+        let held = lock(&a.core.net_ring);
+        let gating = a.clone();
+        let refusal = tokio::task::spawn_blocking(move || gating.core.gate(&key));
+        let id = PeerId::from_bytes(key);
+        let guard = std::time::Instant::now() + PATIENCE;
+        while !lock(&a.core.knocks).list().iter().any(|k| k.id == id) {
+            assert!(
+                std::time::Instant::now() < guard,
+                "the row was never recorded before the ask"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            !changes.has_changed().unwrap(),
+            "nothing rung before the ask"
+        );
+        drop(held);
+        refusal
+    }
+
+    /// ADR-0506 decision 1: a refused unknown PC is a row at any time, recorded before its refusal asks the limiter — so the copy built
+    ///   for the ring holds it — and the refusal rings at once when the network has not rung within NET_RING_MIN; a folded one's row
+    ///   is recorded before it arms the trailing ring the same way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refusal_rings_at_once_and_the_copy_built_after_it_holds_its_row() {
+        let dir = TempDir::new();
+        let (a, clock, mut changes) = on_manual_clock(&dir).await;
+        let refusal = gate_up_to_its_ask(&a, stranger(0x5A), &changes);
+        assert!(!refusal.await.unwrap(), "refused");
+        assert!(changes.has_changed().unwrap(), "rang on the refusal itself");
+        changes.borrow_and_update();
+        let knocks = a.snapshot().knocks;
+        assert_eq!(knocks.len(), 1);
+        assert_eq!(knocks[0].id, PeerId::from_bytes(stranger(0x5A)));
+
+        let refusal = gate_up_to_its_ask(&a, stranger(0x5B), &changes);
+        assert!(!refusal.await.unwrap(), "refused");
+        assert!(!rang(&a, &mut changes).await, "folded");
+        assert_eq!(
+            rings_of_the_trailing_ring(&a, &clock, &mut changes).await,
+            1
+        );
+        assert_eq!(a.snapshot().knocks.len(), 2, "both rows");
+        a.stop().await;
+    }
+
+    /// ADR-0506 decision 1: 40 distinct keys in one second ring twice in NET_RING_MIN — the first at once, the rest folded into one
+    ///   trailing ring at its end — and the copy after the trailing ring holds exactly the 32 most recent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn forty_keys_in_one_second_ring_twice_and_the_last_copy_holds_the_32_most_recent() {
+        let dir = TempDir::new();
+        let (a, clock, mut changes) = on_manual_clock(&dir).await;
+        let step = Duration::from_millis(25);
+        let t0 = a.core.clock.now();
+        a.core.gate(&stranger(1));
+        assert!(rang(&a, &mut changes).await, "the first rings at once");
+        for n in 2..=40u8 {
+            advance(&a, &clock, step).await;
+            a.core.gate(&stranger(n));
+            assert!(
+                !rang(&a, &mut changes).await,
+                "key {n} within the gap: no ring yet"
+            );
+        }
+        // 39 steps of 25 ms after the first ring; the trailing ring is due NET_RING_MIN after it.
+        let due = lock(&a.core.net_ring).due();
+        assert_eq!(
+            due,
+            Some(t0 + NET_RING_MIN),
+            "armed once, at the first ring's mark"
+        );
+        advance(
+            &a,
+            &clock,
+            NET_RING_MIN - step * 39 - Duration::from_millis(1),
+        )
+        .await;
+        assert!(!rang(&a, &mut changes).await, "not before its mark");
+        assert_eq!(
+            rings_of_the_trailing_ring(&a, &clock, &mut changes).await,
+            1,
+            "one ring at its mark"
+        );
+        let held: HashSet<PeerId> = a.snapshot().knocks.iter().map(|k| k.id).collect();
+        let newest: HashSet<PeerId> = (9..=40u8)
+            .map(|n| PeerId::from_bytes(stranger(n)))
+            .collect();
+        assert_eq!(newest.len(), MAX_KNOCKS);
+        assert_eq!(held, newest, "exactly the 32 most recent");
+        assert!(!rang(&a, &mut changes).await, "nothing more");
+        a.stop().await;
+    }
+
+    /// The trailing ring is scheduled by the refusal that armed it alone — no other message reaches the actor in between (the gate runs
+    ///   on transport tasks; the actor learns of the deadline only from its wake-up).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_folded_refusal_alone_schedules_the_trailing_ring() {
+        let dir = TempDir::new();
+        let (a, clock, mut changes) = on_manual_clock(&dir).await;
+        a.core.gate(&stranger(1));
+        assert!(changes.has_changed().unwrap(), "the first rings at once");
+        changes.borrow_and_update();
+        advance(&a, &clock, Duration::from_millis(25)).await;
+        a.core.gate(&stranger(2));
+        assert!(!changes.has_changed().unwrap(), "folded");
+        // Waits on the clock only — no message reaches the actor before the ring (a drain would reschedule it on its own); the Wake is
+        //   the last message, so the sleeper seen is final.
+        let due = lock(&a.core.net_ring)
+            .due()
+            .expect("a trailing ring is armed");
+        sleeper_registered(&clock, due).await;
+        let before = *changes.borrow_and_update();
+        clock.advance(NET_RING_MIN);
+        tokio::time::timeout(PATIENCE, changes.changed())
+            .await
+            .expect("the trailing ring without any other message to the actor")
             .unwrap();
         settled(&a).await;
-        assert!(a.snapshot().accept_new.is_none(), "closed at its deadline");
-        a.stop().await;
-    }
-
-    /// The window opens only while the endpoint is up, and the endpoint going down (the switch off) closes it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn the_window_opens_only_while_the_endpoint_is_up_and_the_switch_going_off_closes_it() {
-        let dir = TempDir::new();
-        let a = start(dir.path()).await;
-        a.ensure_identity().unwrap();
         assert_eq!(
-            a.accept_new(true),
-            Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()))
-        );
-        assert!(a.snapshot().accept_new.is_none(), "no countdown");
-
-        a.set_network(quiet(free_port())).unwrap();
-        wait_until(&a, "endpoint up", PATIENCE, is_up).await;
-        a.accept_new(true).unwrap().expect("open");
-        a.patch_network(&NetworkPatch {
-            enabled: Some(false),
-            ..NetworkPatch::default()
-        })
-        .unwrap();
-        wait_until(&a, "the window closed with the endpoint", PATIENCE, |s| {
-            s.endpoint == EndpointView::Off && s.accept_new.is_none()
-        })
-        .await;
-        assert_eq!(
-            a.accept_new(true),
-            Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()))
+            changes.borrow_and_update().wrapping_sub(before),
+            1,
+            "one ring"
         );
         a.stop().await;
     }
 
-    /// An approved card's fallback name is chosen while the store lock is held, in the same step as its insertion — a concurrent add
-    ///   waits for it; a card of a closed window adds nothing.
+    /// ADR-0506 decision 1: one trailing ring is one change ring, with the endpoint down as with it up (where the timer's link-book
+    ///   tick rings too — the two are one ring).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_approved_cards_name_is_chosen_under_the_store_lock_and_a_closed_window_adds_nothing(
-    ) {
+    async fn a_trailing_ring_rings_once_with_the_endpoint_down() {
         let dir = TempDir::new();
-        let (a, _, _) = pc(&dir).await;
-        wait_until(&a, "endpoint up", PATIENCE, is_up).await;
-        a.add(entry(PeerId::from_bytes([0x6C; 32]), "laptop", None))
-            .unwrap();
-        let generation = a.accept_new(true).unwrap().unwrap().generation;
-        let stranger = PeerId::from_bytes([0x6B; 32]);
+        let (a, clock, mut changes) = manual_link(&dir, false).await;
+        assert_eq!(
+            a.snapshot().endpoint,
+            EndpointView::Off,
+            "the endpoint is down"
+        );
+        a.core.gate(&stranger(1));
+        assert!(rang(&a, &mut changes).await, "the first rings at once");
+        a.core.gate(&stranger(2));
+        assert!(!rang(&a, &mut changes).await, "folded");
+        assert_eq!(
+            rings_of_the_trailing_ring(&a, &clock, &mut changes).await,
+            1
+        );
+        assert!(!rang(&a, &mut changes).await, "nothing more");
+        a.stop().await;
+    }
 
+    /// ADR-0506 decision 4: an ignored PC's refusal records no row and rings nothing — also when the network may ring at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ignored_pcs_refusal_rings_nothing() {
+        let dir = TempDir::new();
+        let (a, clock, mut changes) = on_manual_clock(&dir).await;
+        let id = PeerId::from_bytes(stranger(0x5B));
+        a.core.gate(&stranger(0x5B));
+        a.ignore(&id).unwrap();
+        assert!(rang(&a, &mut changes).await);
+        assert!(a.snapshot().knocks.is_empty(), "its row went");
+        advance(&a, &clock, NET_RING_MIN).await;
+        settled(&a).await;
+        changes.borrow_and_update();
+        a.core.gate(&stranger(0x5B));
+        assert!(!rang(&a, &mut changes).await, "no ring");
+        assert_eq!(lock(&a.core.net_ring).due(), None, "no trailing ring armed");
+        assert!(a.snapshot().knocks.is_empty(), "no row");
+        assert_eq!(
+            a.ignore(&id),
+            Err(PeerError::NotFound(id)),
+            "no row to ignore again"
+        );
+        a.stop().await;
+    }
+
+    /// ADR-0506 (F4): a same-network batch asks the same limiter as the refusals — within NET_RING_MIN of a refusal's ring it waits
+    ///   for the one trailing ring.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn same_network_batches_share_the_ring_with_the_refusals() {
+        let dir = TempDir::new();
+        let (a, clock, mut changes) = on_manual_clock(&dir).await;
+        a.core.gate(&stranger(0x5C));
+        assert!(rang(&a, &mut changes).await);
+        let epoch = lock(&a.core.resyncs).epoch;
+        advance(&a, &clock, Duration::from_millis(100)).await;
+        let seen = PeerId::from_bytes(stranger(0x5D));
+        lock(&a.core.lan_inbox).push(
+            epoch,
+            LanEvent::Seen {
+                key: stranger(0x5D),
+                name: Some("study".to_string()),
+                addrs: Vec::new(),
+            },
+        );
+        a.core.tx.send(Msg::Lan { epoch }).unwrap();
+        assert!(
+            !rang(&a, &mut changes).await,
+            "folded into the trailing ring"
+        );
+        assert!(
+            a.snapshot().nearby.iter().any(|pc| pc.id == seen),
+            "listed, not rung yet"
+        );
+        assert_eq!(
+            rings_of_the_trailing_ring(&a, &clock, &mut changes).await,
+            1,
+            "one trailing ring"
+        );
+        a.stop().await;
+    }
+
+    /// ADR-0506 decision 4, on the production path: an ignored PC's refusals record no row (it still counts as having tried to link),
+    ///   adding it ends the ignore — a listed PC cannot be ignored — and once it is removed a fresh refusal records a row again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_add_ends_an_ignore_and_a_refusal_after_the_removal_is_a_row_again() {
+        let dir = TempDir::new();
+        let (a, _clock, _changes) = manual_link(&dir, false).await;
+        let id = PeerId::from_bytes(stranger(0x5E));
+        let rows = |a: &PeerLink| a.snapshot().knocks.iter().filter(|k| k.id == id).count();
+        assert!(!a.core.gate(&stranger(0x5E)));
+        a.ignore(&id).unwrap();
+        assert!(!a.core.gate(&stranger(0x5E)), "still refused");
+        assert_eq!(rows(&a), 0, "ignored: no row");
+        assert!(a.snapshot().knocked(&id), "it tried to link");
+        a.add(entry(id, "laptop", None)).unwrap();
+        assert!(!a.snapshot().knocked(&id), "the add ended the ignore");
+        assert_eq!(
+            a.ignore(&id),
+            Err(PeerError::NotFound(id)),
+            "listed with no row: not found"
+        );
+        a.remove(&id).unwrap();
+        assert!(!a.core.gate(&stranger(0x5E)), "refused once removed");
+        assert_eq!(rows(&a), 1, "a row again");
+        a.stop().await;
+    }
+
+    /// ADR-0506 decision 4: an ignore from before an add never survives that add — also when a removal runs between the add's publish
+    ///   and its forget (`added_hold`), where the PC is no longer listed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ignore_from_before_an_add_ends_though_a_removal_runs_before_the_add_forgets() {
+        let dir = TempDir::new();
+        let (a, _clock, _changes) = manual_link(&dir, false).await;
+        let id = PeerId::from_bytes(stranger(0x67));
+        assert!(!a.core.gate(&stranger(0x67)), "refused");
+        a.ignore(&id).unwrap();
         let (reached_tx, reached) = std::sync::mpsc::channel();
         let (release, release_rx) = std::sync::mpsc::channel();
-        *lock(&a.core.incoming_hold) = Some((reached_tx, release_rx));
-        let link = a.clone();
-        let adding = tokio::task::spawn_blocking(move || {
-            link.accept_incoming(generation, &stranger, "laptop")
-        });
-        let chosen = tokio::task::spawn_blocking(move || reached.recv_timeout(PATIENCE).unwrap())
+        *lock(&a.core.added_hold) = Some((reached_tx, release_rx));
+        let adding = a.clone();
+        let add = tokio::task::spawn_blocking(move || adding.add(entry(id, "laptop", None)));
+        tokio::task::spawn_blocking(move || reached.recv_timeout(PATIENCE))
             .await
+            .unwrap()
+            .expect("the add published and stopped before its forget");
+        a.remove(&id).unwrap();
+        release.send(()).unwrap();
+        add.await.unwrap().unwrap();
+        assert!(
+            !lock(&a.core.knocks).ignored().contains(&id),
+            "the add ended the ignore"
+        );
+        assert!(!a.core.gate(&stranger(0x67)), "refused once removed");
+        assert_eq!(
+            a.snapshot().knocks.iter().filter(|k| k.id == id).count(),
+            1,
+            "its attempts are rows again"
+        );
+        a.stop().await;
+    }
+
+    /// A row recorded before an add published, and an ignore set the same way, stay until the add's `forget`: the snapshot never
+    ///   shows a listed PC as a knock, `peer.ignore` of it is `Conflict`, the gate records no row for a listed PC (here while the list
+    ///   is not accepted, so it is refused), and taking the list as a whole forgets the rows and ends the ignores of the PCs it holds —
+    ///   a PC not on it keeps its ignore.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_listed_pc_is_no_knock_and_a_list_taken_as_a_whole_forgets_its_rows_and_ignores() {
+        let dir = TempDir::new();
+        let (a, clock, _changes) = manual_link(&dir, false).await;
+        let (raced, ignored, other) = (
+            PeerId::from_bytes(stranger(0x61)),
+            PeerId::from_bytes(stranger(0x62)),
+            PeerId::from_bytes(stranger(0x64)),
+        );
+        a.add(entry(raced, "raced", None)).unwrap();
+        a.add(entry(ignored, "ignored", None)).unwrap();
+        {
+            let mut knocks = lock(&a.core.knocks);
+            for id in [raced, ignored, other] {
+                knocks.knock(id, clock.now(), SystemTime::now(), false);
+            }
+            knocks.ignore(&ignored, false).unwrap();
+            knocks.ignore(&other, false).unwrap();
+        }
+        assert!(a.snapshot().knocks.is_empty(), "a listed PC is not a knock");
+        assert!(
+            matches!(a.ignore(&raced), Err(PeerError::Conflict(why)) if why.contains("is on the trusted list"))
+        );
+        a.regenerate().unwrap();
+        assert!(
+            !a.core.gate(&stranger(0x61)),
+            "refused while the list is not accepted"
+        );
+        assert_eq!(
+            lock(&a.core.knocks)
+                .list()
+                .iter()
+                .map(|k| (k.id, k.count))
+                .collect::<Vec<_>>(),
+            [(raced, 1)],
+            "a listed PC's refusal records nothing"
+        );
+        a.accept_list().unwrap();
+        let knocks = lock(&a.core.knocks);
+        assert!(knocks.list().is_empty(), "rows forgotten");
+        assert_eq!(
+            knocks.ignored(),
+            [other],
+            "only the listed PCs' ignores ended"
+        );
+        drop(knocks);
+        a.stop().await;
+    }
+
+    /// A reload of the list (`PeerStore::retry`, here once the key reads again) drops the rows and ends the ignores of the PCs it holds,
+    ///   as taking the list as a whole does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reloaded_list_forgets_the_rows_and_ignores_of_its_pcs() {
+        let dir = TempDir::new();
+        let locks = Locks::default();
+        let transient = Arc::new(AtomicBool::new(false));
+        let (rowed, ignored) = (
+            PeerId::from_bytes(stranger(0x65)),
+            PeerId::from_bytes(stranger(0x66)),
+        );
+        let first = start_with(dir.path(), &locks, &transient).await;
+        first.add(entry(rowed, "rowed", None)).unwrap();
+        first.add(entry(ignored, "ignored", None)).unwrap();
+        first.stop().await;
+        drop(first);
+        wait_until_unlocked(&locks).await;
+        transient.store(true, Ordering::Release);
+        let clock = ManualClock::new();
+        let a = start_test_link_on(dir.path(), &locks, &transient, None, clock.handle()).await;
+        settled(&a).await;
+        assert!(matches!(a.snapshot().status, PeerStatus::KeyTransient(_)));
+        {
+            let mut knocks = lock(&a.core.knocks);
+            for id in [rowed, ignored] {
+                knocks.knock(id, clock.now(), SystemTime::now(), false);
+            }
+            knocks.ignore(&ignored, false).unwrap();
+        }
+        transient.store(false, Ordering::Release);
+        actor_sleeps_toward(&a, &clock, clock.now() + IDENTITY_RETRY_FIRST).await;
+        clock.advance(IDENTITY_RETRY_FIRST);
+        // The reload runs on the blocking pool; the real-time limit is a hang guard only.
+        let guard = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            {
+                let knocks = lock(&a.core.knocks);
+                if knocks.list().is_empty() && knocks.ignored().is_empty() {
+                    break;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < guard,
+                "the reload never forgot its PCs: {:?}",
+                lock(&a.core.knocks).list()
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(a.snapshot().status, PeerStatus::Ready);
+        a.stop().await;
+    }
+
+    /// ADR-0506 decision 1: a trailing ring falling due in the timer of a bind retry rings once, before the retry's reconcile awaits —
+    ///   the limiter took it as rung at that moment.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_trailing_ring_due_with_a_bind_retry_rings_once_before_the_reconcile() {
+        let dir = TempDir::new();
+        let (a, clock, mut changes) = manual_link(&dir, false).await;
+        let port = free_port();
+        let held = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+        a.set_network(quiet(port)).unwrap();
+        wait_until(&a, "the bind error shown", PATIENCE, |s| {
+            matches!(s.endpoint, EndpointView::Error(EndpointError::Bind(_)))
+        })
+        .await;
+        drop(held);
+        settled(&a).await;
+        changes.borrow_and_update();
+        a.core.gate(&stranger(1));
+        assert!(rang(&a, &mut changes).await, "the first rings at once");
+        a.core.gate(&stranger(2));
+        assert!(!rang(&a, &mut changes).await, "folded");
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *lock(&a.core.bind_hold) = Some((reached_tx, release_rx));
+        let before = *changes.borrow_and_update();
+        // One move past both: the trailing ring (2 s) and the bind retry (BIND_RETRY) fall due in one timer.
+        advance(&a, &clock, BIND_RETRY).await;
+        tokio::time::timeout(PATIENCE, reached)
+            .await
+            .expect("the bind retry reached its bind")
             .unwrap();
         assert_eq!(
-            chosen,
-            stranger.end(),
-            "the shown name is taken: the ID end"
-        );
-        assert!(
-            a.core.store.try_lock().is_err(),
-            "chosen while the store lock is held"
+            changes.borrow_and_update().wrapping_sub(before),
+            1,
+            "rung once, before the reconcile"
         );
         release.send(()).unwrap();
-        assert_eq!(adding.await.unwrap(), Ok(stranger.end()));
-
-        let other = PeerId::from_bytes([0x6D; 32]);
-        a.accept_new(false).unwrap();
-        assert_eq!(
-            a.accept_incoming(generation, &other, "desk"),
-            Err(PeerError::Conflict(WINDOW_CLOSED.to_string()))
-        );
-        assert!(a.snapshot().peers.iter().all(|p| p.peer.id != other));
+        wait_until(&a, "endpoint up", PATIENCE, is_up).await;
         a.stop().await;
     }
+}
 
-    /// The add dialog's cancel: `remove_entry` removes only the insertion its token names — an earlier token of the same ID is a
-    ///   conflict and removes nothing; a PC no longer listed is not found.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn remove_entry_removes_only_the_insertion_its_token_names() {
-        let dir = TempDir::new();
-        let (a, _, _) = pc(&dir).await;
-        let id = PeerId::from_bytes([0x71; 32]);
-        let first = a.add(entry(id, "office", None)).unwrap();
-        a.remove(&id).unwrap();
-        let second = a.add(entry(id, "office", None)).unwrap();
-        assert_ne!(first, second);
-        assert!(matches!(
-            a.remove_entry(&id, &first),
-            Err(PeerError::Conflict(_))
-        ));
-        assert!(
-            a.snapshot().peers.iter().any(|p| p.peer.id == id),
-            "nothing removed"
-        );
-        let removed = a.remove_entry(&id, &second).unwrap();
-        assert!(removed.saved.is_ok());
-        assert!(a.snapshot().peers.iter().all(|p| p.peer.id != id));
-        assert!(matches!(
-            a.remove_entry(&id, &second),
-            Err(PeerError::NotFound(missing)) if missing == id
-        ));
-        a.stop().await;
-    }
+// ── the add dialog's entry token ──
 
-    /// `remove_entry` checks under the store lock before anything is revoked: a refused entry leaves the PC trusted and its link up.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_refused_entry_revokes_nothing() {
-        let (da, db) = (TempDir::new(), TempDir::new());
-        let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
-        assert!(matches!(
-            a.remove_entry(&b_id, "not-its-entry"),
-            Err(PeerError::Conflict(_))
-        ));
-        assert!(a.core.is_trusted(&b_id), "still trusted");
-        settled(&a).await;
-        assert_eq!(live_links(&a, &b_id), 1, "its link stays");
-        assert_eq!(online_of(&a.snapshot(), &b_id), Some(Online::Online));
-        a.stop().await;
-        b.stop().await;
-    }
+/// The add dialog's cancel: `remove_entry` removes only the insertion its token names — an earlier token of the same ID is a
+///   conflict and removes nothing; a PC no longer listed is not found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_entry_removes_only_the_insertion_its_token_names() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let id = PeerId::from_bytes([0x71; 32]);
+    let first = a.add(entry(id, "office", None)).unwrap();
+    a.remove(&id).unwrap();
+    let second = a.add(entry(id, "office", None)).unwrap();
+    assert_ne!(first, second);
+    assert!(matches!(
+        a.remove_entry(&id, &first),
+        Err(PeerError::Conflict(_))
+    ));
+    assert!(
+        a.snapshot().peers.iter().any(|p| p.peer.id == id),
+        "nothing removed"
+    );
+    let removed = a.remove_entry(&id, &second).unwrap();
+    assert!(removed.saved.is_ok());
+    assert!(a.snapshot().peers.iter().all(|p| p.peer.id != id));
+    assert!(matches!(
+        a.remove_entry(&id, &second),
+        Err(PeerError::NotFound(missing)) if missing == id
+    ));
+    a.stop().await;
+}
 
-    /// Accepting the list as a whole drops every entry token — a row listed that way is not the entry an earlier add named.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_entry_names_nothing_once_the_list_is_accepted_as_a_whole() {
-        let dir = TempDir::new();
-        let (a, _, _) = pc(&dir).await;
-        let id = PeerId::from_bytes([0x72; 32]);
-        let token = a.add(entry(id, "office", None)).unwrap();
-        a.regenerate().unwrap();
-        a.accept_list().unwrap();
-        assert!(
-            a.snapshot().peers.iter().any(|p| p.peer.id == id),
-            "the row is still listed"
-        );
-        assert!(matches!(
-            a.remove_entry(&id, &token),
-            Err(PeerError::Conflict(_))
-        ));
-        assert!(
-            a.snapshot().peers.iter().any(|p| p.peer.id == id),
-            "nothing removed"
-        );
-        a.stop().await;
-    }
+/// `remove_entry` checks under the store lock before anything is revoked: a refused entry leaves the PC trusted and its link up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_entry_revokes_nothing() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
+    assert!(matches!(
+        a.remove_entry(&b_id, "not-its-entry"),
+        Err(PeerError::Conflict(_))
+    ));
+    assert!(a.core.is_trusted(&b_id), "still trusted");
+    settled(&a).await;
+    assert_eq!(live_links(&a, &b_id), 1, "its link stays");
+    assert_eq!(online_of(&a.snapshot(), &b_id), Some(Online::Online));
+    a.stop().await;
+    b.stop().await;
+}
+
+/// Accepting the list as a whole drops every entry token — a row listed that way is not the entry an earlier add named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_names_nothing_once_the_list_is_accepted_as_a_whole() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let id = PeerId::from_bytes([0x72; 32]);
+    let token = a.add(entry(id, "office", None)).unwrap();
+    a.regenerate().unwrap();
+    a.accept_list().unwrap();
+    assert!(
+        a.snapshot().peers.iter().any(|p| p.peer.id == id),
+        "the row is still listed"
+    );
+    assert!(matches!(
+        a.remove_entry(&id, &token),
+        Err(PeerError::Conflict(_))
+    ));
+    assert!(
+        a.snapshot().peers.iter().any(|p| p.peer.id == id),
+        "nothing removed"
+    );
+    a.stop().await;
 }

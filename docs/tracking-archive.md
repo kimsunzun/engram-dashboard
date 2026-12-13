@@ -2,6 +2,7 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-207** The PC tab's state can be overwritten by order around `peers.acceptNew` (`peerStore.ts` `acceptNewAnswered` / read) — closed 2026-12-13 by S37 PC-link follow-ups U1: the accept-new window and `peer.acceptNew` are removed, so both paths are gone (TRD §4-2 / M13, ADR-0506) · the S37 PRD / TRD docs point to this number
 - **T-33** Backward compatibility after a new backend kind is written into the roster — resolved 2026-12-10 by S60 (user decision): the profile file is read entry by entry, an entry of an unknown kind is kept as read and written back unchanged (ADR-0485; `de7fc1f2`, `dd9b38d6`); follow-ups in T-215 · `profile.rs`, ADR-0291, ADR-0485, the S21 TRDs, the storage survey and the S60 docs point to this number
 - **T-97** The daemon's `stopping` latch is per connection — resolved 2026-12-10 by S60: one stop latch per daemon shared by every connection, checked before the force check (ADR-0350 decision 4; `8e6c960c`) · step-log and the S60 docs point to this number
 - **T-124** base `write_atomic` opens its temp with `File::create` — resolved 2026-12-10 by S60: every atomic writer creates its temp new and draws another name on a collision (ADR-0486; `de7fc1f2`); the asset-library `replace_file` duplicate is T-214 · ADR-0412, ADR-0486 and the S60 docs point to this number

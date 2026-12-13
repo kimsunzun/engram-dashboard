@@ -17,9 +17,9 @@
 //     shows it (`useModalGuard`). The plain no is marked as the default answer (`data-default-answer`, where the dialog's first Tab
 //     lands), and the third answer, a no that stops asking included, is guarded like a yes.
 //   What is held: every answer that says yes (Allow, Add, Accept, Adopt, Start fresh), a confirm's acting button, and every control
-//     that turns exposure on — the switch "Connect with other PCs", a connection method switched on, "Allow new PCs" (an agent may
-//     only request these — ADR-0463 d4, ADR-0466 d5). What is not: the answers that say no and every control that turns something
-//     off ("Stop allowing", a switch turned off) — a mis-aimed one only narrows what this PC accepts.
+//     that turns exposure on — the switch "Connect with other PCs", a connection method switched on (an agent may only request
+//     these — ADR-0463 d4). What is not: the answers that say no and every control that turns something off (a switch turned off) —
+//     a mis-aimed one only narrows what this PC accepts.
 // ★Text from outside is data★: PC names, agent names, IDs, the daemon's lines and errors are React text nodes only (no HTML), each in a
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
@@ -625,27 +625,24 @@ export function RequestCard({
           ),
         )}
       </div>
-      {/* An incoming card has no asker: the PC that tried to connect is named in the daemon's heading and lines. */}
-      {r.kind !== 'incoming' && (
-        <div style={{ ...muted, marginTop: 4 }}>
-          {r.agent_id !== null ? (
-            // The system-written id first, then the agent's own name (quoted by the daemon) — as the dialog does.
-            r.agent_name !== null ? (
-              <Sentence text={t('peers.askedBy', { id: '{id}', name: '{name}' })} values={{ id: r.agent_id.slice(0, 8), name: r.agent_name }} />
-            ) : (
-              <Sentence text={t('peers.askedByNoName', { id: '{id}' })} values={{ id: r.agent_id.slice(0, 8) }} />
-            )
+      <div style={{ ...muted, marginTop: 4 }}>
+        {r.agent_id !== null ? (
+          // The system-written id first, then the agent's own name (quoted by the daemon) — as the dialog does.
+          r.agent_name !== null ? (
+            <Sentence text={t('peers.askedBy', { id: '{id}', name: '{name}' })} values={{ id: r.agent_id.slice(0, 8), name: r.agent_name }} />
           ) : (
-            t('peers.askedBySystem')
-          )}
-          {r.origin !== null && (
-            <>
-              {' · '}
-              <Sentence text={t('peers.origin', { pc: '{pc}' })} values={{ pc: r.origin }} />
-            </>
-          )}
-        </div>
-      )}
+            <Sentence text={t('peers.askedByNoName', { id: '{id}' })} values={{ id: r.agent_id.slice(0, 8) }} />
+          )
+        ) : (
+          t('peers.askedBySystem')
+        )}
+        {r.origin !== null && (
+          <>
+            {' · '}
+            <Sentence text={t('peers.origin', { pc: '{pc}' })} values={{ pc: r.origin }} />
+          </>
+        )}
+      </div>
       <div style={row}>
         <RequestButtons request={r} held={held} busy={busy} asDialog={asDialog} answer={(...a) => answer(card.current, ...a)} />
       </div>
@@ -692,20 +689,6 @@ export function RequestButtons({
         >
           {t('peers.startFresh')}
         </ConfirmBtn>
-      </>
-    )
-  }
-  if (request.kind === 'incoming') {
-    // A PC that tried to connect inside the accept-new window (ADR-0466): Add approves it; Ignore is a plain deny — the daemon then
-    //   raises no card for that ID for the rest of that window only.
-    return (
-      <>
-        <Btn fixed guarded off={yesOff} testId="peers-incoming-add" onClick={() => approve()}>
-          {t('pcLink.add')}
-        </Btn>
-        <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-incoming-ignore" onClick={() => deny()}>
-          {t('pcLink.ignore')}
-        </Btn>
       </>
     )
   }

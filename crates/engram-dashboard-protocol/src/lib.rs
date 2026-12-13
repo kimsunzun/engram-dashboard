@@ -54,8 +54,8 @@ pub use messages::{
     ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
-    PeerState, PeerStateAcceptNew, PeerStateAgent, PeerStateKnock, PeerStateNearby,
-    PeerStateNetwork, PeerStatePc, PeerStateRequest,
+    PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
+    PeerStateRequest,
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
@@ -114,10 +114,10 @@ pub use secret::Secret;
 /// - v11: the PC connection settings (ADR-0463) — [`PeerStateNetwork`] drops `mdns` (required, so an older shell cannot read a new
 ///   daemon's peer state at all) and gains the switch and the method flags (`enabled` · `lan` · `relay_on` · `direct` · `lookup_on`),
 ///   whose `#[serde(default)]` false would show an older daemon's running endpoint as switched off — silent malfunction both ways.
-///   Not a reason: the additive fields `PeerState::name` · `nearby` · `accept_new` (an older daemon's state reads as the window closed,
-///   which it has none of), `PeerStatePc::last_connected_ms`, `PeerStateKnock::name`, `PeerStateRequest::popup` (an older daemon's rows read
-///   as no popup — its requests are still listed), and the new request kinds `acceptNew` · `incoming` (words, not enums — an older
-///   app shows an unknown kind).
+///   Not a reason: the additive fields `PeerState::name` · `nearby`, `PeerStatePc::last_connected_ms`, `PeerStateKnock::name`,
+///   `PeerStateRequest::popup` (an older daemon's rows read as no popup — its requests are still listed). `PeerState::accept_new` and
+///   the request kinds `acceptNew` · `incoming` came in v11 and were removed again before any `v*` tag (ADR-0506) — not a reason: the
+///   field was `#[serde(default)]` and an unknown field is dropped, and kinds are words, not enums.
 ///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated

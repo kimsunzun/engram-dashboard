@@ -1,5 +1,5 @@
 //! The one "ask the user" seam — every question a human must answer goes through here: trust requests, the trusted-list accept question,
-//!   the incoming-PC cards, later kinds. ★It knows nothing of what is asked★: the asker writes every word of the question, in each UI
+//!   the adopt question, later kinds. ★It knows nothing of what is asked★: the asker writes every word of the question, in each UI
 //!   language, and applies the answer; this module only routes, paces and shows.
 //!
 //! Route (ADR-0468, amending ADR-0410): the app while it takes questions ([`AppRoute`] — production = the connection layer's
@@ -29,8 +29,8 @@
 //!   dialog — the one the app showed when its kind's clock allows, up to [`DIALOG_RATE`] later (accepted, ADR-0468 d5).
 //! - A dialog shows the oldest question it may show and says how many others it could show wait; its answer applies to the question
 //!   shown only.
-//! - ★An [`QuestionClass::AppOnly`] question never goes to the OS dialog★ (ADR-0468 d4): it is paced and shown on the app route like
-//!   the others and stays open, also while the route is down, until the asker withdraws it.
+//! - ★Every question may take either route★ (ADR-0507 decision 1): there is no app-only question — a question that must stay off the OS
+//!   dialog needs a new decision.
 //! - A dialog whose question is withdrawn (answered in the app, expired, no longer asked) is dismissed; where the platform cannot close
 //!   it, it is left stale and its answer is ignored.
 //! - No desktop (session 0, a non-interactive window station): no dialog is tried again this run; questions wait for the app. A dialog
@@ -40,7 +40,7 @@
 //! - The language is read when a dialog is about to show ([`LanguageSource`] — the user's `ui.language` as the shell last told the
 //!   daemon; English until it does), so a change applies to the next dialog.
 
-// ADR-0394, ADR-0372, ADR-0410, ADR-0468
+// ADR-0394, ADR-0372, ADR-0410, ADR-0468, ADR-0507
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -57,7 +57,7 @@ use tokio::sync::Notify;
 
 // ADR-0467: with no agent deny cooldown left, this per-kind rate alone bounds how often an agent loop puts a question in front of the
 //   user (`agent.new` evades a per-agent guard, ADR-0394) — so both pickers charge and read the one clock per kind (ADR-0468 d3). The
-//   app's request list shows every request at once: agent requests capped by `MAX_PENDING`, plus the system questions and cards.
+//   app's request list shows every request at once: agent requests capped by `MAX_PENDING`, plus the system questions.
 /// At most one question per kind is picked to show — OS dialog or app popup — this often.
 pub(crate) const DIALOG_RATE: Duration = Duration::from_secs(60);
 /// [`AskUser::stop`] waits at most this for the dialog thread to end (it may be applying an answer the user gave just before).
@@ -106,24 +106,11 @@ pub(crate) struct QuestionText {
     pub(crate) deny_and_stop: String,
 }
 
-/// Where a question may be shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum QuestionClass {
-    /// The app, or the OS dialog when the app does not take questions.
-    #[default]
-    Any,
-    /// The app only — never the OS dialog ([`Shared::next`] skips it; the app picker shows it like the others); open until the asker
-    ///   withdraws it.
-    // ADR-0468 decision 4
-    AppOnly,
-}
-
 /// One question, every word written by the asker in each UI language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Question {
     /// The rate-limit key — one pick to show per kind per [`DIALOG_RATE`], on either route.
     pub(crate) kind: &'static str,
-    pub(crate) class: QuestionClass,
     pub(crate) en: QuestionText,
     pub(crate) ko: QuestionText,
 }
@@ -516,22 +503,13 @@ impl Shared {
             return Next::Idle;
         }
         let now = self.clock.now();
-        // ADR-0468 decision 4: an app-only question is never the dialog's.
-        let dialog_may_show = |question: &Question| question.class == QuestionClass::Any;
-        let pick = oldest_due(
-            state
-                .open
-                .iter()
-                .filter(|(_, question)| dialog_may_show(question)),
-            &state.last_shown,
-            now,
-        );
+        let pick = oldest_due(state.open.iter(), &state.last_shown, now);
         let (id, question) = match pick {
             Ok((id, question)) => (id, question.clone()),
             Err(Some(at)) => return Next::WaitFor(at.saturating_duration_since(now)),
             Err(None) => return Next::Idle,
         };
-        let waiting = state.open.values().filter(|q| dialog_may_show(q)).count() - 1;
+        let waiting = state.open.len() - 1;
         let closer = Arc::new(Closer::default());
         state.last_shown.insert(question.kind, now);
         state.shown = Some((id, closer.clone()));

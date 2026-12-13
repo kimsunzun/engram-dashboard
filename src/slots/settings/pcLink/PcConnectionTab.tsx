@@ -1,31 +1,27 @@
-// ADR-0463 · ADR-0466: the PC connection tab of the settings slot — top to bottom (the approved screen): the switch "Connect with
-//   other PCs", ① requests to confirm (only while something waits), ② this PC, ③ other PCs with the accept-new window, ④ PCs nearby and
+// ADR-0463 · ADR-0506: the PC connection tab of the settings slot — top to bottom (the approved screen): the switch "Connect with
+//   other PCs", ① requests to confirm (only while something waits), ② this PC, ③ other PCs, ④ PCs nearby and
 //   PCs that tried to connect, ⑤ connection methods, ⑥ app connection (coming soon, inert) and the new-ID-key action with its confirm.
 // ★It only shows the daemon's peer state and calls `peer.*`★ through the `humanOnly` commands of `commands/peerCommands.ts` run by
 //   `runAsHuman` — every behaviour is the daemon's; an agent does the same through the daemon's own `peer.*`, where its trust changes
 //   become requests.
 // ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and every `peers.*` action reads it again; the pushed state
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
-// ★Where the waiting requests show★: agent requests and incoming cards in ① (shown only while one waits or an answered placeholder
-//   stays); the system questions (no asking agent, not an incoming card — accept the trusted list, adopt) as a warning line in ②
+// ★Where the waiting requests show★: agent requests in ① (shown only while one waits or an answered placeholder
+//   stays); the system questions (no asking agent — accept the trusted list, adopt) as a warning line in ②
 //   (PRD R5b). Both lists answer like the popup (`peers.approve` / `peers.deny`); the `popup` row flag is not read here. Approving a
 //   card is not blocked by unapplied typed values in ② / ⑤: what it starts is the saved values its own text lists (ADR-0394 d6).
 // ★Mis-aimed clicks★ (rules in `peerUi.tsx`): the hold key counts the cards and placeholders of both lists, the UI language, the size
 //   of the tab and its marked boxes, a scroll of the panel it scrolls in, the window events and this slot's place in the layout. Held:
-//   the answer buttons, and every control in its turn-on direction — the switch, a method switch, "Allow new PCs" (ADR-0463 d4,
-//   ADR-0466 d5: an agent may only request these). Turning off and "Stop allowing" are never held.
+//   the answer buttons, and every control in its turn-on direction — the switch, a method switch (ADR-0463 d4: an agent may only
+//   request these). Turning off is never held.
 // ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
 //   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
 //   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Nothing turns exposure on while a typed value is unconfirmed★: the values edited in place (② name, ⑤ relay URL, port, lookup URL)
 //   are drafts held by the tab (`useNetworkDrafts`). While any differs from its saved value, every control that turns exposure on
-//   (the switch, a method, "Allow new PCs") is off with one hint line, until the person applies (Save / Apply — only the values on
+//   (the switch, a method) is off with one hint line, until the person applies (Save / Apply — only the values on
 //   screen) or undoes them; a switch never carries a draft. Turning off stays available. A draft remembers the saved value it started
 //   from and goes when that saved value moves (changed elsewhere), so the row shows the new one — no silent revert by a later Apply.
-// ★The countdown is local★: `accept_new.closes_in_s` is as of the state received; the line counts down from then and stops at 0:00.
-//   The line and [Stop allowing] stay while the last state received says open, until a closed state comes — the daemon rounds its
-//   remaining time down and keeps a monotonic deadline, so this PC's clock can reach 0 first.
-// ★Live actions need the peer link up★ (ADR-0466 d5): "Allow new PCs" is off with the turn-on hint while `endpoint` is not `up`.
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 import {
@@ -33,7 +29,6 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -84,17 +79,12 @@ import {
 } from './peerUi'
 
 /** Where a notice shows — next to what was acted on. */
-type Scope = 'switch' | 'requests' | 'system' | 'my' | 'pcs' | 'methods' | 'key'
+type Scope = 'switch' | 'requests' | 'system' | 'my' | 'methods' | 'key'
 type Act = (scope: Scope | null, id: string, args?: Record<string, unknown>) => Promise<Done>
 
-/** A question Engram raises about the peer state (accept the trusted list, adopt) — no asking agent and not an incoming card. */
+/** A question Engram raises about the peer state (accept the trusted list, adopt) — no asking agent. */
 function isSystemQuestion(r: PeerStateRequest): boolean {
-  return r.agent_id === null && r.kind !== 'incoming'
-}
-
-/** `m:ss` of a number of seconds. */
-export function clock(seconds: number): string {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+  return r.agent_id === null
 }
 
 // ADR-0373: in the locale of the UI language.
@@ -239,16 +229,7 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
               </div>
               <NoticeLine notice={notices.my} />
             </Section>
-            <OtherPcsSection
-              state={state}
-              busy={busy}
-              held={held}
-              dirty={drafts.dirty}
-              dirtyHintId={dirtyHintId}
-              act={act}
-              notice={notices.pcs}
-              openDialog={setDialog}
-            />
+            <OtherPcsSection state={state} busy={busy} openDialog={setDialog} />
             <NearbySection state={state} busy={busy} openDialog={setDialog} />
             {state.network !== null && (
               <MethodsSection
@@ -579,94 +560,35 @@ function NameRow({ effective, busy, drafts }: { effective: string | null; busy: 
   )
 }
 
-/**
- * Seconds left in the accept-new window as of now, or `null` while it is closed — counted from the state received, ticking, and held at
- * 0 while that state still says open (the head). Within one state it never rises again: a wall clock set back does not lift it.
- */
-function useWindowLeft(state: PeerState): number | null {
-  const { open, closes_in_s } = state.accept_new
-  // The moment this state came — `closes_in_s` is as of then.
-  const receivedAt = useMemo(() => Date.now(), [state]) // eslint-disable-line react-hooks/exhaustive-deps
-  const [, setTick] = useState(0)
-  // The lowest value shown for this state.
-  const lowest = useRef<{ state: PeerState; left: number } | null>(null)
-  const ticking = open && closes_in_s !== null
-  useEffect(() => {
-    if (!ticking) return
-    const timer = setInterval(() => setTick(n => n + 1), 1000)
-    return () => clearInterval(timer)
-  }, [ticking, receivedAt])
-  if (!ticking) return null
-  let left = Math.max(0, Math.ceil(closes_in_s - (Date.now() - receivedAt) / 1000))
-  if (lowest.current?.state === state) left = Math.min(left, lowest.current.left)
-  lowest.current = { state, left }
-  return left
-}
-
 function OtherPcsSection({
   state,
   busy,
-  held,
-  dirty,
-  dirtyHintId,
-  act,
-  notice,
   openDialog,
 }: {
   state: PeerState
   busy: boolean
-  held: boolean
-  dirty: boolean
-  dirtyHintId: string
-  act: Act
-  notice: Notice | undefined
   openDialog: (request: PcDialogRequest) => void
 }) {
   const up = state.endpoint === 'up'
-  const left = useWindowLeft(state)
-  const hintId = useId()
   return (
     <Section
       title={t('pcLink.otherPcs')}
       testId="pc-others"
       actions={
-        <>
-          <Btn
-            testId="pc-allow-new"
-            guarded
-            off={busy || !up || held || dirty}
-            describedBy={!up ? hintId : dirty ? dirtyHintId : undefined}
-            onClick={() => void act('pcs', 'peers.acceptNew', { open: true })}
-          >
-            {t('pcLink.allowNew')}
-          </Btn>
-          <Btn testId="pc-add" off={busy} onClick={() => openDialog({ kind: 'add' })}>
-            {t('pcLink.addPc')}
-          </Btn>
-        </>
+        <Btn testId="pc-add" off={busy} onClick={() => openDialog({ kind: 'add' })}>
+          {t('pcLink.addPc')}
+        </Btn>
       }
     >
       {!up && (
-        <div id={hintId} data-testid="pc-turn-on-hint" style={muted}>
+        <div data-testid="pc-turn-on-hint" style={muted}>
           {t('pcLink.turnOnHint')}
-        </div>
-      )}
-      {left !== null && (
-        <div data-testid="pc-accept-window" data-peers-geom="" style={row}>
-          <span aria-hidden="true" style={{ color: 'var(--status-running)' }}>
-            ●
-          </span>
-          <span>{t('pcLink.receiving', { time: clock(left) })}</span>
-          <Btn testId="pc-stop-allowing" off={busy} onClick={() => void act('pcs', 'peers.acceptNew', { open: false })}>
-            {t('pcLink.stopAllowing')}
-          </Btn>
         </div>
       )}
       {state.pcs.length === 0 && <div style={muted}>{t('pcLink.noPcs')}</div>}
       {state.pcs.map(pc => (
         <PcRow key={pc.id} pc={pc} busy={busy} onEdit={() => openDialog({ kind: 'edit', id: pc.id })} />
       ))}
-      <NoticeLine notice={notice} />
     </Section>
   )
 }

@@ -7,7 +7,6 @@
 //   after a broadcast arrived is dropped: the broadcast is newer (copies of one connection come in order). The read leaves the agent
 //   rows out (`--agents false`), as the broadcast does: the app does not show them, and every PC's rows could grow one answer past
 //   the shell's message cap.
-// A `peer.acceptNew` answer also sets the accept-new window (`acceptNewAnswered`), under the same newer-broadcast rule.
 // The store calls only `agentClient` (ADR-0011).
 // ADR-0394
 
@@ -31,11 +30,6 @@ interface PeerStoreState {
    * `readFailed` unless a broadcast came meanwhile — a newer state is not marked stale, but one left after a drop is. Does not throw.
    */
   read(): Promise<void>
-  /**
-   * The accept-new window as a `peer.acceptNew` answer gives it, kept unless a broadcast or a drop came after `since` (taken before the
-   * command was sent) — so [Stop allowing] follows a confirmed open even when the read after it fails and no push comes.
-   */
-  acceptNewAnswered(acceptNew: PeerState['accept_new'], since: { broadcasts: number; drops: number }): void
   /**
    * Reads the shell's copy of the last broadcast (ADR-0468 — no daemon call, so no ID is made) and keeps it unless a broadcast came
    * meanwhile or the requests were dropped; an empty copy changes nothing. Call it after the broadcast hookup. Does not throw.
@@ -67,11 +61,6 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
       // A drop meanwhile still marks it: the state left on screen is stale then too.
       if (get().broadcasts === before) set({ readFailed: true })
     }
-  },
-
-  acceptNewAnswered: (acceptNew, since) => {
-    const { state, broadcasts, drops } = get()
-    if (state !== null && broadcasts === since.broadcasts && drops === since.drops) set({ state: { ...state, accept_new: acceptNew } })
   },
 
   fetchCached: async () => {

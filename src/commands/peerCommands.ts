@@ -42,16 +42,12 @@ function optBool(args: CommandArgs | undefined, key: string, cmd: string): boole
   return v
 }
 
-/**
- * One human-only UI action: builds the daemon arguments, runs the command, hands the answer to `answered` (with the store's counters
- * from before the call), then reads the state again (the broadcast also comes).
- */
+/** One human-only UI action: builds the daemon arguments, runs the command, then reads the state again (the broadcast also comes). */
 function registerHumanOnly(
   id: string,
   title: () => string,
   daemon: PeerCommandName,
   build: (args: CommandArgs | undefined) => Record<string, unknown>,
-  answered?: (answer: unknown, since: { broadcasts: number; drops: number }) => void,
 ): void {
   register({
     id,
@@ -59,21 +55,11 @@ function registerHumanOnly(
     category: 'peers',
     humanOnly: PEER_HUMAN_ONLY,
     run: async args => {
-      const daemonArgs = build(args)
-      const { broadcasts, drops } = usePeerStore.getState()
-      const answer = await agentClient.peerCommand(daemon, daemonArgs)
-      answered?.(answer, { broadcasts, drops })
+      const answer = await agentClient.peerCommand(daemon, build(args))
       void usePeerStore.getState().read()
       return answer
     },
   })
-}
-
-/** The `accept_new` row of a `peer.acceptNew` answer, or `null` when the answer has none in that shape (an older daemon). */
-function acceptNewOf(answer: unknown): { open: boolean; closes_in_s: number | null } | null {
-  const row = (answer as { accept_new?: unknown } | null)?.accept_new as { open?: unknown; closes_in_s?: unknown } | undefined
-  if (typeof row !== 'object' || row === null || typeof row.open !== 'boolean') return null
-  return { open: row.open, closes_in_s: typeof row.closes_in_s === 'number' ? row.closes_in_s : null }
 }
 
 register({
@@ -137,24 +123,6 @@ registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork
   }
   return out
 })
-
-// ADR-0466: opens or closes the accept-new window. The daemon refuses an open while the peer link is not running (CONFLICT). The
-//   answer carries the window as it is now, which the store takes at once — a failed read after it must not leave the tab without
-//   [Stop allowing] for an open window.
-registerHumanOnly(
-  'peers.acceptNew',
-  () => t('pcLink.allowNew'),
-  'peer.acceptNew',
-  args => {
-    const open = optBool(args, 'open', 'peers.acceptNew')
-    if (open === undefined) throw new Error('[peers.acceptNew] open required')
-    return { open }
-  },
-  (answer, since) => {
-    const row = acceptNewOf(answer)
-    if (row !== null) usePeerStore.getState().acceptNewAnswered(row, since)
-  },
-)
 
 // Asks a listed PC's dialing to try now; no trust change — human-only here like every UI write (see the head).
 registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', args => ({

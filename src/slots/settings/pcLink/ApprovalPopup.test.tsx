@@ -97,7 +97,6 @@ function state(requests: PeerStateRequest[]): PeerState {
     pcs: [],
     knocks: [],
     nearby: [],
-    accept_new: { open: false, closes_in_s: null },
     requests,
     actions: [],
   }
@@ -428,7 +427,6 @@ describe('buttons per kind (the tab\'s, in their dialog form)', () => {
     ['an agent request', request('add', { popup: true }), [t('peers.approve'), t('peers.deny'), t('peers.denyAndStop')], t('peers.deny')],
     ['the trusted-list question', system('acceptList', { popup: true }), [t('peers.acceptList'), t('peers.notNow'), t('peers.notThisRun')], t('peers.notNow')],
     ['the adopt question', system('adopt', { popup: true }), [t('peers.adopt'), t('peers.notThisRun'), t('peers.startFresh')], t('peers.notThisRun')],
-    ['an incoming card', system('incoming', { popup: true }), [t('pcLink.add'), t('pcLink.ignore')], t('pcLink.ignore')],
   ])('%s', async (_name, r, labels, plainNo) => {
     render(<ApprovalPopup />)
     push([r])

@@ -1,7 +1,7 @@
-// PcConnectionTab (ADR-0463 · ADR-0466) — the PC connection tab over the real peer store and the real `peers.*` commands; only the
+// PcConnectionTab (ADR-0463 · ADR-0506) — the PC connection tab over the real peer store and the real `peers.*` commands; only the
 // daemon call and the dialog seam are fakes. Measures: the approved section order, the switch and the method switches with their
-// descriptions, the cards of ① and the system questions of ② with the hold and the answered placeholder, the accept-new countdown and
-// its turn-on hint, the rows of ③ and ④, ⑥ inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch and
+// descriptions, the cards of ① and the system questions of ② with the hold and the answered placeholder, the turn-on hint, the rows
+// of ③ and ④, ⑥ inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch and
 // the store's rule that a late read does not overwrite a newer broadcast.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -40,7 +40,7 @@ import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
 import { usePeerStore } from '../../../store/peerStore'
 import { useViewStore } from '../../../store/viewStore'
-import PcConnectionTab, { ago, clock } from './PcConnectionTab'
+import PcConnectionTab, { ago } from './PcConnectionTab'
 import { ANSWERED_MS, groupId, HOLD_MS } from './peerUi'
 
 const MY_ID = 'a'.repeat(64)
@@ -74,7 +74,6 @@ function state(over: Partial<PeerState> = {}): PeerState {
     pcs: [],
     knocks: [],
     nearby: [],
-    accept_new: { open: false, closes_in_s: null },
     requests: [],
     actions: [],
     ...over,
@@ -107,17 +106,6 @@ function request(kind: string, over: Partial<PeerState['requests'][number]> = {}
     popup: false,
     ...over,
   }
-}
-
-function incoming(over: Partial<PeerState['requests'][number]> = {}): PeerState['requests'][number] {
-  return request('incoming', {
-    request: 'in1',
-    agent_id: null,
-    agent_name: null,
-    heading: '“home” asked to connect. Add this PC?',
-    lines: [groupId(PC_ID), 'Check that it matches the ID under “This PC” in the other PC’s settings. Add it only if it is your PC.'],
-    ...over,
-  })
 }
 
 async function mount(s: PeerState, viewId: string | null = null) {
@@ -225,13 +213,12 @@ describe('layout', () => {
 })
 
 describe('the switch and the connection methods', () => {
-  it('a fresh install shows the switch and all four methods off, and 「Allow new PCs」 off with the turn-on hint', async () => {
+  it('a fresh install shows the switch and all four methods off, and the turn-on hint', async () => {
     await mount(fresh())
     expect(screen.getByRole('switch', { name: t('pcLink.switch') }).getAttribute('aria-checked')).toBe('false')
     for (const method of ['lan', 'relay', 'direct', 'lookup']) {
       expect(screen.getByTestId(`pc-method-${method}`).getAttribute('aria-checked')).toBe('false')
     }
-    expect(isOff(screen.getByTestId('pc-allow-new'))).toBe(true)
     expect(screen.getByTestId('pc-turn-on-hint').textContent).toBe(t('pcLink.turnOnHint'))
   })
 
@@ -246,7 +233,7 @@ describe('the switch and the connection methods', () => {
     expect(client.peerCommand).toHaveBeenCalledWith('peer.setNetwork', { enabled: false })
   })
 
-  it('turning the link, a method or the accept window on is held 1 s after anything moves; turning off never is', async () => {
+  it('turning the link or a method on is held 1 s after anything moves; turning off never is', async () => {
     await mount(fresh())
     const tryOn = async () => {
       await click(screen.getByTestId('pc-switch'))
@@ -259,11 +246,8 @@ describe('the switch and the connection methods', () => {
     // ① appearing above moves everything below the switch: held again.
     push({ ...fresh(), endpoint: 'up', requests: [request('add')] })
     expect(isOff(screen.getByTestId('pc-switch'))).toBe(true)
-    expect(isOff(screen.getByTestId('pc-allow-new'))).toBe(true)
     await tryOn()
-    await click(screen.getByTestId('pc-allow-new'))
     expect(client.peerCommand).not.toHaveBeenCalledWith('peer.setNetwork', expect.anything())
-    expect(client.peerCommand).not.toHaveBeenCalledWith('peer.acceptNew', expect.anything())
     // Turning off is never held.
     push(state({ requests: [request('add'), request('add', { request: 'r2' })] }))
     await click(screen.getByTestId('pc-switch'))
@@ -298,14 +282,12 @@ describe('the switch and the connection methods', () => {
       ['pc-switch', hint],
       [`pc-method-${method}`, near],
       ['pc-method-lookup', near],
-      ['pc-allow-new', hint],
     ] as const) {
       expect(isOff(screen.getByTestId(id))).toBe(true)
       expect(screen.getByTestId(id).getAttribute('aria-describedby')).toContain(by.id)
       await click(screen.getByTestId(id))
     }
     expect(client.peerCommand).not.toHaveBeenCalledWith('peer.setNetwork', expect.anything())
-    expect(client.peerCommand).not.toHaveBeenCalledWith('peer.acceptNew', expect.anything())
     // Turning off is never blocked — Same network is on.
     await click(screen.getByTestId('pc-method-lan'))
     expect(client.peerCommand).toHaveBeenCalledWith('peer.setNetwork', { lan: false })
@@ -461,35 +443,20 @@ describe('① requests and ② system questions', () => {
     expect(client.peerCommand).toHaveBeenCalledWith('peer.deny', { request: 'r1', stop_asking: true })
   })
 
-  it('an incoming card names no asking agent and answers Ignore with a plain peer.deny', async () => {
-    await mount(state({ requests: [incoming()] }))
-    const card = document.querySelector('[data-request="in1"]') as HTMLElement
-    expect(card.textContent).not.toContain(t('peers.askedBySystem'))
-    expect(within(card).getByText(groupId(PC_ID))).toBeTruthy()
-    await click(within(card).getByTestId('peers-incoming-ignore'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.deny', { request: 'in1' })
-  })
-
-  it('an incoming card answers Add with peer.approve once the hold is over', async () => {
-    await mount(state({ requests: [incoming()] }))
-    await pastHold()
-    await click(screen.getByTestId('peers-incoming-add'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.approve', { request: 'in1' })
-  })
-
-  it('Allow and Add are held for 1 s after the cards appear or change; no is never held', async () => {
+  it('Allow and Accept are held for 1 s after the cards appear or change; no is never held', async () => {
+    const accept = () => request('acceptList', { request: 'q1', agent_id: null, agent_name: null })
     await mount(state())
-    push(state({ requests: [request('add'), incoming()] }))
+    push(state({ requests: [request('add'), accept()] }))
     expect(isOff(screen.getByTestId('peers-approve'))).toBe(true)
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(true)
+    expect(isOff(screen.getByTestId('peers-accept'))).toBe(true)
     expect(screen.getByTestId('peers-deny').getAttribute('aria-disabled')).toBeNull()
-    await click(screen.getByTestId('peers-incoming-add'))
+    await click(screen.getByTestId('peers-accept'))
     expect(client.peerCommand).not.toHaveBeenCalledWith('peer.approve', expect.anything())
     await pastHold()
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(false)
+    expect(isOff(screen.getByTestId('peers-accept'))).toBe(false)
     // A new card above moves the rest: held again.
-    push(state({ requests: [request('add', { request: 'r0' }), request('add'), incoming()] }))
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(true)
+    push(state({ requests: [request('add', { request: 'r0' }), request('add'), accept()] }))
+    expect(isOff(screen.getByTestId('peers-accept'))).toBe(true)
   })
 
   it('a press right after the panel scrolls is refused before React re-renders the hold', async () => {
@@ -505,13 +472,13 @@ describe('① requests and ② system questions', () => {
   })
 
   it('a language switch holds the answer buttons again', async () => {
-    await mount(state({ requests: [incoming()] }))
+    await mount(state({ requests: [request('add')] }))
     await pastHold()
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(false)
+    expect(isOff(screen.getByTestId('peers-approve'))).toBe(false)
     act(() => {
       setLanguage('ko')
     })
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(true)
+    expect(isOff(screen.getByTestId('peers-approve'))).toBe(true)
   })
 
   it("a move of this slot's place in the layout (no resize) holds the answer buttons again", async () => {
@@ -519,15 +486,14 @@ describe('① requests and ② system questions', () => {
     const place = (x0: number) =>
       act(() => useViewStore.setState({ layouts: { v1: { slotRects: [rect(x0)] } } } as unknown as Parameters<typeof useViewStore.setState>[0]))
     place(0)
-    await mount(state({ requests: [incoming()] }), 'v1')
+    await mount(state({ requests: [request('add')] }), 'v1')
     await pastHold()
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(false)
+    expect(isOff(screen.getByTestId('peers-approve'))).toBe(false)
     place(0.25)
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(true)
+    expect(isOff(screen.getByTestId('peers-approve'))).toBe(true)
   })
 
   it.each([
-    ['incoming Add', () => [incoming()], 'peers-incoming-add'],
     ['Accept', () => [request('acceptList', { agent_id: null, agent_name: null })], 'peers-accept'],
     ['Adopt', () => [request('adopt', { agent_id: null, agent_name: null })], 'peers-adopt'],
   ] as const)('%s is refused at click time right after the panel scrolls', async (_name, make, testId) => {
@@ -539,33 +505,34 @@ describe('① requests and ② system questions', () => {
   })
 
   it('the answer buttons keep one width in both languages', async () => {
-    await mount(state({ requests: [incoming()] }))
-    const width = screen.getByTestId('peers-incoming-add').style.width
+    await mount(state({ requests: [request('add')] }))
+    const width = screen.getByTestId('peers-approve').style.width
     expect(width).not.toBe('')
-    expect(screen.getByTestId('peers-incoming-ignore').style.width).toBe(width)
+    expect(screen.getByTestId('peers-deny').style.width).toBe(width)
     act(() => {
       setLanguage('ko')
     })
-    expect(screen.getByTestId('peers-incoming-add').style.width).toBe(width)
+    expect(screen.getByTestId('peers-approve').style.width).toBe(width)
   })
 
   it('an answered card keeps its place for 3 s, then ① goes when nothing else waits', async () => {
-    await mount(state({ requests: [request('add'), incoming()] }))
+    const second = () => request('add', { request: 'r2' })
+    await mount(state({ requests: [request('add'), second()] }))
     await pastHold()
-    client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state({ requests: [incoming()] }) : {}))
-    await click(screen.getByTestId('peers-approve'))
+    client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state({ requests: [second()] }) : {}))
+    await click(within(document.querySelector('[data-request="r1"]') as HTMLElement).getByTestId('peers-approve'))
     const order = () =>
       Array.from(document.querySelectorAll('[data-ghost], [data-request]')).map(el => el.getAttribute('data-ghost') ?? el.getAttribute('data-request'))
-    expect(order()).toEqual(['r1', 'in1'])
+    expect(order()).toEqual(['r1', 'r2'])
     expect(document.querySelector('[data-ghost="r1"]')?.querySelector('button')).toBeNull()
     await act(async () => {
       vi.advanceTimersByTime(ANSWERED_MS)
     })
-    expect(order()).toEqual(['in1'])
+    expect(order()).toEqual(['r2'])
     // The card moved up into the answered one's place: held again.
-    expect(isOff(screen.getByTestId('peers-incoming-add'))).toBe(true)
+    expect(isOff(screen.getByTestId('peers-approve'))).toBe(true)
     client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state() : {}))
-    await click(screen.getByTestId('peers-incoming-ignore'))
+    await click(screen.getByTestId('peers-deny'))
     expect(screen.getByTestId('pc-requests')).toBeTruthy()
     await act(async () => {
       vi.advanceTimersByTime(ANSWERED_MS)
@@ -699,7 +666,7 @@ describe('② this PC', () => {
   })
 })
 
-describe('③ other PCs and the accept-new window', () => {
+describe('③ other PCs', () => {
   it.each([
     ['online', () => t('pcLink.stateConnected')],
     ['refused', () => t('pcLink.stateRequested')],
@@ -742,74 +709,15 @@ describe('③ other PCs and the accept-new window', () => {
     expect(lastDialog()).toEqual({ kind: 'add' })
   })
 
-  it('「Allow new PCs」 opens the window; the countdown runs and [Stop allowing] closes it', async () => {
-    await mount(state())
-    expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
-    await pastHold()
-    await click(screen.getByTestId('pc-allow-new'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: true })
-    push(state({ accept_new: { open: true, closes_in_s: 272 } }))
-    const line = () => screen.queryByTestId('pc-accept-window')
-    expect(line()?.textContent).toContain(t('pcLink.receiving', { time: '4:32' }))
-    await act(async () => {
-      vi.advanceTimersByTime(1000)
-    })
-    expect(line()?.textContent).toContain(t('pcLink.receiving', { time: '4:31' }))
-    await click(screen.getByTestId('pc-stop-allowing'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: false })
-    push(state())
-    expect(line()).toBeNull()
-    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
+  // ADR-0506: no accept-new window — not even for a state from a daemon built while it existed (it still sends `accept_new`).
+  it('shows no accept-new row, also for a state that still carries an open accept-new window', async () => {
+    const old = { ...state(), accept_new: { open: true, closes_in_s: 272 } } as PeerState
+    await mount(old)
+    for (const gone of ['pc-allow-new', 'pc-accept-window', 'pc-stop-allowing']) expect(screen.queryByTestId(gone)).toBeNull()
+    for (const words of ['Allow new PCs', 'Stop allowing', 'Receiving connection requests']) expect(document.body.textContent).not.toContain(words)
   })
 
-  it('the countdown stops at 0:00 and keeps [Stop allowing] while the state says open; a closed state takes both away', async () => {
-    await mount(state({ accept_new: { open: true, closes_in_s: 2 } }))
-    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '0:02' }))
-    await act(async () => {
-      vi.advanceTimersByTime(5000)
-    })
-    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '0:00' }))
-    expect(screen.getByTestId('pc-stop-allowing')).toBeTruthy()
-    push(state())
-    expect(screen.queryByTestId('pc-accept-window')).toBeNull()
-    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
-  })
-
-  it('after 0:00 a wall clock set back does not lift the countdown again', async () => {
-    await mount(state({ accept_new: { open: true, closes_in_s: 2 } }))
-    const line = () => screen.getByTestId('pc-accept-window').textContent
-    await act(async () => {
-      vi.advanceTimersByTime(3000)
-    })
-    expect(line()).toContain(t('pcLink.receiving', { time: '0:00' }))
-    vi.setSystemTime(NOW)
-    await act(async () => {
-      vi.advanceTimersByTime(1000)
-    })
-    expect(line()).toContain(t('pcLink.receiving', { time: '0:00' }))
-  })
-
-  it('an open state with 0 seconds left (the daemon rounds down) still offers [Stop allowing] at 0:00', async () => {
-    await mount(state({ accept_new: { open: true, closes_in_s: 0 } }))
-    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '0:00' }))
-    await click(screen.getByTestId('pc-stop-allowing'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: false })
-    push(state())
-    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
-  })
-
-  it('with the peer link not up, 「Allow new PCs」 is off with the turn-on hint and sends nothing', async () => {
-    await mount(state({ endpoint: 'off' }))
-    const button = screen.getByTestId('pc-allow-new')
-    expect(isOff(button)).toBe(true)
-    expect(button.getAttribute('aria-describedby')).toBe(screen.getByTestId('pc-turn-on-hint').id)
-    await click(button)
-    expect(client.peerCommand).not.toHaveBeenCalledWith('peer.acceptNew', expect.anything())
-  })
-
-  it('clock() and ago() words', () => {
-    expect(clock(272)).toBe('4:32')
-    expect(clock(60)).toBe('1:00')
+  it('ago() words', () => {
     expect(ago(NOW - 30_000, NOW)).toBe('30 seconds ago')
     expect(ago(NOW + 5_000, NOW)).toBe('now')
     expect(ago(NOW - 3 * 86_400_000, NOW)).toBe('3 days ago')
@@ -980,46 +888,26 @@ describe('a failed read', () => {
       return {}
     })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await pastHold()
-    await click(screen.getByTestId('pc-allow-new'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.acceptNew', { open: true })
+    await click(screen.getByTestId('pc-switch'))
+    expect(client.peerCommand).toHaveBeenCalledWith('peer.setNetwork', { enabled: false })
     expect(screen.getByTestId('pc-read-failed').textContent).toBe(t('pcLink.readFailedStale'))
     expect(screen.getByTestId('pc-switch-section')).toBeTruthy()
-    push(state({ accept_new: { open: true, closes_in_s: 300 } }))
+    push(fresh())
     expect(screen.queryByTestId('pc-read-failed')).toBeNull()
     warn.mockRestore()
   })
 
-  it('a confirmed open whose follow-up read fails with no push still offers [Stop allowing]; a confirmed stop takes it away', async () => {
-    await mount(state())
-    let window: unknown = { open: true, closes_in_s: 300 }
-    client.peerCommand.mockImplementation(async (name: string) => {
-      if (name === 'peer.list') throw new Error('connection down')
-      if (name === 'peer.acceptNew') return { outcome: 'applied', request: null, accept_new: window, message: 'm' }
-      return {}
-    })
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await pastHold()
-    await click(screen.getByTestId('pc-allow-new'))
-    expect(screen.getByTestId('pc-accept-window').textContent).toContain(t('pcLink.receiving', { time: '5:00' }))
-    expect(screen.getByTestId('pc-read-failed')).toBeTruthy()
-    window = { open: false }
-    await click(screen.getByTestId('pc-stop-allowing'))
-    expect(screen.queryByTestId('pc-stop-allowing')).toBeNull()
-    warn.mockRestore()
-  })
-
   it('the stale line coming or going holds the guarded controls again', async () => {
-    await mount(state())
+    await mount(fresh())
     await pastHold()
-    const allow = () => screen.getByTestId('pc-allow-new')
-    expect(isOff(allow())).toBe(false)
+    const turnOn = () => screen.getByTestId('pc-switch')
+    expect(isOff(turnOn())).toBe(false)
     act(() => usePeerStore.setState({ readFailed: true }))
-    expect(isOff(allow())).toBe(true)
+    expect(isOff(turnOn())).toBe(true)
     await pastHold()
-    expect(isOff(allow())).toBe(false)
+    expect(isOff(turnOn())).toBe(false)
     act(() => usePeerStore.setState({ readFailed: false }))
-    expect(isOff(allow())).toBe(true)
+    expect(isOff(turnOn())).toBe(true)
   })
 })
 
@@ -1053,21 +941,10 @@ describe('the store', () => {
       name === 'peer.list' ? new Promise((_, reject) => (fail = reject)) : Promise.resolve({}),
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await pastHold()
-    await click(screen.getByTestId('pc-allow-new'))
+    await click(screen.getByTestId('pc-switch'))
     act(() => usePeerStore.getState().dropRequests())
     await act(async () => fail(new Error('connection down')))
     expect(screen.getByTestId('pc-read-failed').textContent).toBe(t('pcLink.readFailedStale'))
     warn.mockRestore()
-  })
-
-  it('an acceptNew answer does not overwrite a broadcast that came during the call', () => {
-    usePeerStore.getState().receive(state())
-    const since = { broadcasts: usePeerStore.getState().broadcasts, drops: usePeerStore.getState().drops }
-    usePeerStore.getState().receive(state({ id: 'newer' }))
-    usePeerStore.getState().acceptNewAnswered({ open: true, closes_in_s: 300 }, since)
-    expect(usePeerStore.getState().state?.accept_new.open).toBe(false)
-    usePeerStore.getState().acceptNewAnswered({ open: true, closes_in_s: 300 }, { broadcasts: usePeerStore.getState().broadcasts, drops: usePeerStore.getState().drops })
-    expect(usePeerStore.getState().state?.accept_new).toEqual({ open: true, closes_in_s: 300 })
   })
 })

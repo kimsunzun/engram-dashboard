@@ -2,7 +2,7 @@
 //   open it, empty or prefilled.
 // ★Nothing is sent for an ID the dialog can tell is wrong★: the ID is checked in the daemon's `PeerId::parse` forms (spaces dropped,
 //   64 hex digits in either case), then against this PC's own ID and the listed PCs. Every other refusal is the daemon's, shown in the
-//   dialog (failure rule a) — also the name rule (`check_name`). An empty name becomes the ID end, as the daemon names an incoming PC.
+//   dialog (failure rule a) — also the name rule (`check_name`). An empty name becomes the ID end.
 // ★[Add] is the trust-changing step★ behind unheld openers, so it waits out the hold (HOLD_MS — `useHold` + the click-time move stamp)
 //   after the dialog opens, after the window comes to the front or becomes visible, after the dialog is on top again (a modal above it
 //   closed) and when it comes back after a refused add; the dialog shows the full grouped ID it adds. ADR-0484: an ID edit, a scroll or

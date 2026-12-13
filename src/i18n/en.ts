@@ -383,7 +383,7 @@ export const en = {
     tabContextMenu: 'Right-click menu',
     comingSoon: 'Coming soon',
   },
-  // ADR-0463 · ADR-0466: the PC connection tab of the settings slot. Names, IDs and other text from the daemon or another PC are placed
+  // ADR-0463 · ADR-0506: the PC connection tab of the settings slot. Names, IDs and other text from the daemon or another PC are placed
   //   into these as values only.
   pcLink: {
     switch: 'Connect with other PCs',
@@ -397,9 +397,6 @@ export const en = {
     nameHint: 'Shown to other PCs as “{name}”',
     id: 'ID',
     otherPcs: 'Other PCs',
-    allowNew: 'Allow new PCs',
-    receiving: 'Receiving connection requests from other PCs ({time})',
-    stopAllowing: 'Stop allowing',
     addPc: 'Add another PC',
     edit: 'Edit',
     editTitle: 'Edit “{name}”',

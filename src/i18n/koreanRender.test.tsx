@@ -255,17 +255,12 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
       : [],
     knocks: filled ? [{ id: id('k'), name: null, count: 2, last_at_ms: now - 60_000 }] : [],
     nearby: filled ? [{ id: id('n'), name: 'study-pc', addresses: ['192.168.0.31:47120'], last_seen_ms: now }] : [],
-    accept_new: filled ? { open: true, closes_in_s: 272 } : { open: false, closes_in_s: null },
     requests: filled
       ? [
           {
             request: 'r1', kind: 'add', summary: '', agent_id: '6f1c2a90-0000-4000-8000-000000000001', agent_name: '"builder"', origin: null,
             asked_at_ms: 0, expires_in_s: 100, title: 'Engram — 승인 필요', // hangul-ok
             heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, // hangul-ok
-          },
-          {
-            request: 'in1', kind: 'incoming', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
-            title: 'Engram — 승인 필요', heading: '「집PC」에서 연결을 요청했습니다. 이 PC를 추가하시겠습니까?', lines: [], popup: false, // hangul-ok
           },
           {
             request: 's1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
@@ -443,8 +438,8 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
-  // ADR-0463 · ADR-0466: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
-  //   an agent request and an incoming card in ①, a system question in ②, each row state in ③ with the countdown, ④ with a
+  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
+  //   an agent request in ①, a system question in ②, each row state in ③, ④ with a
   //   nearby PC and a PC that tried to connect, a link error, and the new-ID-key confirm open.
   it.each<[string, () => PeerState]>([
     ['a fresh install', () => peerFixture({ endpoint: 'off', enabled: false, lan: false })],
