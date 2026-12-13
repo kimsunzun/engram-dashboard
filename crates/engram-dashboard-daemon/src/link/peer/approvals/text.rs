@@ -24,6 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::super::trusted::NetworkPatch;
 use crate::ask_user::{Lang, Question, QuestionText};
+use engram_dashboard_base::ko::{particle, Particle};
 
 /// Characters of an outside string shown (more is cut with `…`).
 pub(crate) const QUOTE_CAP: usize = 80;
@@ -107,6 +108,17 @@ pub(crate) fn visible(text: &str, cap: usize) -> String {
 /// An outside string in quotes ([`visible`], capped at [`QUOTE_CAP`]).
 pub(crate) fn quote(text: &str) -> String {
     format!("\"{}\"", visible(text, QUOTE_CAP))
+}
+
+/// [`quote`] of `text` followed by the Korean `pair` in the form the shown value takes.
+// ADR-0509: picked from the value inside the quotes — the ASCII `"` is not one of the rule's closing marks, so the quoted string
+//   would always take the pair form.
+fn quote_then(text: &str, pair: Particle) -> String {
+    format!(
+        "{}{}",
+        quote(text),
+        particle(&visible(text, QUOTE_CAP), pair)
+    )
 }
 
 /// A helper URL: `scheme://host:port` in full, then the path and query quoted and capped.
@@ -197,7 +209,7 @@ fn lan_name_text(lang: Lang, name: Option<&str>) -> String {
 fn announced_text(lang: Lang, name: Option<&str>) -> String {
     match (lang, name) {
         (Lang::En, Some(name)) => format!("announced as {}", quote(name)),
-        (Lang::Ko, Some(name)) => format!("{}(으)로 알림", quote(name)),
+        (Lang::Ko, Some(name)) => format!("{} 알림", quote_then(name, Particle::Direction)),
         (Lang::En, None) => "announced as \"PC-\" and the end of the ID this PC gets".to_string(),
         (Lang::Ko, None) => "\"PC-\"와 이 PC가 받을 ID의 끝자리로 알림".to_string(),
     }
@@ -489,8 +501,8 @@ fn change_text(
                         other.grouped()
                     ),
                     Lang::Ko => format!(
-                        "참고: 이번 실행 앞부분에서 이름 {}은(는) 다른 PC(ID {})의 것이었습니다.", // hangul-ok
-                        quote(&peer.name),
+                        "참고: 이번 실행 앞부분에서 이름 {} 다른 PC(ID {})의 것이었습니다.", // hangul-ok
+                        quote_then(&peer.name, Particle::Topic),
                         other.grouped()
                     ),
                 });
@@ -500,7 +512,11 @@ fn change_text(
                     lang,
                     &who,
                     &format!("add PC {}", marked(lang, &peer.name)),
-                    &format!("PC {}를 추가하", marked(lang, &peer.name)),
+                    &format!(
+                        "PC {}{} 추가하",
+                        marked(lang, &peer.name),
+                        particle(&visible(&peer.name, QUOTE_CAP), Particle::Object)
+                    ),
                 ),
                 detail,
                 pick(
@@ -666,7 +682,8 @@ fn change_text(
                         "Approving changes the name mail uses for that PC: addresses written name@{old_bare} stop resolving."
                     ),
                     Lang::Ko => format!(
-                        "승인하면 그 PC에 우편을 보낼 때 쓰는 이름이 바뀝니다: name@{old_bare}(으)로 쓴 주소는 더 이상 닿지 않습니다." // hangul-ok
+                        "승인하면 그 PC에 우편을 보낼 때 쓰는 이름이 바뀝니다: name@{old_bare}{} 쓴 주소는 더 이상 닿지 않습니다.", // hangul-ok
+                        particle(&old_bare, Particle::Direction)
                     ),
                 },
             )

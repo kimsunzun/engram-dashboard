@@ -32,7 +32,8 @@ import { createContext, useContext, useEffect, useRef, useState, type CSSPropert
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { runAsHuman } from '../../../commands/registry'
 import { MODAL_GUARD_MS, useModalGuard } from '../../../components/ui/Modal'
-import { t } from '../../../i18n'
+import { getLanguage, t } from '../../../i18n'
+import { applyParticles } from '../../../i18n/koParticle'
 import type { StringKey } from '../../../i18n'
 import { useViewStore } from '../../../store/viewStore'
 
@@ -72,9 +73,12 @@ export function Outside({ children, mono }: { children: string; mono?: boolean }
   )
 }
 
-/** A translated template whose `{word}` values stay isolated text nodes (a value is never parsed as markup or as a placeholder). */
+/**
+ * A translated template whose `{word}` values stay isolated text nodes (a value is never parsed as markup or as a placeholder). A
+ * Korean particle right after a value takes the form that value needs (`applyParticles`, ADR-0509) — only the text beside the node changes.
+ */
 export function Sentence({ text, values }: { text: string; values: Record<string, string> }) {
-  const parts = text.split(/(\{\w+\})/g)
+  const parts = applyParticles(text, values, getLanguage()).split(/(\{\w+\})/g)
   return (
     <>
       {parts.map((part, i) => {

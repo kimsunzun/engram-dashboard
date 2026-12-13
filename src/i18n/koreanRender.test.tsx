@@ -552,3 +552,34 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 })
+// hangul-ok-begin — the Korean particle after a PC name (ADR-0509)
+// ADR-0509: the two dialog strings with a particle after a PC name — `Sentence` fills the name as an isolated node and the particle
+//   beside it follows that name.
+describe('Korean particle after a PC name', () => {
+  it.each([
+    ['본점', '으로'],
+    ['회사', '로'],
+    ['desk-home', '(으)로'],
+  ])('PcConnectionTab — the name hint for %s', async (name, direction) => {
+    client.peerState = { ...peerFixture({}), name }
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    await waitFor(() => expect(document.body.textContent).toContain(`다른 PC에 「${name}」${direction} 표시됩니다`))
+    expect([...document.querySelectorAll('bdi[data-outside]')].some(el => el.textContent === name)).toBe(true)
+  })
+
+  it.each([
+    ['본점', '을'],
+    ['회사', '를'],
+    ['pc-1', '을'],
+    ['office', '을(를)'],
+  ])('PcDialogs — the remove confirm for %s', (name, object) => {
+    const s = peerFixture({ filled: true })
+    s.pcs[0] = { ...s.pcs[0], name }
+    render(<PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />)
+    fireEvent.click(document.querySelector('[data-testid="pc-edit-remove"]') as HTMLElement)
+    const confirm = document.querySelector('[role="alertdialog"]') as HTMLElement
+    expect(confirm.textContent).toContain(`「${name}」${object} 제거하시겠습니까?`)
+  })
+})
+// hangul-ok-end

@@ -587,7 +587,7 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
                 name_was: None,
             },
             "Allow agent \u{201C}lead\u{201D} to add PC \u{201C}office\u{201D}?",
-            "에이전트 「lead」에서 PC 「office」를 추가하도록 허용하시겠습니까?",
+            "에이전트 「lead」에서 PC 「office」을(를) 추가하도록 허용하시겠습니까?",
         ),
         (
             text::Asked::SetNetwork {
@@ -1376,7 +1376,7 @@ fn a_network_question_shows_same_network_from_and_to() {
             ..NetworkPatch::default()
         },
         "Same network: off → on — announced as \"DESKTOP-1\"",
-        "같은 네트워크: 끔 → 켬 — \"DESKTOP-1\"(으)로 알림",
+        "같은 네트워크: 끔 → 켬 — \"DESKTOP-1\"로 알림",
     );
 }
 
@@ -1518,7 +1518,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
     }
     for line in [
         "주소 조회 서버 — n0 공용 서버(기본값)",
-        "같은 네트워크 — \"DESKTOP-1\"(으)로 알림",
+        "같은 네트워크 — \"DESKTOP-1\"로 알림",
     ] {
         assert!(
             q.ko.body.contains(line),
@@ -1914,3 +1914,81 @@ fn a_knock_raises_no_question() {
     assert!(rig.approvals.pending().is_empty());
     no_dialog(&rig.shown);
 }
+
+// hangul-ok-begin — the Korean particles after a name (ADR-0509)
+/// ADR-0509: at each place a name is followed by a Korean particle, the particle follows the name's last character — a final consonant,
+///   none, a ㄹ final (으로/로) — and a name ending in a Latin letter, or no name, takes the pair form; a quoted name is read inside its
+///   quotes.
+#[test]
+fn a_korean_particle_after_a_name_follows_its_last_character() {
+    let peer = |name: &str| TrustedPeer {
+        id: pc(0x11),
+        name: name.to_string(),
+        address: None,
+        permission: Permission::Mail,
+    };
+    let ko = |asked: &text::Asked<'_>| {
+        let q = text::change_question(asked, "a1", Some("lead"), None, "r1");
+        format!("{}\n{}", q.ko.heading, q.ko.body)
+    };
+    for (name, object, topic) in [
+        ("본점", "을", "은"),
+        ("회사", "를", "는"),
+        ("서울", "을", "은"),
+        ("office", "을(를)", "은(는)"),
+    ] {
+        let p = peer(name);
+        let text = ko(&text::Asked::Add {
+            peer: &p,
+            knocked: false,
+            name_was: Some(pc(0x22)),
+        });
+        assert!(
+            text.contains(&format!("PC 「{name}」{object} 추가하도록")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("이름 \"{name}\"{topic} 다른 PC")),
+            "{text}"
+        );
+    }
+    let lan_on = NetworkSettings {
+        lan: true,
+        ..NetworkSettings::default()
+    };
+    for (name, direction) in [
+        ("본점", "으로"),
+        ("회사", "로"),
+        ("서울", "로"),
+        ("office", "(으)로"),
+    ] {
+        let announced = ko(&text::Asked::Enable {
+            from: &lan_on,
+            lan_name: Some(name),
+        });
+        assert!(
+            announced.contains(&format!("\"{name}\"{direction} 알림")),
+            "{announced}"
+        );
+        let renamed = ko(&text::Asked::Rename {
+            id: pc(0x11),
+            from_name: Some(name),
+            to_name: Some("new"),
+            from_address: None,
+            to_address: None,
+        });
+        assert!(
+            renamed.contains(&format!("name@{name}{direction} 쓴 주소")),
+            "{renamed}"
+        );
+    }
+    let unknown = ko(&text::Asked::Rename {
+        id: pc(0x11),
+        from_name: None,
+        to_name: Some("new"),
+        from_address: None,
+        to_address: None,
+    });
+    assert!(unknown.contains("name@(으)로 쓴 주소"), "{unknown}");
+}
+// hangul-ok-end

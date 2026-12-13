@@ -10,6 +10,7 @@ import { createInstance } from 'i18next'
 
 import { en, type EnTable } from './en'
 import { ko } from './ko'
+import { applyParticles } from './koParticle'
 
 export type StringKey = {
   [N in keyof EnTable]: `${N & string}.${keyof EnTable[N] & string}`
@@ -84,7 +85,7 @@ type ParamsFor<K extends StringKey> = { [P in Placeholders<ValueOf<K>>]: string 
 type ParamsArg<K extends StringKey> = Placeholders<ValueOf<K>> extends never ? [] : [params: ParamsFor<K>]
 
 /**
- * Runtime placeholder grammar (FIX A): must match `Placeholders` / `IsWord` above.
+ * Runtime placeholder grammar (FIX A): must match `Placeholders` / `IsWord` above, and `ATTACHED_PARTICLE` (`koParticle.ts`) starts with it.
  * Nested or unmatched `{` (FIX③): in `{a{b}c` this regex substitutes the inner `{b}` while `Placeholders` extracts nothing. A regex cannot track unmatched braces, so it is sealed by contract: table values hold only matched single `{\w+}` placeholders, enforced by the brace scan in index.test.ts.
  */
 const WORD_PLACEHOLDER = /\{(\w+)\}/g
@@ -139,9 +140,10 @@ function lookup(key: string): string | undefined {
 
 /**
  * A token not in params stays as the original text (no silent blank). The replace callback does not rescan substituted values, so `{token}` and regex specials (`$&` · `$1` · `\`) inside a value go in as literals.
+ * In Korean a particle attached to a token takes the form its value needs first (`applyParticles`, ADR-0509).
  */
-function interpolate(template: string, params: Record<string, string>): string {
-  return template.replace(WORD_PLACEHOLDER, (whole, name: string) =>
+function interpolate(template: string, params: Record<string, string>, lang: Lang = current): string {
+  return applyParticles(template, params, lang).replace(WORD_PLACEHOLDER, (whole, name: string) =>
     Object.prototype.hasOwnProperty.call(params, name) ? params[name] : whole,
   )
 }
@@ -156,7 +158,7 @@ export function t<K extends StringKey>(key: K, ...rest: ParamsArg<K>): string {
   const template = lookup(key)
   if (template === undefined) return key
   const params = rest[0] as Record<string, string> | undefined
-  return params ? interpolate(template, params) : template
+  return params ? interpolate(template, params, current) : template
 }
 
 export function getLanguage(): Lang {
