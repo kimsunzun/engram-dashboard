@@ -185,24 +185,26 @@ fn empty_kit(id: &str) -> LaunchKit {
     }
 }
 
+/// The terminal spawn the harness builds for `command`, with `bin` (a [`fake_programs`] folder) as the launch's PATH — the
+///   guest resolves its CLI there, so the answer does not depend on what this machine has installed.
 fn spec_of(
     harness: &dyn AgentHarness,
     command: &AgentLaunch,
     cwd: &Path,
-) -> Result<(String, Vec<String>), HarnessCallError> {
-    harness
-        .build_spec(
-            command,
-            SpawnMode::Fresh,
-            None,
-            None,
-            cwd.to_path_buf(),
-            Vec::new(),
-            None,
-            &LaunchArtifacts::default(),
-            &ctx(),
-        )
-        .map(|spec| (spec.program, spec.args))
+    bin: &Path,
+) -> Result<engram_dashboard_agent::types::CommandSpec, HarnessCallError> {
+    let path = std::env::join_paths([bin]).unwrap().into_string().unwrap();
+    harness.build_spec(
+        command,
+        SpawnMode::Fresh,
+        None,
+        None,
+        cwd.to_path_buf(),
+        vec![("PATH".to_string(), path)],
+        None,
+        &LaunchArtifacts::default(),
+        &ctx(),
+    )
 }
 
 /// The load of the built-in module with an empty cache (a first start, an update, a wiped cache) and again with the cache
@@ -228,6 +230,7 @@ fn a_builtin_harness_serves_both_modes_from_the_plugin() {
     let (builtin, _) = Builtin::load(None);
     let cwd = builtin.root.join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
+    let bin = fake_programs(&builtin.root);
     for id in BUILTIN {
         let harness = builtin.registry.agent_harness(id).expect("admitted");
         assert_eq!(
@@ -254,7 +257,7 @@ fn a_builtin_harness_serves_both_modes_from_the_plugin() {
 
         // The plugin builds no terminal spawn for chat (its chat mode goes over ACP).
         let refused =
-            spec_of(harness.as_ref(), &chat, &cwd).expect_err("no terminal spawn for chat");
+            spec_of(harness.as_ref(), &chat, &cwd, &bin).expect_err("no terminal spawn for chat");
         assert!(refused.reason().contains("chat mode"), "{id}: {refused}");
         let kit = empty_kit(id);
         // ADR-0475: the plugin's materialize is mode-aware — its guest answers a chat launch, and an empty kit carries nothing
@@ -310,10 +313,19 @@ fn a_builtin_harness_serves_both_modes_from_the_plugin() {
             "{id}"
         );
 
-        // Terminal mode: the guest builds the launch and places the (empty) materials.
+        // Terminal mode: the guest builds the launch of the CLI it found on the launch's PATH and places the (empty)
+        //   materials.
+        let spec = spec_of(harness.as_ref(), &terminal, &cwd, &bin)
+            .unwrap_or_else(|e| panic!("{id}: the terminal launch: {e}"));
+        let line = format!(
+            "{} {} {}",
+            spec.program,
+            spec.args.join(" "),
+            spec.console_line.as_deref().unwrap_or_default()
+        );
         assert!(
-            spec_of(harness.as_ref(), &terminal, &cwd).is_ok(),
-            "{id}: the terminal launch"
+            line.contains(&*bin.to_string_lossy()),
+            "{id}: the terminal launch runs the CLI on its PATH: {line}"
         );
         assert_eq!(
             harness.materialize(&terminal, &kit, &cwd, &StdLaunchFs, &ctx()),
@@ -330,7 +342,7 @@ fn a_builtin_harness_serves_both_modes_from_the_plugin() {
         let terminal = launch(id, AgentOutputFormat::Terminal);
         let kit = empty_kit(id);
         assert!(
-            spec_of(harness.as_ref(), &terminal, &cwd).is_err(),
+            spec_of(harness.as_ref(), &terminal, &cwd, &bin).is_err(),
             "{id}: the terminal launch did not reach the plugin"
         );
         for command in [&terminal, &chat] {
