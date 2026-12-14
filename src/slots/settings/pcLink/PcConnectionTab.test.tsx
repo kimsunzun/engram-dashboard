@@ -1282,10 +1282,10 @@ describe('③ other PCs', () => {
     act(() => {
       setLanguage('ko')
     })
-    expect(word.textContent).toBe('연결 끊김 · 최근 연결: 2시간 전') // hangul-ok
+    expect(word.textContent).toBe('연결 끊김 · 마지막 연결: 2시간 전') // hangul-ok
   })
 
-  it('[Edit] asks the dialog seam for that PC; 「Add another PC」 for an empty add dialog', async () => {
+  it('[Edit] asks the dialog seam for that PC; 「Add PC」 for an empty add dialog', async () => {
     await mount(state({ pcs: [pc('online')] }))
     await click(screen.getByRole('button', { name: t('pcLink.editTitle', { name: 'office' }) }))
     expect(lastDialog()).toEqual({ kind: 'edit', id: PC_ID })
@@ -1322,7 +1322,7 @@ describe('④ PCs nearby and PCs that tried to connect', () => {
     expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' } })
   })
 
-  it('a PC that tried to connect shows its ID end, tries and last time, and [Add] opens the add dialog prefilled', async () => {
+  it('a PC that tried to connect shows its ID end, attempts and last attempt time, and [Add] opens the add dialog prefilled', async () => {
     await mount(state({ knocks: [{ id: PC_ID, name: null, count: 3, last_at_ms: NOW - 5 * 60_000 }] }))
     const rowEl = document.querySelector(`[data-knock="${PC_ID}"]`) as HTMLElement
     expect(rowEl.textContent).toContain('…12345678')

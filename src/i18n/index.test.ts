@@ -146,6 +146,13 @@ describe('en ↔ ko tables at run time', () => {
       }
     }
   })
+
+  // PRD pc-link-followups R10 / AC6: the UI says "add" and "connect" for PCs, never "pair".
+  it('no en string says "pair"', () => {
+    for (const [ns, group] of Object.entries(en as unknown as Record<string, Record<string, string>>)) {
+      for (const [key, value] of Object.entries(group)) expect(value, `${ns}.${key}`).not.toMatch(/pair/i)
+    }
+  })
 })
 
 describe('en table — runtime immutability (FIX E)', () => {

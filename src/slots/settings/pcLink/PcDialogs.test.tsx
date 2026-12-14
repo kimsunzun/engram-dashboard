@@ -43,7 +43,7 @@ const slot = {
 const inSlot = (tab: ReactElement) => (
   <div data-testid="slot" {...slot}>
     <button type="button" data-testid="opener">
-      Add another PC
+      Add PC
     </button>
     {tab}
   </div>

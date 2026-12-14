@@ -1,4 +1,4 @@
-// ADR-0463: the add dialog of the PC connection tab (PRD R6) — "Add another PC", a nearby PC's [Add] or a tried-to-connect PC's [Add]
+// ADR-0463: the add dialog of the PC connection tab (PRD R6) — "Add PC", a nearby PC's [Add] or a tried-to-connect PC's [Add]
 //   open it, empty or prefilled.
 // ★Nothing is sent for an ID the dialog can tell is wrong★: the ID is checked in the daemon's `PeerId::parse` forms (spaces dropped,
 //   64 hex digits in either case), then against this PC's own ID and the listed PCs. Every other refusal is the daemon's, shown in the

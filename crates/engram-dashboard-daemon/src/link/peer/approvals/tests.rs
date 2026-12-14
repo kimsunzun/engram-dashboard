@@ -646,7 +646,7 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
         );
         assert_eq!(
             [&q.ko.approve, &q.ko.deny, &q.ko.deny_and_stop],
-            ["허용", "거부", "거부 및 다시 묻지 않음"]
+            ["허용", "거부", "거부하고 다시 묻지 않기"]
         );
         assert!(
             q.en.body.contains(
@@ -657,7 +657,7 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
         );
         assert!(
             q.ko.body
-                .contains("「거부 및 다시 묻지 않음」은 데몬을 다시 시작할 때까지 유지됩니다."),
+                .contains("「거부하고 다시 묻지 않기」는 데몬을 다시 시작할 때까지 유지됩니다."),
             "{}",
             q.ko.body
         );
@@ -946,9 +946,10 @@ fn start_fresh_answers_only_the_adopt_request() {
     );
 }
 
-/// While the adopt question is open, an agent's regenerate request says it abandons the saved identity.
+/// While the adopt question is open, an agent's regenerate request says it starts fresh: a new ID and an empty list, the saved identity
+///   left as it is (`PeerStore::start_fresh`).
 #[test]
-fn a_regenerate_request_during_adopt_says_it_abandons_the_saved_identity() {
+fn a_regenerate_request_during_adopt_says_it_starts_fresh_and_keeps_the_saved_identity() {
     let rig = rig();
     rig.ops.with(|state| {
         state.status = PeerStatus::AdoptOrFresh {
@@ -965,10 +966,12 @@ fn a_regenerate_request_during_adopt_says_it_abandons_the_saved_identity() {
         shown.heading
     );
     assert!(
-        shown.body.contains("abandons the identity"),
+        shown.body.contains("a new ID and an empty trusted list"),
         "{}",
         shown.body
     );
+    assert!(shown.body.contains("stays as it is"), "{}", shown.body);
+    assert!(!shown.body.contains("abandons"), "{}", shown.body);
 }
 
 /// ADR-0372: every question is written in Korean too, and the Korean text is not the English one.
@@ -1569,7 +1572,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
 }
 
 /// The accept-list question shows the switch and each method with its value; a value kept while its method is off reads as kept, and
-///   "turns peer links on" is said only when the switch is on.
+///   "turns on connections to other PCs" is said only when the switch is on.
 #[test]
 fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_the_switch_is_on() {
     let off = NetworkSettings {
@@ -1595,7 +1598,11 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
             q.en.body
         );
     }
-    assert!(!q.en.body.contains("turns peer links on"), "{}", q.en.body);
+    assert!(
+        !q.en.body.contains("turns on connections to other PCs"),
+        "{}",
+        q.en.body
+    );
     assert!(q.en.body.contains("stay off until"), "{}", q.en.body);
     assert!(
         q.ko.body
@@ -1610,7 +1617,11 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         ..off.clone()
     };
     let q = text::accept_list_question(false, &[], Some(&switch_only), "r1");
-    assert!(!q.en.body.contains("turns peer links on"), "{}", q.en.body);
+    assert!(
+        !q.en.body.contains("turns on connections to other PCs"),
+        "{}",
+        q.en.body
+    );
 
     let on = NetworkSettings {
         enabled: true,
@@ -1630,13 +1641,17 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         q.en.body
     );
     assert!(
-        q.en.body.contains("Accepting turns peer links on"),
+        q.en.body
+            .contains("Accepting turns on connections to other PCs"),
         "{}",
         q.en.body
     );
     let damaged = text::accept_list_question(true, &[], Some(&on), "r1");
     assert!(
-        !damaged.en.body.contains("turns peer links on"),
+        !damaged
+            .en
+            .body
+            .contains("turns on connections to other PCs"),
         "{}",
         damaged.en.body
     );
@@ -1978,7 +1993,7 @@ fn a_korean_particle_after_a_name_follows_its_last_character() {
             to_address: None,
         });
         assert!(
-            renamed.contains(&format!("name@{name}{direction} 쓴 주소")),
+            renamed.contains(&format!("name@{name}{direction} 적은 주소")),
             "{renamed}"
         );
     }
@@ -1989,6 +2004,6 @@ fn a_korean_particle_after_a_name_follows_its_last_character() {
         from_address: None,
         to_address: None,
     });
-    assert!(unknown.contains("name@(으)로 쓴 주소"), "{unknown}");
+    assert!(unknown.contains("name@(으)로 적은 주소"), "{unknown}");
 }
 // hangul-ok-end

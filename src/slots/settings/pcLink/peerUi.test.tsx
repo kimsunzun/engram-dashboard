@@ -1,13 +1,14 @@
 // peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab and its
 // dialogs): the hold (`useHold`), what counts as a move (`useGeometry` and the move stamp), the guarded and the fixed-width
-// button (`Btn`) and the two-step button (`ConfirmBtn`).
+// button (`Btn`) and the two-step button (`ConfirmBtn`), and which notice a new ID gets — by the button pressed, not the state (`noticeOf`, `NoticeLine`).
 
 import { StrictMode, useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { t } from '../../../i18n'
-import { Btn, CONFIRM_MS, ConfirmBtn, HOLD_MS, MoveClockContext, useGeometry, useHold, type MoveClock } from './peerUi'
+import { en } from '../../../i18n/en'
+import { Btn, CONFIRM_MS, ConfirmBtn, HOLD_MS, MoveClockContext, NoticeLine, groupId, noticeOf, useGeometry, useHold, type MoveClock } from './peerUi'
 
 /** A fake ResizeObserver; `observers` = every observer made, each with the boxes it watches and whether it was disconnected. */
 function fakeResizeObserver() {
@@ -310,5 +311,22 @@ describe('ConfirmBtn', () => {
     fireEvent.click(screen.getByTestId('two-step'))
     await act(async () => {})
     expect(screen.getByTestId('two-step').textContent).toBe('act')
+  })
+})
+
+describe('the notice for a new ID — by what the person pressed', () => {
+  const ID = 'abababababababababababababababababababababababababababababababab'
+
+  it.each([
+    ['the tab\'s own [Make a new ID key…]', 'peers.regenerateKey', {}, 'regenerated'],
+    ['[Start fresh] on the adopt question', 'peers.approve', { request: 'r1', startFresh: true }, 'startedFresh'],
+    ['an approved agent new-key request', 'peers.approve', { request: 'r1' }, 'newId'],
+  ] as const)('%s shows its whole line with the grouped ID', (_, command, args, key) => {
+    render(<NoticeLine notice={noticeOf(command, { id: ID }, args)} />)
+    expect(screen.getByRole('status').textContent).toBe(en.peers[key].replace('{id}', groupId(ID)))
+  })
+
+  it('an approve without an ID is a plain done, also with startFresh', () => {
+    expect(noticeOf('peers.approve', {}, { startFresh: true })).toEqual({ kind: 'done' })
   })
 })
