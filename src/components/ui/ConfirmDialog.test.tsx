@@ -60,7 +60,13 @@ function Host(options: Partial<ConfirmOptions>) {
   )
 }
 
-const settingsSets = () => ipc.invoke.mock.calls.filter(c => c[0] === 'settings_set').map(c => c[1])
+const settingsHides = () => ipc.invoke.mock.calls.filter(c => c[0] === 'settings_hide_confirm').map(c => c[1])
+/** The shell's answer to an add: the id joins the set it holds (here: this window's copy, which is current in these tests). */
+const added = (id: string) => {
+  const ids = new Set((settingsClient.get('confirm.hidden') ?? '').split(',').filter(x => x !== ''))
+  ids.add(id)
+  return { rev: ++rev, key: 'confirm.hidden', value: [...ids].sort().join(','), changed: true }
+}
 const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
 const advance = async (ms: number) => {
   await act(async () => {
@@ -81,8 +87,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   answered.mockClear()
   ipc.invoke.mockClear()
-  ipc.invoke.mockImplementation(async (cmd: string, args: { key: string; value: string }) => {
-    if (cmd === 'settings_set') return { rev: ++rev, key: args.key, value: args.value, changed: true }
+  ipc.invoke.mockImplementation(async (cmd: string, args: { id: string }) => {
+    if (cmd === 'settings_hide_confirm') return added(args.id)
     throw new Error(`unexpected ${cmd}`)
   })
   pushHidden('')
@@ -234,7 +240,7 @@ describe('"Do not ask me again"', () => {
     expect(box).toBe(screen.getByTestId('c-hide'))
     fireEvent.click(box)
     fireEvent.click(screen.getByTestId('c-confirm'))
-    expect(settingsSets()).toEqual([{ key: 'confirm.hidden', value: 'detach-default,mount-remove' }])
+    expect(settingsHides()).toEqual([{ id: 'mount-remove' }])
     // Not before the save has answered.
     expect(answered).not.toHaveBeenCalled()
     await act(async () => {})
@@ -281,7 +287,7 @@ describe('"Do not ask me again"', () => {
     // Still checked after the failure: confirming again tries the save again instead of answering without it.
     expect(box.checked).toBe(true)
     fireEvent.click(screen.getByTestId('c-confirm'))
-    expect(settingsSets()).toHaveLength(2)
+    expect(settingsHides()).toHaveLength(2)
     expect(answered).not.toHaveBeenCalled()
     warn.mockRestore()
   })
@@ -300,7 +306,7 @@ describe('"Do not ask me again"', () => {
     box.focus()
     fireEvent.click(box)
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(settingsSets()).toHaveLength(1)
+    expect(settingsHides()).toHaveLength(1)
     // jsdom keeps the focus on a disabled element, so `disabled` itself is what this checks; a browser would drop the focus.
     expect(box.disabled).toBe(false)
     await act(async () => {
@@ -324,7 +330,7 @@ describe('"Do not ask me again"', () => {
       cleanup()
     }
     expect(answered.mock.calls.map(c => c[0])).toEqual(['confirm', 'cancel', 'alternative'])
-    expect(settingsSets()).toEqual([])
+    expect(settingsHides()).toEqual([])
   })
 
   it('a failed save keeps the dialog open with an alert line, answers nothing and logs the failure', async () => {
@@ -357,7 +363,7 @@ describe('"Do not ask me again"', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     fireEvent.click(screen.getByTestId('c-confirm'))
     expect(answered).toHaveBeenCalledWith('confirm')
-    expect(settingsSets()).toHaveLength(1)
+    expect(settingsHides()).toHaveLength(1)
     expect(screen.queryByRole('alertdialog')).toBeNull()
     warn.mockRestore()
   })
@@ -365,9 +371,9 @@ describe('"Do not ask me again"', () => {
   it('while the save is on its way no button, Enter, Esc or backdrop answers; the save then answers once', async () => {
     let finish!: () => void
     ipc.invoke.mockImplementation(
-      (_cmd: string, args: { key: string; value: string }) =>
+      (_cmd: string, args: { id: string }) =>
         new Promise(resolve => {
-          finish = () => resolve({ rev: ++rev, key: args.key, value: args.value, changed: true })
+          finish = () => resolve(added(args.id))
         }),
     )
     render(<Host hideId="mount-remove" />)
@@ -382,7 +388,7 @@ describe('"Do not ask me again"', () => {
     fireEvent.keyDown(confirm, { key: 'Escape' })
     fireEvent.mouseDown(screen.getByTestId('c-overlay'), { button: 0 })
     expect(answered).not.toHaveBeenCalled()
-    expect(settingsSets()).toHaveLength(1)
+    expect(settingsHides()).toHaveLength(1)
     await act(async () => {
       finish()
     })
@@ -439,7 +445,7 @@ describe('useConfirm', () => {
     expect((screen.getByTestId('c-hide') as HTMLInputElement).checked).toBe(false)
     fireEvent.click(screen.getByTestId('c-confirm'))
     await expect(second).resolves.toBe('confirm')
-    expect(settingsSets()).toEqual([])
+    expect(settingsHides()).toEqual([])
   })
 
   it('a dialog still on screen before its replacement renders cannot answer the newer ask', async () => {

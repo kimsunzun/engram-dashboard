@@ -94,20 +94,15 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "true",
         desc: "start the local daemon when the app starts (any launch mode): the string \"true\" or \"false\"; takes effect at the next app start",
     },
-    // ADR-0456 — LLM-visible on purpose: with no settings screen, `settings.set app.confirmQuit true` is how "ask again" comes back
-    SettingDef {
-        key: "app.confirmQuit",
-        kind: Kind::Choice(&["true", "false"]),
-        default: "true",
-        desc: "ask before the tray's Quit, which stops the daemon and every agent it runs too: the string \"true\" or \"false\"; the Quit dialog's \"Don't ask again\" writes \"false\"",
-    },
-    // ADR-0493: the key and its ids are an LLM-facing contract once shipped; a confirmation that gets "Do not ask me again" adds
-    //   its id here. The Settings tab's reset button (`src/slots/settings/agents/AgentsTab.tsx`) reads and resets this key by name.
+    // T-212, ADR-0513: every "Do not ask me again" goes into confirm.hidden under its own id — no confirmation keeps a setting of
+    //   its own, so the Settings reset button (`src/slots/settings/agents/AgentsTab.tsx`) and `settings.reset confirm.hidden` bring
+    //   every one back.
+    // ADR-0493: the key and its ids are an LLM-facing contract once shipped.
     SettingDef {
         key: "confirm.hidden",
-        kind: Kind::IdSet(&["detach-default", "mount-remove"]),
+        kind: Kind::IdSet(&["app.quit", "detach-default", "mount-remove"]),
         default: "",
-        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — detach-default (detaching built-in/default from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
+        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/default from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
     },
     spacing(
         "chat.style.railRowPt",
@@ -403,12 +398,12 @@ mod tests {
     // ── table ──
 
     #[test]
-    fn the_table_has_sixteen_unique_keys() {
-        assert_eq!(SETTINGS.len(), 16);
+    fn the_table_has_fifteen_unique_keys() {
+        assert_eq!(SETTINGS.len(), 15);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 16, "keys overlap");
+        assert_eq!(keys.len(), 15, "keys overlap");
     }
 
     #[test]
@@ -473,22 +468,6 @@ mod tests {
         refused("daemon.startOnLaunch", "");
     }
 
-    #[test]
-    fn confirming_quit_is_true_or_false_and_defaults_to_true() {
-        let confirm = def("app.confirmQuit");
-        assert_eq!(confirm.kind_name(), "choice");
-        assert_eq!(confirm.default, "true");
-        assert_eq!(confirm.choices(), Some(vec!["true".into(), "false".into()]));
-        assert!(
-            confirm.desc.contains("\"true\"") && confirm.desc.contains("\"false\""),
-            "the description names the two strings settings.set takes: {}",
-            confirm.desc
-        );
-        assert_eq!(ok("app.confirmQuit", " FALSE "), "false");
-        refused("app.confirmQuit", "no");
-        refused("app.confirmQuit", "");
-    }
-
     // ADR-0493
     #[test]
     fn hidden_confirmations_are_an_id_set_of_the_known_confirmations_defaulting_to_none() {
@@ -497,11 +476,17 @@ mod tests {
         assert_eq!(hidden.default, "");
         assert_eq!(
             hidden.choices(),
-            Some(vec!["detach-default".into(), "mount-remove".into()])
+            Some(vec![
+                "app.quit".into(),
+                "detach-default".into(),
+                "mount-remove".into()
+            ])
         );
         assert_eq!(hidden.bounds(), (None, None));
         assert!(
-            hidden.desc.contains("detach-default") && hidden.desc.contains("mount-remove"),
+            ["app.quit", "detach-default", "mount-remove"]
+                .iter()
+                .all(|id| hidden.desc.contains(id)),
             "the description names the ids settings.set takes: {}",
             hidden.desc
         );

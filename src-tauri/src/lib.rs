@@ -608,6 +608,7 @@ pub fn run() {
             commands::settings_get,
             commands::settings_set,
             commands::settings_reset,
+            commands::settings_hide_confirm,
             commands::settings_schema,
             // Crash copy — the same coordinator as the bus `restore.*`. (TRD S21-storage §6-7)
             commands::restore_status,

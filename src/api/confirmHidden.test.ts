@@ -1,22 +1,39 @@
-// ADR-0493: the hidden-confirmation set over a fake settings client — the id list pinned to the shell's, the read, and the add.
+// ADR-0493 · T-212, ADR-0513: the hidden-confirmation set — the id list pinned to the shell's, the read over a fake settings client,
+//   and the add, which goes to the shell as one id (a real settings client over a fake shell that holds the set).
 
 import { describe, expect, it, vi } from 'vitest'
 
 import registrySource from '../../src-tauri/src/settings/registry.rs?raw'
 import { CONFIRM_HIDDEN_KEY, CONFIRM_IDS, hideConfirm, isConfirmHidden } from './confirmHidden'
-import type { SetOutcome, SettingsClient } from './settingsClient'
+import { createSettingsClient, type SetOutcome, type SettingsClient } from './settingsClient'
 
-/** A client holding `value` for the key (`undefined` = not received); `set` answers the value it was given. */
-function clientWith(value: string | undefined) {
-  const set = vi.fn(async (key: string, v: string): Promise<SetOutcome> => ({ rev: 1, key, value: v, changed: true }))
-  const client: SettingsClient = {
+/** A client holding `value` for the key (`undefined` = not received). */
+function clientWith(value: string | undefined): SettingsClient {
+  return {
     get: key => (key === CONFIRM_HIDDEN_KEY ? value : undefined),
-    set,
+    set: () => Promise.reject(new Error('unused')),
+    hideConfirm: () => Promise.reject(new Error('unused')),
     subscribe: () => () => {},
     reset: () => Promise.reject(new Error('unused')),
     install: () => () => {},
   }
-  return { client, set }
+}
+
+/** A shell holding the set: `settings_set` replaces it, `settings_hide_confirm` adds one id to what it holds — the shell's rule. */
+function fakeShell(held: string) {
+  let rev = 0
+  const answer = (value: string): SetOutcome => ({ rev: ++rev, key: CONFIRM_HIDDEN_KEY, value, changed: true })
+  const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
+    if (cmd === 'settings_get') return { rev, items: [{ key: CONFIRM_HIDDEN_KEY, value: held, is_default: held === '' }] }
+    if (cmd === 'settings_set') return answer((held = String(args?.value)))
+    if (cmd === 'settings_hide_confirm') {
+      const ids = new Set(held.split(',').filter(id => id !== ''))
+      ids.add(String(args?.id))
+      return answer((held = [...ids].sort().join(',')))
+    }
+    throw new Error(`unexpected ${cmd}`)
+  })
+  return { invoke, held: () => held }
 }
 
 describe('confirmHidden', () => {
@@ -28,30 +45,31 @@ describe('confirmHidden', () => {
   })
 
   it('an id is hidden only when the received set holds it; a set not received yet hides nothing', () => {
-    expect(isConfirmHidden('mount-remove', clientWith('detach-default, mount-remove').client)).toBe(true)
-    expect(isConfirmHidden('mount-remove', clientWith('detach-default').client)).toBe(false)
-    expect(isConfirmHidden('mount-remove', clientWith('').client)).toBe(false)
-    expect(isConfirmHidden('mount-remove', clientWith(undefined).client)).toBe(false)
+    expect(isConfirmHidden('mount-remove', clientWith('detach-default, mount-remove'))).toBe(true)
+    expect(isConfirmHidden('mount-remove', clientWith('detach-default'))).toBe(false)
+    expect(isConfirmHidden('mount-remove', clientWith(''))).toBe(false)
+    expect(isConfirmHidden('mount-remove', clientWith(undefined))).toBe(false)
   })
 
-  it('adding writes the received set with the id added, keeping the ids already there', async () => {
-    const { client, set } = clientWith('mount-remove')
-    await hideConfirm('detach-default', client)
-    expect(set).toHaveBeenCalledWith(CONFIRM_HIDDEN_KEY, 'mount-remove,detach-default')
-    const empty = clientWith('')
-    await hideConfirm('detach-default', empty.client)
-    expect(empty.set).toHaveBeenCalledWith(CONFIRM_HIDDEN_KEY, 'detach-default')
+  // T-212: the tray Quit adds `app.quit` in the shell; this window's copy has not heard of it yet when it adds its own id.
+  it('an add after a tray add the window has not received yet keeps both ids', async () => {
+    const shell = fakeShell('')
+    const client = createSettingsClient({ listen: async () => () => {}, invoke: (cmd, args) => shell.invoke(cmd, args) as never })
+    client.install()
+    await vi.waitFor(() => expect(client.get(CONFIRM_HIDDEN_KEY)).toBe(''))
+    await shell.invoke('settings_hide_confirm', { id: 'app.quit' })
+
+    await hideConfirm('mount-remove', client)
+    expect(shell.held()).toBe('app.quit,mount-remove')
+    expect(client.get(CONFIRM_HIDDEN_KEY)).toBe('app.quit,mount-remove')
+    expect(shell.invoke).not.toHaveBeenCalledWith('settings_set', expect.anything())
   })
 
-  it('adding an id already hidden writes the set unchanged', async () => {
-    const { client, set } = clientWith('detach-default,mount-remove')
-    await hideConfirm('detach-default', client)
-    expect(set).toHaveBeenCalledWith(CONFIRM_HIDDEN_KEY, 'detach-default,mount-remove')
-  })
-
-  it('adding is refused and writes nothing while the set is not received yet', async () => {
-    const { client, set } = clientWith(undefined)
-    await expect(hideConfirm('detach-default', client)).rejects.toThrow('not received')
-    expect(set).not.toHaveBeenCalled()
+  it('an add goes as the one id to settings_hide_confirm, also before the set is received', async () => {
+    const shell = fakeShell('detach-default')
+    const client = createSettingsClient({ listen: async () => () => {}, invoke: (cmd, args) => shell.invoke(cmd, args) as never })
+    await hideConfirm('mount-remove', client)
+    expect(shell.invoke.mock.calls).toEqual([['settings_hide_confirm', { id: 'mount-remove' }]])
+    expect(shell.held()).toBe('detach-default,mount-remove')
   })
 })

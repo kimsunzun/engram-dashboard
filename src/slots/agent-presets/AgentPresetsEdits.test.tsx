@@ -21,11 +21,11 @@ const shell = vi.hoisted(() => ({
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
-const settings = vi.hoisted(() => ({ hidden: '' as string | undefined, set: vi.fn(async (_key: string, _value: string) => ({})) }))
+const settings = vi.hoisted(() => ({ hidden: '' as string | undefined, hide: vi.fn(async (_id: string) => ({})) }))
 vi.mock('../../api/settingsClient', () => ({
   settingsClient: {
     get: (key: string) => (key === 'confirm.hidden' ? settings.hidden : undefined),
-    set: (key: string, value: string) => settings.set(key, value),
+    hideConfirm: (id: string) => settings.hide(id),
   },
 }))
 
@@ -163,7 +163,7 @@ beforeEach(() => {
     return typeof value === 'function' ? (value as (a: unknown) => unknown)(args) : value
   })
   settings.hidden = ''
-  settings.set.mockClear()
+  settings.hide.mockClear()
   shell.selection = []
   shell.invoke.mockReset()
   shell.invoke.mockImplementation(async cmd => {
@@ -499,7 +499,7 @@ describe('detach built-in/default — the confirmation (ADR-0498 d2)', () => {
     fireEvent.click(screen.getByTestId('detach-default-hide'))
     fireEvent.click(screen.getByTestId('detach-default-confirm'))
     await advance()
-    expect(settings.set.mock.calls).toEqual([['confirm.hidden', 'detach-default']])
+    expect(settings.hide.mock.calls).toEqual([['detach-default']])
     expect(calls('agent.detachPreset')).toHaveLength(1)
   })
 

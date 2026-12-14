@@ -1,4 +1,4 @@
-// Attaches the shell settings (`shell\config\settings.json`) to the screen — holds the last applied value and `rev` per key and passes changed values to subscribers (e.g. the chat style applier). The only writes are the shell commands `settings_set`/`settings_reset`.
+// Attaches the shell settings (`shell\config\settings.json`) to the screen — holds the last applied value and `rev` per key and passes changed values to subscribers (e.g. the chat style applier). The only writes are the shell commands `settings_set`/`settings_reset`/`settings_hide_confirm`.
 // ★Apply rule = `rev` per key★ — source of truth is the `SettingsSnapshot` doc (`src-tauri/src/settings/mod.rs`); notices · the boot pull · write answers all go through the same `apply`.
 // ★Calls invoke/listen directly★: the shell owns settings, not the daemon (same exception as `theme/uiSettings.ts`); cut at `SettingsIpc` so tests plug in a fake (ADR-0012).
 // ★`set`/`reset` before the shell `setup` opens writes are rejected with an error string★ — this module does not write during boot; the rejection comes back through the caller's promise.
@@ -17,6 +17,7 @@ const EVT_SETTINGS_CHANGED = 'settings:changed'
 const CMD_GET = 'settings_get'
 const CMD_SET = 'settings_set'
 const CMD_RESET = 'settings_reset'
+const CMD_HIDE_CONFIRM = 'settings_hide_confirm'
 
 /** The contact point with Tauri. `listen` resolves to a function that releases the registration once it is done. */
 export interface SettingsIpc {
@@ -43,6 +44,8 @@ export interface SettingsClient {
   set(key: string, value: string): Promise<SetOutcome>
   /** `key` = an exact key or a prefix ending in `.`. A rejection is the same as `set`. */
   reset(key: string): Promise<ResetOutcome>
+  /** Adds one id to `confirm.hidden` in the shell (`confirmHidden.ts`). A rejection is the same as `set`. */
+  hideConfirm(id: string): Promise<SetOutcome>
   /** Subscribe to notices → boot pull. Once per window. Returns = disposer. */
   install(): () => void
 }
@@ -108,6 +111,13 @@ export function createSettingsClient(ipc: SettingsIpc): SettingsClient {
     // Paint the answer by the same rule — the shell only logs a notice emit failure, so a lost notice leaves the writing window correct. ★Paint `changed:false` too★: its value is the shell's current value and its `rev` the current number, so it corrects a window that missed an earlier notice; it cannot overwrite a newer notice (`rev` per key).
     async set(key, value) {
       const outcome = await ipc.invoke<SetOutcome>(CMD_SET, { key, value })
+      apply(outcome.rev, [{ key: outcome.key, value: outcome.value }])
+      return outcome
+    },
+
+    // Painted like `set`'s answer.
+    async hideConfirm(id) {
+      const outcome = await ipc.invoke<SetOutcome>(CMD_HIDE_CONFIRM, { id })
       apply(outcome.rev, [{ key: outcome.key, value: outcome.value }])
       return outcome
     },

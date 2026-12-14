@@ -1,5 +1,5 @@
-//! The Tauri adapter of shell settings · per-window theme — four settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports · the tray check's hook.
-//! No logic in this file: setting values · validation · storage belong to `crate::settings`, the per-window effective theme to `crate::theme`; what remains is translation into the Tauri world (query response · counting live webviews · `emit`/`emit_to`) (same division as `commands/layout.rs`). The four settings commands are a second shell calling the same service · write entry point as the bus `settings.*` (`layout::commands`) (ADR-0081 decision 3).
+//! The Tauri adapter of shell settings · per-window theme — five settings commands · a boot query command · the settings notification · theme push · the UI language hook's ports · the tray check's hook.
+//! No logic in this file: setting values · validation · storage belong to `crate::settings`, the per-window effective theme to `crate::theme`; what remains is translation into the Tauri world (query response · counting live webviews · `emit`/`emit_to`) (same division as `commands/layout.rs`). The five settings commands are a second shell calling the same service · write entry point as the bus `settings.*` (`layout::commands`) (ADR-0081 decision 3).
 //! Why two places read the per-window theme:
 //! - Boot = the frontend pulls (`get_ui_settings`): the shell does not know when a window has finished loading its scripts, so pushing would lose the first value — the race layout went through (ADR-0102).
 //! - After that = the shell pushes (`window.setTheme` · `theme.default` write · boot · restore acceptance): the frontend does not know when the value changed.
@@ -13,8 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 use crate::commands::layout::TauriEvents;
 use crate::layout::LayoutState;
 use crate::settings::{
-    reset_and_notify, set_and_notify, ResetOutcome, SetOutcome, SettingsEvents, SettingsSchema,
-    SettingsService, SettingsSnapshot,
+    hide_confirm_and_notify, reset_and_notify, set_and_notify, ResetOutcome, SetOutcome,
+    SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot,
 };
 use crate::theme::{EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, UiTheme};
 use crate::tray::TauriTrayText;
@@ -38,7 +38,7 @@ pub fn get_ui_settings(
     themes.for_window(window.label())
 }
 
-/// The human path of `settings.get` — `key` = an exact key or a prefix ending in `.`, omitted = everything. Error messages are the service's as they are (kinds = bus-side codes NOT_FOUND · INVALID_ARGUMENT); the two writes ([`settings_set`] · [`settings_reset`]) keep messages as they are too and add two kinds — CONFLICT (a newer-version file) · INTERNAL.
+/// The human path of `settings.get` — `key` = an exact key or a prefix ending in `.`, omitted = everything. Error messages are the service's as they are (kinds = bus-side codes NOT_FOUND · INVALID_ARGUMENT); the three writes ([`settings_set`] · [`settings_reset`] · [`settings_hide_confirm`]) keep messages as they are too and add two kinds — CONFLICT (a newer-version file) · INTERNAL.
 #[tauri::command]
 pub fn settings_get(
     settings: State<'_, Arc<SettingsService>>,
@@ -71,6 +71,21 @@ pub async fn settings_reset(
     let events = TauriSettingsEvents::new(app.clone(), theme_control(app, Arc::clone(&themes)));
     let settings = Arc::clone(&settings);
     off_the_runtime(move || reset_and_notify(&settings, &events, &key)).await
+}
+
+/// The webview's "Do not ask me again" — adds the one id to `confirm.hidden` in the shell, notifies like [`settings_set`], and runs
+/// on the blocking pool for the same reason. The LLM keeps `settings.set` · `settings.reset`.
+// T-212, ADR-0513: a whole value written from the webview's copy would drop an id the tray Quit added after that copy was taken.
+#[tauri::command]
+pub async fn settings_hide_confirm(
+    app: AppHandle,
+    settings: State<'_, Arc<SettingsService>>,
+    themes: State<'_, Arc<EffectiveThemes>>,
+    id: String,
+) -> Result<SetOutcome, String> {
+    let events = TauriSettingsEvents::new(app.clone(), theme_control(app, Arc::clone(&themes)));
+    let settings = Arc::clone(&settings);
+    off_the_runtime(move || hide_confirm_and_notify(&settings, &events, &id)).await
 }
 
 /// Run the settings write to the end on the blocking pool. The write outlives the answer — even if the waiting side disappears, the write · notification go through (the value remains on disk).
