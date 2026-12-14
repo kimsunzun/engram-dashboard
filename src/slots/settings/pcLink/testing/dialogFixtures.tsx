@@ -1,5 +1,6 @@
 // Fixtures of the PC connection tab's dialog tests (`AddPcDialog.test`, `EditPcDialog.test`, `PcDialogs.test`): a peer state, a fake
-//   daemon behind the test file's mocked `agentClient.peerCommand`, and the tab's side of the dialog seam over the real peer store.
+//   daemon behind the test file's mocked `agentClient.peerCommand`, and the tab's side of the dialog seam over the real peer store —
+//   with the panel's real Remove guards (`RemoveGuards`), whose section lines are recorded in `seam.lines`.
 
 import { act, fireEvent, render } from '@testing-library/react'
 import { useState, type ReactElement } from 'react'
@@ -7,6 +8,7 @@ import { vi, type Mock } from 'vitest'
 
 import type { PeerState } from '../../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { usePeerStore } from '../../../../store/peerStore'
+import { RemoveGuards, type OthersLine } from '../PcConnectionTab'
 import { PcDialogHost, type PcDialogRequest } from '../PcDialogs'
 import { HOLD_MS } from '../peerUi'
 
@@ -78,9 +80,13 @@ export function push(s: PeerState) {
   act(() => usePeerStore.getState().receive(s))
 }
 
-/** The tab's side of the seam: the store's state and a request, cleared when the dialog closes (`seam.closed` counts it). */
+/**
+ * The tab's side of the seam: the store's state and a request, cleared when the dialog closes (`seam.closed` counts it); the Other PCs
+ * section lines the Remove guards set, in order (`seam.lines`).
+ */
 export const seam = {
   closed: 0,
+  lines: [] as (OthersLine | undefined)[],
   ask: (_request: PcDialogRequest | null) => {},
 }
 
@@ -90,20 +96,23 @@ function Tab({ first }: { first: PcDialogRequest | null }) {
   seam.ask = setRequest
   if (s === null) return null
   return (
-    <PcDialogHost
-      request={request}
-      state={s}
-      onClose={() => {
-        seam.closed += 1
-        setRequest(null)
-      }}
-    />
+    <RemoveGuards ids={s.pcs.map(pc => pc.id)} showLine={line => seam.lines.push(line)}>
+      <PcDialogHost
+        request={request}
+        state={s}
+        onClose={() => {
+          seam.closed += 1
+          setRequest(null)
+        }}
+      />
+    </RemoveGuards>
   )
 }
 
 /** Opens `request` (`null` = none yet) over `s`, the tab rendered inside `wrapper` when given. */
 export async function open(request: PcDialogRequest | null, s: PeerState = state(), wrapper?: (tab: ReactElement) => ReactElement) {
   seam.closed = 0
+  seam.lines = []
   push(s)
   const tab = <Tab first={request} />
   render(wrapper ? wrapper(tab) : tab)

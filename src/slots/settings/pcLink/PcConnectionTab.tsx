@@ -21,9 +21,10 @@
 //   Connection methods card waits for its [Save]. Its drafts are this panel's own state and go when it unmounts.
 // ★Waiting for the daemon★ (`docs/reference/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each of these is
 //   one lock group, off only while its own send waits — a request's answers, a knock row's [Add] and [Ignore], the switch, the Name,
-//   the card's [Discard] [Save], the new-ID-key confirm. Nothing else on the page is held by them. ★Every group joins the panel's one
-//   `WaitScope`★, owned by the wrapper above the panel (a hook in the provider's own component would not join), and the panel registers
-//   that scope with its card under its slot id (`../leaveCheck.ts`) — what an in-page leave reads.
+//   the card's [Discard] [Save], the new-ID-key confirm, each dialog, a PC's Remove ([`RemoveGuards`]). Nothing else on the page is
+//   held by them. ★Every group joins the panel's one `WaitScope`★, owned by the wrapper above the panel (a hook in the provider's own
+//   component would not join), and the panel registers that scope with its card under its slot id (`../leaveCheck.ts`) — what an
+//   in-page leave reads.
 // ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
 //   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
 //   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
@@ -35,6 +36,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -47,6 +49,8 @@ import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bin
 import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateNetwork'
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { BusCommandError } from '../../../api/agentClient'
+import { runAsHuman } from '../../../commands/registry'
 import { useDaemonWait, WaitLabel, WaitScope, WaitScopeProvider, WaitSpinner, type DaemonWait } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
@@ -57,6 +61,7 @@ import type { SettingsPanelProps } from '../settingsTabs'
 import { CARD_KEYS, isMethod, type CardKey, type Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { ConfirmDialog } from './ConfirmDialog'
+import { PcRemovalContext, type PcRemovals, type RemoveOutcome } from './EditPcDialog'
 import {
   Btn,
   CopyButton,
@@ -156,6 +161,7 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
   const [cardGhosts, setCardGhosts] = useState<Ghost[]>([])
   const [systemGhosts, setSystemGhosts] = useState<Ghost[]>([])
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
+  const [othersLine, setOthersLine] = useState<OthersLine | undefined>(undefined)
   const root = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLElement | null>(null)
   const moveClock = useRef<MoveClock>({ last: -Infinity }).current
@@ -302,11 +308,14 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
               </Section>
             )}
             <KnocksSection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
-            <OtherPcsSection state={state} openDialog={setDialog} />
+            <OtherPcsSection state={state} openDialog={setDialog} line={othersLine} />
             <NearbySection state={state} openDialog={setDialog} />
             <ComingSoonSection />
             {state.network !== null && <MethodsCard network={state.network} card={card} held={held} />}
-            <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
+            {/* The edit dialog needs the guards' context (`PcDialogs.tsx` head). */}
+            <RemoveGuards ids={state.pcs.map(pc => pc.id)} showLine={setOthersLine}>
+              <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
+            </RemoveGuards>
           </>
         )}
       </div>
@@ -752,7 +761,16 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
   )
 }
 
-function OtherPcsSection({ state, openDialog }: { state: PeerState; openDialog: (request: PcDialogRequest) => void }) {
+function OtherPcsSection({
+  state,
+  openDialog,
+  line,
+}: {
+  state: PeerState
+  openDialog: (request: PcDialogRequest) => void
+  /** A Remove's outcome no Edit dialog took — below the rows, since the row goes with any removal. */
+  line: OthersLine | undefined
+}) {
   const up = state.endpoint === 'up'
   return (
     <Section
@@ -773,8 +791,124 @@ function OtherPcsSection({ state, openDialog }: { state: PeerState; openDialog: 
       {state.pcs.map(pc => (
         <PcRow key={pc.id} pc={pc} onEdit={() => openDialog({ kind: 'edit', id: pc.id })} />
       ))}
+      <div data-testid="pc-others-line">
+        {line?.kind === 'removeNotSaved' ? (
+          <div role="status" style={{ ...muted, marginTop: 4 }}>
+            {t('pcLink.removeNotSaved')}
+          </div>
+        ) : (
+          <NoticeLine notice={line} />
+        )}
+      </div>
     </Section>
   )
+}
+
+/** The Other PCs section's line — a Remove's outcome ([`RemoveGuards`]). */
+export type OthersLine = Notice | { kind: 'removeNotSaved' }
+
+/**
+ * ★The panel's per-row Remove guards★ (`PcRemovals`, `EditPcDialog.tsx`): one lock group per PC, held here and not in the dialog, so a
+ * Remove outlives the Edit dialog that sent it and counts in the panel's wait scope. A guard is placed for every listed PC and stays
+ * while its Remove waits — also after the push that drops the row (`PeerStore::remove` drops the PC before it saves). ★Where the
+ * outcome shows★: in the Edit dialog open for that PC then (`listen`) — a refusal or no answer; removed (saved or not) or no longer
+ * listed (`NOT_FOUND`) closes it. `showLine` gets every outcome while no Edit dialog for that PC is open, and "not saved" / "no
+ * longer in the list" always; a send clears it. Removed but not saved is not a failure (a leave waiting on it goes on), so it is also
+ * logged — the line goes with the panel such a leave removes (`docs/reference/failure-reporting-conventions.md` exception).
+ */
+export function RemoveGuards({
+  ids,
+  showLine,
+  children,
+}: {
+  /** The listed PCs. */
+  ids: string[]
+  showLine: (line: OthersLine | undefined) => void
+  children: ReactNode
+}) {
+  const [waits, setWaits] = useState<ReadonlyMap<string, DaemonWait>>(() => new Map())
+  const listeners = useRef(new Map<string, (outcome: RemoveOutcome) => void>())
+  const line = useRef(showLine)
+  line.current = showLine
+  const publish = useCallback((id: string, wait: DaemonWait | null) => {
+    setWaits(m => {
+      const next = new Map(m)
+      if (wait === null) next.delete(id)
+      else next.set(id, wait)
+      return next
+    })
+  }, [])
+  const listen = useCallback((id: string, show: (outcome: RemoveOutcome) => void) => {
+    listeners.current.set(id, show)
+    return () => {
+      if (listeners.current.get(id) === show) listeners.current.delete(id)
+    }
+  }, [])
+  const removals = useMemo<PcRemovals>(() => {
+    const send = (id: string, wait: DaemonWait) => {
+      let saved = true
+      let notFound = false
+      void wait
+        .run(
+          async () => {
+            line.current(undefined)
+            try {
+              const answer = await runAsHuman('peers.remove', { id })
+              saved = (answer as { saved?: unknown } | null)?.saved !== false
+            } catch (e) {
+              notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
+              throw e
+            }
+          },
+          undefined,
+          { noAnswerLabel: t('pcLink.noAnswerChange'), notFoundLabel: t('pcLink.ignoreGone') },
+        )
+        .then(result => {
+          if ('busy' in result) return
+          const show = listeners.current.get(id)
+          if ('ok' in result) {
+            show?.({ close: true })
+            if (!saved) {
+              console.warn('[RemoveGuards] peers.remove: removed for this run, not saved:', JSON.stringify(id))
+              line.current({ kind: 'removeNotSaved' })
+            } else if (show === undefined) line.current({ kind: 'done' })
+          } else if (notFound) {
+            show?.({ close: true })
+            line.current({ kind: 'line', key: 'pcLink.ignoreGone' })
+          } else {
+            const notice: Notice = 'noAnswer' in result ? { kind: 'line', key: 'pcLink.noAnswerChange' } : result.failed
+            if (show) show({ notice, noAnswer: 'noAnswer' in result })
+            else line.current(notice)
+          }
+        })
+    }
+    return {
+      guardOf: id => {
+        const wait = waits.get(id)
+        return wait === undefined ? undefined : { wait, remove: () => send(id, wait) }
+      },
+      listen,
+    }
+  }, [waits, listen])
+  const placed = new Set(ids)
+  for (const [id, wait] of waits) if (wait.waiting) placed.add(id)
+  return (
+    <PcRemovalContext.Provider value={removals}>
+      {[...placed].map(id => (
+        <RemoveGuard key={id} id={id} publish={publish} />
+      ))}
+      {children}
+    </PcRemovalContext.Provider>
+  )
+}
+
+/** One PC's Remove guard — renders nothing; hands its lock group to [`RemoveGuards`] whenever it changes. */
+function RemoveGuard({ id, publish }: { id: string; publish: (id: string, wait: DaemonWait | null) => void }) {
+  const wait = useDaemonWait()
+  // The hook's object is new each render; it is handed on only when what it says changes.
+  useLayoutEffect(() => publish(id, wait), [id, publish, wait.waiting, wait.showing, wait.tag, wait.run]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => () => publish(id, null), [id, publish])
+  return null
 }
 
 /** One state for a PC row: the approved words for connected, requested and disconnected, the existing words for the rest. */

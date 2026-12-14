@@ -15,6 +15,9 @@ import { create } from 'zustand'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { agentClient } from '../api/clientFactory'
 
+/** What [`PeerStoreState.read`] came to: `ok` = its own answer, also kept; `failed` = the call failed, or a broadcast or a drop came meanwhile. */
+export type PeerRead = { ok: PeerState } | { failed: true }
+
 interface PeerStoreState {
   /** The last state received — `null` until the first one. */
   state: PeerState | null
@@ -29,7 +32,7 @@ interface PeerStoreState {
    * Reads `peer.list` (the human path) and keeps the answer unless a broadcast or a drop came meanwhile; a failure is kept as
    * `readFailed` unless a broadcast came meanwhile — a newer state is not marked stale, but one left after a drop is. Does not throw.
    */
-  read(): Promise<void>
+  read(): Promise<PeerRead>
   /**
    * Reads the shell's copy of the last broadcast (ADR-0468 — no daemon call, so no ID is made) and keeps it unless a broadcast came
    * meanwhile or the requests were dropped; an empty copy changes nothing. Call it after the broadcast hookup. Does not throw.
@@ -55,11 +58,14 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
     const { broadcasts: before, drops } = get()
     try {
       const answer = (await agentClient.peerCommand('peer.list', { agents: false })) as PeerState
-      if (get().broadcasts === before && get().drops === drops) set({ state: answer, readFailed: false })
+      if (get().broadcasts !== before || get().drops !== drops) return { failed: true }
+      set({ state: answer, readFailed: false })
+      return { ok: answer }
     } catch (e) {
       console.warn('[peerStore] peer.list failed:', e)
       // A drop meanwhile still marks it: the state left on screen is stale then too.
       if (get().broadcasts === before) set({ readFailed: true })
+      return { failed: true }
     }
   },
 

@@ -4,7 +4,8 @@
 // system questions of ② with the hold and the answered placeholder, the turn-on hint, the rows of ③ and ④ and of the PCs that tried to
 // connect, ⑥ inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the store's rule that a late read
 // does not overwrite a newer broadcast, and each control's lock group while it waits for the daemon (no answer = the fake client
-// rejecting with `CommandDeadlineError`, the client deadline's own error).
+// rejecting with `CommandDeadlineError`, the client deadline's own error), a PC's Remove on the panel's per-row guard with its outcome in
+// the Other PCs section line, and what the store's read() comes to.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,8 +19,8 @@ const client = vi.hoisted(() => ({
 vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 // The add and edit dialogs are measured by their own tests (`AddPcDialog.test`, `EditPcDialog.test`) — the seam records what the tab
-// asked for.
-const dialogs = vi.hoisted(() => ({ requests: [] as unknown[] }))
+// asked for, and the panel's Remove guards an Edit dialog would reach.
+const dialogs = vi.hoisted(() => ({ requests: [] as unknown[], removals: null as PcRemovals | null }))
 // The confirm pauses the shortcut dispatcher while it is open.
 const keys = vi.hoisted(() => ({ paused: [] as boolean[] }))
 vi.mock('../../../commands/keybindings', async importOriginal => ({
@@ -30,12 +31,17 @@ vi.mock('../../../commands/keybindings', async importOriginal => ({
   },
 }))
 
-vi.mock('./PcDialogs', () => ({
-  PcDialogHost: ({ request }: { request: unknown }) => {
-    if (request !== null) dialogs.requests.push(request)
-    return null
-  },
-}))
+vi.mock('./PcDialogs', async () => {
+  const { useContext } = await import('react')
+  const { PcRemovalContext } = await import('./EditPcDialog')
+  return {
+    PcDialogHost: ({ request }: { request: unknown }) => {
+      dialogs.removals = useContext(PcRemovalContext)
+      if (request !== null) dialogs.requests.push(request)
+      return null
+    },
+  }
+})
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { setLanguage, t } from '../../../i18n'
@@ -46,6 +52,7 @@ import { useViewStore } from '../../../store/viewStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
+import type { PcRemovals } from './EditPcDialog'
 import PcConnectionTab, { ago } from './PcConnectionTab'
 import { ANSWERED_MS, groupId, HOLD_MS } from './peerUi'
 
@@ -1587,6 +1594,27 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(sent('peer.regenerateKey')).toHaveLength(1)
   })
 
+  it('while the new key is made only the confirm\'s Close closes it — Esc, the backdrop and Enter elsewhere do nothing', async () => {
+    await mount(state())
+    await click(screen.getByTestId('pc-new-key'))
+    await pastHold()
+    const reply = holdCommand(state(), 'peer.regenerateKey')
+    await click(screen.getByTestId('pc-new-key-confirm'))
+    const dialog = screen.getByRole('alertdialog', { name: t('pcLink.newKeyTitle') })
+    const close = within(dialog).getByTestId('pc-new-key-cancel')
+    expect(close.textContent).toBe(t('pcLink.close'))
+    fireEvent.keyDown(close, { key: 'Escape' })
+    fireEvent.keyDown(within(dialog).getByTestId('pc-new-key-confirm'), { key: 'Enter' })
+    fireEvent.keyDown(dialog, { key: 'Enter' })
+    browserMouseDown(screen.getByTestId('pc-new-key-overlay'))
+    await act(async () => {})
+    expect(screen.getByRole('alertdialog', { name: t('pcLink.newKeyTitle') })).toBeTruthy()
+    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-new-key-cancel'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await reply({ ok: { outcome: 'applied', message: 'm', request: null, id: PC_ID } })
+    expect(within(screen.getByTestId('pc-new-key-row')).getByRole('status').textContent).toBe(t('peers.regenerated', { id: groupId(PC_ID) }))
+  })
+
   /** What a leave reads of this panel — its runs open now. */
   const inFlight = () => registrationOf('s1')?.inFlight() ?? []
   const lateLogs = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([first]) => String(first).startsWith('[daemonWait]'))
@@ -1911,6 +1939,35 @@ describe('the store', () => {
     warn.mockRestore()
   })
 
+  it('read() comes to ok with its own answer, kept', async () => {
+    client.peerCommand.mockImplementation(async () => state({ id: 'from-read' }))
+    await expect(usePeerStore.getState().read()).resolves.toEqual({ ok: state({ id: 'from-read' }) })
+    expect(usePeerStore.getState().state?.id).toBe('from-read')
+  })
+
+  it.each([
+    ['a broadcast came during the call', () => usePeerStore.getState().receive(state({ id: 'from-broadcast' }))],
+    ['a drop came during the call', () => usePeerStore.getState().dropRequests()],
+  ])('read() comes to failed when %s — its answer is not kept', async (_name, meanwhile) => {
+    usePeerStore.getState().receive(state({ id: 'before' }))
+    let answer: (s: PeerState) => void = () => {}
+    client.peerCommand.mockImplementation(() => new Promise(resolve => (answer = resolve as (s: PeerState) => void)))
+    const reading = usePeerStore.getState().read()
+    meanwhile()
+    answer(state({ id: 'from-read' }))
+    await expect(reading).resolves.toEqual({ failed: true })
+    expect(usePeerStore.getState().state?.id).not.toBe('from-read')
+  })
+
+  it('read() comes to failed when the call fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    client.peerCommand.mockImplementation(async () => {
+      throw new Error('connection down')
+    })
+    await expect(usePeerStore.getState().read()).resolves.toEqual({ failed: true })
+    warn.mockRestore()
+  })
+
   it('a read that fails after a drop came meanwhile still shows the stale line', async () => {
     await mount(state())
     let fail: (e: Error) => void = () => {}
@@ -1980,5 +2037,90 @@ describe('the leave prompt over this panel', () => {
     expect(screen.getByTestId('leave-prompt-error').textContent).toBe(en.pcLink.noAnswerMethods)
     expect(value('pc-relay-value')).toBe('https://relay.example')
     expect(answer()).toBeUndefined()
+  })
+})
+
+describe("a PC's Remove — the panel's per-row guard", () => {
+  const removeOf = (id: string) => {
+    const guard = dialogs.removals?.guardOf(id)
+    if (guard === undefined) throw new Error(`no Remove guard for ${id}`)
+    return guard
+  }
+  const line = () => screen.getByTestId('pc-others-line').textContent
+
+  it.each([
+    ['removed and saved', { ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } }, () => t('peers.done')],
+    ['removed but not saved', { ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } }, () => t('pcLink.removeNotSaved')],
+    ['no longer listed (NOT_FOUND)', { error: notFound() }, () => t('pcLink.ignoreGone')],
+    ['a refusal', { error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) }, () =>
+      t('peers.failed', { message: 'CONFLICT: the peer link is not running' })],
+    ['no answer', { error: noAnswer('peer.remove') }, () => t('pcLink.noAnswerChange')],
+  ] as const)('with no Edit dialog open, %s shows in the Other PCs section line, below the rows the push took', async (_name, answer, text) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    act(() => removeOf(PC_ID).remove())
+    expect(sent('peer.remove')).toEqual([['peer.remove', { id: PC_ID }]])
+    push(state())
+    expect(document.querySelector('[data-pc]')).toBeNull()
+    // Its guard stays while the Remove waits.
+    expect(removeOf(PC_ID).wait.waiting).toBe(true)
+    await reply(answer)
+    expect(line()).toBe(text())
+    warn.mockRestore()
+  })
+
+  it('a second Remove of that PC while one waits sends nothing; a Remove of another PC is its own group', async () => {
+    const OTHER = 'd'.repeat(64)
+    const s = state({ pcs: [pc('online'), pc('online', { id: OTHER, name: 'study' })] })
+    await mount(s)
+    holdCommand(s, 'peer.remove')
+    act(() => removeOf(PC_ID).remove())
+    act(() => removeOf(PC_ID).remove())
+    expect(sent('peer.remove')).toHaveLength(1)
+    expect(removeOf(OTHER).wait.waiting).toBe(false)
+    act(() => removeOf(OTHER).remove())
+    expect(sent('peer.remove')).toHaveLength(2)
+  })
+
+  it('a new Remove clears the line', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    act(() => removeOf(PC_ID).remove())
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'no' }) })
+    expect(line()).not.toBe('')
+    act(() => removeOf(PC_ID).remove())
+    expect(line()).toBe('')
+  })
+
+  it('a Remove counts in what a leave waits for; removed but not saved settles as done (the leave goes on) and is logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    act(() => removeOf(PC_ID).remove())
+    const open = registrationOf('s1')!.inFlight()
+    expect(open).toHaveLength(1)
+    await reply({ ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } })
+    await expect(open[0]).resolves.toStrictEqual({ outcome: 'ok' })
+    expect(warn).toHaveBeenCalledWith('[RemoveGuards] peers.remove: removed for this run, not saved:', JSON.stringify(PC_ID))
+    warn.mockRestore()
+  })
+
+  it('a refused Remove settles in the scope with its message, a NOT_FOUND with the "no longer in the list" line', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    let reply = holdCommand(s, 'peer.remove')
+    act(() => removeOf(PC_ID).remove())
+    let open = registrationOf('s1')!.inFlight()
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
+    await expect(open[0]).resolves.toStrictEqual({ outcome: 'failed', message: 'CONFLICT: the peer link is not running' })
+    reply = holdCommand(s, 'peer.remove')
+    act(() => removeOf(PC_ID).remove())
+    open = registrationOf('s1')!.inFlight()
+    await reply({ error: notFound() })
+    await expect(open[0]).resolves.toStrictEqual({ outcome: 'failed', message: 'NOT_FOUND: nothing there', label: t('pcLink.ignoreGone') })
   })
 })

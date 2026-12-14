@@ -66,7 +66,10 @@ register({
   id: 'peers.read',
   title: () => t('peers.refresh'),
   category: 'peers',
-  run: () => usePeerStore.getState().read(),
+  // Its answer stays empty: the read's result is for the UI's own callers.
+  run: async () => {
+    await usePeerStore.getState().read()
+  },
 })
 
 registerHumanOnly('peers.add', () => t('peers.add'), 'peer.add', args => {

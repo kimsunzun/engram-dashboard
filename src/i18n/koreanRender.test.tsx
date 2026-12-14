@@ -111,7 +111,7 @@ import ViewLayoutRenderer from '../components/layout/ViewLayoutRenderer'
 import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
-import PcConnectionTab from '../slots/settings/pcLink/PcConnectionTab'
+import PcConnectionTab, { RemoveGuards } from '../slots/settings/pcLink/PcConnectionTab'
 import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
 import { CONNECT_WAIT_MS } from '../slots/settings/pcLink/AddPcDialog'
 import { PcDialogHost } from '../slots/settings/pcLink/PcDialogs'
@@ -495,7 +495,12 @@ describe('Korean render shows no English table text', () => {
 
   it('PcDialogs — the edit dialog with its remove confirm open', () => {
     const s = peerFixture({ filled: true })
-    render(<PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />)
+    render(
+      // The edit dialog reaches the panel's Remove guards.
+      <RemoveGuards ids={s.pcs.map(pc => pc.id)} showLine={() => {}}>
+        <PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />
+      </RemoveGuards>,
+    )
     expectNoEnglish()
     fireEvent.click(document.querySelector('[data-testid="pc-edit-remove"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
@@ -578,7 +583,12 @@ describe('Korean particle after a PC name', () => {
   ])('PcDialogs — the remove confirm for %s', (name, object) => {
     const s = peerFixture({ filled: true })
     s.pcs[0] = { ...s.pcs[0], name }
-    render(<PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />)
+    render(
+      // The edit dialog reaches the panel's Remove guards.
+      <RemoveGuards ids={s.pcs.map(pc => pc.id)} showLine={() => {}}>
+        <PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />
+      </RemoveGuards>,
+    )
     fireEvent.click(document.querySelector('[data-testid="pc-edit-remove"]') as HTMLElement)
     const confirm = document.querySelector('[role="alertdialog"]') as HTMLElement
     expect(confirm.textContent).toContain(`「${name}」${object} 제거하시겠습니까?`)
