@@ -1,7 +1,7 @@
 // The title row's share of TRD S26-window-chrome §10-3 — layout order · draggable area attributes · number badge · window buttons (registry commands · state · accessibility ·
 //   main/popout third) · dimming · waiting mode · chrome shape. The tab bar itself is a placeholder child (the tab bar's share = `TabBar.test.tsx`).
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const invokeMock = vi.hoisted(() =>
@@ -21,6 +21,10 @@ import '../../../commands/tabCommands' // Registration of `window.*` that the bu
 import type { WindowFrame, WindowFrameSource } from '../dock/windowFrame'
 import { __resetMinSizeReportForTest, minWindowSizeSettled } from './minSizeReport'
 import TitleRow from './TitleRow'
+import type { RunResult } from '../../ui/daemonWait'
+import { askedLeave, register as registerPanel } from '../../../slots/settings/leaveCheck'
+import LeavePrompt from '../../../slots/settings/LeavePrompt'
+import { useViewStore, type CachedView } from '../../../store/viewStore'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
 declare function require(id: string): { readFileSync(p: string, enc: string): string }
@@ -179,11 +183,13 @@ describe('TitleRow — window buttons', () => {
     ])
   })
 
-  it('pressing → registry window.* command → shell invoke window_control (this window label) — main third = window.close (the shell hides all)', () => {
+  it('pressing → registry window.* command → shell invoke window_control (this window label) — main third = window.close (the shell hides all)', async () => {
     renderRow()
     fireEvent.click(button('caption-minimize'))
     fireEvent.click(button('caption-maximize'))
     fireEvent.click(button('caption-close'))
+    // ADR-0512: `window.close` declares `leaves`, so a person's close goes through the leave seam first (async).
+    await waitFor(() => expect(controlCalls()).toHaveLength(3))
     expect(controlCalls()).toEqual([
       ['window_control', { window: 'main', action: 'minimize', ifEmpty: null }],
       ['window_control', { window: 'main', action: 'maximize', ifEmpty: null }],
@@ -206,7 +212,7 @@ describe('TitleRow — window buttons', () => {
     expect(button('caption-maximize').getAttribute('aria-label')).toBe('Maximize')
   })
 
-  it('main third = eye cover · faint hover (not red) / popout third = 「close window」 × · red hover → window.close', () => {
+  it('main third = eye cover · faint hover (not red) / popout third = 「close window」 × · red hover → window.close', async () => {
     const main = renderRow({ label: 'main' })
     const hideAll = button('caption-close')
     expect(hideAll.querySelector('svg.lucide-eye-off')).toBeTruthy()
@@ -223,9 +229,11 @@ describe('TitleRow — window buttons', () => {
     )
     expect(button('caption-minimize').querySelector('svg.lucide-minus')).toBeTruthy()
     fireEvent.click(close)
-    expect(controlCalls()).toEqual([
-      ['window_control', { window: 'slot-popup-3', action: 'close', ifEmpty: false, origin: 'user' }],
-    ])
+    await waitFor(() =>
+      expect(controlCalls()).toEqual([
+        ['window_control', { window: 'slot-popup-3', action: 'close', ifEmpty: false, origin: 'user' }],
+      ]),
+    )
   })
 
   it('hover · text color only by class — no inline color · background (inline would beat hover) · focus border', () => {
@@ -406,5 +414,79 @@ describe('TitleRow — minimum window size report', () => {
     f.set({ ...FRAME, maximized: true })
     await settle()
     expect(minReports()).toEqual([{ width: 286, height: 64 }])
+  })
+})
+
+// ADR-0512: the pop-out's ✕ is an in-page leave — it asks about the panels with pending edits in that window; main's ✕ only hides.
+describe('TitleRow — the window close and the leave seam', () => {
+  let unregister: () => void = () => {}
+  beforeEach(() => {
+    unregister = registerPanel('ps1', {
+      hasPendingEdits: () => true,
+      patch: () => ({ port: '1' }),
+      inFlight: () => [],
+      save: async () => ({ outcome: 'ok' }),
+    })
+    const tab = (id: string) => [{ id, name: id, named: true }]
+    useViewStore.setState({
+      windows: {
+        main: { windowId: 'main', number: 1, tabs: tab('vm'), active: 'vm', version: 1 },
+        'slot-popup-3': { windowId: 'wid-3', number: 2, tabs: tab('vp'), active: 'vp', version: 1 },
+      },
+      layouts: {
+        vm: { layout: { type: 'slot', id: 'ps1', content: { type: 'empty' } } } as unknown as CachedView,
+        vp: { layout: { type: 'slot', id: 'ps1', content: { type: 'empty' } } } as unknown as CachedView,
+      },
+    })
+  })
+  afterEach(() => {
+    askedLeave()?.settle(false)
+    unregister()
+    useViewStore.setState({ windows: {}, layouts: {} })
+  })
+
+  it('pop-out ✕ asks first and closes the window by its id only after the leave goes on', async () => {
+    renderRow({ label: 'slot-popup-3', number: 2 })
+    fireEvent.click(button('caption-close'))
+    await waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['ps1']))
+    expect(controlCalls()).toEqual([])
+    act(() => askedLeave()!.settle(true))
+    await waitFor(() =>
+      expect(controlCalls()).toEqual([['window_control', { window: 'wid-3', action: 'close', ifEmpty: false, origin: 'user' }]]),
+    )
+  })
+
+  it.each([
+    ['succeeds closes the window', { outcome: 'ok' } as RunResult, true],
+    ['is refused keeps it, the prompt showing the refusal', { outcome: 'failed', message: 'relay: not a URL' } as RunResult, false],
+  ])('pop-out ✕ with a send in flight on a clean panel waits ("Saving changes…"); a send that %s', async (_n, outcome, closes) => {
+    let settle: (r: RunResult) => void = () => {}
+    const run = new Promise<RunResult>(r => (settle = r))
+    const off = registerPanel('ps1', { hasPendingEdits: () => false, patch: () => ({}), inFlight: () => [run], save: async () => ({ outcome: 'ok' }) })
+    try {
+      renderRow({ label: 'slot-popup-3', number: 2 })
+      render(<LeavePrompt label="slot-popup-3" />)
+      fireEvent.click(button('caption-close'))
+      await waitFor(() => expect(screen.getByTestId('leave-prompt-waiting').textContent).toBe('Saving changes…'))
+      expect(controlCalls()).toEqual([])
+      await act(async () => settle(outcome))
+      if (closes) {
+        await waitFor(() =>
+          expect(controlCalls()).toEqual([['window_control', { window: 'wid-3', action: 'close', ifEmpty: false, origin: 'user' }]]),
+        )
+      } else {
+        expect(screen.getByTestId('leave-prompt-error').textContent).toBe('relay: not a URL')
+        expect(controlCalls()).toEqual([])
+      }
+    } finally {
+      off()
+    }
+  })
+
+  it("main's ✕ hides all windows without asking", async () => {
+    renderRow({ label: 'main' })
+    fireEvent.click(button('caption-close'))
+    await waitFor(() => expect(controlCalls()).toHaveLength(1))
+    expect(askedLeave()).toBeNull()
   })
 })

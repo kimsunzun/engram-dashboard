@@ -167,7 +167,9 @@ function visibleStrings(root: Element): string[] {
   const out: string[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
-    if (n.parentElement?.closest('style, script')) continue
+    // React Flow's own screen-reader descriptions (`react-flow__node-desc-*`, …) are the library's English, never table text — a
+    //   short table piece ("and ") would match them.
+    if (n.parentElement?.closest('style, script, [id^="react-flow__"]')) continue
     const text = n.textContent ?? ''
     if (text.trim()) out.push(text)
   }

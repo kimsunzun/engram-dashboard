@@ -1,31 +1,32 @@
-// ADR-0463 · ADR-0506: the PC connection tab of the settings slot — top to bottom (the approved screen): the switch "Connect with
-//   other PCs", ① requests to confirm (only while something waits or it holds a line), ② this PC, ③ other PCs, ④ PCs nearby and
-//   PCs that tried to connect, ⑤ connection methods, ⑥ app connection (coming soon, inert) and the new-ID-key action with its confirm.
+// ADR-0463 · ADR-0506 · ADR-0512: the PC connection tab of the settings slot — top to bottom (settings-ui rule 9): the switch "Connect
+//   with other PCs", This PC (state word, system questions, Name, ID, the new-ID-key action), Requests to confirm (only while something
+//   waits or it holds a line), PCs that tried to connect (likewise, and while it holds the focus), Other PCs, PCs nearby, app
+//   connection (coming soon, inert) and last the Connection methods card.
 // ★It only shows the daemon's peer state and calls `peer.*`★ through the `humanOnly` commands of `commands/peerCommands.ts` run by
 //   `runAsHuman` — every behaviour is the daemon's; an agent does the same through the daemon's own `peer.*`, where its trust changes
 //   become requests.
 // ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and every `peers.*` action reads it again; the pushed state
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
-// ★Where the waiting requests show★: agent requests in ① (shown only while one waits, an answered placeholder
-//   stays or it holds an answer's line); the system questions (no asking agent — accept the trusted list, adopt) as a warning line in ②
-//   (PRD R5b), kept the same way. A line kept there goes when an answer is sent, or when a request not listed before shows in that list while the request the line
-//   is about is gone. Both lists answer like the popup (`peers.approve` / `peers.deny`); the `popup` row flag is not read here. Approving a
-//   card is not blocked by unapplied typed values in ② / ⑤: what it starts is the saved values its own text lists (ADR-0394 d6).
+// ★Where the waiting requests show★: agent requests in Requests to confirm (shown only while one waits, an answered placeholder stays or
+//   it holds an answer's line); the system questions (no asking agent — accept the trusted list, adopt) as a warning line in This PC
+//   (PRD R5b), kept the same way. A line kept there goes when an answer is sent, or when a request not listed before shows in that list
+//   while the request the line is about is gone. Both lists answer like the popup (`peers.approve` / `peers.deny`); the `popup` row flag
+//   is not read here. Approving a card is not blocked by the card's drafts: what it starts is the saved values its own text lists
+//   (ADR-0394 d6).
 // ★Mis-aimed clicks★ (rules in `peerUi.tsx`): the hold key counts the cards and placeholders of both lists, the UI language, the size
 //   of the tab and its marked boxes, a scroll of the panel it scrolls in, the window events and this slot's place in the layout. Held:
-//   the answer buttons, and every control in its turn-on direction — the switch, a method switch (ADR-0463 d4: an agent may only
-//   request these). Turning off is never held.
+//   the answer buttons, the switch in its turn-on direction and the card's [Save] while what it sends turns a method on (ADR-0463 d4:
+//   an agent may only request these). Turning off is never held.
+// ★Instant controls and one batched card★ (settings-ui rules 1 – 5, 10): the switch, the Name and every action act at once; only the
+//   Connection methods card waits for its [Save]. Its drafts are this panel's own state and go when it unmounts.
 // ★Waiting for the daemon★ (`docs/reference/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each of these is
-//   one lock group, off only while its own send waits — a request's answers, a knock row's [Add] and [Ignore], the switch, the
-//   new-ID-key confirm. Nothing else on the page is held by them. The methods and the name hold nothing while they send.
+//   one lock group, off only while its own send waits — a request's answers, a knock row's [Add] and [Ignore], the switch, the Name,
+//   the card's [Discard] [Save], the new-ID-key confirm. Nothing else on the page is held by them. ★Every group joins the panel's one
+//   `WaitScope`★, owned by the wrapper above the panel (a hook in the provider's own component would not join), and the panel registers
+//   that scope with its card under its slot id (`../leaveCheck.ts`) — what an in-page leave reads.
 // ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
 //   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
 //   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
-// ★Nothing turns exposure on while a typed value is unconfirmed★: the values edited in place (② name, ⑤ relay URL, port, lookup URL)
-//   are drafts held by the tab (`useNetworkDrafts`). While any differs from its saved value, every control that turns exposure on
-//   (the switch, a method) is off with one hint line, until the person applies (Save / Apply — only the values on
-//   screen) or undoes them; a switch never carries a draft. Turning off stays available. A draft remembers the saved value it started
-//   from and goes when that saved value moves (changed elsewhere), so the row shows the new one — no silent revert by a later Apply.
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 import {
@@ -37,6 +38,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type FocusEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -45,12 +47,14 @@ import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bin
 import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateNetwork'
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
-import { useDaemonWait, WaitLabel, WaitSpinner } from '../../../components/ui/daemonWait'
+import { useDaemonWait, WaitLabel, WaitScope, WaitScopeProvider, WaitSpinner, type DaemonWait } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
+import { register, type CardPatch, type SaveResult } from '../leaveCheck'
 import type { SettingsPanelProps } from '../settingsTabs'
+import { CARD_KEYS, isMethod, type CardKey, type Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { ConfirmDialog } from './ConfirmDialog'
 import {
@@ -86,7 +90,7 @@ import {
 } from './peerUi'
 
 /** Where a notice shows — next to what was acted on. */
-type Scope = 'switch' | 'requests' | 'system' | 'my' | 'methods' | 'key' | 'knocks'
+type Scope = 'switch' | 'requests' | 'system' | 'my' | 'key' | 'knocks'
 type Act = (scope: Scope | null, id: string, args?: Record<string, unknown>, on?: ActOn) => Promise<Done | null>
 
 /**
@@ -130,7 +134,20 @@ function scrollParent(el: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) {
+/**
+ * The panel as the settings slot mounts it: the wait scope every lock group of the panel joins sits here, above the component that
+ * holds their hooks — a hook in the component that renders the provider would not join it.
+ */
+export default function PcConnectionPanel(props: SettingsPanelProps) {
+  const [scope] = useState(() => new WaitScope())
+  return (
+    <WaitScopeProvider scope={scope}>
+      <PcConnectionTab {...props} scope={scope} />
+    </WaitScopeProvider>
+  )
+}
+
+function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope: WaitScope }) {
   // Re-render on a language switch — every text here is made at render (ADR-0373).
   const lang = useLanguage()
   const state = usePeerStore(s => s.state)
@@ -148,8 +165,20 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
   }, [])
   const geometry = useGeometry(root, scroller, moveClock)
   const place = useSlotPlace(viewId, slotId)
-  const drafts = useNetworkDrafts(state?.network ?? null, act)
-  const dirtyHintId = useId()
+  const card = useMethodsCard(state?.network ?? null, act)
+  // ADR-0512: the leave seam reads the card and the panel's open runs through this registration while the panel is mounted.
+  const latestCard = useRef(card)
+  latestCard.current = card
+  useEffect(
+    () =>
+      register(slotId, {
+        hasPendingEdits: () => latestCard.current.hasPending(),
+        patch: () => latestCard.current.patch(),
+        inFlight: () => scope.inFlight(),
+        save: patch => latestCard.current.save(patch),
+      }),
+    [slotId, scope],
+  )
   // A row's send outlives the row (a push can remove it first): its outcome is shown here while this panel is mounted.
   const mounted = useRef(false)
   useEffect(() => {
@@ -201,30 +230,7 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                 {t('pcLink.readFailedStale')}
               </div>
             )}
-            <SwitchSection state={state} held={held} dirty={drafts.dirty} dirtyHintId={dirtyHintId} act={act} notice={notices.switch} />
-            {/* Kept while its line is set: the card a failed answer belongs to may already be gone (the daemon consumes a request first). */}
-            {(cards.length > 0 || cardGhosts.length > 0 || notices.requests !== undefined) && (
-              <Section
-                sectionRef={requestsRef}
-                title={t('pcLink.requests')}
-                testId="pc-requests"
-                style={{ background: 'color-mix(in srgb, var(--status-blocked) 12%, transparent)' }}
-              >
-                <RequestList
-                  requests={cards}
-                  ghosts={cardGhosts}
-                  setGhosts={setCardGhosts}
-                  held={held}
-                  shownWhile={panelMounted}
-                  run={run}
-                  setNotice={(notice, request) => {
-                    lineAbout.current.requests = request
-                    setNotice('requests', notice)
-                  }}
-                />
-                <NoticeLine notice={notices.requests} />
-              </Section>
-            )}
+            <SwitchSection state={state} held={held} act={act} notice={notices.switch} />
             <Section title={t('pcLink.thisPc')} testId="pc-this">
               {state.state !== 'ready' && (
                 <div role="alert" data-peers-geom="">
@@ -255,7 +261,7 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                   <NoticeLine notice={notices.system} />
                 </div>
               )}
-              {state.network !== null && <NameRow effective={state.name} drafts={drafts} />}
+              {state.network !== null && <NameRow network={state.network} effective={state.name} act={act} />}
               <div style={row}>
                 <span style={{ ...muted, minWidth: 48 }}>{t('pcLink.id')}</span>
                 {state.id !== null ? (
@@ -270,21 +276,36 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
                 )}
               </div>
               <NoticeLine notice={notices.my} />
+              {!NO_REGENERATE.has(state.state) && <NewKeyRow act={act} notice={notices.key} setNotice={setNotice} />}
             </Section>
-            <OtherPcsSection state={state} openDialog={setDialog} />
-            <NearbySection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
-            {state.network !== null && (
-              <MethodsSection
-                network={state.network}
-                held={held}
-                drafts={drafts}
-                dirtyHintId={dirtyHintId}
-                act={act}
-                notice={notices.methods}
-              />
+            {/* Kept while its line is set: the card a failed answer belongs to may already be gone (the daemon consumes a request first). */}
+            {(cards.length > 0 || cardGhosts.length > 0 || notices.requests !== undefined) && (
+              <Section
+                sectionRef={requestsRef}
+                title={t('pcLink.requests')}
+                testId="pc-requests"
+                style={{ background: 'color-mix(in srgb, var(--status-blocked) 12%, transparent)' }}
+              >
+                <RequestList
+                  requests={cards}
+                  ghosts={cardGhosts}
+                  setGhosts={setCardGhosts}
+                  held={held}
+                  shownWhile={panelMounted}
+                  run={run}
+                  setNotice={(notice, request) => {
+                    lineAbout.current.requests = request
+                    setNotice('requests', notice)
+                  }}
+                />
+                <NoticeLine notice={notices.requests} />
+              </Section>
             )}
+            <KnocksSection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
+            <OtherPcsSection state={state} openDialog={setDialog} />
+            <NearbySection state={state} openDialog={setDialog} />
             <ComingSoonSection />
-            {!NO_REGENERATE.has(state.state) && <NewKeyRow act={act} notice={notices.key} setNotice={setNotice} />}
+            {state.network !== null && <MethodsCard network={state.network} card={card} held={held} />}
             <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
           </>
         )}
@@ -293,113 +314,195 @@ export default function PcConnectionTab({ viewId, slotId }: SettingsPanelProps) 
   )
 }
 
-/** The values a person edits in place: this PC's name (②) and the three method values (⑤). */
-type DraftKey = 'lan_name' | 'relay' | 'port' | 'address_lookup'
-const DRAFT_KEYS: DraftKey[] = ['lan_name', 'relay', 'port', 'address_lookup']
-type Method = 'lan' | 'relay_on' | 'direct' | 'lookup_on'
+type CardValue = boolean | string
 
-/** A saved value as the daemon words it (`default` = the computer name, n0's servers, the build's port). */
-function savedWord(network: PeerStateNetwork, key: DraftKey): string {
+/** A saved value as the daemon words it (`default` = n0's servers, the build's port). */
+function savedOf(network: PeerStateNetwork, key: CardKey): CardValue {
   switch (key) {
-    case 'lan_name':
-      return network.lan_name ?? 'default'
     case 'relay':
       return network.relay
     case 'port':
       return network.port === null ? 'default' : String(network.port)
     case 'address_lookup':
       return network.address_lookup
+    default:
+      return network[key]
   }
 }
 
-/** A row's text as the daemon words it — empty = `default`. */
+/** A saved value as its field shows it — empty for `default`. */
+function shownSaved(network: PeerStateNetwork, key: CardKey): CardValue {
+  const saved = savedOf(network, key)
+  return saved === 'default' ? '' : saved
+}
+
+/** A field's text as the daemon words it — empty = `default`. */
 function word(text: string): string {
   return text.trim() === '' ? 'default' : text.trim()
 }
 
-/** What a person typed in a row, and the saved value (daemon words) it was typed over. */
-type Draft = { text: string; base: string }
-
-interface NetworkDrafts {
-  /** What a row shows: its draft, else its saved value (empty for `default`). */
-  text(key: DraftKey): string
-  set(key: DraftKey, text: string): void
-  /** The row's value as the daemon words it while it differs from the saved one. */
-  pending(key: DraftKey): string | undefined
-  /** Some typed value differs from its saved one — the controls that turn exposure on wait for Apply or Undo. */
-  dirty: boolean
-  /**
-   * Sends `peers.setNetwork` with the pending values of `keys` — only the values on screen. On success a draft goes if its row still
-   * shows the value sent; one typed further during the call stays, over the value sent. On a refusal everything stays and the
-   * notice of `scope` says why.
-   */
-  apply(scope: Scope, keys: DraftKey[]): void
-  /** Drops the drafts of `keys` — the rows show their saved values again. */
-  undo(keys: DraftKey[]): void
+function wordOf(value: CardValue): CardValue {
+  return typeof value === 'boolean' ? value : word(value)
 }
 
-function useNetworkDrafts(network: PeerStateNetwork | null, act: Act): NetworkDrafts {
-  const [drafts, setDrafts] = useState<Partial<Record<DraftKey, Draft>>>({})
-  // The values this tab is sending — a saved value that moves to one of them is this tab's own change, not one made elsewhere.
-  const sending = useRef<Partial<Record<DraftKey, string>>>({})
-  const settle = (key: DraftKey, sent: string) =>
-    setDrafts(d => {
-      const draft = d[key]
-      if (draft === undefined) return d
-      const next = { ...d }
-      if (word(draft.text) === sent) delete next[key]
-      else next[key] = { text: draft.text, base: sent }
-      return next
-    })
-  // A draft whose saved value moved away from its base was overtaken by a change made elsewhere: it goes, the row shows the new value.
-  useEffect(() => {
-    if (network === null) return
-    for (const key of DRAFT_KEYS) {
-      if (sending.current[key] !== undefined && savedWord(network, key) === sending.current[key]) settle(key, sending.current[key]!)
-    }
-    setDrafts(d => {
-      const left = DRAFT_KEYS.filter(k => d[k] !== undefined && d[k]!.base === savedWord(network, k))
-      return left.length === Object.keys(d).length ? d : Object.fromEntries(left.map(k => [k, d[k]]))
-    })
-  }, [network]) // eslint-disable-line react-hooks/exhaustive-deps
-  const pending = (key: DraftKey) => {
-    const draft = drafts[key]
-    if (network === null || draft === undefined) return undefined
-    return word(draft.text) !== savedWord(network, key) ? word(draft.text) : undefined
+type Entries = Partial<Record<CardKey, CardValue>>
+
+/** `entries` without the fields `drop` picks — the same object when it picks none. */
+function without(entries: Entries, drop: (key: CardKey, value: CardValue) => boolean): Entries {
+  const gone = CARD_KEYS.filter(key => entries[key] !== undefined && drop(key, entries[key]!))
+  if (gone.length === 0) return entries
+  const next = { ...entries }
+  for (const key of gone) delete next[key]
+  return next
+}
+
+interface MethodsCardState {
+  /** The lock group of [Discard] [Save] — while it waits, the card's fields are read-only too. */
+  wait: DaemonWait
+  /** What a field shows: its draft, else the text the person has on screen in the focused field, else its saved value. */
+  value(key: CardKey): CardValue
+  set(key: CardKey, value: CardValue): void
+  focus(key: CardKey): void
+  blur(key: CardKey): void
+  /** The fields holding a draft as of this render, in card order. */
+  pendingKeys: CardKey[]
+  /** A field holds a draft now — also before the render an update has scheduled. */
+  hasPending(): boolean
+  /** The drafts now as `peers.setNetwork` fields and values, in card order — exactly what [Save] sends. */
+  patch(): CardPatch
+  /** The drafts turn a method on — [Save] is held like the other turn-on controls. */
+  turnsOn: boolean
+  /** A refused or unanswered Save's line, while something is pending. */
+  line: Notice | undefined
+  discard(): void
+  /** Sends `patch()`. */
+  saveCard(): void
+  /** The leave seam's save ([`Registration.save`]). */
+  save(patch: CardPatch): Promise<SaveResult>
+}
+
+/**
+ * ADR-0512: the Connection methods card's drafts — this panel's own state, gone when it unmounts. ★A field has a draft only while its
+ * value, as the daemon words it, differs from the latest pushed saved value★: the person's edit back to it, or a push showing it, ends
+ * the draft, also in the focused field — whose text then stays on screen while that field has focus and the pushed value words the
+ * same, never pending and never sent (a trailing space, `default` typed for an empty value); a push with another value never changes or drops a draft, so [Save] sends it over that change. A
+ * refused or unanswered Save keeps every draft and shows its line beside the buttons until the next Save, [Discard] or nothing pending.
+ * ★The drafts are kept in a ref beside the state★, so the leave seam reads them as they are now: a successful Save ends the drafts it
+ * sent inside its run, before the run settles in the panel's wait scope. No revision on `PeerState`: until the push carrying a change
+ * arrives the card can briefly show the old value (accepted).
+ */
+function useMethodsCard(network: PeerStateNetwork | null, act: Act): MethodsCardState {
+  const wait = useDaemonWait()
+  const [entries, setEntries] = useState<Entries>({})
+  const drafts = useRef(entries)
+  const update = (change: (d: Entries) => Entries) => {
+    const next = change(drafts.current)
+    if (next === drafts.current) return
+    drafts.current = next
+    setEntries(next)
   }
+  // The focused field's text while it holds no draft because it words the pushed value — only while that field has focus and the
+  //   pushed value still words the same; a push with another value, a blur or the card going away (no settings known) clears it.
+  const [screen, setScreen] = useState<{ key: CardKey; text: string } | null>(null)
+  const [line, setLine] = useState<Notice | undefined>(undefined)
+  const focused = useRef<CardKey | null>(null)
+  // The leave seam's saves still open — resolved as not saved when the panel unmounts first.
+  const openSaves = useRef(new Set<(result: SaveResult) => void>())
+  useEffect(() => {
+    const open = openSaves.current
+    return () => {
+      for (const resolve of open) resolve({ outcome: 'failed' })
+      open.clear()
+    }
+  }, [])
+  useEffect(() => {
+    if (network === null) {
+      // The card unmounts with its fields, without a blur.
+      focused.current = null
+      setScreen(null)
+      return
+    }
+    const key = focused.current
+    const typed = key === null ? undefined : drafts.current[key]
+    update(d => without(d, (k, value) => wordOf(value) === savedOf(network, k)))
+    if (key !== null && typeof typed === 'string' && word(typed) === savedOf(network, key)) setScreen({ key, text: typed })
+    else setScreen(s => (s !== null && s.key === focused.current && word(s.text) === savedOf(network, s.key) ? s : null))
+  }, [network]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pendingIn = (d: Entries, key: CardKey): CardValue | undefined => {
+    const value = d[key]
+    if (value === undefined || network === null) return undefined
+    return wordOf(value) !== savedOf(network, key) ? wordOf(value) : undefined
+  }
+  const pendingNow = () => CARD_KEYS.filter(key => pendingIn(drafts.current, key) !== undefined)
+  const patch = (): CardPatch => Object.fromEntries(pendingNow().map(key => [key, pendingIn(drafts.current, key)]))
+  const pendingKeys = CARD_KEYS.filter(key => pendingIn(entries, key) !== undefined)
+  const clean = pendingKeys.length === 0
+  useEffect(() => {
+    if (clean && line !== undefined) setLine(undefined)
+  }, [clean, line])
+
+  const send = async (fields: CardPatch): Promise<SaveResult> => {
+    const done = await act(null, 'peers.setNetwork', fields, {
+      wait,
+      noAnswer: 'pcLink.noAnswerMethods',
+      admitted: () => setLine(undefined),
+      ok: () => update(d => without(d, (key, value) => fields[key] !== undefined && wordOf(value) === fields[key])),
+    })
+    // Busy = this card's own Save is open: nothing was sent. A leave waits for that Save before it saves, so its prompt never lands here.
+    if (done === null) return { outcome: 'failed' }
+    if (done.outcome === 'ok') return { outcome: 'ok' }
+    setLine(done.notice)
+    if (done.outcome === 'noAnswer') return { outcome: 'noAnswer', label: t('pcLink.noAnswerMethods') }
+    return done.notice.kind === 'failed' ? { outcome: 'failed', message: done.notice.message } : { outcome: 'failed' }
+  }
+
   return {
-    text: key => drafts[key]?.text ?? (network === null || savedWord(network, key) === 'default' ? '' : savedWord(network, key)),
-    set: (key, text) => {
-      if (network === null) return
-      setDrafts(d => ({ ...d, [key]: { text, base: d[key]?.base ?? savedWord(network, key) } }))
+    wait,
+    value: key => entries[key] ?? (screen?.key === key ? screen.text : network === null ? '' : shownSaved(network, key)),
+    set: (key, value) => {
+      if (network === null || wait.waiting) return
+      const draft = wordOf(value) !== savedOf(network, key)
+      update(d => {
+        if (!draft) return without(d, k => k === key)
+        return { ...d, [key]: value }
+      })
+      setScreen(s => (typeof value === 'string' && !draft && value !== shownSaved(network, key) ? { key, text: value } : s?.key === key ? null : s))
     },
-    pending,
-    dirty: DRAFT_KEYS.some(key => pending(key) !== undefined),
-    apply: (scope, keys) => {
-      const values: Partial<Record<DraftKey, string>> = {}
-      for (const key of keys) {
-        const value = pending(key)
-        if (value !== undefined) values[key] = value
-      }
-      Object.assign(sending.current, values)
-      void act(scope, 'peers.setNetwork', values).then(done => {
-        for (const [key, sent] of Object.entries(values) as [DraftKey, string][]) {
-          if (sending.current[key] === sent) delete sending.current[key]
-          if (done?.outcome === 'ok') settle(key, sent)
-        }
+    focus: key => {
+      focused.current = key
+    },
+    blur: key => {
+      focused.current = null
+      setScreen(s => (s?.key === key ? null : s))
+    },
+    pendingKeys,
+    hasPending: () => pendingNow().length > 0,
+    patch,
+    turnsOn: pendingKeys.some(key => isMethod(key) && pendingIn(entries, key) === true),
+    line: clean ? undefined : line,
+    discard: () => {
+      update(() => ({}))
+      setScreen(null)
+      setLine(undefined)
+    },
+    saveCard: () => void send(patch()),
+    save: fields => {
+      const live = Object.fromEntries(
+        Object.entries(fields).filter(
+          ([key]) => (CARD_KEYS as readonly string[]).includes(key) && pendingIn(drafts.current, key as CardKey) !== undefined,
+        ),
+      )
+      if (Object.keys(live).length === 0) return Promise.resolve({ outcome: 'ok' })
+      return new Promise(resolve => {
+        openSaves.current.add(resolve)
+        void send(live).then(result => {
+          openSaves.current.delete(resolve)
+          resolve(result)
+        })
       })
     },
-    undo: keys => setDrafts(d => Object.fromEntries(Object.entries(d).filter(([k]) => !keys.includes(k as DraftKey)))),
   }
-}
-
-/** One line under the controls that turn exposure on while a typed value waits — they are off until it is applied or undone. */
-function DirtyHint({ id, testId = 'pc-dirty-hint' }: { id: string; testId?: string }) {
-  return (
-    <div id={id} data-testid={testId} role="note" style={{ color: 'var(--status-blocked)' }}>
-      {t('pcLink.dirtyHint')}
-    </div>
-  )
 }
 
 /** ⑥ — app connection, coming soon: dimmed and inert (nothing in it takes focus or a click). */
@@ -422,6 +525,8 @@ function Section({
   sectionRef,
   style,
   actions,
+  onFocus,
+  onBlur,
 }: {
   title: string
   testId: string
@@ -430,10 +535,20 @@ function Section({
   style?: CSSProperties
   /** Buttons at the right of the heading. */
   actions?: ReactNode
+  onFocus?: () => void
+  onBlur?: (e: FocusEvent<HTMLElement>) => void
 }) {
   const titleId = useId()
   return (
-    <section ref={sectionRef} aria-labelledby={titleId} data-testid={testId} data-peers-geom="" style={{ ...section, ...style }}>
+    <section
+      ref={sectionRef}
+      aria-labelledby={titleId}
+      data-testid={testId}
+      data-peers-geom=""
+      style={{ ...section, ...style }}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
         <h3 id={titleId} style={{ ...heading, margin: 0, flex: 1, fontSize: 13 }}>
           {title}
@@ -448,8 +563,8 @@ function Section({
 /**
  * An on/off switch — `aria-disabled`, not `disabled`, so a focused switch that becomes unavailable keeps the focus. ★Turning it on is
  * held★ like an answer button: off while `held`, and a press within [`HOLD_MS`] of the last move ([`MoveClock`]) is refused at click
- * time; turning it off never is. The hold counts every move of the tab, the switches' own effects included: a notice line appearing
- * under a switch (an error, an outcome) re-holds every switch for HOLD_MS, so a second turn-on within that second is refused, dimmed.
+ * time; turning it off never is. The hold counts every move of the tab, the switch's own effects included: a notice line appearing
+ * under it (an error, an outcome) re-holds it for HOLD_MS, so a second turn-on within that second is refused, dimmed.
  */
 function Toggle({
   checked,
@@ -458,7 +573,6 @@ function Toggle({
   off,
   busy,
   held,
-  blocked,
   testId,
   onChange,
 }: {
@@ -469,13 +583,11 @@ function Toggle({
   /** Its own send waits for the daemon — told apart from plain off in the accessibility tree. */
   busy?: boolean
   held: boolean
-  /** A typed value waits for Apply or Undo — turning on is off, turning off is not. */
-  blocked: boolean
   testId: string
   onChange: (on: boolean) => void
 }) {
   const clock = useContext(MoveClockContext)
-  const unavailable = off || (!checked && (held || blocked))
+  const unavailable = off || (!checked && held)
   return (
     <button
       type="button"
@@ -512,21 +624,8 @@ function Toggle({
   )
 }
 
-function SwitchSection({
-  state,
-  held,
-  dirty,
-  dirtyHintId,
-  act,
-  notice,
-}: {
-  state: PeerState
-  held: boolean
-  dirty: boolean
-  dirtyHintId: string
-  act: Act
-  notice: Notice | undefined
-}) {
+/** The master switch — instant, never blocked by the card's drafts (settings-ui rule 1). */
+function SwitchSection({ state, held, act, notice }: { state: PeerState; held: boolean; act: Act; notice: Notice | undefined }) {
   const labelId = useId()
   const lineId = useId()
   const wait = useDaemonWait()
@@ -537,12 +636,11 @@ function SwitchSection({
           <Toggle
             checked={state.network.enabled}
             labelledBy={labelId}
-            describedBy={dirty && !state.network.enabled ? `${lineId} ${dirtyHintId}` : lineId}
+            describedBy={lineId}
             off={wait.waiting}
             busy={wait.waiting}
             held={held}
             testId="pc-switch"
-            blocked={dirty}
             onChange={on => void act('switch', 'peers.setNetwork', { enabled: on }, { wait, noAnswer: 'pcLink.noAnswerSwitch' })}
           />
           <strong id={labelId} style={{ fontSize: 13 }}>
@@ -555,7 +653,6 @@ function SwitchSection({
       <div id={lineId} style={muted}>
         {t('pcLink.switchLine')}
       </div>
-      {dirty && <DirtyHint id={dirtyHintId} />}
       {state.endpoint === 'error' && state.endpoint_error !== null && (
         <div role="alert">
           <Sentence text={t('peers.endpointError', { error: '{error}' })} values={{ error: state.endpoint_error }} />
@@ -566,11 +663,50 @@ function SwitchSection({
   )
 }
 
-/** This PC's name on the same network: the saved `lan_name` (empty = the computer name, `default` to the daemon), saved while it differs. */
-function NameRow({ effective, drafts }: { effective: string | null; drafts: NetworkDrafts }) {
+/**
+ * ADR-0512: this PC's name on the same network — the saved `lan_name` (empty = the computer name, `default` to the daemon), applied at
+ * once (settings-ui rule 1), never a draft of the card. ★A commit needs typing since focus or since the last send★: Enter or blur then
+ * sends `peers.setNetwork { lan_name }` alone when the field's word differs from the latest pushed word, else sends nothing and the
+ * field follows pushes again. While focused with typed text, and while its send waits (read-only), pushes do not change the text. After
+ * a refusal or no answer the typed text stays with its line until the person types again — after no answer also until a push shows its
+ * word. On success the field follows pushes; until the push carrying the rename arrives it can briefly show the old name (accepted).
+ */
+function NameRow({ network, effective, act }: { network: PeerStateNetwork; effective: string | null; act: Act }) {
   const inputId = useId()
   const hintId = useId()
-  const dirtyId = useId()
+  const lineId = useId()
+  const wait = useDaemonWait()
+  const saved = network.lan_name ?? 'default'
+  // The person's text — `null` while the field follows pushes.
+  const [text, setText] = useState<string | null>(null)
+  const [kept, setKept] = useState<{ notice: Notice; noAnswer: boolean } | null>(null)
+  const typed = useRef(false)
+  useEffect(() => {
+    if (kept?.noAnswer && text !== null && word(text) === saved) {
+      setText(null)
+      setKept(null)
+    }
+  }, [saved, kept]) // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = () => {
+    if (!typed.current || text === null) return
+    typed.current = false
+    const name = word(text)
+    if (name === saved) {
+      setText(null)
+      setKept(null)
+      return
+    }
+    void act(null, 'peers.setNetwork', { lan_name: name }, { wait, noAnswer: 'pcLink.noAnswerName', admitted: () => setKept(null) }).then(done => {
+      if (done === null) return
+      if (done.outcome === 'ok') {
+        setText(null)
+        setKept(null)
+      } else {
+        setKept({ notice: done.notice, noAnswer: done.outcome === 'noAnswer' })
+      }
+    })
+  }
+  const describedBy = [effective !== null ? hintId : null, kept !== null ? lineId : null].filter(id => id !== null).join(' ')
   return (
     <>
       <div style={row}>
@@ -579,25 +715,34 @@ function NameRow({ effective, drafts }: { effective: string | null; drafts: Netw
         </label>
         <input
           id={inputId}
-          aria-describedby={effective !== null ? hintId : undefined}
+          data-testid="pc-name"
+          aria-describedby={describedBy === '' ? undefined : describedBy}
+          aria-invalid={(kept !== null && !kept.noAnswer) || undefined}
+          readOnly={wait.waiting}
           style={{ ...input, flex: '0 1 220px' }}
-          value={drafts.text('lan_name')}
+          value={text ?? (saved === 'default' ? '' : saved)}
           placeholder={effective ?? ''}
-          onChange={e => drafts.set('lan_name', e.target.value)}
+          onFocus={() => {
+            typed.current = false
+          }}
+          onChange={e => {
+            if (wait.waiting) return
+            typed.current = true
+            setText(e.target.value)
+            setKept(null)
+          }}
+          onBlur={commit}
+          onKeyDown={e => {
+            // An Enter that confirms IME composition (isComposing, keyCode 229 in WebView2) is not a commit — as `RichSlot`'s input.
+            if (e.key === 'Enter' && !(e.nativeEvent.isComposing || e.keyCode === 229)) commit()
+          }}
         />
-        {drafts.pending('lan_name') !== undefined && (
-          <>
-            <Btn testId="pc-name-save" onClick={() => drafts.apply('my', ['lan_name'])}>
-              {t('peers.save')}
-            </Btn>
-            <Btn testId="pc-name-undo" onClick={() => drafts.undo(['lan_name'])}>
-              {t('pcLink.undo')}
-            </Btn>
-          </>
-        )}
       </div>
-      {/* Beside its Save / Undo too — the line under the switch can be scrolled out of view. */}
-      {drafts.pending('lan_name') !== undefined && <DirtyHint id={dirtyId} testId="pc-dirty-hint-name" />}
+      {kept !== null && (
+        <div id={lineId} data-testid="pc-name-line" style={{ marginLeft: 54 }}>
+          <NoticeLine notice={kept.notice} />
+        </div>
+      )}
       {effective !== null && (
         <div id={hintId} style={{ ...muted, marginLeft: 54 }}>
           <Sentence text={t('pcLink.nameHint', { name: '{name}' })} values={{ name: effective }} />
@@ -691,51 +836,10 @@ function NameAndEnd({ name, id }: { name: string | null; id: string }) {
   )
 }
 
-function NearbySection({
-  state,
-  act,
-  notice,
-  shownWhile,
-  openDialog,
-}: {
-  state: PeerState
-  act: Act
-  /** What the last [Ignore] came to — below the rows, so it stays when its row has gone. */
-  notice: Notice | undefined
-  /** While the panel showing `notice` is mounted — a knock row's run outlives the row ([`DaemonWaitOptions.shownWhile`]). */
-  shownWhile: () => boolean
-  openDialog: (request: PcDialogRequest) => void
-}) {
+function NearbySection({ state, openDialog }: { state: PeerState; openDialog: (request: PcDialogRequest) => void }) {
   const lan = state.network?.lan === true
-  // A knock row that goes with the focus in it (ignored, added, evicted) hands the focus on instead of dropping it to the page: the
-  //   [Ignore] of the nearest row still listed — the first after it in the old order, else the nearest before — else the section's
-  //   first button, else its heading (focusable only until it loses the focus).
-  const sectionRef = useRef<HTMLElement>(null)
-  const lost = useRef<string | null>(null)
-  // The rows' order as last shown — read when the focused row has gone, before this render's order replaces it.
-  const shownOrder = useRef<string[]>([])
-  useLayoutEffect(() => {
-    const before = shownOrder.current
-    shownOrder.current = state.knocks.map(k => k.id)
-    const gone = lost.current
-    const box = sectionRef.current
-    if (gone === null || box === null) return
-    lost.current = null
-    const listed = new Set(shownOrder.current)
-    const at = before.indexOf(gone)
-    const heir = [...before.slice(at + 1), ...before.slice(0, Math.max(at, 0)).reverse()].find(id => listed.has(id))
-    const rowButton = heir === undefined ? null : box.querySelector<HTMLElement>(`[data-knock="${heir}"] [data-testid="pc-knock-ignore"]`)
-    const next = rowButton ?? box.querySelector<HTMLElement>('button')
-    const heading = box.querySelector<HTMLElement>('h3')
-    if (next) next.focus()
-    else if (heading) {
-      heading.tabIndex = -1
-      heading.addEventListener('blur', () => heading.removeAttribute('tabindex'), { once: true })
-      heading.focus()
-    }
-  })
   return (
-    <Section title={t('pcLink.nearby')} testId="pc-nearby" sectionRef={sectionRef}>
+    <Section title={t('pcLink.nearby')} testId="pc-nearby">
       {!lan ? (
         <div style={muted}>{t('pcLink.nearbyOff')}</div>
       ) : state.nearby.length === 0 ? (
@@ -758,22 +862,80 @@ function NearbySection({
           </div>
         ))
       )}
-      {state.knocks.length > 0 && (
-        <div data-testid="pc-knocks" data-peers-geom="" style={{ marginTop: 8 }}>
-          <h4 style={{ ...heading, fontSize: 12 }}>{t('pcLink.knocks')}</h4>
-          {state.knocks.map(k => (
-            <KnockRow
-              key={k.id}
-              knock={k}
-              onFocusLost={() => (lost.current = k.id)}
-              addresses={state.nearby.find(n => n.id === k.id)?.addresses ?? []}
-              act={act}
-              shownWhile={shownWhile}
-              openDialog={openDialog}
-            />
-          ))}
-        </div>
-      )}
+    </Section>
+  )
+}
+
+/**
+ * PCs that tried to connect — its own section (settings-ui rule 9: it asks for the person's action), shown while it lists a row, holds
+ * its line or holds the focus: an ignored row goes with the push, often before the answer brings the line, and the focus it held is
+ * handed to the section's heading, so the section stays until the focus leaves it.
+ */
+function KnocksSection({
+  state,
+  act,
+  notice,
+  shownWhile,
+  openDialog,
+}: {
+  state: PeerState
+  act: Act
+  /** What the last [Ignore] came to — below the rows, so it stays when its row has gone. */
+  notice: Notice | undefined
+  /** While the panel showing `notice` is mounted — a knock row's run outlives the row ([`DaemonWaitOptions.shownWhile`]). */
+  shownWhile: () => boolean
+  openDialog: (request: PcDialogRequest) => void
+}) {
+  // A knock row that goes with the focus in it (ignored, added, evicted) hands the focus on instead of dropping it to the page: the
+  //   [Ignore] of the nearest row still listed — the first after it in the old order, else the nearest before — else the section's
+  //   first button, else its heading (focusable only until it loses the focus).
+  const sectionRef = useRef<HTMLElement>(null)
+  const lost = useRef<string | null>(null)
+  // The rows' order as last shown — read when the focused row has gone, before this render's order replaces it.
+  const shownOrder = useRef<string[]>([])
+  const [holdsFocus, setHoldsFocus] = useState(false)
+  useLayoutEffect(() => {
+    const before = shownOrder.current
+    shownOrder.current = state.knocks.map(k => k.id)
+    const gone = lost.current
+    const box = sectionRef.current
+    if (gone === null || box === null) return
+    lost.current = null
+    const listed = new Set(shownOrder.current)
+    const at = before.indexOf(gone)
+    const heir = [...before.slice(at + 1), ...before.slice(0, Math.max(at, 0)).reverse()].find(id => listed.has(id))
+    const rowButton = heir === undefined ? null : box.querySelector<HTMLElement>(`[data-knock="${heir}"] [data-testid="pc-knock-ignore"]`)
+    const next = rowButton ?? box.querySelector<HTMLElement>('button')
+    const heading = box.querySelector<HTMLElement>('h3')
+    if (next) next.focus()
+    else if (heading) {
+      heading.tabIndex = -1
+      heading.addEventListener('blur', () => heading.removeAttribute('tabindex'), { once: true })
+      heading.focus()
+    }
+  })
+  if (state.knocks.length === 0 && notice === undefined && !holdsFocus) return null
+  return (
+    <Section
+      title={t('pcLink.knocks')}
+      testId="pc-knocks"
+      sectionRef={sectionRef}
+      onFocus={() => setHoldsFocus(true)}
+      onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoldsFocus(false)
+      }}
+    >
+      {state.knocks.map(k => (
+        <KnockRow
+          key={k.id}
+          knock={k}
+          onFocusLost={() => (lost.current = k.id)}
+          addresses={state.nearby.find(n => n.id === k.id)?.addresses ?? []}
+          act={act}
+          shownWhile={shownWhile}
+          openDialog={openDialog}
+        />
+      ))}
       <NoticeLine notice={notice} />
     </Section>
   )
@@ -845,43 +1007,43 @@ function KnockRow({
   )
 }
 
-/** One connection method: its switch, its name, its value in the row, and its description always shown below. */
+/** One connection method: its checkbox, its name, its value in the row, and its description always shown below (settings-ui rule 8). */
 function MethodRow({
   method,
   checked,
   title,
   description,
-  held,
-  blocked,
-  onToggle,
+  readOnly,
+  onChange,
   children,
 }: {
   method: 'lan' | 'relay' | 'direct' | 'lookup'
   checked: boolean
   title: string
   description: string
-  held: boolean
-  /** The id of the hint line saying why turning on is off — set while a typed value waits. */
-  blocked: string | null
-  onToggle: (on: boolean) => void
+  /** Its card's Save waits — a click or Space changes nothing. */
+  readOnly: boolean
+  onChange: (on: boolean) => void
   children?: ReactNode
 }) {
-  const titleId = useId()
+  const boxId = useId()
   const descId = useId()
   return (
     <div data-method={method} style={{ padding: '4px 0' }}>
       <div style={row}>
-        <Toggle
+        <input
+          type="checkbox"
+          id={boxId}
+          data-testid={`pc-method-${method}`}
           checked={checked}
-          labelledBy={titleId}
-          describedBy={blocked !== null && !checked ? `${descId} ${blocked}` : descId}
-          held={held}
-          blocked={blocked !== null}
-          testId={`pc-method-${method}`} onChange={onToggle} />
-        <span id={titleId}>{title}</span>
+          aria-describedby={descId}
+          aria-readonly={readOnly || undefined}
+          onChange={e => onChange(e.target.checked)}
+        />
+        <label htmlFor={boxId}>{title}</label>
         {children}
       </div>
-      <div id={descId} data-testid={`pc-method-${method}-description`} style={{ ...muted, marginLeft: 34 }}>
+      <div id={descId} data-testid={`pc-method-${method}-description`} style={{ ...muted, marginLeft: 22 }}>
         {description}
       </div>
     </div>
@@ -889,113 +1051,76 @@ function MethodRow({
 }
 
 /**
- * ⑤ — the four method switches act at once and send only their flag; the values (relay URL, port, lookup URL) are drafts edited in
- * their rows, sent by one Apply or dropped by Undo, both shown while any differs from the saved one. While a typed value waits
- * (`useNetworkDrafts`), turning a method on is off. A method switched off keeps its value (ADR-0463 d2), so the values stay
- * editable whatever the switches say.
+ * ADR-0512: the Connection methods card (settings-ui rules 2 – 5) — the four methods as checkboxes and their values, sent together by
+ * its [Save] (one `peers.setNetwork`, so one restart at most) or dropped by [Discard]; both always shown, on only while a draft is
+ * pending ([`useMethodsCard`]). A method switched off keeps its value (ADR-0463 d2), so the values stay editable whatever the boxes say.
  */
-function MethodsSection({
-  network,
-  held,
-  drafts,
-  dirtyHintId,
-  act,
-  notice,
-}: {
-  network: PeerStateNetwork
-  held: boolean
-  drafts: NetworkDrafts
-  dirtyHintId: string
-  act: Act
-  notice: Notice | undefined
-}) {
-  const toggle = (method: Method) => (on: boolean) => void act('methods', 'peers.setNetwork', { [method]: on })
-  const values: DraftKey[] = ['relay', 'port', 'address_lookup']
-  const applying = values.filter(key => drafts.pending(key) !== undefined)
-  // The blocked switches here point to the hint beside Apply / Undo while it shows, else to the one under the switch.
-  const dirtyId = useId()
-  const blockedBy = !drafts.dirty ? null : applying.length > 0 ? dirtyId : dirtyHintId
+function MethodsCard({ network, card, held }: { network: PeerStateNetwork; card: MethodsCardState; held: boolean }) {
+  const titleId = useId()
+  const waiting = card.wait.waiting
+  const pending = card.pendingKeys.length > 0
   // The port sits where `{n}` is in "Port {n}", so the words keep each language's order.
   const [portBefore, portAfter] = t('pcLink.port', { n: '\0' }).split('\0')
-  const urlInput = (label: string, key: DraftKey, testId: string) => (
-    <input
-      aria-label={label}
-      data-testid={testId}
-      style={{ ...input, flex: '0 1 260px' }}
-      value={drafts.text(key)}
-      placeholder={t('pcLink.helperDefault')}
-      onChange={e => drafts.set(key, e.target.value)}
-    />
+  const method = (key: Method) => ({
+    checked: card.value(key) === true,
+    readOnly: waiting,
+    onChange: (on: boolean) => card.set(key, on),
+  })
+  const field = (key: CardKey) => ({
+    value: String(card.value(key)),
+    readOnly: waiting,
+    onFocus: () => card.focus(key),
+    onBlur: () => card.blur(key),
+    onChange: (e: { target: { value: string } }) => card.set(key, e.target.value),
+  })
+  const urlInput = (label: string, key: CardKey, testId: string) => (
+    <input aria-label={label} data-testid={testId} style={{ ...input, flex: '0 1 260px' }} placeholder={t('pcLink.helperDefault')} {...field(key)} />
   )
   return (
-    <Section title={t('pcLink.methods')} testId="pc-methods">
-      <MethodRow
-        method="lan"
-        checked={network.lan}
-        title={t('pcLink.methodLan')}
-        description={t('pcLink.descLan')}
-        held={held}
-        blocked={blockedBy}
-        onToggle={toggle('lan')}
-      />
-      <MethodRow
-        method="relay"
-        checked={network.relay_on}
-        title={t('pcLink.methodRelay')}
-        description={t('pcLink.descRelay')}
-        held={held}
-        blocked={blockedBy}
-        onToggle={toggle('relay_on')}
-      >
+    <section
+      aria-labelledby={titleId}
+      data-testid="pc-methods"
+      data-peers-geom=""
+      style={{ margin: '8px 10px', padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 6 }}
+    >
+      <h3 id={titleId} style={{ ...heading, margin: 0, fontSize: 13 }}>
+        {t('pcLink.methods')}
+      </h3>
+      <div style={{ ...muted, marginBottom: 4 }}>{t('pcLink.methodsSubtitle')}</div>
+      <MethodRow method="lan" title={t('pcLink.methodLan')} description={t('pcLink.descLan')} {...method('lan')} />
+      <MethodRow method="relay" title={t('pcLink.methodRelay')} description={t('pcLink.descRelay')} {...method('relay_on')}>
         {urlInput(t('pcLink.methodRelay'), 'relay', 'pc-relay-value')}
       </MethodRow>
-      <MethodRow
-        method="direct"
-        checked={network.direct}
-        title={t('pcLink.methodDirect')}
-        description={t('pcLink.descDirect')}
-        held={held}
-        blocked={blockedBy}
-        onToggle={toggle('direct')}
-      >
+      <MethodRow method="direct" title={t('pcLink.methodDirect')} description={t('pcLink.descDirect')} {...method('direct')}>
         <label style={row}>
           {portBefore.trim() !== '' && <span>{portBefore.trim()}</span>}
           <input
             data-testid="pc-port-value"
             inputMode="numeric"
             style={{ ...input, width: 70 }}
-            value={drafts.text('port')}
             placeholder={String(network.listen_port)}
-            onChange={e => drafts.set('port', e.target.value)}
+            {...field('port')}
           />
           {portAfter.trim() !== '' && <span>{portAfter.trim()}</span>}
         </label>
       </MethodRow>
-      <MethodRow
-        method="lookup"
-        checked={network.lookup_on}
-        title={t('pcLink.methodLookup')}
-        description={t('pcLink.descLookup')}
-        held={held}
-        blocked={blockedBy}
-        onToggle={toggle('lookup_on')}
-      >
+      <MethodRow method="lookup" title={t('pcLink.methodLookup')} description={t('pcLink.descLookup')} {...method('lookup_on')}>
         {urlInput(t('pcLink.methodLookup'), 'address_lookup', 'pc-lookup-value')}
       </MethodRow>
       <div style={{ ...muted, marginTop: 4 }}>{t('pcLink.sameRelayNote')}</div>
-      {applying.length > 0 && (
-        <div style={row}>
-          <Btn testId="pc-methods-apply" onClick={() => drafts.apply('methods', applying)}>
-            {t('peers.apply')}
-          </Btn>
-          <Btn testId="pc-methods-undo" onClick={() => drafts.undo(values)}>
-            {t('pcLink.undo')}
-          </Btn>
+      <div style={{ ...row, marginTop: 6 }}>
+        <div data-testid="pc-methods-line" style={{ flex: 1, minWidth: 0 }}>
+          <NoticeLine notice={card.line} />
         </div>
-      )}
-      {applying.length > 0 && <DirtyHint id={dirtyId} testId="pc-dirty-hint-methods" />}
-      <NoticeLine notice={notice} />
-    </Section>
+        <Btn testId="pc-methods-discard" off={!pending || waiting} onClick={card.discard}>
+          {t('pcLink.discard')}
+        </Btn>
+        {/* Held like the other turn-on controls while what it sends turns a method on. */}
+        <Btn testId="pc-methods-save" off={!pending || waiting || (card.turnsOn && held)} guarded={card.turnsOn} onClick={card.saveCard}>
+          <WaitLabel wait={card.wait} label={t('peers.save')} busyLabel={t('pcLink.saving')} />
+        </Btn>
+      </div>
+    </section>
   )
 }
 
@@ -1036,7 +1161,7 @@ function NewKeyRow({
     if (done.outcome === 'ok') setNotice('my', shown => (shown?.kind === 'line' && shown.key === 'pcLink.noAnswerNewKey' ? undefined : shown))
   }
   return (
-    <div ref={opener} data-testid="pc-new-key-row" style={{ ...section, borderBottom: 'none', marginTop: 8 }}>
+    <div ref={opener} data-testid="pc-new-key-row" style={{ marginTop: 8 }}>
       <Btn testId="pc-new-key" off={wait.waiting} onClick={() => setAsking(true)}>
         <span style={{ color: 'var(--status-danger)' }}>{t('pcLink.newKey')}</span>
       </Btn>

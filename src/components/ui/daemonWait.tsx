@@ -28,8 +28,21 @@ export type WaitFailure = { kind: 'failed'; message: string }
 /** How `run` ended. `busy` = the group was already waiting, so nothing was called. */
 export type WaitResult<T> = { ok: T } | { failed: WaitFailure } | { noAnswer: true } | { busy: true }
 
-/** How an admitted run ended — what a leave waiting on [`WaitScope.inFlight`] reads. */
+/** How an admitted run ended. */
 export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
+
+/**
+ * What an admitted run settles with in its [`WaitScope`] — what a leave waiting on [`WaitScope.inFlight`] reads and shows: `label`
+ * when set, else `message`. `message` = a failure's text; `label` = the caller's line for the outcome ([`RunLabels`]) — its no-answer
+ * line on `noAnswer`, its not-found line on a `NOT_FOUND` failure, none on any other failure.
+ */
+export type RunResult = { outcome: WaitOutcome; message?: string; label?: string }
+
+/** The caller's lines a run settles with in its scope, as worded when the run starts. */
+export interface RunLabels {
+  noAnswerLabel?: string
+  notFoundLabel?: string
+}
 
 /** The daemon's answers that leave the outcome unknown (`engram-dashboard-command` `ErrorCode`). */
 const NO_ANSWER_CODES: ReadonlySet<string> = new Set(['TIMEOUT', 'OUTCOME_UNKNOWN'])
@@ -42,25 +55,34 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** What a settled run reads as in its scope — the label set by outcome. */
+function runResult(result: WaitResult<unknown>, error: unknown, labels: RunLabels | undefined): RunResult {
+  if ('ok' in result) return { outcome: 'ok' }
+  if ('noAnswer' in result) return labels?.noAnswerLabel === undefined ? { outcome: 'noAnswer' } : { outcome: 'noAnswer', label: labels.noAnswerLabel }
+  const message = 'failed' in result ? result.failed.message : ''
+  const notFound = error instanceof BusCommandError && error.code === 'NOT_FOUND'
+  return notFound && labels?.notFoundLabel !== undefined ? { outcome: 'failed', message, label: labels.notFoundLabel } : { outcome: 'failed', message }
+}
+
 /**
  * The runs open under one panel, across all its lock groups — what a leave waits for. A run joins in the `run()` call that admits it, before
  * its action's first await, and leaves at its outcome, or when the component holding its hook unmounts (a dialog closed while it waits).
  */
 export class WaitScope {
-  private readonly runs = new Set<Promise<WaitOutcome>>()
+  private readonly runs = new Set<Promise<RunResult>>()
 
-  /** The outcomes of the runs open now — a snapshot; a run admitted later is not in it. */
-  inFlight(): Promise<WaitOutcome>[] {
+  /** The results of the runs open now, in admission order — a snapshot; a run admitted later is not in it. */
+  inFlight(): Promise<RunResult>[] {
     return [...this.runs]
   }
 
   /** For `useDaemonWait` only. */
-  join(run: Promise<WaitOutcome>): void {
+  join(run: Promise<RunResult>): void {
     this.runs.add(run)
   }
 
   /** For `useDaemonWait` only. */
-  leave(run: Promise<WaitOutcome>): void {
+  leave(run: Promise<RunResult>): void {
     this.runs.delete(run)
   }
 }
@@ -76,9 +98,9 @@ export function WaitScopeProvider({ scope, children }: { scope: WaitScope; child
 export interface DaemonWait {
   /**
    * Runs `action` unless the group already waits (`{ busy }`, `action` not called). `tag` names the control that started it, so only that
-   * control shows its waiting label ([`WaitLabel`]).
+   * control shows its waiting label ([`WaitLabel`]); `labels` are the lines the run settles with in its scope ([`RunResult`]).
    */
-  run<T>(action: () => Promise<T>, tag?: string): Promise<WaitResult<T>>
+  run<T>(action: () => Promise<T>, tag?: string, labels?: RunLabels): Promise<WaitResult<T>>
   /** From the admitting call to the outcome — the group's controls are off. */
   waiting: boolean
   /** Once the run has waited [`SHOW_AFTER_MS`] without an outcome. */
@@ -87,7 +109,7 @@ export interface DaemonWait {
   tag: string | null
 }
 
-type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<WaitOutcome>; scope: WaitScope | null }
+type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<RunResult>; scope: WaitScope | null }
 
 /**
  * Per settled result: its cause, and whether the hook already accounted for it (its component was gone at the outcome: logged, or shown by
@@ -135,10 +157,10 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
   }, [])
 
   const run = useCallback(
-    async <T,>(action: () => Promise<T>, tag?: string): Promise<WaitResult<T>> => {
+    async <T,>(action: () => Promise<T>, tag?: string, labels?: RunLabels): Promise<WaitResult<T>> => {
       if (open.current !== null) return { busy: true }
-      let settle: (o: WaitOutcome) => void = () => {}
-      const outcome = new Promise<WaitOutcome>(r => {
+      let settle: (o: RunResult) => void = () => {}
+      const outcome = new Promise<RunResult>(r => {
         settle = r
       })
       const me: OpenRun = {
@@ -162,7 +184,7 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
       clearTimeout(me.timer)
       open.current = null
       me.scope?.leave(outcome)
-      settle('ok' in result ? 'ok' : 'noAnswer' in result ? 'noAnswer' : 'failed')
+      settle(runResult(result, error, labels))
       const shownAbove = !mounted.current && (shownWhile.current?.() ?? false)
       settled.set(result, { cause: error, logged: !mounted.current })
       if (mounted.current) setShown(null)

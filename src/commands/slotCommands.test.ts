@@ -35,7 +35,8 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 import './slotCommands' // side-effect register
 import './slotContentCommands' // side-effect register
 import { setLanguage } from '../i18n'
-import { list, run } from './registry'
+import { list, run, runAsHuman } from './registry'
+import { askedLeave, register as registerPanel } from '../slots/settings/leaveCheck'
 import { buildSlotMenu } from './slotMenu'
 
 const CTX = { viewId: 'v1', slotId: 's1' }
@@ -193,5 +194,52 @@ describe('language switch — slot menu and list() titles', () => {
     expect(title('slot.split.leftRight')).toBe('Split vertically')
     setLanguage('ko')
     expect(title('slot.close')).toBe('닫기') // hangul-ok
+  })
+})
+
+// ADR-0512: Close, Empty and Pop out of the slot menu are in-page leaves — a person's run asks about that slot; an agent's never does.
+describe('slot.close / slot.empty / slot.popout and the leave seam', () => {
+  const dirty = {
+    hasPendingEdits: () => true,
+    patch: () => ({ port: '1' }),
+    inFlight: () => [],
+    save: async () => ({ outcome: 'ok' as const }),
+  }
+  let unregister: () => void = () => {}
+  beforeEach(() => {
+    unregister = registerPanel('s1', dirty)
+  })
+  afterEach(() => {
+    askedLeave()?.settle(false)
+    unregister()
+  })
+
+  const cases = [
+    ['slot.close', () => vs.closeSlot],
+    ['slot.empty', () => vs.setSlotContent],
+    ['slot.popout', () => vs.moveSlotToWindow],
+  ] as const
+
+  it.each(cases)('%s by a person asks about its slot first; Cancel leaves the slot as it is', async (id, spy) => {
+    const result = runAsHuman(id, CTX) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    expect(spy()).not.toHaveBeenCalled()
+    askedLeave()!.settle(false)
+    await expect(result).resolves.toBeUndefined()
+    expect(spy()).not.toHaveBeenCalled()
+  })
+
+  it.each(cases)('%s by a person runs on the same slot once the leave goes on', async (id, spy) => {
+    const result = runAsHuman(id, CTX) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    askedLeave()!.settle(true)
+    await result
+    expect(spy()).toHaveBeenCalledWith('v1', 's1', ...(id === 'slot.empty' ? [{ type: 'empty' }] : []))
+  })
+
+  it.each(cases)('%s by an agent or the bus (run) on a slot with pending edits runs at once, asking nothing', (id, spy) => {
+    run(id, CTX)
+    expect(spy()).toHaveBeenCalled()
+    expect(askedLeave()).toBeNull()
   })
 })

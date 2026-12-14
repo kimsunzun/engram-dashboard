@@ -444,25 +444,55 @@ describe('WaitScope — what a leave waits on', () => {
     expect(open).toHaveLength(1)
     expect(scope.inFlight()).toHaveLength(1)
     await act(async () => answer.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)))
-    await expect(open[0]).resolves.toBe('noAnswer')
+    await expect(open[0]).resolves.toStrictEqual({ outcome: 'noAnswer' })
     expect(scope.inFlight()).toHaveLength(0)
   })
 
+  const labels = { noAnswerLabel: 'No answer line', notFoundLabel: 'Gone line' }
   it.each([
-    ['ok', () => Promise.resolve('x')],
-    ['failed', () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' }))],
-  ] as const)('the scope reads a run that ended %s', async (kind, action) => {
+    ['ok', () => Promise.resolve('x'), labels, { outcome: 'ok' }],
+    [
+      'failed: its message, no label',
+      () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' })),
+      labels,
+      { outcome: 'failed', message: 'CONFLICT: x' },
+    ],
+    [
+      'NOT_FOUND with a not-found line: that line as its label',
+      () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
+      labels,
+      { outcome: 'failed', message: 'NOT_FOUND: gone', label: 'Gone line' },
+    ],
+    [
+      'NOT_FOUND without a not-found line: no label',
+      () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
+      { noAnswerLabel: 'No answer line' },
+      { outcome: 'failed', message: 'NOT_FOUND: gone' },
+    ],
+    [
+      'no answer: its no-answer line as its label',
+      () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
+      labels,
+      { outcome: 'noAnswer', label: 'No answer line' },
+    ],
+    [
+      'no answer without a line: no label',
+      () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
+      undefined,
+      { outcome: 'noAnswer' },
+    ],
+  ] as const)('the scope reads a run that ended %s', async (_name, action, given, expected) => {
     const scope = new WaitScope()
     const { result } = renderHook(() => useDaemonWait(), {
       wrapper: ({ children }) => <WaitScopeProvider scope={scope}>{children}</WaitScopeProvider>,
     })
     let open: ReturnType<WaitScope['inFlight']> = []
     act(() => {
-      void result.current.run(action)
+      void result.current.run(action, undefined, given)
       open = scope.inFlight()
     })
     await act(async () => {})
-    await expect(open[0]).resolves.toBe(kind)
+    await expect(open[0]).resolves.toStrictEqual(expected)
   })
 })
 
@@ -483,7 +513,7 @@ describe('after unmount', () => {
     const open = scope.inFlight()[0]
     answer.reject(new BusCommandError({ code: 'CONFLICT', message: 'refused' }))
     await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: 'CONFLICT: refused' } })
-    await expect(open).resolves.toBe('failed')
+    await expect(open).resolves.toStrictEqual({ outcome: 'failed', message: 'CONFLICT: refused' })
     expect(scope.inFlight()).toHaveLength(0)
     expect(warn).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()

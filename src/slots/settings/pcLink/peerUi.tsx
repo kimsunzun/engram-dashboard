@@ -361,12 +361,14 @@ export type ActOn = {
   wait: DaemonWait
   /** The control that started it — only that one shows its "<Verb>ing…" label ([`WaitLabel`]). */
   tag?: string
-  /** The line shown when no answer came in time. */
+  /** The line shown when no answer came in time — also the run's label in its wait scope (`RunResult`). */
   noAnswer: LineKey
-  /** The line shown when the daemon answers `NOT_FOUND`; without it that answer is a failure. */
+  /** The line shown when the daemon answers `NOT_FOUND` (also the run's label there); without it that answer is a failure. */
   notFound?: LineKey
   /** Called once the group admits the command, before it is sent — never for a press while the group waits. */
   admitted?: () => void
+  /** Called inside the run when the command succeeded, before the run settles in its wait scope. */
+  ok?: () => void
 }
 
 /** Runs one human-only command on a lock group — `null` when the group already waits (nothing sent). */
@@ -390,7 +392,9 @@ export function useHumanAct<S extends string>() {
       on?.admitted?.()
       if (scope) setNotice(scope, undefined)
       try {
-        return { outcome: 'ok', notice: noticeOf(id, await runAsHuman(id, args)) }
+        const answer = await runAsHuman(id, args)
+        on?.ok?.()
+        return { outcome: 'ok', notice: noticeOf(id, answer) }
       } catch (e) {
         notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
         throw e
@@ -400,7 +404,10 @@ export function useHumanAct<S extends string>() {
     if (on === undefined) {
       done = await send().catch((e: unknown): Done => ({ outcome: 'failed', notice: { kind: 'failed', message: e instanceof Error ? e.message : String(e) } }))
     } else {
-      const result = await on.wait.run(send, on.tag)
+      const result = await on.wait.run(send, on.tag, {
+        noAnswerLabel: t(on.noAnswer),
+        notFoundLabel: on.notFound === undefined ? undefined : t(on.notFound),
+      })
       if ('busy' in result) return null
       if ('ok' in result) done = result.ok
       else if ('noAnswer' in result) done = { outcome: 'noAnswer', notice: { kind: 'line', key: on.noAnswer } }

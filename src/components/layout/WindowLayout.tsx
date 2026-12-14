@@ -15,7 +15,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
 import { fireAndForget } from '../../commands/dispatch'
-import { selectView, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
+import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
 import {
@@ -40,6 +40,8 @@ import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { reportFirstPaint } from '../../theme/firstPaint'
+import { confirmLeave } from '../../slots/settings/leaveCheck'
+import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { t } from '../../i18n'
 
 interface WindowLayoutProps {
@@ -290,7 +292,12 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             active={active}
             onSwitch={viewId => void switchTab(label, viewId).catch(e => console.error('[switchTab]', e))}
             onCreate={() => void createTab(label).catch(e => console.error('[createTab]', e))}
-            onClose={viewId => void closeTab(label, viewId).catch(e => console.error('[closeTab]', e))}
+            // ADR-0512: the tab ✕ is an in-page leave — asked through the same seam as the registry's leave commands.
+            onClose={viewId =>
+              void confirmLeave(tabSlotIds(viewId))
+                .then(leave => (leave ? closeTab(label, viewId) : undefined))
+                .catch(e => console.error('[closeTab]', e))
+            }
             onRename={(viewId, name) =>
               void renameTab(viewId, name).catch(e => console.error('[renameTab]', e))
             }
@@ -314,6 +321,8 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           key={openId}: the key changes on every open() for a fresh remount → query/activeIndex are
           reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067). */}
       {tabs && <AgentMonitoringPicker key={openId} />}
+      {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
+      <LeavePrompt label={label} />
     </div>
   )
 }
