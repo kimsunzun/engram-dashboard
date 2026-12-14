@@ -165,6 +165,8 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 깨진 테스트를 가를 때 이름과 메시지가 둘 다 맞으면 `FAIL(알려진 실패)` 다 — 기준점에서 재현하지 않는다. 메시지는 실행마다 바뀌는 값(pid · 시각 · 임시 경로)을 빼고 비교한다. 그래도 다르면 목록 밖이다.
 
 - `ws_e2e` `real_process::ignored_daemon_kill_cleans_pty_child` — panic `… the PTY child (cmd.exe) of the daemon (pid=…) could not be identified by OS tree enumeration`(S38 이 영어로 옮김)(데몬 부팅 자동 복원을 꺼 자식이 안 뜬다). 기록 = `docs/process/step-log.md` 「부팅 자동 resume OFF」.
+- `engram-dashboard-platform` `approval::tests::a_dismissal_before_creation_closes_the_window_once_it_exists` — panic `raised topmost: not topmost after TDN_CREATED; …`(`;` 뒤 = 같은 창에 한 번 더 한 `raise_topmost` 의 결과 — `second raise succeeded` 또는 `second raise failed: HRESULT …` — 이라 비교에서 뺀다). 로컬 실행에서만 알려진 실패다 — CI 에서 깨면 목록 밖이다. 혼자 · 워크스페이스 실행에서 통과하고 per-crate 실행(`--test-threads=4`)에서 깬 적이 있다. CI(`ci.yml` 2026-12-01..13, 100회)에서 깬 기록 없음 — 실패한 29회 중 로그를 읽은 15회 기준. 담당 = 메인. 빼는 때 = 깨진 실행이 HRESULT 를 주면 그것으로 원인을 고치고 이 줄을 지운다. 기록 = `docs/tracking.md` T-202.
+- `ws_e2e` `case09_slow_consumer_closed_others_unaffected` — panic `the normal consumer must not be closed — it stopped confirming at block …`(블록 번호는 실행마다 다르다). 로컬 실행에서만 알려진 실패다 — CI 에서 깨면 목록 밖이다. 다른 빌드가 CPU 를 채운 부하에서 깬다. CI(`ci.yml` 2026-12-01..13, 100회)에서 깬 기록 없음 — 실패한 29회 중 로그를 읽은 15회 기준. 담당 = 메인. 빼는 때 = 워크스페이스 20회 연속 재실행에서 0회 실패면 지우고 T-83 을 닫는다, 또는 그 기다림을 이벤트로 기다리게 고친다. 기록 = `docs/tracking.md` T-83.
 
 ## 추적 기록 위치
 

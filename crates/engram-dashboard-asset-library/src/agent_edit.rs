@@ -1325,58 +1325,95 @@ mod tests {
         }
     }
 
-    /// Mounts `team` at `<base>\team` (slow to stat: past the 300 ms read budget) and then `library` at `<base>\lib`.
-    fn slow_team_world(profiles: Vec<AgentProfile>) -> World {
-        slow_team_world_counted(profiles).0
+    /// Mounts `team` at `<base>\team` and then `library` at `<base>\lib`.
+    fn team_and_lib(base: &Path, state: &Path) -> LibraryConfig {
+        let team = base.join("team");
+        fs::create_dir_all(&team).unwrap();
+        let mount = |name: &str, folder: PathBuf| MountSetting {
+            name: MountName::parse(name).unwrap(),
+            place: MountPlace::Explicit(folder),
+        };
+        LibraryConfig::mounted(
+            state,
+            vec![mount("team", team), mount("library", base.join("lib"))],
+        )
     }
 
-    /// The stat calls each folder got, by folder.
-    type StatCounts = Arc<Mutex<HashMap<PathBuf, usize>>>;
-
-    /// [`slow_team_world`] and the stat calls its folder ops got.
-    fn slow_team_world_counted(profiles: Vec<AgentProfile>) -> (World, StatCounts) {
+    /// Mounts as [`team_and_lib`], `team` slow to stat: past the 300 ms read budget.
+    fn slow_team_world(profiles: Vec<AgentProfile>) -> World {
         let slow = Arc::new(std::sync::OnceLock::<PathBuf>::new());
         let config = {
             let slow = Arc::clone(&slow);
             move |base: &Path, state: &Path| {
-                let team = base.join("team");
-                fs::create_dir_all(&team).unwrap();
-                let _ = slow.set(team.clone());
-                let mount = |name: &str, folder: PathBuf| MountSetting {
-                    name: MountName::parse(name).unwrap(),
-                    place: MountPlace::Explicit(folder),
-                };
-                LibraryConfig::mounted(
-                    state,
-                    vec![mount("team", team), mount("library", base.join("lib"))],
-                )
+                let _ = slow.set(base.join("team"));
+                team_and_lib(base, state)
             }
         };
-        let counts = StatCounts::default();
-        let ops = Arc::new(LateSlow(Arc::clone(&slow), Arc::clone(&counts)));
-        let world = World::make_with(
+        World::make_with(
             profiles,
             config,
             true,
             true,
-            ops,
+            Arc::new(LateSlow(slow)),
             Duration::from_millis(300),
             Arc::new(ThreadSpawn),
-        );
-        (world, counts)
+        )
     }
 
-    /// [`SlowStat`] over a folder named after the world is made, counting every stat call by folder.
-    struct LateSlow(Arc<std::sync::OnceLock<PathBuf>>, StatCounts);
+    /// [`SlowStat`] over a folder named after the world is made.
+    struct LateSlow(Arc<std::sync::OnceLock<PathBuf>>);
 
     impl FolderOps for LateSlow {
         fn stat(&self, p: &Path) -> FolderStatus {
-            *lock(&self.1).entry(p.to_path_buf()).or_default() += 1;
             let slow = SlowStat {
                 slow: self.0.get().cloned().unwrap_or_default(),
                 delay: Duration::from_secs(2),
             };
             slow.stat(p)
+        }
+        fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
+            StdFolderOps.list(p, cap)
+        }
+        fn canonical(&self, p: &Path) -> std::io::Result<PathBuf> {
+            StdFolderOps.canonical(p)
+        }
+        fn identity(
+            &self,
+            p: &Path,
+        ) -> std::io::Result<engram_dashboard_platform::fs::FileIdentity> {
+            StdFolderOps.identity(p)
+        }
+        fn read(&self, p: &Path, cap: u64) -> std::io::Result<String> {
+            StdFolderOps.read(p, cap)
+        }
+    }
+
+    /// The stat calls each folder got, by folder.
+    type StatCounts = Arc<Mutex<HashMap<PathBuf, usize>>>;
+
+    /// A world mounted as [`team_and_lib`] and the stat calls its folder ops got. Its bounded IO workers are settled
+    /// ([`SettledSpawn`]): each stat runs on the asking thread and answers whole — no read budget to miss under load.
+    fn counted_world(profiles: Vec<AgentProfile>) -> (World, StatCounts) {
+        let counts = StatCounts::default();
+        let world = World::make_with(
+            profiles,
+            team_and_lib,
+            true,
+            true,
+            Arc::new(CountedStat(Arc::clone(&counts))),
+            IO_LIMIT,
+            Arc::new(SettledSpawn),
+        );
+        (world, counts)
+    }
+
+    /// [`StdFolderOps`] counting every stat call by folder.
+    struct CountedStat(StatCounts);
+
+    impl FolderOps for CountedStat {
+        fn stat(&self, p: &Path) -> FolderStatus {
+            *lock(&self.0).entry(p.to_path_buf()).or_default() += 1;
+            StdFolderOps.stat(p)
         }
         fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
             StdFolderOps.list(p, cap)
@@ -1425,25 +1462,16 @@ mod tests {
     fn an_agent_edit_stats_only_the_mounts_its_view_names_and_answers_as_agent_presets() {
         let profile = claude(&["library/P.yaml"], false);
         let agent = profile.id;
-        let (w, counts) = slow_team_world_counted(vec![profile]);
+        let (w, counts) = counted_world(vec![profile]);
         w.library();
         // The first scan stats every mount; the edit itself must stat only the ones its view names.
         w.svc.first_scan_join().unwrap();
-        // A required ask joins a stat worker still in flight, so the first scan's stat workers must be gone — the slow
-        //   `team` one, and `lib`'s, which can stay in the map for an instant after it answered — then each stat of
-        //   the edit starts a worker of its own and is counted.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        // A required ask joins a stat in flight without running an op of its own, so none may be in flight here —
+        //   settled workers leave the in-flight map before their ask returns, so the joined scan left none.
         for folder in [w.base.join("team"), w.base.join("lib")] {
-            while w.svc.io.stat_in_flight(&folder) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the first scan's stat worker of {folder:?} never finished"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
+            assert!(!w.svc.io.stat_in_flight(&folder), "{folder:?}");
         }
         lock(&counts).clear();
-        let began = std::time::Instant::now();
         let edited = w
             .svc
             .attach_preset(agent, &strings(&["library/Q.yaml"]), None, None)
@@ -1460,11 +1488,6 @@ mod tests {
             "the mount no attachment names was stat'ed"
         );
         assert!(stats("lib") > 0, "the named mount was stat'ed");
-        assert!(
-            began.elapsed() < Duration::from_millis(1_500),
-            "the slow mount was not stat'ed: {:?}",
-            began.elapsed()
-        );
         assert_eq!(edited.applied, ["library/Q.yaml"]);
         let view = w.svc.agent_presets(agent).unwrap();
         assert_eq!(
