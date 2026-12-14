@@ -1,68 +1,66 @@
-# Handoff: S37 PC-link follow-ups — TRD draft 8 reviewed 4 rounds; blocked on the settings-page Apply pattern (user: make a rule); no code written yet
+# Handoff: S37 PC-link follow-ups — U1 – U7 all implemented, committed and pushed; next = CI on 9fb66021, then integrate to master (needs the user's go)
 
 ## Know first
-- User is Korean, wants short answers, screens over prose, and is fed up with repeated UI questions. Standing criteria said this session: 「판단 필요한건 그냥 멈춰 억지로 구현하지는 말고」 (stop at items that need a user decision; do not build on defaults) · every option shown must carry an app + source (「관례보고 제시하라고 내가 수천번 얘기했잖아」) · decide UI patterns from the app's existing UI / a reference rule instead of asking (「패턴을 정해서 그 방향으로 해야지 왜 자꾸 물어보는데?」 → 「그냥 룰을 만들어」). The user ended the session angry (「말길못알아들어서 그냥 꺼져」) — next session: act, don't quiz.
-- Company PC rules loaded; home two-PC tests stay deferred.
-- **origin/master moved** to 87a144ed (S63 worker-rules and skill bindings in English) — the branch has not taken it yet.
-- Codex usable. Claude reviewer threads from this session are not resumable in a new session.
+- User is Korean, wants short answers, scene-first questions, and decisions made by rule/convention without quizzing. This session the user answered O14 and O15 and asked to "finish what is running, then hand off" (「여기는 하는거 다 하고 핸드오프해」).
+- Company PC rules loaded; home two-PC tests stay deferred until the user says 「테스트하자」 at home.
+- Codex = gpt-6.2-sol (reasoning effort high), usable. Claude reviewer/coder threads from this session are not resumable.
+- QA on the company network keeps "Connect with other PCs" and every connection method off (managed network) — flows that need the endpoint up are home rows in docs/unverified-tests.md.
 
 ## One-line state · next first action
-TRD draft 8 (af466524) passed lens review r4; lead + Codex r4 findings fixed in draft 8 except the held timeout section. The open blocker is the settings-page Apply pattern. Next first action (user ordered it: 「그냥 룰을 만들어」): read how the app's existing settings/dialog UI saves (src/slots/settings/*, dialogs using en.ts `save`/`apply`), then write `docs/reference/settings-ui-conventions.md` with sources. The user's own leaning (not yet confirmed as final): 「그냥 여기서 Apply 하면 전체적용이고 아니면 빠꾸」 = one page-wide Apply/Reset for every setting on the page (master switch, name, connection methods), actions (Add / Edit / Ignore / new ID key) immediate; pending settings drawn as checkboxes (KDE HIG). Sources for that: Win32 property sheet OK/Cancel/Apply, KDE ModuleView.cpp, JetBrains settings, Syncthing settingsModalView.html (docs/research/settings-mixed-apply-scope-2026-12-11.md). Then apply the rule to the TRD (draft 9), re-review, ADRs, code U1 → U7 with /engram-implement.
+All seven units of the follow-ups TRD (draft 18) are Implemented and pushed (U1 b824fd7a, U2 d37f7a38, U3 04fbc80f, U3a 5edc559a, U4 4dd60256, U5 7c9de6ea, U6 950f3c3c, U7 9fb66021), each through deep review (Claude lead + Claude lens + Codex; U3 / U7 full) and QA. Next first action: check CI for 9fb66021 (`gh run list --branch v0.5.0/feat/pc-link-followups --limit 1`), then ask the user before integrating (push → CI green → `--no-ff` merge to master per docs/handbook/branch-commit.md; never check out master).
 
-## Repo state (measured 20261211-033106)
-- Main worktree I:/Engram/apps/engram-dashboard: `v0.5.0/feat/pc-link-followups` == origin at b5e824b5 (pages + research committed). Untracked: .claude/explain/ (old mocks; keep). Branch includes master 76ebfc20 (S59) via c5c3ca25; not master 87a144ed.
-- master: S59 shared modal merged 76ebfc20 (this session).
-- I:/Engram/apps/engram-dashboard-wt-modal (S59 branch, merged) and I:/Engram/apps/flake-probe (scratch, detached) still exist — removal needs the user's OK (recycle.sh + git worktree prune).
+## Repo state (measured 20261214-183648)
+- Main worktree I:/Engram/apps/engram-dashboard: `v0.5.0/feat/pc-link-followups` == origin at 9fb66021 (0 ahead / 0 behind before this handoff commit); 0 behind origin/master. Untracked: .claude/explain/ (old mocks; keep).
+- CI: 950f3c3c (U6) success; 7c9de6ea (U5) failure — the backend job log ends abruptly mid-test-list with no failing test (cause not traced — 미검 추정: runner cut); the later U6 run containing the same code passed. 9fb66021 (U7) was in progress at save time.
+- Leftover worktrees still exist (not touched): I:/Engram/apps/engram-dashboard-wt-modal (S59, merged), I:/Engram/apps/flake-probe (scratch) — removal needs the user's OK; several .claude/worktrees/agent-* belong to other sessions.
+- `.review/` (ignored via .git/info/exclude) holds review material from this session; safe to delete.
 - "0 unpushed" is not claimed for this handoff commit itself.
 
 ## Verification state
-- Flake fixes 5b8b658f: review light r2 PASS (incl. ea26d379), QA PASS (full regression local: workspace 8139, frontend 3379, gates 34/34, bindings same; mutation 2/2). CI on the branch not checked after push.
-- PRD/TRD: deep review rounds 1–4 (Claude lead, Claude trust-boundary lens, Codex). r4: lens PASS; lead FIX (draft-cleanup on whole-tab move, timeout contradictions, read() too strict) and Codex FIX (timeout flow, draft cleanup, Try-again rules) → draft 8 made drafts panel component state (fixes the cleanup class) and the other items; the timeout section (§4-6, PRD R18/AC11, U6 copy) is held for question ⑦. No review of draft 8 yet.
-- No code for the follow-ups exists. Nothing 게이트 미통과 is uncommitted.
+- Per unit QA (local full regression = the three CI jobs + lanes + mutation + GUI): U1 PASS, U2+U3+U3a PASS, U4 PASS, U5 PASS (settings tab-list leave not runnable — only one openable settings entry), U6 PARTIAL (Add dialog connection wait / [Cancel] / [Try again] and Edit address change need a method on → home rows added), U7 PASS (after rustfmt on approvals/text.rs + tests.rs). Last counts: workspace 8165 passed, frontend 3641 passed, gates 34/34, ts-rs bindings in sync.
+- Re-run command (full local regression): see .claude/skill-bindings/qa-verify.md "Full regression"; quick: `npm test`, `npx tsc --noEmit`, `cargo test --workspace -- --test-threads=4`.
+- Unverified: live two-PC flows (rows in docs/unverified-tests.md: knock rows / Ignore / NetRing burst (U1), Add dialog wait / Cancel / Try again and Edit address (U6)); the startedFresh / newId notices and daemon approval popup lines were checked by unit tests only (no GUI adopt / agent-approval flow).
+- Nothing 게이트 미통과 is uncommitted.
 
 ## Failed approaches (do-not)
-- Do not offer options without an app + source for each (the user rejected a page where only the ★ option had a source).
-- Do not propose the "Edit… dialog" pattern (d) for connection methods — the user called it alien (「외계인이 만든 패턴같아」).
-- Do not design a shell-wide close guard (registry, arm/permits, prevent_close) — replaced by option B in-page prompt; drafts live in the panel component.
-- Do not try to fix T-204/T-205 inside this work — split off by the user.
-- When building a snapshot name from shell output, do not take line 1 of a git command that prints CRLF warnings (twice sent reviewers a warning as the commit id) — use `git rev-parse --short HEAD` alone.
+- Do not build "edits survive every push" literally — a draft must end when the saved value equals it (else stale drafts become pending and overwrite changes made elsewhere); this took review rounds 9 – 12 to settle (ADR-0512).
+- Do not infer UI notices from store state across windows (a second window can see a stale state) — choose by the button pressed (U7).
+- Do not run `cargo fmt` blindly on files with Korean strings outside hangul-ok blocks; check `node scripts/check-hangul.mjs` after (text.rs lines are inside a hangul-ok-begin/end block, so rustfmt was safe there).
+- When taking a sha from git output, filter for a 40-hex line — CRLF warnings print first (twice bit this session too).
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard log --oneline -3 && git -C I:/Engram/apps/engram-dashboard log --oneline -1 origin/master`
+`git -C I:/Engram/apps/engram-dashboard log --oneline -3 && gh run list --branch v0.5.0/feat/pc-link-followups --limit 2`
 
 ## Decisions
 User decided:
-- (묻지 않음) S59 GUI checks · 상황: S59 QA partial, user busy · 선택지 없음 · 고른 것 「화면 확인은 지금 바빠서. 다른거부터 하고 다른거 진행못하면 멈추면 될듯? 해당 항목들 우선 체크리스트로 포함시키던지」 · 추천과 — (S59 merged with its 3 GUI rows in docs/unverified-tests.md)
-- accept-new window · 상황: Q8 rows-only left the window no job, knocks are recorded regardless (gate.rs) · 선택지 A remove (Syncthing) ★ / B keep · 고른 것 「A로하는데 이상한애가 있어서 내가 ok누를 수도 있지 않나? 너무 깊게 생각하는건가? 그냥 넣던지.」 · 추천과 같음
-- leave-guard scope · 상황: shell-wide guard drew new musts two rounds in a row · 선택지 B in-page human leaves only ★ / A every path · 고른 것 「음? 추천으로하고」 · 추천과 같음
-- (묻지 않음) decisions handling · 상황: Claude had just announced "proceed with defaults, ask at the end" · 선택지 없음 · 고른 것 「판단 필요한건 그냥 멈춰 억지로 구현하지는 말고」 · 추천과 —
-- T-204 / T-205 · 상황: three review rounds found new gaps · 선택지 A split off ★ / B keep fixing here · 고른 것 「때어내.」 · 추천과 같음
-- ① Apply/Reset visibility · 선택지 always visible, enabled when changed ★ / shown only when changed · 고른 것 「야 1에 당연히 1번이지 이걸 질문이라고 한거? 어쨋든 하나라도 입력있으면 apply 뜨는거 아냐」 · 추천과 같음
-- ② leave prompt buttons · 선택지 [Discard][Keep editing] (Syncthing) ★ / [Apply][Discard][Cancel] (KDE) · 고른 것 「2번은 2가 좋아보이는데 적용하고, 디스카드 취소 둘중에 하나만 있으면 될것같은데?」 then 「그냥 3개 다 두는방향으로 하자.」 · 추천과 갈림
-- (묻지 않음) research partial Apply · 선택지 없음 · 고른 것 「옵션이 어떤건 Apply이고 어떤건 아닌걸 처음보는데 리서치 해봐.」 · 추천과 —
-- (지적) 「이딴식으로 하면 내가 알아? 너 그리고 내가 관례보고 제시하라고 내가 수천번 얘기했잖아.」 → every option must carry app + source (feedback logged)
-- connection-methods edit dialog (d) · 상황: research named (d) the convention default · 선택지 (d) dialog ★ / (c) Apply inside the card · 고른 것 「D가 맞아보이는데? 그냥 줄내림 말하는거야?」 then 「야 뭔가 괴상한데? 외계인이 만든 패턴같아. 이런 괴상한 건 본적이 없어.」 · 추천과 갈림 (rejected)
-- (묻지 않음) settings pattern by rule · 상황: user proposed page-wide Apply (「그냥 여기서 Apply 하면 전체적용이고 아니면 빠꾸 하는건 어떤관례임?」) · 선택지 없음 · 고른 것 「그냥 룰을 만들어」 · 추천과 — · 근거: 「우리 UI 꽤 쌓인거 있지 않음? 패턴을 정해서 그 방향으로 해야지 왜 자꾸 물어보는데?」
-Claude decided:
-- S59 merged to master (commit-tree, CI green on 91bb5c9e); follow-up branch took master clean.
-- Flake fixes root cause (T-200 global AskAlways forced in World::build; T-202 first window); T-203 no change; T-212 / T-213 tracked.
-- Draft lifetime = panel component state (any unmount discards) — kills the draft-cleanup review class; consistent with option B.
-- Timeout recovery: no outcome inference; ⑦ proposed [Close] only (still open).
-- ⑤ PC command deadline 10 s (docs/reference/llm-command-conventions.md shared 7 s / 10 s, ADR-0369).
-- PROTOCOL_VERSION stays 11 after the split (remaining wire changes are serde-default removals).
-Open (blockers / to ask — only after the settings rule exists; ask only what the rule does not settle, each option with app + source):
-- Settings UI rule content (page-wide Apply is the user's leaning) → then ③ revert label (KDE Reset / GNOME Cancel / Syncthing none — report §label), ④ Ignore lifetime (until daemon restart, cap 256, no list ★ vs Syncthing persisted list), ⑥ agents may ignore (open + caller logged ★), ⑦ timeout [Close] only ★ vs [Try again].
+- (묻지 않음) 진행 방식 · 상황: U1 uncommitted from the previous session, review/QA pending · 선택지 없음 · 고른 것 「진행은 쭉하고」 · 추천과 —
+- O14 leave prompt [Save] · 상황: review rounds 4 – 6 kept finding musts in the prompt's Save; user had chosen three buttons 2026-12-11 · 선택지 keep [Save] + conflict check / Cancel stops queued saves / one stop rule ★ / [Discard] [Cancel] only (Syncthing) · 고른 것 「해당 탭에서 벗어나면 저장할거냐 나와야지」 · 추천과 같음
+- O15 unanswered save vs pushed state · 상황: no PeerState revision, pushes and replies can cross, display-only (daemon state always correct) · 선택지 keep edits after a failed / unanswered Save (settings-ui rule 6) ★ / drop edits and show the daemon value / a revision counter · 고른 것 「save 실패해도 그냥 수정했던값 그대로 남으면 되는거 아님? 문제없으면 ㄱㄱ」 · 추천과 같음 (Claude's recommendation moved from the revision counter to "drop edits" to "keep edits" during the exchange) · 조건: 「문제없으면」
+- (묻지 않음) 문구 정리 · 상황: U7 scoped English only in the TRD · 선택지 없음 · 고른 것 「모든 작업 끝나고, 로컬키? 문구들 관례에 맞게 ai틱하지 않게 정리한번 해주면 될듯」 · 추천과 — (Korean rewritten too; TRD U7 note updated)
+- (묻지 않음) 핸드오프 시점 · 상황: U6 / U7 still running · 선택지 없음 · 고른 것 「아 다른 세션이었음. 여기는 하는거 다 하고 핸드오프해」 · 추천과 —
+Claude decided (grounds in TRD §7 M26 – M30, ADR-0511, ADR-0512, commit bodies):
+- ADR-0511: the Korean particle rule runs in t() and in the Sentence filler (t() only would never fire — the ko sites pass the literal {name}).
+- ADR-0512 (with the user's O14 / O15): one batched card, instant Name, in-page leave prompt with conflict check and sequential checked patches, a draft only while it differs from the latest pushed value, M26 run results carry text.
+- U3a: peerCommand deadline by elapsed time; outcome-unknown typed error; only peerCommand entries wait for their send on a disconnect (others refused at once, as before).
+- U4: per-row lock groups, shownWhile so a row's run outlives the row while the panel is mounted; focus moves to the nearest surviving knock row.
+- U6: [Close] is never held (TRD M9 amended); Remove outcomes go to the Edit dialog open for that PC, else the Other PCs section line.
+- U7: notice by button pressed; stateRequested wording kept (O24 / M12) with the rare refused-fallback imprecision recorded.
+Open (blockers / to ask):
+- Integrate to master (CI green first) — ask the user.
+- T-222 / PRD O12 narrowing (Edit [Remove] after no answer → [Close] only) — decision pending, main default built.
+- T-221 agent new-key question vs the operation chosen at approval; reply should name the operation.
+- T-220 React Flow English screen-reader text in the Korean UI.
+- T-204 / T-205 (state revision / ordering, split off 2026-12-10) — separate topic.
+- QA note (U7): the Add dialog shows a raw English daemon error for an invalid name ("Failed: INVALID_ARGUMENT: name: …") — not checked in Korean; not tracked yet.
 - Worktree cleanup (wt-modal, flake-probe) needs the user's OK.
 
-## Worker conversations to resume
-- Codex PRD+TRD review: session 01a25f66-c9b8-77f3-804b-b439379e6f4e (round 4 fresh call), last tokens used 100,678, verdict file was in the session scratchpad (codex-trd-verdict4.md — may be gone); target = trd-pc-link-followups.md; next = re-review draft 9 (delta from 6045dc7d).
-
 ## Stop conditions
-- Any user-visible behaviour not settled by the new settings rule or a cited convention: stop and ask (one item, scene first, every option sourced).
-- Before any home / real-network test: wait for 「테스트하자」 at home.
+- Before the master merge: ask the user.
+- Any home / real-network test: wait for 「테스트하자」 at home.
 
 ## Reference paths
-- docs/process/S37-multi-daemon/prd-pc-link-followups.md · trd-pc-link-followups.md (draft 8; §9 review record)
-- docs/research/settings-mixed-apply-scope-2026-12-11.md · settings-instant-switch-vs-apply-field-2026-12-09.md · pc-link-followups-conventions-2026-12-10.md
-- docs/process/S37-multi-daemon/questions-pc-link-followups.html (current PC tab mock with ①–⑦) · connection-methods-c-vs-d.html
-- docs/tracking.md T-204/T-205 (split off), T-212, T-213
+- docs/process/S37-multi-daemon/prd-pc-link-followups.md · trd-pc-link-followups.md (draft 18, all units Implemented; §7 decisions, §9 review record)
+- docs/decisions/0511-*.md · 0512-*.md (and 0506 – 0509)
+- docs/research/pc-link-copy-2026-12-14.md (copy decisions with sources)
+- docs/reference/settings-ui-conventions.md · failure-reporting-conventions.md (S37 exception)
+- docs/tracking.md T-220 – T-222 · docs/unverified-tests.md (home rows)
