@@ -1138,14 +1138,17 @@ async fn case09_slow_consumer_closed_others_unaffected() {
             .manager
             .write_stdin(id, &flood_block(block, BLOCK_LINES), InputOrigin::User)
             .unwrap();
-        // A closed good consumer ends the drain task, which drops the sender — that is the failure this case guards.
-        let seen =
-            tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
-                .await;
-        assert!(
-            matches!(seen, Ok(Ok(_))),
-            "the normal consumer must not be closed — it stopped confirming at block {block}"
-        );
+        // A closed good consumer ends the drain task, which drops the sender — one failure this case guards. The 30 s limit
+        //   catches the other: a fan-out that waits on the slow consumer's full queue stalls the good consumer (T-83).
+        match tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => panic!(
+                "the normal consumer must not be closed — its stream ended before block {block} was confirmed"
+            ),
+            Err(_) => panic!("the normal consumer did not confirm block {block} within 30 s"),
+        }
     }
     let mut good = drain_task
         .await
