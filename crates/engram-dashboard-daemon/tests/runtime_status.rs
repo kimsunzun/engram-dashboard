@@ -34,7 +34,8 @@ use engram_dashboard_daemon::conn_port::FrameFanout;
 use engram_dashboard_daemon::data_dir::DataLayout;
 use engram_dashboard_daemon::runtime_wiring::{
     start_runtime, DaemonRuntime, RuntimeBoot, RuntimeHandle, RuntimeNeeds, RuntimePaths,
-    FIXTURE_MARKER, NOT_STARTED, PREFETCH_ENV, RUNTIME_TOML, TEST_LOCK_ENV,
+    BUNDLE_DIR, FIXTURE_MARKER, HOST_LOCK_FILE, NOT_STARTED, PREFETCH_ENV, RUNTIME_TOML,
+    STORE_OVERLAPS_BUNDLE, TEST_LOCK_ENV,
 };
 use engram_dashboard_platform::os::runtime_platform_key;
 use engram_dashboard_protocol::{AgentEvent, RuntimeEntry, RuntimeSnapshot, RuntimeState};
@@ -772,6 +773,200 @@ fn a_missing_host_lock_is_unavailable_without_a_warning() {
             .any(|(_, text)| text.contains("runtime lock missing")),
         "one info line: {lines:?}"
     );
+}
+
+fn adapter_reason(snapshot: &serde_json::Value, adapter: &str) -> String {
+    snapshot["adapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["adapter"] == adapter)
+        .and_then(|row| row["entry"]["reason"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The exe path of a daemon unpacked into `install` (the folder is created; nothing else is put there).
+fn install_exe(install: &Path) -> PathBuf {
+    std::fs::create_dir_all(install).unwrap();
+    install.join("engram-dashboard-daemon.exe")
+}
+
+/// `RuntimeBoot` sets the bundle from the release flag (ADR-0516): a release whose install has no host lock fails Node, and
+/// a bundled-only adapter whose plugin lock is missing, with the reinstall reason; a checkout build in the same place
+/// leaves both `Unavailable` as before. Neither asks the server for anything.
+#[test]
+fn a_release_missing_its_locks_fails_with_the_reinstall_reason_where_a_checkout_build_is_unavailable(
+) {
+    let scratch = Scratch::new("release-no-lock");
+    let server = Server::start(|_| Reply::Status(404));
+    let exe = install_exe(&scratch.path("install"));
+    for (release, source, want) in [
+        (true, DemandSource::BundledOnly, "Failed"),
+        (false, DemandSource::MayDownload, "Unavailable"),
+    ] {
+        let layout = DataLayout::new(scratch.path(&format!("data-{release}")));
+        let mut boot = RuntimeBoot::installed(&layout, Some(&exe), release);
+        assert_eq!(boot.bundle.is_some(), release);
+        boot.base_url_override = Some(url::Url::parse(&server.base()).unwrap());
+        boot.ignore_env_proxy = true;
+        boot.demands_override = Some(vec![RuntimeDemand {
+            key: key("a"),
+            plugin_dir: scratch.path("plugin"),
+            lock: DemandLock::Missing,
+            source,
+        }]);
+        let handle = start_runtime(
+            RuntimePaths::of(&layout),
+            boot,
+            &DaemonRuntime::new(),
+            Arc::new(TwoConnections::default()),
+        );
+        handle.prefetch(RuntimeNeeds::default());
+        let status = wait_settled(&handle, &format!("release {release}"));
+        stop(&handle);
+        assert_eq!(status["node"]["state"], want, "{status}");
+        assert_eq!(adapter_state(&status, "a"), want, "{status}");
+        let node_reason = status["node"]["reason"].as_str().unwrap().to_owned();
+        let adapter_reason = adapter_reason(&status, "a");
+        if release {
+            assert!(node_reason.contains("reinstall"), "{status}");
+            assert!(adapter_reason.contains("reinstall"), "{status}");
+        } else {
+            assert_eq!(node_reason, NO_LOCK, "{status}");
+            assert_eq!(adapter_reason, NO_LOCK, "{status}");
+        }
+    }
+    assert_eq!(server.requests(), 0, "nothing downloaded");
+}
+
+/// A release whose `runtime/` folder is missing (an incomplete extraction) fails Node and its bundled-only adapter with the
+/// reinstall reason and never downloads them, though the host lock and the plugin lock are there.
+#[test]
+fn a_release_without_its_bundle_fails_the_built_ins_with_the_reinstall_reason_and_downloads_nothing(
+) {
+    let scratch = Scratch::new("release-no-bundle");
+    let server = Server::start(|_| Reply::Status(404));
+    let install = scratch.path("install");
+    let exe = install_exe(&install);
+    std::fs::write(
+        install.join(HOST_LOCK_FILE),
+        lock_text(&server.base(), b"never served"),
+    )
+    .unwrap();
+    let mut demand = registry_demand(&scratch.path("plugin"), &server.base(), b"never served");
+    demand.source = DemandSource::BundledOnly;
+    let layout = DataLayout::new(install.join("data"));
+    let mut boot = RuntimeBoot::installed(&layout, Some(&exe), true);
+    assert_eq!(
+        boot.bundle.as_deref(),
+        Some(install.join(BUNDLE_DIR).as_path())
+    );
+    assert!(!install.join(BUNDLE_DIR).exists());
+    boot.base_url_override = Some(url::Url::parse(&server.base()).unwrap());
+    boot.ignore_env_proxy = true;
+    boot.demands_override = Some(vec![demand]);
+    let handle = start_runtime(
+        RuntimePaths::of(&layout),
+        boot,
+        &DaemonRuntime::new(),
+        Arc::new(TwoConnections::default()),
+    );
+    handle.prefetch(RuntimeNeeds::default());
+    let status = wait_settled(&handle, "no bundle");
+    stop(&handle);
+    assert_eq!(status["node"]["state"], "Failed", "{status}");
+    assert!(
+        status["node"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("reinstall"),
+        "{status}"
+    );
+    assert_eq!(adapter_state(&status, "a"), "Failed", "{status}");
+    assert!(
+        adapter_reason(&status, "a").contains("reinstall"),
+        "{status}"
+    );
+    assert_eq!(server.requests(), 0, "nothing downloaded");
+}
+
+/// A release whose store would share files with its bundle does not start its store, and Node says why: the data folder is
+/// the install folder — with the bundle folder there or missing, or named relative to the working folder — or the data
+/// folder sits inside the bundle folder, missing (its install there, so one side resolves through the OS and the other
+/// cannot) or there with no store yet. The store never creates its root then.
+#[test]
+fn a_release_whose_store_overlaps_its_bundle_does_not_start_its_store() {
+    let scratch = Scratch::new("release-data-is-install");
+    let with_bundle = scratch.path("with-bundle");
+    std::fs::create_dir_all(with_bundle.join(BUNDLE_DIR)).unwrap();
+    let without_bundle = scratch.path("without-bundle");
+    let nested = scratch.path("nested");
+    let in_missing = scratch.path("in-missing-bundle");
+    std::fs::create_dir_all(&in_missing).unwrap();
+    let in_present = scratch.path("in-present-bundle");
+    std::fs::create_dir_all(in_present.join(BUNDLE_DIR).join("data")).unwrap();
+    // Relative to the working folder (the test's crate folder): created only if the guard failed, and removed below.
+    let relative = format!("engram-release-guard-{}", std::process::id());
+    let cwd = std::env::current_dir().unwrap();
+    let cases = [
+        (
+            "data = install, bundle there",
+            with_bundle.clone(),
+            DataLayout::new(&with_bundle),
+        ),
+        (
+            "data = install, bundle missing",
+            without_bundle.clone(),
+            DataLayout::new(&without_bundle),
+        ),
+        (
+            "store inside the bundle",
+            nested.clone(),
+            DataLayout::new(nested.join(BUNDLE_DIR)),
+        ),
+        (
+            "data inside the missing bundle of an existing install",
+            in_missing.clone(),
+            DataLayout::new(in_missing.join(BUNDLE_DIR).join("data")),
+        ),
+        (
+            "data inside the bundle, no store yet",
+            in_present.clone(),
+            DataLayout::new(in_present.join(BUNDLE_DIR).join("data")),
+        ),
+        (
+            "relative data = install",
+            cwd.join(&relative),
+            DataLayout::new(&relative),
+        ),
+    ];
+    for (what, install, layout) in cases {
+        let exe = install.join("engram-dashboard-daemon.exe");
+        let boot = RuntimeBoot::installed(&layout, Some(&exe), true);
+        let root = RuntimePaths::of(&layout).root;
+        let existed = root.exists();
+        let handle = start_runtime(
+            RuntimePaths::of(&layout),
+            RuntimeBoot {
+                ignore_env_proxy: true,
+                ..boot
+            },
+            &DaemonRuntime::new(),
+            Arc::new(TwoConnections::default()),
+        );
+        let exists = root.exists();
+        let _ = std::fs::remove_dir_all(cwd.join(&relative));
+        assert!(handle.store().is_none(), "{what}: no store");
+        let status = wire_status(&handle);
+        assert_eq!(status["node"]["state"], "Failed", "{what}: {status}");
+        assert_eq!(
+            status["node"]["reason"],
+            format!("{NOT_STARTED}: {STORE_OVERLAPS_BUNDLE}"),
+            "{what}: {status}"
+        );
+        assert_eq!(exists, existed, "{what}: the store made {root:?}");
+    }
 }
 
 /// A store that cannot start — a proxy setting the downloader refuses, a runtime folder that cannot be made — answers Node

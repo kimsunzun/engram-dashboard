@@ -86,7 +86,7 @@ impl UsageProbe for GatedProbe {
 }
 
 /// The usage cells tests take, in table order: each usage vendor key with the policy the daemon gives every registry prober
-/// ([`crate::harnesses::DEFAULT_USAGE_POLICY`] — what production cells hold until S52.6).
+/// ([`crate::harnesses::DEFAULT_USAGE_POLICY`] — what production cells hold until T-223).
 pub(crate) fn vendors() -> [(UsageVendorKey, UsagePolicy); 2] {
     engram_dashboard_agent::backend::usage_vendor_keys()
         .map(|key| (key, crate::harnesses::DEFAULT_USAGE_POLICY))

@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -29,13 +29,18 @@ use engram_dashboard_agent::runtime::store::{
 };
 use engram_dashboard_base::sync;
 use engram_dashboard_base::time::SystemClock;
+use engram_dashboard_platform::fs::{is_within, normalize_folder};
 use engram_dashboard_plugin_host::HarnessRegistry;
 
 use crate::conn_port::FrameFanout;
-use crate::data_dir::{find_install_root, DataLayout};
+use crate::data_dir::{install_root_of, DataLayout, RELEASE_BUILD};
 
 /// The host lock's name in the install folder.
 pub const HOST_LOCK_FILE: &str = "runtime.lock.toml";
+
+/// The release's built-in runtime bundle folder in the install folder (`scripts/build-release.ps1` `$RuntimeDirName`).
+// ADR-0516
+pub const BUNDLE_DIR: &str = "runtime";
 
 /// The daemon's runtime preference file in [`DataLayout::daemon_config_dir`].
 pub const RUNTIME_TOML: &str = "runtime.toml";
@@ -75,6 +80,9 @@ pub fn keep_fixture_marker() {
 pub struct RuntimeBoot {
     /// The host lock (`<install>/runtime.lock.toml`); `None` = the install folder is unknown — a build without one.
     pub host_lock: Option<PathBuf>,
+    /// The release's built-in runtime bundle (`<install>/runtime`, the store's `StoreConfig::bundle`); `None` = a checkout
+    /// run, which downloads.
+    pub bundle: Option<PathBuf>,
     /// False = install nothing: every entry is `Unavailable("prefetch off")` and no GC runs.
     pub prefetch: bool,
     /// `runtime.toml`'s `override_dir` — a copy of a store, checked by the store.
@@ -95,17 +103,31 @@ pub struct RuntimeBoot {
 }
 
 impl RuntimeBoot {
-    /// Production: the install's host lock and `layout`'s `runtime.toml` (a broken one = one warning and the defaults);
-    /// under `runtime-fixtures` the test environment variables too ([`RuntimeBoot::with_test_env`]).
+    /// Production: [`RuntimeBoot::installed`] for this exe and [`RELEASE_BUILD`]; under `runtime-fixtures` the test
+    /// environment variables too ([`RuntimeBoot::with_test_env`]).
     pub fn production(layout: &DataLayout) -> RuntimeBoot {
+        let exe = std::env::current_exe().ok();
+        let boot = RuntimeBoot::installed(layout, exe.as_deref(), RELEASE_BUILD);
+        #[cfg(feature = "runtime-fixtures")]
+        let boot = boot.with_test_env();
+        boot
+    }
+
+    /// The boot of a daemon at `exe` (`None` = its path is unknown): the host lock on its install root
+    /// ([`install_root_of`] — the exe's folder for a release), `layout`'s `runtime.toml` (a broken one = one warning and the
+    /// defaults), and for a release (`release`) the bundle beside the exe.
+    // ADR-0516
+    pub fn installed(layout: &DataLayout, exe: Option<&Path>, release: bool) -> RuntimeBoot {
         let settings = read_runtime_settings(&layout.daemon_config_dir().join(RUNTIME_TOML));
+        let root = exe.and_then(|exe| install_root_of(exe, release));
         let mut boot = RuntimeBoot::off();
-        boot.host_lock = find_install_root().map(|root| root.join(HOST_LOCK_FILE));
+        boot.host_lock = root.as_ref().map(|root| root.join(HOST_LOCK_FILE));
+        if release {
+            boot.bundle = root.map(|root| root.join(BUNDLE_DIR));
+        }
         boot.prefetch = true;
         boot.override_dir = settings.override_dir;
         boot.proxy = settings.proxy;
-        #[cfg(feature = "runtime-fixtures")]
-        let boot = boot.with_test_env();
         boot
     }
 
@@ -113,6 +135,7 @@ impl RuntimeBoot {
     pub fn off() -> RuntimeBoot {
         RuntimeBoot {
             host_lock: None,
+            bundle: None,
             prefetch: false,
             override_dir: None,
             proxy: ProxySettings::default(),
@@ -326,6 +349,15 @@ pub fn start_runtime(
 /// The error is its kind only: a [`FetchError`](engram_dashboard_agent::runtime::fetch::FetchError) names no value, and
 /// an I/O error is cut to its kind.
 fn build_store(paths: RuntimePaths, boot: RuntimeBoot) -> Result<RuntimeStore, String> {
+    // ADR-0516: the bundle is a source the store copies from and never writes into; a data folder that is the install
+    //   folder (or one placing the store inside the bundle, or the bundle inside the store) would make them share files.
+    if boot
+        .bundle
+        .as_deref()
+        .is_some_and(|bundle| overlapping(bundle, &paths.root))
+    {
+        return Err(STORE_OVERLAPS_BUNDLE.to_owned());
+    }
     let env_proxy = ProxySettings::from_env();
     #[cfg(feature = "runtime-fixtures")]
     let env_proxy = if boot.ignore_env_proxy {
@@ -345,8 +377,7 @@ fn build_store(paths: RuntimePaths, boot: RuntimeBoot) -> Result<RuntimeStore, S
         installer: Arc::new(NpmInstaller::new(fetcher)),
         clock: Arc::new(SystemClock),
         parent_env: std::env::vars_os().collect::<Vec<(OsString, OsString)>>(),
-        // ADR-0516: every run is a checkout run until the release flag lands.
-        bundle: None,
+        bundle: boot.bundle,
     };
     #[allow(unused_mut)]
     let mut seams = StoreSeams::default();
@@ -355,6 +386,39 @@ fn build_store(paths: RuntimePaths, boot: RuntimeBoot) -> Result<RuntimeStore, S
         seams.base_url = boot.base_url_override;
     }
     start_store(config, seams).map_err(|e| e.kind().to_string())
+}
+
+/// Why a release's store does not start when its store and its bundle overlap — the data folder is the install folder, or
+/// one of the two folders holds the other.
+pub const STORE_OVERLAPS_BUNDLE: &str = "the data folder overlaps this install's runtime folder";
+
+/// Whether `a` and `b` are one folder or one holds the other — both spelled by [`spelled`], compared whole components with
+/// case folded ([`is_within`]).
+fn overlapping(a: &Path, b: &Path) -> bool {
+    let (a, b) = (spelled(a), spelled(b));
+    is_within(&a, &b) || is_within(&b, &a)
+}
+
+/// One spelling for `path` whether or not it exists: made absolute against the working folder, its nearest existing ancestor
+/// resolved by the OS (links, case) with the missing rest appended, then the verbatim prefix the OS resolution adds dropped
+/// ([`normalize_folder`]) — so a path resolved through the OS and one that could not be compare in one form.
+fn spelled(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = Vec::new();
+    let mut existing = absolute.as_path();
+    let resolved = loop {
+        if let Ok(found) = std::fs::canonicalize(existing) {
+            break rest.iter().rev().fold(found, |dir, name| dir.join(name));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => break absolute.clone(),
+        }
+    };
+    normalize_folder(&resolved).unwrap_or(resolved)
 }
 
 /// The production downloader: `https` only, the OS trust store.

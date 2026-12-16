@@ -645,6 +645,13 @@ pub async fn run() -> Result<(), i32> {
     // ADR-0292
     let log_file = init_logging_and_panic_hook(&layout);
     runtime_wiring::keep_fixture_marker();
+    data_dir::keep_release_marker();
+    // ADR-0516: which runtime rules this daemon runs under — release anchors and bundled built-ins, or checkout downloads.
+    if data_dir::RELEASE_BUILD {
+        tracing::info!("runtime: release build");
+    } else {
+        tracing::info!("runtime: checkout build");
+    }
 
     // 1) data_dir creation + writability check.
     //    No fallback (ADR-0134 decision 4): an unwritable folder stops here; flowing elsewhere would give "I deleted the folder but the roster is alive".

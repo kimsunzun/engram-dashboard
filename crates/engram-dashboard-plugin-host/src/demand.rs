@@ -6,6 +6,8 @@
 //! - The keep set comes from every admitted plugin — not trusted, disabled or trap-disabled included — so switching a
 //!   plugin off never deletes its install.
 //! - A plugin whose manifest names no `chat.adapter` reads no lock.
+//! - A bundled plugin's demands (the built-in plugin's in a release) are bundled-only: the store takes them from the
+//!   release's bundle and never downloads them (ADR-0516).
 //! - An adapter whose `package.json` + `package-lock.json` were read is kept under its lockfile's hash. It is demanded as
 //!   `Locked` only when the pair passes the agent's `validate_npm_pair` against the plugin lock's registry; a refused
 //!   pair is demanded as `Failed` and reported as [`LockProblem::NpmRefused`], which does not block GC (its folder is
@@ -70,16 +72,16 @@ pub(crate) struct RuntimeScan {
     pub complete: bool,
 }
 
-/// Reads the locks of `plugins` — every admitted plugin as (manifest, folder, trusted), in scan order.
+/// Reads the locks of `plugins` — every admitted plugin as (manifest, folder, trusted, bundled), in scan order.
 pub(crate) fn read_runtime<'a>(
-    plugins: impl IntoIterator<Item = (&'a Manifest, &'a Path, bool)>,
+    plugins: impl IntoIterator<Item = (&'a Manifest, &'a Path, bool, bool)>,
 ) -> RuntimeScan {
     let mut scan = RuntimeScan {
         complete: true,
         ..RuntimeScan::default()
     };
-    for (manifest, folder, trusted) in plugins {
-        scan.add_plugin(manifest, folder, trusted);
+    for (manifest, folder, trusted, bundled) in plugins {
+        scan.add_plugin(manifest, folder, trusted, bundled);
     }
     scan
 }
@@ -91,7 +93,7 @@ enum LockRead {
 }
 
 impl RuntimeScan {
-    fn add_plugin(&mut self, manifest: &Manifest, folder: &Path, trusted: bool) {
+    fn add_plugin(&mut self, manifest: &Manifest, folder: &Path, trusted: bool, bundled: bool) {
         let adapters: BTreeSet<&str> = manifest
             .agent_harnesses
             .iter()
@@ -136,8 +138,11 @@ impl RuntimeScan {
                     key,
                     plugin_dir: folder.to_owned(),
                     lock,
-                    // ADR-0516: bundled-only marking comes with the release flag.
-                    source: DemandSource::MayDownload,
+                    source: if bundled {
+                        DemandSource::BundledOnly
+                    } else {
+                        DemandSource::MayDownload
+                    },
                 });
             }
         }

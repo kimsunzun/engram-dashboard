@@ -2,7 +2,7 @@
 //!   ([`crate::types::StatusSink::usage_observed`]).
 //!
 //! ★No vendor names · policy (cooldown · deadline) here★ — the policy is the built-in plugin's guest (its usage probe spec, since S52.3b)
-//! and the vendor keys stay in `backend/native.rs` until S52.6 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too —
+//! and the vendor keys stay in `backend/native.rs` until T-223 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too —
 //! upstream string tools ([`display_text`]·[`has_word`]) · abnormal-result grounds and upstream original text
 //! ([`UsageDetail`]·[`UpstreamText`]). The active-query seam
 //!   ([`UsageProbe`]·[`ProbeSpawner`]) and its real implementations ([`OsProbeSpawner`]·[`ScratchDir`]) are here too.

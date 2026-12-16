@@ -154,6 +154,8 @@ pub struct HarnessRegistry {
     listing_complete: bool,
     /// The admitted plugins' runtime locks, read on first use ([`HarnessRegistry::runtime_demands`]).
     runtime: OnceLock<RuntimeScan>,
+    /// The built-in plugin's demands are bundled-only ([`HarnessRegistry::with_bundled_builtin`]).
+    bundled_builtin: bool,
     /// Test seams, set before the load ([`HarnessRegistry::hold_loads`] · [`HarnessRegistry::delay_file_imports`]).
     #[cfg(feature = "test-support")]
     load_hold: OnceLock<LoadHold>,
@@ -303,6 +305,7 @@ impl HarnessRegistry {
             bearers,
             listing_complete,
             runtime: OnceLock::new(),
+            bundled_builtin: false,
             #[cfg(feature = "test-support")]
             load_hold: OnceLock::new(),
             #[cfg(feature = "test-support")]
@@ -588,8 +591,20 @@ impl HarnessRegistry {
         rows
     }
 
+    /// `bundled` = the run is a release: the built-in plugin's runtime demands are
+    /// [`DemandSource::BundledOnly`](engram_dashboard_agent::runtime::demand::DemandSource::BundledOnly) — taken from the
+    /// release's bundle, never downloaded. Without it every demand may download.
+    // ADR-0516
+    pub fn with_bundled_builtin(mut self, bundled: bool) -> Self {
+        self.bundled_builtin = bundled;
+        // The demands are read on first use; a read before this call is dropped so the next one carries the marking.
+        self.runtime = OnceLock::new();
+        self
+    }
+
     /// The adapters the trusted admitted plugins' manifests name — plugins in scan order, each plugin's adapters in key
-    /// order — each with what its plugin's lock says (ADR-0453: no install for a plugin whose code may not run).
+    /// order — each with what its plugin's lock says (ADR-0453: no install for a plugin whose code may not run) and whether
+    /// it may download ([`HarnessRegistry::with_bundled_builtin`]).
     // ADR-0469
     pub fn runtime_demands(&self) -> &[RuntimeDemand] {
         &self.runtime().demands
@@ -674,6 +689,7 @@ impl HarnessRegistry {
                             plugin.manifest.as_ref()?,
                             plugin.folder.as_path(),
                             plugin.trusted,
+                            plugin.builtin && self.bundled_builtin,
                         ))
                     }),
             )

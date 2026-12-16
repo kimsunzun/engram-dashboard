@@ -27,7 +27,7 @@ use engram_dashboard_plugin_host::{
 };
 
 use crate::control::registry::ControlRegistry;
-use crate::data_dir::{find_install_plugins_dir, holds_builtin_plugin, DataLayout};
+use crate::data_dir::{find_install_plugins_dir, holds_builtin_plugin, DataLayout, RELEASE_BUILD};
 
 /// The folders the scan reads: `<install>/plugins/` (its built-in plugin first; wins a taken id), then `<data>/plugins/`.
 pub fn plugin_folders(layout: &DataLayout) -> PluginFolders {
@@ -38,12 +38,18 @@ pub fn plugin_folders(layout: &DataLayout) -> PluginFolders {
     }
 }
 
-/// Reads every plugin manifest under `layout`'s plugin folders ([`scan_folders`]); an install folder without the built-in
-/// plugin is logged once, so the missing built-in harnesses are visible.
+/// Reads every plugin manifest under `layout`'s plugin folders ([`scan_plugins_in`] with [`RELEASE_BUILD`]).
 pub fn scan_plugins(layout: &DataLayout) -> HarnessRegistry {
-    let folders = plugin_folders(layout);
+    scan_plugins_in(&plugin_folders(layout), RELEASE_BUILD)
+}
+
+/// Reads every plugin manifest under `folders` ([`scan_folders`]); an install folder without the built-in plugin is
+/// logged once, so the missing built-in harnesses are visible. A release (`release`) marks the built-in plugin's runtime
+/// demands bundled-only.
+// ADR-0516
+fn scan_plugins_in(folders: &PluginFolders, release: bool) -> HarnessRegistry {
     warn_without_builtin(folders.install.as_deref());
-    scan_folders(&folders)
+    scan_folders(folders).with_bundled_builtin(release)
 }
 
 /// One warning when the install plugins folder `install` (`None` = unknown) does not hold the built-in plugin.
@@ -242,7 +248,7 @@ impl LiveBearers for DaemonBearers {
 
 /// The policy a registry prober reports until the first query has found its harness's own prober: the cooldown both
 /// built-in probers use and the longer of their timeouts. A cell takes its cooldown when the usage service is built
-/// (before any module loads), so a harness prober's own cooldown applies only once the usage wire is rewritten (S52.6);
+/// (before any module loads), so a harness prober's own cooldown applies only once the usage wire is rewritten (T-223);
 /// its timeout applies from the first query on ([`PortUsageProbe::query`]).
 pub(crate) const DEFAULT_USAGE_POLICY: UsagePolicy = UsagePolicy {
     cooldown: Duration::from_secs(900),
@@ -418,6 +424,61 @@ mod tests {
                 harness("codex")
             ),
         );
+    }
+
+    /// A release missing its `plugins/` folder (ADR-0516): its install plugins folder is still the one beside the exe —
+    /// never the repository's —, the missing built-in plugin is warned about, and there is no built-in harness and no
+    /// runtime demand, so nothing downloads.
+    #[test]
+    fn a_release_without_its_plugins_folder_warns_and_has_no_builtin_harnesses_or_demands() {
+        let root = temp("release-no-plugins");
+        let exe = root.join("install").join("engram-dashboard-daemon.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let folders = PluginFolders {
+            install: crate::data_dir::install_plugins_dir_of(&exe, true),
+            data: root.join("data").join("plugins"),
+            data_root: root.join("data"),
+        };
+        assert_eq!(folders.install, Some(root.join("install").join("plugins")));
+        let (registry, loud) = crate::log_capture::capture_loud(|| scan_plugins_in(&folders, true));
+        assert!(
+            loud.iter()
+                .any(|line| line.contains("built-in agent harness plugin missing")),
+            "{loud:?}"
+        );
+        for id in RESERVED_IDS {
+            assert!(registry.get(id).is_none(), "{id}");
+        }
+        assert!(registry.runtime_demands().is_empty());
+        drop(registry);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A release marks the built-in plugin's runtime demands bundled-only; a checkout build leaves them free to download.
+    // ADR-0516
+    #[test]
+    fn only_a_release_marks_the_builtin_plugins_demands_bundled_only() {
+        use engram_dashboard_agent::runtime::demand::DemandSource;
+        let root = temp("bundled-marking");
+        write_builtin(&root, "");
+        let folders = PluginFolders {
+            install: Some(install(&root)),
+            data: root.join("plugins"),
+            data_root: root.clone(),
+        };
+        for (release, want) in [
+            (true, DemandSource::BundledOnly),
+            (false, DemandSource::MayDownload),
+        ] {
+            let registry = scan_plugins_in(&folders, release);
+            let sources: Vec<DemandSource> = registry
+                .runtime_demands()
+                .iter()
+                .map(|d| d.source)
+                .collect();
+            assert_eq!(sources, [want, want], "release {release}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The adapter hands the registry's icon on as is: harnesses naming one file share one allocation, and nothing is

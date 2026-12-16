@@ -505,11 +505,12 @@ jobs:
         run: cargo test --locked --target-dir ../../target/wasm
 
   # ── Format + isolation gates ───────────────────────────────────────────────────────
-  # No compiling, so it finishes fast in parallel with the backend job (the cargo tree gates only resolve dependencies).
+  # Runs in parallel with the backend job. The cargo tree gates only resolve dependencies; the one compile is the runtime-bundle
+  #   builder near the end (ADR-0516), which the third-party notice gate after it reads.
   gates:
     name: fmt + isolation gates
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1940,10 +1941,46 @@ jobs:
         shell: bash
         run: npm ci
 
-      # ADR-0294
+      # ── The built-in runtime bundle (ADR-0516 decision 11) — the release's runtime/, built on every push so that a lock bump that breaks
+      #   the offline install fails here, not after a tag. The output is cached under a key over everything that can change it
+      #   (scripts/runtime-bundle-cache-key.mjs: the locks, the npm pairs, Cargo.lock, rust-toolchain.toml and the sources of the
+      #   builder's workspace crates, derived from cargo metadata) plus the runner OS and architecture. A miss builds it (the builder
+      #   checks its own output before publishing it); a hit runs only the self-check on the cached copy. The release job builds it
+      #   cold through build-release.ps1 instead.
+      - name: 'runtime bundle: cache key'
+        id: bundle-key
+        shell: bash
+        run: |
+          key=$(node scripts/runtime-bundle-cache-key.mjs)
+          if [ -z "$key" ]; then echo "FAIL — the runtime bundle cache key is empty"; exit 1; fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: 'runtime bundle: restore the cached output'
+        id: bundle-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/runtime-bundle
+          key: runtime-bundle-${{ runner.os }}-${{ runner.arch }}-${{ steps.bundle-key.outputs.key }}
+
+      - name: 'runtime bundle: build the builder (cargo build --bin runtime-bundle)'
+        shell: bash
+        run: cargo build --locked --release -p engram-dashboard-agent --bin runtime-bundle
+
+      # Downloads Node.js and the adapters' npm packages (verified against the locks) — nodejs.org and registry.npmjs.org.
+      - name: 'runtime bundle: build and self-check (cache miss)'
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: target/release/runtime-bundle build --out "$RUNNER_TEMP/runtime-bundle"
+
+      - name: 'runtime bundle: self-check the cached output (cache hit)'
+        if: steps.bundle-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: target/release/runtime-bundle check "$RUNNER_TEMP/runtime-bundle"
+
+      # ADR-0294 · ADR-0516: the second argument is the bundle — its Node.js and adapter npm packages are in the notice the release ships.
       - name: 'Gate: third-party license notice generates (output discarded)'
         shell: bash
-        run: node scripts/gen-third-party-licenses.mjs "$RUNNER_TEMP/THIRD_PARTY_LICENSES.txt"
+        run: node scripts/gen-third-party-licenses.mjs "$RUNNER_TEMP/THIRD_PARTY_LICENSES.txt" "$RUNNER_TEMP/runtime-bundle"
 
   # ── Frontend ───────────────────────────────────────────────────────────────────
   frontend:
@@ -2155,7 +2192,7 @@ jobs:
           fi
           echo "PASS — toolchain $actual matches rust-toolchain.toml"
 
-      # Called by stage (0) of build-release.ps1 (third-party notice generation). It is only downloaded and unpacked here, not run.
+      # Called by stage (0.2) of build-release.ps1 (third-party notice generation). It is only downloaded and unpacked here, not run.
       # The same body as the gates job's step of the same name — change one, change both (the pinned values are in the top-level env).
       # ADR-0294
       - name: Install cargo-about (pinned, checksum-verified)
@@ -2213,7 +2250,7 @@ jobs:
       # process exit code. $ErrorActionPreference does not catch native exit codes, so there is an explicit check too.
       #
       # Why -OutDir is given: the staging folder name becomes the zip's root folder name. Staging into a folder with the version in its name
-      # means that when users unzip it, the 3 exes + runtime.lock.toml + prompts/ · builtin/ · plugins/ land together in one folder
+      # means that when users unzip it, the 3 exes + runtime.lock.toml + prompts/ · builtin/ · plugins/ · runtime/ land together in one folder
       # (= ADR-0100 co-location does not break in the user's hands).
       - name: Package portable release (scripts/build-release.ps1)
         shell: pwsh

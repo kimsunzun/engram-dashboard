@@ -292,7 +292,7 @@ fn a_builtin_harness_serves_both_modes_from_the_plugin() {
             .expect("a view");
         assert_eq!(view.backend(), id);
         // The guest's prober reports the policy the usage golden pins (the daemon's default usage policy is tied to the
-        //   same values — daemon `harnesses` tests) and the key the usage wire maps this id's word to (S52.6).
+        //   same values — daemon `harnesses` tests) and the key the usage wire maps this id's word to (T-223).
         let probe = harness
             .usage_probe(&ctx())
             .expect("answered")

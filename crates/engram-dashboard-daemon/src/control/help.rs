@@ -224,7 +224,8 @@ impl HelpSource {
     }
 
     /// The production constructor — anchored at the install location (`data_dir::find_install_root`). In a release that
-    /// is the exe folder, and `prompts/` ships beside it (ADR-0100).
+    /// is the exe folder wherever it sits, and `prompts/` ships beside it (ADR-0100 · ADR-0516); a checkout build reads
+    /// the repository's.
     pub fn from_install_root() -> Self {
         match crate::data_dir::find_install_root() {
             Some(root) => Self::new(root),

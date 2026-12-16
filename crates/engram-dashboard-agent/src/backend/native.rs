@@ -4,7 +4,7 @@
 //! [`NativeHarnesses`] is the port for assemblies that scan no plugin folder — it admits no harness id.
 //!
 //! ★The one place outside the plugin host that names a built-in harness★: the usage vendor keys below (with `pub mod` in
-//!   `backend/mod.rs`), kept until the usage wire is rewritten (S52.6).
+//!   `backend/mod.rs`), kept until the usage wire is rewritten (T-223).
 // ADR-0004
 // ADR-0441
 
@@ -34,7 +34,7 @@ pub fn program_handle() -> HarnessHandle {
 }
 
 /// The usage vendor keys of the built-in harnesses — the table behind [`super::usage_vendor_keys`]. The probers are the
-///   built-in plugin's (daemon `harnesses::usage_probes`); only the usage wire's vendor words stay here until S52.6. Each word
+///   built-in plugin's (daemon `harnesses::usage_probes`); only the usage wire's vendor words stay here until T-223. Each word
 ///   is the wire's backend word (`AgentBackendKind` lowercase).
 // ADR-0441
 pub(crate) fn usage_vendor_keys() -> [UsageVendorKey; 2] {

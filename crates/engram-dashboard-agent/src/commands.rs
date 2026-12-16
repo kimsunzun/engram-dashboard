@@ -2970,7 +2970,7 @@ fn verb_usage_refresh(
 }
 
 /// A harness without a field — the same code (`NOT_FOUND`) as the same absence of wire ⟳ (`no_usage_text` of daemon
-/// `connection_core`); the wire's sentence still says "backend" until S52.6 rewrites the usage wire.
+/// `connection_core`); the wire's sentence still says "backend" until T-223 rewrites the usage wire.
 fn no_usage_limits(id: &str) -> CommandError {
     CommandError::not_found(format!(
         "this daemon keeps no usage limits for harness '{id}'"

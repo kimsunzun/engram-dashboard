@@ -153,62 +153,87 @@ pub fn ensure_data_dir_writable(dir: &Path) -> Result<(), DataDirUnwritable> {
     })
 }
 
-/// The **install / repo root** resolved from the exe, as an absolute path (any build mode) — the trusted base the
-/// daemon joins relative install resources onto (`HelpSource::from_install_root` reads the `prompts/` help text from
-/// it; [`find_builtin_dir`] resolves on the same anchor).
-///
-/// Resolution (same shape as the debug/release split of `default_data_dir`):
-///   - walk up from the exe to the workspace root (`.git` or a `Cargo.toml` with `[workspace]`) and take it (dev:
-///     `<repo>` — any exe under target/debug converges on the repo root);
-///   - no root found → the exe's folder (release: the bundled exes are co-located, and so are the resources);
-///   - the exe path cannot be read → `None` (the caller decides — `engram help` then reads only an absolute
-///     `ENGRAM_HELP_FILE`).
-/// ★Absolute★: `current_exe` returns an absolute path and the walk-up / parent keep it absolute.
-pub fn find_install_root() -> Option<PathBuf> {
-    install_root_of(&std::env::current_exe().ok()?)
+/// Whether this daemon was built as a release: `scripts/build-release.ps1` sets `ENGRAM_RELEASE_BUILD` around the daemon's
+/// cargo call only. The one reader of that variable — the anchor-picking functions take it as their `release` argument.
+// ADR-0516
+pub const RELEASE_BUILD: bool = option_env!("ENGRAM_RELEASE_BUILD").is_some();
+
+/// The bytes a release daemon exe holds and a checkout one does not: `scripts/build-release.ps1` reads this value from
+/// this file and refuses to package a daemon without it, on the build output and on the release copy.
+// ADR-0516
+pub(crate) const RELEASE_MARKER: &str =
+    "engram-release-build-marker:092bc997-d244-4e3a-98e8-3a6a713f460f";
+
+/// [`RELEASE_MARKER`] as a static, read through `black_box` at start ([`keep_release_marker`]) so the linker keeps it.
+static KEPT_RELEASE_MARKER: &str = RELEASE_MARKER;
+
+/// Keeps [`RELEASE_MARKER`] in a release exe; in a checkout one the branch is constant-false and no copy is emitted.
+/// Called once at start.
+pub(crate) fn keep_release_marker() {
+    if RELEASE_BUILD {
+        std::hint::black_box(KEPT_RELEASE_MARKER.as_bytes());
+    }
 }
 
-fn install_root_of(exe: &Path) -> Option<PathBuf> {
-    if let Some(root) = find_workspace_root(exe) {
-        return Some(root);
+/// The **install / repo root** of this exe as an absolute path — the trusted base the daemon joins relative install
+/// resources onto (`HelpSource::from_install_root` reads the `prompts/` help text from it; [`find_builtin_dir`] and the
+/// host lock resolve on the same anchor): [`install_root_of`] with [`RELEASE_BUILD`]. `None` = the exe path cannot be
+/// read (the caller decides — `engram help` then reads only an absolute `ENGRAM_HELP_FILE`).
+/// ★Absolute★: `current_exe` returns an absolute path and the walk-up / parent keep it absolute.
+pub fn find_install_root() -> Option<PathBuf> {
+    install_root_of(&std::env::current_exe().ok()?, RELEASE_BUILD)
+}
+
+/// `exe`'s install root. A release (`release`) = the exe's folder, wherever it sits — a release never reads a checkout's
+/// files. A checkout build = the workspace root above the exe (`.git` or a `Cargo.toml` with `[workspace]` — any exe
+/// under `target\` converges on the repo root), else the exe's folder. `None` = `exe` has no parent.
+// ADR-0516
+pub(crate) fn install_root_of(exe: &Path, release: bool) -> Option<PathBuf> {
+    if !release {
+        if let Some(root) = find_workspace_root(exe) {
+            return Some(root);
+        }
     }
     exe.parent().map(|p| p.to_path_buf())
 }
 
 /// The distribution's built-in asset folder (`engram/…` — the asset library's `builtin_dir` value):
-/// `<install root>\builtin`, on the same anchor as [`find_install_root`] — the repo root for a dev build, the exe's
-/// folder for a release (the release zip puts `builtin\` beside the exes). An install resource, not data, so
-/// `ENGRAM_DATA_DIR` does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked
-/// (the asset library stands in for what it cannot read).
+/// `<install root>\builtin`, on the anchor of [`find_install_root`] — the exe's folder for a release (the release zip puts
+/// `builtin\` beside the exes), the repo root for a checkout build. An install resource, not data, so `ENGRAM_DATA_DIR`
+/// does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked (the asset library
+/// stands in for what it cannot read).
 // ADR-0092
 // ADR-0361
 // ADR-0368
 // TRD S25 step-17
 pub fn find_builtin_dir() -> Option<PathBuf> {
-    builtin_dir_of(&std::env::current_exe().ok()?)
+    builtin_dir_of(&std::env::current_exe().ok()?, RELEASE_BUILD)
 }
 
-fn builtin_dir_of(exe: &Path) -> Option<PathBuf> {
-    install_root_of(exe).map(|root| root.join(BUILTIN_DIR))
+fn builtin_dir_of(exe: &Path, release: bool) -> Option<PathBuf> {
+    install_root_of(exe, release).map(|root| root.join(BUILTIN_DIR))
 }
 
-/// The install folder's agent harness plugins, where the built-in plugin lives: `<exe folder>\plugins` when it holds the
-/// built-in plugin's folder (a release — `scripts/build-release.ps1` ships it beside the exes — wherever it is
-/// unpacked); else `<repo>\plugins` for a dev build — an exe in a cargo output folder under `<workspace root>\target\`
-/// ([`find_workspace_root`]'s walk-up, [`in_cargo_output`]); else `<exe folder>\plugins`. Unlike `builtin` and `prompts`, a release unpacked inside a checkout never walks
-/// up — a copy missing its own built-in plugin has no claude or codex rather than trusting an ancestor's. `None` = the
-/// exe path cannot be read; whether the chosen folder exists is not checked (a missing one holds no plugins —
-/// [`holds_builtin_plugin`] lets the daemon say so).
+/// The install folder's agent harness plugins, where the built-in plugin lives: [`install_plugins_dir_of`] with
+/// [`RELEASE_BUILD`]. `None` = the exe path cannot be read; whether the chosen folder exists is not checked (a missing one
+/// holds no plugins — [`holds_builtin_plugin`] lets the daemon say so).
 // ADR-0436
 // ADR-0439
-// ADR-0453: the built-in plugin runs without asking, so only the dev layout may reach a folder outside the exe's own.
 pub fn find_install_plugins_dir() -> Option<PathBuf> {
-    install_plugins_dir_of(&std::env::current_exe().ok()?)
+    install_plugins_dir_of(&std::env::current_exe().ok()?, RELEASE_BUILD)
 }
 
-fn install_plugins_dir_of(exe: &Path) -> Option<PathBuf> {
+/// `exe`'s install plugins folder. A release (`release`) = `<exe folder>\plugins`, whether or not it is there. A checkout
+/// build = `<exe folder>\plugins` when it holds the built-in plugin's folder; else `<repo>\plugins` for an exe in a cargo
+/// output folder under `<workspace root>\target\` ([`find_workspace_root`]'s walk-up, [`in_cargo_output`]); else
+/// `<exe folder>\plugins` — unlike its `builtin` and `prompts`, a checkout build outside a cargo output never walks up, so a
+/// copy missing its own built-in plugin has no claude or codex rather than trusting an ancestor's. `None` = `exe` has no
+/// parent.
+// ADR-0453: the built-in plugin runs without asking, so only the dev layout may reach a folder outside the exe's own.
+// ADR-0516
+pub(crate) fn install_plugins_dir_of(exe: &Path, release: bool) -> Option<PathBuf> {
     let beside = exe.parent()?.join(PLUGINS_DIR);
-    if holds_builtin_plugin(&beside) {
+    if release || holds_builtin_plugin(&beside) {
         return Some(beside);
     }
     match find_workspace_root(exe) {
@@ -702,7 +727,7 @@ mod tests {
         std::fs::create_dir_all(&deps).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
 
-        let got = builtin_dir_of(&deps.join("engram-dashboard-daemon.exe")).unwrap();
+        let got = builtin_dir_of(&deps.join("engram-dashboard-daemon.exe"), false).unwrap();
         assert_eq!(got, root.join("builtin"));
 
         let _ = std::fs::remove_dir_all(&root);
@@ -711,11 +736,11 @@ mod tests {
     // Assumes no `.git` / `[workspace]` marker above the temp dir, as find_workspace_root_none_when_no_marker does —
     // with TEMP inside a checkout the walk-up finds that checkout and this test fails.
     #[test]
-    fn a_release_finds_builtin_beside_the_exe() {
+    fn a_checkout_build_with_no_workspace_above_finds_builtin_beside_the_exe() {
         let root = unique_tmp("builtin-release");
         std::fs::create_dir_all(&root).unwrap();
 
-        let got = builtin_dir_of(&root.join("engram-dashboard-daemon.exe")).unwrap();
+        let got = builtin_dir_of(&root.join("engram-dashboard-daemon.exe"), false).unwrap();
         assert_eq!(
             got,
             root.join("builtin"),
@@ -798,11 +823,14 @@ mod tests {
     ///   of exactly those files (the module aside — the scan does not read it) is scanned as the daemon scans its install
     ///   folder: every adapter the manifest names is demanded locked, with no lock issue. A file the plugin host reads that
     ///   the list leaves out fails here; in a release it failed every built-in chat spawn ("no runtime.lock.toml in this
-    ///   build"). A text check of the script plus a scan of the files it names — the copy itself runs only in a release build.
+    ///   build"). Scanned as a release scans it, every demand is bundled-only and its adapter's archive is among
+    ///   `$ExpectedRuntimeFiles` — the release demands no more than its bundle ships. A text check of the script plus a scan
+    ///   of the files it names — the copy itself runs only in a release build.
     // ADR-0469
+    // ADR-0516
     #[test]
     fn a_layout_of_the_release_script_files_holds_every_runtime_lock_the_store_reads() {
-        use engram_dashboard_agent::runtime::demand::DemandLock;
+        use engram_dashboard_agent::runtime::demand::{DemandLock, DemandSource};
         use engram_dashboard_agent::runtime::lock::HostLock;
         use engram_dashboard_plugin_host::{HarnessRegistry, PluginFolders, Trust};
 
@@ -845,7 +873,8 @@ mod tests {
                 data_root: data,
             },
             Trust::BuiltinOnly,
-        );
+        )
+        .with_bundled_builtin(true);
         let demands = registry.runtime_demands().to_vec();
         let issues = registry.lock_errors().to_vec();
         let complete = registry.scan_complete();
@@ -854,21 +883,233 @@ mod tests {
         assert!(issues.is_empty(), "the layout's lock issues: {issues:?}");
         assert!(complete, "every lock and npm file of the layout was read");
         assert!(!demands.is_empty(), "the built-in manifest names adapters");
+        // ADR-0516: a release demands only what its bundle ships — each demand is bundled-only, and the archive of its exact
+        //   lock is among the runtime files the script ships.
+        let bundled = quoted("$ExpectedRuntimeFiles");
         for demand in &demands {
-            assert!(
-                matches!(demand.lock, DemandLock::Locked { .. }),
-                "{:?}: {:?}",
-                demand.key,
-                demand.lock
+            let DemandLock::Locked { lock_hash, .. } = &demand.lock else {
+                panic!("{:?}: {:?}", demand.key, demand.lock);
+            };
+            assert_eq!(demand.source, DemandSource::BundledOnly, "{:?}", demand.key);
+            let archive = format!(
+                "adapters/{}/{}-{}.tar.gz",
+                demand.key.plugin(),
+                demand.key.adapter(),
+                lock_hash.folder_name()
             );
+            assert!(bundled.contains(&archive), "{archive} not in {bundled:?}");
         }
     }
 
-    /// The folder beside the exe wins whenever it holds the built-in plugin — a portable release unpacked even under a
-    /// checkout's `target\`; without one only a dev build (an exe in a cargo profile folder under `<repo>\target\` — one
-    /// holding `.cargo-lock` — or a folder below it, as cargo 1.100 lays a target out) walks up to the repository's
-    /// plugins; a copy elsewhere under `target\` does not, and a release unpacked elsewhere in a checkout (`launch\release`
-    /// of `launch\build.bat`) keeps the folder beside its exes — never the repository's copy (ADR-0453).
+    /// The repository's script text squashed of whitespace, for step checks that ignore layout.
+    fn squashed_release_script() -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::fs::read_to_string(root.join("scripts/build-release.ps1")).unwrap();
+        script.split_whitespace().collect()
+    }
+
+    /// The release ships the built-in runtime bundle as `runtime/` (`$RuntimeDirName` = the daemon's `BUNDLE_DIR`) holding
+    /// exactly `$ExpectedRuntimeFiles`: the builder's `bundle.toml`, the Node.js archive the host lock pins for `win-x64` (the
+    /// only distribution) and one archive per adapter the built-in plugin's lock names, under the first 12 hex digits of its
+    /// lockfile's SHA-256 — the names the builder writes. A lock bump fails here until the literal list is edited. The
+    /// script checks the builder's output against the list, copies those files and its tripwire compares `runtime/` too.
+    // ADR-0516
+    #[test]
+    fn the_release_script_ships_the_runtime_bundle_files_the_locks_name() {
+        use engram_dashboard_agent::runtime::layout::LockHash;
+        use engram_dashboard_agent::runtime::lock::{HostLock, PluginLock};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::fs::read_to_string(root.join("scripts/build-release.ps1")).unwrap();
+        assert_eq!(
+            script_values(&script, "$RuntimeDirName"),
+            [crate::runtime_wiring::BUNDLE_DIR]
+        );
+        let read = |path: PathBuf| std::fs::read_to_string(&path).unwrap();
+        let host =
+            HostLock::parse(&read(root.join(crate::runtime_wiring::HOST_LOCK_FILE))).unwrap();
+        let plugin = root
+            .join(PLUGINS_DIR)
+            .join(engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER);
+        let id = engram_dashboard_plugin_host::manifest::parse_manifest(&read(
+            plugin.join("plugin.toml"),
+        ))
+        .unwrap()
+        .id;
+        let lock = PluginLock::parse(&read(plugin.join("runtime.lock.toml"))).unwrap();
+        let mut want = vec![
+            "bundle.toml".to_owned(),
+            host.artifacts["win-x64"].file.clone(),
+        ];
+        for (name, adapter) in &lock.adapters {
+            let lockfile =
+                std::fs::read(plugin.join(&adapter.dir).join("package-lock.json")).unwrap();
+            let folder = LockHash::of(&lockfile).folder_name();
+            want.push(format!("adapters/{id}/{name}-{folder}.tar.gz"));
+        }
+        assert_eq!(script_values(&script, "$ExpectedRuntimeFiles"), want);
+        let squashed = squashed_release_script();
+        for step in [
+            "$bundleProblems=@(Compare-ReleaseTree$BundleOut$ExpectedRuntimeFiles'runtimebundle')",
+            "$ReleaseRuntime=Join-Path$ReleaseDir$RuntimeDirName",
+            "foreach($fin$ExpectedRuntimeFiles){$dest=Join-Path$ReleaseRuntime$f",
+            "Copy-Item-LiteralPath(Join-Path$BundleOut$f)-Destination$dest}",
+            "$ExpectedTopDirs=@('prompts',$BuiltinDirName,$PluginsDirName,$RuntimeDirName)",
+            "$errors+=@(Compare-ReleaseTree$ReleaseRuntime$ExpectedRuntimeFiles'runtime')",
+        ] {
+            assert!(squashed.contains(step), "build-release.ps1 lacks: {step}");
+        }
+    }
+
+    /// `ENGRAM_RELEASE_BUILD` is set by `build-release.ps1` alone, around the daemon's cargo call alone: saved, set, the
+    /// daemon built, then restored or removed in a `finally` — so neither the caller's shell nor a later step keeps it — and
+    /// no other script or workflow names it.
+    // ADR-0516
+    #[test]
+    fn the_release_flag_is_set_only_around_the_daemon_build_and_named_by_no_other_script() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let block = "$previousReleaseFlag=$env:ENGRAM_RELEASE_BUILDtry{$env:ENGRAM_RELEASE_BUILD='1'\
+            &cargobuild--release--manifest-path(Join-Path$ProjectRoot'Cargo.toml')--target-dir$ReleaseDistDir`\
+            -pengram-dashboard-daemon--binengram-dashboard-daemon}finally{if($null-eq$previousReleaseFlag)\
+            {Remove-ItemEnv:ENGRAM_RELEASE_BUILD-ErrorActionSilentlyContinue}else{$env:ENGRAM_RELEASE_BUILD=$previousReleaseFlag}}";
+        let block: String = block.split_whitespace().collect();
+        assert!(
+            squashed_release_script().contains(&block),
+            "build-release.ps1 lacks: {block}"
+        );
+        let script = std::fs::read_to_string(root.join("scripts/build-release.ps1")).unwrap();
+        let code: String = script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect();
+        assert_eq!(
+            code.matches("ENGRAM_RELEASE_BUILD").count(),
+            block.matches("ENGRAM_RELEASE_BUILD").count(),
+            "the variable appears in build-release.ps1's code only inside the daemon's step"
+        );
+
+        // The repository's own files there — tracked, or new and not ignored; build output such as `launch\release` is not.
+        let listed = std::process::Command::new("git")
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+            ])
+            .args(["package.json", "scripts", ".github", "launch"])
+            .current_dir(&root)
+            .output()
+            .expect("git runs");
+        assert!(listed.status.success(), "git ls-files: {listed:?}");
+        let files: Vec<PathBuf> = String::from_utf8(listed.stdout)
+            .unwrap()
+            .split('\0')
+            .filter(|rel| !rel.is_empty())
+            .map(|rel| root.join(rel))
+            .collect();
+        assert!(
+            files
+                .iter()
+                .any(|path| path.ends_with("scripts/build-release.ps1")),
+            "the listing holds the release script"
+        );
+        let naming: Vec<&PathBuf> = files
+            .iter()
+            .filter(|path| !path.ends_with("scripts/build-release.ps1"))
+            .filter(|path| {
+                std::fs::read(path).is_ok_and(|bytes| {
+                    String::from_utf8_lossy(&bytes).contains("ENGRAM_RELEASE_BUILD")
+                })
+            })
+            .collect();
+        assert!(naming.is_empty(), "{naming:?}");
+    }
+
+    /// The daemon and the CLI are built into and copied from the `release-dist` cargo output and the shell from
+    /// `$TargetRel`, each exe checked in its own folder; the daemon must hold `RELEASE_MARKER` — the script reads the value
+    /// from this file — on the build output and on the release copy, so a checkout daemon never ships.
+    // ADR-0516
+    #[test]
+    fn the_release_script_takes_the_daemon_and_the_cli_from_release_dist_and_requires_the_release_marker(
+    ) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let squashed = squashed_release_script();
+        for step in [
+            "$ReleaseDistDir=Join-Path$TargetDir'release-dist'",
+            "$ExeSourceDirs=@{'engram-dashboard.exe'=$TargetRel;'engram-dashboard-daemon.exe'=$ReleaseDistRel;'engram.exe'=$ReleaseDistRel}",
+            "--target-dir$ReleaseDistDir`-pengram-dashboard-cli--binengram",
+            "--target-dir$ReleaseDistDir`-pengram-dashboard-agent--binruntime-bundle",
+            "foreach($exein$ExpectedExes){$p=Join-Path$ExeSourceDirs[$exe]$exe",
+            "foreach($exein$ExpectedExes){Copy-Item(Join-Path$ExeSourceDirs[$exe]$exe)$ReleaseDir}",
+            "$DataDirSrc=Join-Path$ProjectRoot'crates/engram-dashboard-daemon/src/data_dir.rs'",
+            "'constRELEASE_MARKER:&str=\\s*\"([^\"]+)\";'",
+            "Assert-NoFixtureMarker(Join-Path$ReleaseDistRel'engram-dashboard-daemon.exe')",
+            "Assert-ReleaseMarker(Join-Path$ReleaseDistRel'engram-dashboard-daemon.exe')",
+            "Assert-NoFixtureMarker(Join-Path$ReleaseDir'engram-dashboard-daemon.exe')",
+            "Assert-ReleaseMarker(Join-Path$ReleaseDir'engram-dashboard-daemon.exe')",
+        ] {
+            assert!(squashed.contains(step), "build-release.ps1 lacks: {step}");
+        }
+        assert!(
+            !squashed.contains("Join-Path$TargetRel'engram-dashboard-daemon.exe'"),
+            "no daemon check left on $TargetRel"
+        );
+        // The script's pattern: the declaration, then whitespace, then the quoted value.
+        let source =
+            std::fs::read_to_string(root.join("crates/engram-dashboard-daemon/src/data_dir.rs"))
+                .unwrap();
+        let (_, after) = source
+            .split_once("const RELEASE_MARKER: &str =")
+            .expect("the declaration");
+        assert!(
+            after
+                .trim_start()
+                .starts_with(&format!("\"{RELEASE_MARKER}\";")),
+            "the value follows the declaration"
+        );
+    }
+
+    /// The release script runs its stages in the order ADR-0516 decision 11 sets: the builder built, its previous output
+    /// removed, the builder run → the notices (reading the bundle) → the plugin module → the shell → the daemon → the CLI → the
+    /// copy with `runtime/` and the marker check on it → the tripwire. A `runtime-bundle.building-*` folder is never removed — it
+    /// may be another run's live staging.
+    // ADR-0516
+    #[test]
+    fn the_release_script_runs_its_stages_in_order() {
+        let squashed = squashed_release_script();
+        assert!(
+            !squashed.contains("'runtime-bundle.building-*'"),
+            "build-release.ps1 removes building folders"
+        );
+        let mut at = 0;
+        for step in [
+            "Invoke-Step'cargobuildruntime-bundlebuilder",
+            "if(Test-Path-LiteralPath$BundleOut){Remove-Item-Recurse-Force-LiteralPath$BundleOut}",
+            "Invoke-Step'buildtheruntimebundle",
+            "Invoke-Step'generatethird-partynotice",
+            "'gen-third-party-licenses.mjs')$NoticeFile$BundleOut",
+            "Invoke-Step'buildpluginmodules",
+            "Invoke-Step'tauribuildUIapp",
+            "Invoke-Step'cargobuilddaemon",
+            "Invoke-Step'cargobuildcli",
+            "Copy-Item-LiteralPath(Join-Path$BundleOut$f)-Destination$dest",
+            "Assert-ReleaseMarker(Join-Path$ReleaseDir'engram-dashboard-daemon.exe')",
+            "$errors+=@(Compare-ReleaseTree$ReleaseRuntime$ExpectedRuntimeFiles'runtime')",
+        ] {
+            let found = squashed[at..]
+                .find(step)
+                .unwrap_or_else(|| panic!("build-release.ps1: {step} missing or out of order"));
+            at += found + step.len();
+        }
+    }
+
+    /// The checkout rule (`release` false): the folder beside the exe wins whenever it holds the built-in plugin — a folder
+    /// of exes holding its own copy, even under a checkout's `target\`; without one only an exe in a cargo profile folder
+    /// under `<repo>\target\` (one holding `.cargo-lock`) or a folder below it, as cargo 1.100 lays a target out, walks up to
+    /// the repository's plugins; a copy elsewhere under `target\` does not, and a folder of exes elsewhere in a checkout
+    /// (`launch\release` of `launch\build.bat`) keeps the folder beside its exes — never the repository's copy (ADR-0453).
     // ADR-0436
     #[test]
     fn only_a_dev_build_walks_up_to_the_repository_plugins() {
@@ -891,22 +1132,25 @@ mod tests {
         std::fs::create_dir_all(&unit_out).unwrap();
 
         assert_eq!(
-            install_plugins_dir_of(&release.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&release.join("engram-dashboard-daemon.exe"), false),
             Some(release.join("plugins")),
-            "the release's own plugins"
+            "a folder of exes with its own built-in plugin keeps it"
         );
         assert_eq!(
-            install_plugins_dir_of(&deps.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&deps.join("engram-dashboard-daemon.exe"), false),
             Some(root.join("plugins")),
             "the dev build walks up to the repository"
         );
         assert_eq!(
-            install_plugins_dir_of(&unit_out.join("engram_dashboard_daemon-0123456789abcdef.exe")),
+            install_plugins_dir_of(
+                &unit_out.join("engram_dashboard_daemon-0123456789abcdef.exe"),
+                false
+            ),
             Some(root.join("plugins")),
             "a test binary in a cargo unit folder walks up"
         );
         assert_eq!(
-            install_plugins_dir_of(&debug.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&debug.join("engram-dashboard-daemon.exe"), false),
             Some(root.join("plugins")),
             "the dev daemon in the profile folder walks up"
         );
@@ -914,14 +1158,14 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::write(profile.join(".cargo-lock"), b"").unwrap();
         assert_eq!(
-            install_plugins_dir_of(&profile.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&profile.join("engram-dashboard-daemon.exe"), false),
             Some(root.join("plugins")),
             "any cargo profile under target"
         );
         let copied = root.join("target").join("copied");
         std::fs::create_dir_all(copied.join("plugins")).unwrap();
         assert_eq!(
-            install_plugins_dir_of(&copied.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&copied.join("engram-dashboard-daemon.exe"), false),
             Some(copied.join("plugins")),
             "a copy under target without its built-in and no cargo lock does not walk up"
         );
@@ -932,14 +1176,14 @@ mod tests {
         let portable = root.join("target").join("portable");
         std::fs::create_dir_all(portable.join("plugins").join(builtin)).unwrap();
         assert_eq!(
-            install_plugins_dir_of(&portable.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&portable.join("engram-dashboard-daemon.exe"), false),
             Some(portable.join("plugins")),
-            "a release under target keeps its own built-in plugin"
+            "a folder of exes under target keeps its own built-in plugin"
         );
         let bare = root.join("launch").join("renamed");
         std::fs::create_dir_all(bare.join("plugins")).unwrap();
         assert_eq!(
-            install_plugins_dir_of(&bare.join("engram-dashboard-daemon.exe")),
+            install_plugins_dir_of(&bare.join("engram-dashboard-daemon.exe"), false),
             Some(bare.join("plugins")),
             "no built-in beside the exe: no walk-up to the repository's"
         );
@@ -954,6 +1198,120 @@ mod tests {
             Some(got),
             find_install_root().map(|root| root.join("builtin"))
         );
+    }
+
+    /// A release anchors every install resource on its exe's folder wherever that folder sits — inside a checkout, in a
+    /// cargo profile folder or a folder below one, in a redirected cargo target folder or outside any checkout: the
+    /// install root (`prompts/`), `builtin/`, the plugins folder (the repository's holds the built-in plugin and the
+    /// release's own is missing), the host lock and the bundle. Never a checkout's files. Assumes no `.git` /
+    /// `[workspace]` marker above the temp dir, as find_workspace_root_none_when_no_marker does.
+    // ADR-0516
+    #[test]
+    fn a_release_anchors_every_install_resource_on_its_exe_folder() {
+        use crate::runtime_wiring::{RuntimeBoot, BUNDLE_DIR, HOST_LOCK_FILE};
+        let root = unique_tmp("release-anchors");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let builtin = engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER;
+        std::fs::create_dir_all(root.join(PLUGINS_DIR).join(builtin)).unwrap();
+        let debug = root.join("target").join("debug");
+        std::fs::create_dir_all(&debug).unwrap();
+        std::fs::write(debug.join(".cargo-lock"), b"").unwrap();
+        let redirected_root = unique_tmp("release-anchors-redirected");
+        let redirected = redirected_root.join("target").join("release");
+        std::fs::create_dir_all(&redirected).unwrap();
+        std::fs::write(redirected.join(".cargo-lock"), b"").unwrap();
+        let outside = unique_tmp("release-anchors-outside");
+        for dir in [
+            root.join("launch").join("release"),
+            debug.clone(),
+            debug.join("unpacked"),
+            redirected.clone(),
+            outside.clone(),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("engram-dashboard-daemon.exe");
+            assert_eq!(install_root_of(&exe, true), Some(dir.clone()), "{dir:?}");
+            assert_eq!(
+                builtin_dir_of(&exe, true),
+                Some(dir.join(BUILTIN_DIR)),
+                "{dir:?}"
+            );
+            assert_eq!(
+                install_plugins_dir_of(&exe, true),
+                Some(dir.join(PLUGINS_DIR)),
+                "{dir:?}"
+            );
+            let boot = RuntimeBoot::installed(&DataLayout::new(dir.join("data")), Some(&exe), true);
+            assert_eq!(boot.host_lock, Some(dir.join(HOST_LOCK_FILE)), "{dir:?}");
+            assert_eq!(boot.bundle, Some(dir.join(BUNDLE_DIR)), "{dir:?}");
+        }
+        for dir in [root, redirected_root, outside] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A checkout build keeps the checkout anchors and has no bundle (it downloads): an exe under `<repo>\target\` reads
+    /// the repository's host lock, `builtin/` and plugins. The known limit, pinned so it does not drift: a checkout build
+    /// in a redirected cargo target folder finds no built-in plugin — inside the repository it still reads the repository's
+    /// host lock, outside it there is none.
+    // ADR-0516
+    #[test]
+    fn a_checkout_build_keeps_the_checkout_anchors_and_a_redirected_target_finds_no_builtin_plugin()
+    {
+        use crate::runtime_wiring::{RuntimeBoot, HOST_LOCK_FILE};
+        let profile = |dir: PathBuf| {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".cargo-lock"), b"").unwrap();
+            dir.join("engram-dashboard-daemon.exe")
+        };
+        let boot = |exe: &Path| {
+            RuntimeBoot::installed(
+                &DataLayout::new(exe.with_file_name("data")),
+                Some(exe),
+                false,
+            )
+        };
+        let root = unique_tmp("checkout-anchors");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let builtin = engram_dashboard_plugin_host::BUILTIN_PLUGIN_FOLDER;
+        std::fs::create_dir_all(root.join(PLUGINS_DIR).join(builtin)).unwrap();
+
+        let dev = profile(root.join("target").join("debug"));
+        assert_eq!(install_root_of(&dev, false), Some(root.clone()));
+        assert_eq!(builtin_dir_of(&dev, false), Some(root.join(BUILTIN_DIR)));
+        assert_eq!(
+            install_plugins_dir_of(&dev, false),
+            Some(root.join(PLUGINS_DIR))
+        );
+        let dev_boot = boot(&dev);
+        assert_eq!(dev_boot.host_lock, Some(root.join(HOST_LOCK_FILE)));
+        assert_eq!(dev_boot.bundle, None);
+
+        let inside = profile(root.join("other-target").join("debug"));
+        assert_eq!(install_root_of(&inside, false), Some(root.clone()));
+        let plugins = install_plugins_dir_of(&inside, false).unwrap();
+        assert_eq!(plugins, inside.with_file_name(PLUGINS_DIR));
+        assert!(!holds_builtin_plugin(&plugins), "no built-in plugin");
+        let inside_boot = boot(&inside);
+        assert_eq!(inside_boot.host_lock, Some(root.join(HOST_LOCK_FILE)));
+        assert_eq!(inside_boot.bundle, None);
+
+        let outside_root = unique_tmp("checkout-anchors-redirected");
+        let outside = profile(outside_root.join("target").join("debug"));
+        let exe_dir = outside.parent().unwrap().to_path_buf();
+        assert_eq!(install_root_of(&outside, false), Some(exe_dir.clone()));
+        let plugins = install_plugins_dir_of(&outside, false).unwrap();
+        assert_eq!(plugins, exe_dir.join(PLUGINS_DIR));
+        assert!(!holds_builtin_plugin(&plugins), "no built-in plugin");
+        let outside_boot = boot(&outside);
+        let lock = outside_boot.host_lock.unwrap();
+        assert_eq!(lock, exe_dir.join(HOST_LOCK_FILE));
+        assert!(!lock.exists(), "no host lock");
+        assert_eq!(outside_boot.bundle, None);
+
+        for dir in [root, outside_root] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

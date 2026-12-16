@@ -58,7 +58,8 @@ export const REASONS = new Map([
   ['reserved-id', ['permanent']],
   ['native-harness', ['S52.5']],
   ['launch-notice', ['S52.5']],
-  ['usage-chain', ['S52.6']],
+  // ADR-0516: the usage rewrite is deferred to tracking T-223.
+  ['usage-chain', ['T-223']],
 ])
 
 const JS_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::demand::{DemandLock, DemandSource, RuntimeDemand};
 use engram_dashboard_agent::runtime::layout::LockHash;
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
 use engram_dashboard_plugin_host::{
@@ -1430,6 +1430,44 @@ fn the_keep_set_covers_every_admitted_plugin_and_demands_come_only_from_trusted_
     let all = HarnessRegistry::scan(&layout.folders, Trust::All);
     let keys: Vec<&RuntimeKey> = all.runtime_demands().iter().map(|d| &d.key).collect();
     assert_eq!(keys, [&key("bi", "bi-acp"), &key("third", "third-acp")]);
+}
+
+/// Told the run is a release, the registry marks the built-in plugin's demands bundled-only and no other plugin's; untold,
+/// every demand may download. The marking holds even when the demands were read before it (ADR-0516).
+#[test]
+fn only_the_builtin_plugins_demands_are_bundled_only_and_only_when_told() {
+    let layout = Layout::new(&[], &[]);
+    adapter_plugin(
+        layout.folders.install.as_ref().unwrap(),
+        BUILTIN_PLUGIN_FOLDER,
+        "bi",
+        "builtin",
+    );
+    adapter_plugin(&layout.folders.data, "third", "third", "third");
+    let sources = |registry: &HarnessRegistry| {
+        registry
+            .runtime_demands()
+            .iter()
+            .map(|d| (d.key.clone(), d.source))
+            .collect::<Vec<_>>()
+    };
+    let (bi, third) = (key("bi", "bi-acp"), key("third", "third-acp"));
+    assert_eq!(
+        sources(&HarnessRegistry::scan(&layout.folders, Trust::All)),
+        [
+            (bi.clone(), DemandSource::MayDownload),
+            (third.clone(), DemandSource::MayDownload)
+        ]
+    );
+    let read_first = HarnessRegistry::scan(&layout.folders, Trust::All);
+    assert_eq!(read_first.runtime_demands().len(), 2);
+    assert_eq!(
+        sources(&read_first.with_bundled_builtin(true)),
+        [
+            (bi, DemandSource::BundledOnly),
+            (third, DemandSource::MayDownload)
+        ]
+    );
 }
 
 /// The built-in plugin as committed: every chat adapter its manifest names has a lock entry and an npm pair that passes
