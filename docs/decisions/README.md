@@ -495,3 +495,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0501](0501-what-s525-u5b-2-settled-in-the-switch-to-acp-chat-release.md) | What S52.5 U5b-2 settled in the switch to ACP chat: release runtime files, codex streamed output and the cancel live check | Accepted |
 | [0504](0504-what-s525-u6-settled-in-the-preparing-flow-opener-tickets.md) | What S52.5 U6 settled in the Preparing flow: opener tickets, stop and delete order, the runtime failure record and the connection marker | Accepted |
 | [0510](0510-what-s525-u7-settled-in-removing-the-native-chat-paths-the.md) | What S52.5 U7 settled in removing the native chat paths: the test stand-in harness, the rehosted daemon bins and what stays producer-less | Accepted |
+| [0516](0516-s526-release-bundle-built-in-node-and-adapters-ship-in-the.md) | S52.6 release bundle: built-in Node and adapters ship in the release, identified by a compile-time flag | Accepted |
