@@ -167,9 +167,7 @@ function visibleStrings(root: Element): string[] {
   const out: string[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
-    // React Flow's own screen-reader descriptions (`react-flow__node-desc-*`, …) are the library's English, never table text — a
-    //   short table piece ("and ") would match them.
-    if (n.parentElement?.closest('style, script, [id^="react-flow__"]')) continue
+    if (n.parentElement?.closest('style, script')) continue
     const text = n.textContent ?? ''
     if (text.trim()) out.push(text)
   }
@@ -424,6 +422,12 @@ describe('Korean render shows no English table text', () => {
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
     expect(nodeEl('down/x.md')!.textContent).toContain(t('referenceGraph.mountMissing'))
+    // React Flow's screen-reader descriptions come from the table too (ariaLabelConfig).
+    for (const [prefix, key] of [['node', 'referenceGraph.nodeDescription'], ['edge', 'referenceGraph.edgeDescription']] as const) {
+      const desc = document.querySelector(`[id^="react-flow__${prefix}-desc-"]`)?.textContent ?? ''
+      expect(desc).toBe(t(key))
+      expect(HANGUL.test(desc)).toBe(true)
+    }
     expectNoEnglish()
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())

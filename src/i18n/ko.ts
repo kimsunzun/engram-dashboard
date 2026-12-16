@@ -143,6 +143,10 @@ export const ko = {
     loadFailed: '참조 그래프를 불러오지 못했습니다: {err}',
     refreshFailed: '새로고침 실패: {err}',
     minimap: '그래프 개요',
+    nodeDescription:
+      'Enter 키 또는 스페이스바를 눌러 노드를 선택합니다. 그런 다음 화살표 키로 노드를 이동할 수 있습니다. Delete 키를 눌러 노드를 제거하고 Esc 키를 눌러 취소합니다.',
+    edgeDescription:
+      'Enter 키 또는 스페이스바를 눌러 연결선을 선택합니다. 그런 다음 Delete 키를 눌러 연결선을 제거하거나 Esc 키를 눌러 취소할 수 있습니다.',
     mountMissing: '마운트 없음',
     mountUnreadable: '마운트 읽을 수 없음',
     mountUnavailable: '마운트 사용 불가',

@@ -158,6 +158,10 @@ export const en = {
     loadFailed: 'Could not load the reference graph: {err}',
     refreshFailed: 'Refresh failed: {err}',
     minimap: 'Graph overview',
+    // React Flow's screen-reader descriptions (its `ariaLabelConfig`) — React Flow's own default wording, copied unchanged.
+    nodeDescription:
+      'Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.',
+    edgeDescription: 'Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.',
     mountMissing: 'Mount missing',
     mountUnreadable: 'Mount unreadable',
     mountUnavailable: 'Mount unavailable', // A mount state word this build does not know.
