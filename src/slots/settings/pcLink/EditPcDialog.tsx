@@ -10,6 +10,8 @@
 //   only the rest; a read that failed or was overtaken says the state may be out of date. ★After no answer★ it infers nothing: the
 //   line says the change may or may not have been made, the fields stay and [Save] and [Close] are on again. Nothing here turns
 //   exposure on.
+// ★A name the daemon's name rule refuses (`pcName.ts`) is never sent★: its line shows under the field and [Save] stays off; a name the
+//   daemon still refuses shows its refusal.
 // A PC removed while the dialog is open → it says so and offers only [Close].
 // ★While [Save] waits, Esc does nothing★; [Close] closes (what landed stays, the outcome is then only logged — `daemonWait.tsx`). A
 //   press on the backdrop never closes it (`Modal`).
@@ -24,12 +26,13 @@ import { t } from '../../../i18n'
 import { Modal } from '../../../components/ui/Modal'
 import { usePeerStore } from '../../../store/peerStore'
 import { DialogField, PlainButton } from './ConfirmDialog'
+import { pcNameError } from './pcName'
 import { Btn, groupId, input, muted, NoticeLine, Outside, Sentence, type Notice } from './peerUi'
 
 /**
  * A field's value: what the person typed, else the saved value (`null` = the PC is gone). Typed text whose word equals the saved
- * value is no draft — only shown while the field has the focus (`blur` drops it; `set` does not trim, so a space typed on the way to
- * "office 2" stays). A saved value that changes ends a draft equal to the new value or to the one before it (not pending then); a
+ * value is no draft — only shown while the field has the focus (`blur` drops it; `set` does not trim, so a space just typed stays
+ * on screen). A saved value that changes ends a draft equal to the new value or to the one before it (not pending then); a
  * pending draft stays over a different value (head).
  */
 function useDraft(saved: string | null) {
@@ -100,7 +103,9 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   useEffect(lead, [gone, direct]) // eslint-disable-line react-hooks/exhaustive-deps
   const newName = name.pending()
   const newAddress = direct ? address.pending() : undefined
-  const canSave = !wait.waiting && !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== ''
+  const nameError = newName !== undefined ? pcNameError(newName) : null
+  const canSave =
+    !wait.waiting && !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== '' && nameError === null
 
   const save = async () => {
     const result = await wait.run(
@@ -157,6 +162,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
             ref={nameField}
             id={nameInput}
             data-testid="pc-edit-name"
+            aria-invalid={!gone && nameError !== null ? true : undefined}
             readOnly={gone || wait.waiting}
             style={input}
             value={name.text}
@@ -166,6 +172,11 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
               setRefusal(undefined)
             }}
           />
+          {!gone && nameError !== null && (
+            <div role="alert" data-testid="pc-edit-name-error" style={{ color: 'var(--status-danger)' }}>
+              {t(nameError)}
+            </div>
+          )}
         </DialogField>
         {direct && (
           <DialogField label={t('peers.address')} inputId={addressInput}>

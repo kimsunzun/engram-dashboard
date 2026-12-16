@@ -19,6 +19,7 @@ import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
 import { CONNECT_WAIT_MS, parsePeerId } from './AddPcDialog'
+import { MAX_NAME_BYTES } from './pcName'
 import { groupId } from './peerUi'
 import { advance, ask, click, daemon, isOff, later, MY_ID, open, pastHold, PC_ID, pc, push, seam, state, type } from './testing/dialogFixtures'
 
@@ -92,6 +93,43 @@ describe('the checks before anything is sent', () => {
     await pastHold()
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toEqual([{ id: PC_ID, name: '12345678' }])
+  })
+
+  it.each([
+    ['too long', 'n'.repeat(MAX_NAME_BYTES + 1), 'pcLink.nameTooLong'],
+    ['a space', 'office pc', 'pcLink.nameCharacters'],
+    ['an @', 'me@office', 'pcLink.nameCharacters'],
+  ] as const)('a name with %s shows its inline error, [Add] stays off and nothing is sent', async (_name, name, key) => {
+    await open({ kind: 'add', prefill: { id: PC_ID, name: null } })
+    type(screen.getByTestId('pc-add-name'), name)
+    await pastHold()
+    expect(screen.getByTestId('pc-add-name-error').textContent).toBe(t(key))
+    expect(screen.getByTestId('pc-add-name').getAttribute('aria-invalid')).toBe('true')
+    const add = screen.getByTestId('pc-add-submit')
+    expect(isOff(add)).toBe(true)
+    await click(add)
+    expect(sent('peer.add')).toEqual([])
+  })
+
+  it('a name with U+0085 at an end shows no error and is sent — the daemon trims it (Rust str::trim)', async () => {
+    daemon.answers['peer.add'] = () => addAnswer
+    await open({ kind: 'add', prefill: { id: PC_ID, name: null } })
+    type(screen.getByTestId('pc-add-name'), '\u0085office')
+    await pastHold()
+    expect(screen.queryByTestId('pc-add-name-error')).toBeNull()
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toEqual([{ id: PC_ID, name: '\u0085office' }])
+  })
+
+  it('the name is checked as it is sent — trimmed — so a name at the byte limit with spaces around it is sent', async () => {
+    daemon.answers['peer.add'] = () => addAnswer
+    await open({ kind: 'add', prefill: { id: PC_ID, name: null } })
+    const name = 'n'.repeat(MAX_NAME_BYTES)
+    type(screen.getByTestId('pc-add-name'), ` ${name} `)
+    await pastHold()
+    expect(screen.queryByTestId('pc-add-name-error')).toBeNull()
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(sent('peer.add')).toEqual([{ id: PC_ID, name }])
   })
 })
 

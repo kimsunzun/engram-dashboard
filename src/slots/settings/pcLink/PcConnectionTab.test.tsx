@@ -51,6 +51,7 @@ import { useModalLayer } from '../../../components/ui/modalStack'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
 import PcConnectionTab, { ago } from './PcConnectionTab'
+import { MAX_NAME_BYTES } from './pcName'
 import { ANSWERED_MS, groupId, HOLD_MS } from './peerUi'
 
 const MY_ID = 'a'.repeat(64)
@@ -1088,6 +1089,36 @@ describe('② this PC — the Name applies at once (ADR-0512)', () => {
     expect(sent('peer.setNetwork')).toHaveLength(1)
   })
 
+  it.each([
+    ['too long', 'n'.repeat(MAX_NAME_BYTES + 1), 'pcLink.nameTooLong'],
+    ['a space', 'office pc', 'pcLink.nameCharacters'],
+    ['an @', 'me@office', 'pcLink.nameCharacters'],
+  ] as const)('a name with %s shows its line as it is typed; Enter or a blur sends nothing', async (_name, name, key) => {
+    await mount(named('desk-home'))
+    fireEvent.focus(nameField())
+    type('pc-name', name)
+    expect(screen.getByTestId('pc-name-error').textContent).toBe(t(key))
+    expect(nameField().getAttribute('aria-invalid')).toBe('true')
+    expect(nameField().getAttribute('aria-describedby')).toContain(screen.getByTestId('pc-name-error').id)
+    enter()
+    fireEvent.blur(nameField())
+    expect(sent('peer.setNetwork')).toEqual([])
+    expect(nameField().value).toBe(name)
+  })
+
+  it('a refused name typed into one that passes loses its line, and Enter sends it', async () => {
+    const s = named('desk-home')
+    await mount(s)
+    fireEvent.focus(nameField())
+    type('pc-name', 'my study')
+    enter()
+    type('pc-name', 'study')
+    expect(screen.queryByTestId('pc-name-error')).toBeNull()
+    holdCommand(s, 'peer.setNetwork')
+    enter()
+    expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { lan_name: 'study' }]])
+  })
+
   it('a blur after typing sends, leaving the focus where the person moved it', async () => {
     const s = named('desk-home')
     await mount(s)
@@ -1186,21 +1217,21 @@ describe('② this PC — the Name applies at once (ADR-0512)', () => {
     const s = named('desk-home')
     await mount(s)
     fireEvent.focus(nameField())
-    type('pc-name', 'bad name')
+    type('pc-name', 'bad-name')
     const reply = holdCommand(s, 'peer.setNetwork')
     enter()
     await reply({ error: new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'lan_name: not allowed' }) })
-    expect(nameField().value).toBe('bad name')
+    expect(nameField().value).toBe('bad-name')
     expect(nameField().getAttribute('aria-invalid')).toBe('true')
     const line = nameLine()!
     expect(line.querySelector('bdi[data-outside]')?.textContent).toBe('INVALID_ARGUMENT: lan_name: not allowed')
     expect(nameField().getAttribute('aria-describedby')).toContain(line.id)
     expect(registrationOf('s1')!.hasPendingEdits()).toBe(false)
     push(named('other'))
-    expect(nameField().value).toBe('bad name')
+    expect(nameField().value).toBe('bad-name')
     // After a refusal even a push showing its word leaves it.
-    push(named('bad name'))
-    expect(nameField().value).toBe('bad name')
+    push(named('bad-name'))
+    expect(nameField().value).toBe('bad-name')
     expect(nameLine()).not.toBeNull()
     fireEvent.blur(nameField())
     fireEvent.focus(nameField())

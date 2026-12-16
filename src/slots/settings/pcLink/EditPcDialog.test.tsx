@@ -16,6 +16,7 @@ import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
+import { MAX_NAME_BYTES } from './pcName'
 import { groupId } from './peerUi'
 import { advance, click, daemon, isOff, later, open, PC_ID, pc, push, seam, state, type } from './testing/dialogFixtures'
 
@@ -105,6 +106,29 @@ describe('saving', () => {
   it('a blank name cannot be saved', async () => {
     await edit()
     type(screen.getByTestId('pc-edit-name'), '  ')
+    expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(true)
+    await click(screen.getByTestId('pc-edit-save'))
+    expect(sent('peer.edit')).toEqual([])
+  })
+
+  it.each([
+    ['too long', 'n'.repeat(MAX_NAME_BYTES + 1), 'pcLink.nameTooLong'],
+    ['a space', 'office pc', 'pcLink.nameCharacters'],
+    ['an @', 'me@office', 'pcLink.nameCharacters'],
+  ] as const)('a name with %s shows its inline error, [Save] stays off and nothing is sent', async (_name, name, key) => {
+    await edit()
+    type(screen.getByTestId('pc-edit-name'), name)
+    expect(screen.getByTestId('pc-edit-name-error').textContent).toBe(t(key))
+    expect(screen.getByTestId('pc-edit-name').getAttribute('aria-invalid')).toBe('true')
+    expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(true)
+    await click(screen.getByTestId('pc-edit-save'))
+    expect(sent('peer.edit')).toEqual([])
+  })
+
+  it('a refused name keeps [Save] off with an address change pending too — the address is not sent alone', async () => {
+    await edit(direct({ pcs: [pc('online')] }))
+    type(screen.getByTestId('pc-edit-name'), 'office pc')
+    type(screen.getByTestId('pc-edit-address'), '10.0.0.9:47120')
     expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(true)
     await click(screen.getByTestId('pc-edit-save'))
     expect(sent('peer.edit')).toEqual([])
@@ -382,7 +406,7 @@ describe('the draft rule (ADR-0512 card rule)', () => {
     type(field, 'office ')
     expect(field.value).toBe('office ')
     expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(true)
-    type(field, 'office 2')
+    type(field, 'office-2')
     expect(isOff(screen.getByTestId('pc-edit-save'))).toBe(false)
     type(field, 'office ')
     fireEvent.blur(field)

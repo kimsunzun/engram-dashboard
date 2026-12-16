@@ -400,6 +400,8 @@ export const ko = {
     badId: '올바른 ID가 아닙니다.',
     ownId: '이 PC의 ID입니다.',
     alreadyAdded: '이미 추가된 PC의 ID입니다.',
+    nameTooLong: '이름이 너무 깁니다. 더 짧은 이름을 사용하세요.',
+    nameCharacters: 'PC 이름에는 공백, @, 보이지 않는 문자를 사용할 수 없습니다.',
     noResponse: '상대 PC에 연결하지 못했습니다. 상대 PC가 켜져 있는지, ID가 맞는지 확인하세요.',
     removeTitle: '「{name}」를 제거하시겠습니까?',
     removeLabel: '「{name}」 제거',

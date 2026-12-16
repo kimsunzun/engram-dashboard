@@ -61,6 +61,7 @@ import type { SettingsPanelProps } from '../settingsTabs'
 import { CARD_KEYS, isMethod, type CardKey, type Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { ConfirmDialog } from './ConfirmDialog'
+import { pcNameError } from './pcName'
 import {
   Btn,
   CopyButton,
@@ -674,11 +675,14 @@ function SwitchSection({ state, held, act, notice }: { state: PeerState; held: b
  * field follows pushes again. While focused with typed text, and while its send waits (read-only), pushes do not change the text. After
  * a refusal or no answer the typed text stays with its line until the person types again — after no answer also until a push shows its
  * word. On success the field follows pushes; until the push carrying the rename arrives it can briefly show the old name (accepted).
+ * ★A name the daemon's name rule refuses (`pcName.ts`) is never sent★: its line shows while the field holds it, and Enter or a blur
+ * sends nothing; a name the daemon still refuses shows its refusal.
  */
 function NameRow({ network, effective, act }: { network: PeerStateNetwork; effective: string | null; act: Act }) {
   const inputId = useId()
   const hintId = useId()
   const lineId = useId()
+  const errorId = useId()
   const wait = useDaemonWait()
   const saved = network.lan_name ?? 'default'
   // The person's text — `null` while the field follows pushes.
@@ -700,6 +704,7 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
       setKept(null)
       return
     }
+    if (pcNameError(name) !== null) return
     void act(null, 'peers.setNetwork', { lan_name: name }, { wait, noAnswer: 'pcLink.noAnswerName', admitted: () => setKept(null) }).then(done => {
       if (done === null) return
       if (done.outcome === 'ok') {
@@ -710,7 +715,10 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
       }
     })
   }
-  const describedBy = [effective !== null ? hintId : null, kept !== null ? lineId : null].filter(id => id !== null).join(' ')
+  const nameError = text !== null ? pcNameError(word(text)) : null
+  const describedBy = [effective !== null ? hintId : null, nameError !== null ? errorId : null, kept !== null ? lineId : null]
+    .filter(id => id !== null)
+    .join(' ')
   return (
     <>
       <div style={row}>
@@ -721,7 +729,7 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
           id={inputId}
           data-testid="pc-name"
           aria-describedby={describedBy === '' ? undefined : describedBy}
-          aria-invalid={(kept !== null && !kept.noAnswer) || undefined}
+          aria-invalid={nameError !== null || (kept !== null && !kept.noAnswer) || undefined}
           readOnly={wait.waiting}
           style={{ ...input, flex: '0 1 220px' }}
           value={text ?? (saved === 'default' ? '' : saved)}
@@ -742,6 +750,11 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
           }}
         />
       </div>
+      {nameError !== null && (
+        <div id={errorId} role="alert" data-testid="pc-name-error" style={{ color: 'var(--status-danger)', marginLeft: 54 }}>
+          {t(nameError)}
+        </div>
+      )}
       {kept !== null && (
         <div id={lineId} data-testid="pc-name-line" style={{ marginLeft: 54 }}>
           <NoticeLine notice={kept.notice} />

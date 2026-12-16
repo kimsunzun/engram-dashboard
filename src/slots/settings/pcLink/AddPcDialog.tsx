@@ -1,8 +1,9 @@
 // ADR-0463: the add dialog of the PC connection tab (PRD R6) — "Add PC", a nearby PC's [Add] or a tried-to-connect PC's [Add]
 //   open it, empty or prefilled.
-// ★Nothing is sent for an ID the dialog can tell is wrong★: the ID is checked in the daemon's `PeerId::parse` forms (spaces dropped,
-//   64 hex digits in either case), then against this PC's own ID and the listed PCs. Every other refusal is the daemon's, shown in the
-//   dialog (failure rule a) — also the name rule (`check_name`). An empty name becomes the ID end.
+// ★Nothing is sent for an ID or a name the dialog can tell is wrong★: the ID is checked in the daemon's `PeerId::parse` forms (spaces
+//   dropped, 64 hex digits in either case), then against this PC's own ID and the listed PCs; the name against the daemon's name rule
+//   (`pcName.ts`). Every other refusal is the daemon's, shown in the dialog (failure rule a) — also a name the daemon still refuses. An
+//   empty name becomes the ID end.
 // ★[Add] is the trust-changing step★ behind unheld openers, so it waits out the hold (HOLD_MS — `useHold` + the click-time move stamp)
 //   after the dialog opens, after the window comes to the front or becomes visible, after the dialog is on top again (a modal above it
 //   closed) and when it comes back after a refused or unanswered add; the dialog shows the full grouped ID it adds. ADR-0484: an ID
@@ -47,6 +48,7 @@ import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { Modal } from '../../../components/ui/Modal'
 import { DialogField, PlainButton } from './ConfirmDialog'
+import { pcNameError } from './pcName'
 import {
   Btn,
   groupId,
@@ -219,6 +221,7 @@ export function AddPcDialog({
   const idError =
     formError ??
     (parsed !== null && parsed === alreadyAdded && state.pcs.some(pc => pc.id === parsed) ? t('pcLink.alreadyAdded') : null)
+  const nameError = pcNameError(nameText.trim())
 
   useEffect(() => {
     mounted.current = true
@@ -313,7 +316,7 @@ export function AddPcDialog({
   }, [broadcasts]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const add = async () => {
-    if (parsed === null || idError !== null) return
+    if (parsed === null || idError !== null || nameError !== null) return
     const id = parsed
     const name = nameText.trim() === '' ? id.slice(-8) : nameText.trim()
     const address = direct ? addressText.trim() : ''
@@ -505,6 +508,7 @@ export function AddPcDialog({
             <input
               id={nameInput}
               data-testid="pc-add-name"
+              aria-invalid={phase === 'form' && nameError !== null ? true : undefined}
               readOnly={readOnly}
               style={input}
               value={nameText}
@@ -514,6 +518,11 @@ export function AddPcDialog({
                 setRefusal(undefined)
               }}
             />
+            {phase === 'form' && nameError !== null && (
+              <div role="alert" data-testid="pc-add-name-error" style={{ color: 'var(--status-danger)' }}>
+                {t(nameError)}
+              </div>
+            )}
           </DialogField>
           {direct && (
             <DialogField label={t('peers.address')} inputId={addressInput}>
@@ -559,7 +568,7 @@ export function AddPcDialog({
                 key="right-add"
                 guarded
                 testId="pc-add-submit"
-                off={phase !== 'form' || held || wait.waiting || parsed === null || idError !== null}
+                off={phase !== 'form' || held || wait.waiting || parsed === null || idError !== null || nameError !== null}
                 onClick={() => void add()}
               >
                 <WaitLabel wait={wait} tag="add" label={t('pcLink.add')} busyLabel={t('pcLink.adding')} />

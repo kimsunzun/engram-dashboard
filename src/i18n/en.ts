@@ -442,6 +442,9 @@ export const en = {
     badId: 'That is not a valid ID.',
     ownId: 'That ID belongs to this PC.',
     alreadyAdded: 'A PC with that ID is already added.',
+    // A typed PC name the daemon's rule refuses (`pcName.ts`).
+    nameTooLong: 'That name is too long. Use a shorter name.',
+    nameCharacters: 'A PC name cannot contain spaces, @ or invisible characters.',
     noResponse: 'Could not connect to the other PC. Check that it is turned on and the ID is correct.',
     removeTitle: 'Remove “{name}”?',
     // A row's [Remove] as a screen reader names it.
