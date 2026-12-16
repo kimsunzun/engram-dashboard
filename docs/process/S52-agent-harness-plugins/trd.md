@@ -105,7 +105,7 @@ legacy = "claude-stream-json"                 # S52.3–S52.4 only: the old chat
 - `AgentCommand` → `AgentLaunch`: `Harness { harness: String, mode: Terminal | Chat, extra_args }` or `Program { program, args }` (the plain terminal program, R9 — not a harness). In chat mode `extra_args` go to the adapter's CLI arguments where the adapter supports them (stage TRD).
 - `agent-profiles.json` keeps `schema_version` 1 with the new shape (unreleased, ADR-0398); an existing dev file is copied aside as corrupt on first save — the dev roster starts empty once.
 - Wire: `AgentSpawnCommand` / `AgentBackendKind` become harness-id strings checked against the registry; `AgentStatus::Preparing` is added (§4.2); `PROTOCOL_VERSION` 9 → 10.
-- `SlotContent::Usage { show_claude, show_codex }` is in v0.4.0, so S52.6 keeps a reader for it: the new shape is a list of shown harness ids; the old two flags map to `["claude","codex"]` subsets.
+- `SlotContent::Usage { show_claude, show_codex }` (in v0.4.0) stays as it is in S52: the usage list keyed by harness id, and its reader for the v0.4.0 flags, are deferred to tracking T-223 (user decision 2026-12-17, PRD R11 as amended).
 
 ## 4. Runtime rules
 
@@ -169,8 +169,8 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Handed over from S52.4: `s524-plan.md` §7 (the Preparing flow, the liveness predicate, terminal transitions, readiness = `usable()`, the GC in-use set, the spawn reply and progress view, codex `cli_env = "CODEX_PATH"`, the claude stdin delivery). Also: the adapters run the user's CLI only when the launch sets `CODEX_PATH` / `CLAUDE_CODE_EXECUTABLE` — the store omits the bundled CLI binaries, and codex-acp without `CODEX_PATH` fails `initialize` (real-host lane); after ADR-0472 the built-ins' wait shrinks to a local copy from S52.6, third-party adapters still download; a store worker or notifier panic leaves the store dead (T-170); snapshot revisions restart at 0 per daemon process.
 - Done when: AC1–AC6, AC10 in the claude and codex live lanes rewritten for ACP; the slot shows runtime progress on a clean data folder (D1).
 
-### S52.6 — usage list, packaging, docs
-- `SlotContent::Usage` as a list with the v0.4.0 reader (§3.4); usage keyed by harness id; AC5 re-checked.
+### S52.6 — packaging, docs
+- The usage list is deferred to tracking T-223 (user decision 2026-12-17); the existing usage slot stays and AC5 is re-checked from a release zip.
 - `scripts/build-release.ps1`: build the plugin, add `plugins/` and the root `runtime.lock.toml` to the copy list, the manifest and the tripwire; third-party notices include wasmtime and the adapters.
 - `architecture.md`, crate heads; report to the user: CLAUDE.md 「백엔드 확장」 now points at ADR-0436.
 - Re-review needed
@@ -183,7 +183,7 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - S52.3: terminal unit/integration tests and the live terminal lanes; the grep gate; GUI check of the create menu, the terminal program entry and a broken test plugin shown in the list (AC7 UI half).
 - S52.4: integration test against a local file server; one manual run against the real hosts.
 - S52.5: claude and codex live lanes rewritten for ACP (mail, mid-turn, resume, cancel + sweep, per-turn tokens, live limits), unit tests of the mapping from recorded ACP logs.
-- S52.6: release build + clean-folder run; AC5 again on the list slot.
+- S52.6: release build + clean-folder run; AC5 again on the existing usage slot.
 
 ## 7. Decisions
 

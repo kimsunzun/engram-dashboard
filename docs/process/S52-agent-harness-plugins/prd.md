@@ -32,7 +32,7 @@ Non-goals (later steps, user 2026-12-02): module activation UI, plugin permissio
 - **R8** Terminal mode for claude and codex behaves as today.
 - **R9** A plain terminal program can be started in a slot (program, arguments, working folder) from the UI and from an LLM command.
 - **R10** ~~Existing agents in `agents.json` load after the update~~ — corrected 2026-12-03 by the TRD survey: v0.4.0's `agents.json` is already dropped (ADR-0314 decision 5) and the current `agent-profiles.json` is unreleased, so no migration (ADR-0398).
-- **R11** The usage display lists the harnesses that report usage; what claude and codex show stays the same.
+- **R11** ~~The usage display lists the harnesses that report usage~~; what claude and codex show stays the same. — amended 2026-12-17 (user decision): S52 keeps the claude and codex usage display as before (AC5); listing the harnesses that report usage is deferred to tracking T-223 (`docs/tracking.md`), "when API-billed or Gemini harnesses are added".
 - **R12** LLM control: list harnesses and module errors, and start agents by harness id, through the existing bus (no second surface).
 
 ## 4. Acceptance criteria
@@ -72,7 +72,7 @@ Options as presented:
   - A ★ `plugins` — `<install>/plugins/` for built-ins, `<data>/plugins/<id>/` for user plugins, one folder read by both processes (Obsidian, Grafana, Stream Deck call them plugins; VS Code and Zed say extensions).
   - B `modules` (the word used in ADR-0436 drafts).
 
-Main defaults (TRD settles): manifest in TOML, our fields (Zed `extension.toml` precedent); WIT version chosen from a custom section (Zed pattern, spike W5); `concurrency_support(false)`, memory cap and epoch bound in the runtime; Rust toolchain bumped to ≥ 1.97 for wasmtime 51 or wasmtime 48 kept on 1.95; claude MCP passed with explicit `settingSources`; mid-turn input held in our queue until the turn ends; codex leftover children cleaned by the existing cleaner; usage slot becomes a list.
+Main defaults (TRD settles): manifest in TOML, our fields (Zed `extension.toml` precedent); WIT version chosen from a custom section (Zed pattern, spike W5); `concurrency_support(false)`, memory cap and epoch bound in the runtime; Rust toolchain bumped to ≥ 1.97 for wasmtime 51 or wasmtime 48 kept on 1.95; claude MCP passed with explicit `settingSources`; mid-turn input held in our queue until the turn ends; codex leftover children cleaned by the existing cleaner; ~~usage slot becomes a list~~ (deferred with R11, 2026-12-17).
 
 ## 6. Risks
 
