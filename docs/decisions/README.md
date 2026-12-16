@@ -523,3 +523,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0511](0511-s25-edition-1-polish-follow-ups-dropped-unacknowledged.md) | S25 edition-1 polish follow-ups: dropped unacknowledged notice sets report a change, per-revision popup measurement, closed-viewer refusal, queued reorder presses, button-anchored menus, agent row hover | Accepted |
 | [0513](0513-every-do-not-ask-me-again-choice-lives-in-one-shared-hidden.md) | Every 'Do not ask me again' choice lives in one shared hidden-confirmation list | Accepted |
 | [0514](0514-slot-menu-allows-a-second-submenu-level-and-folds-library-1.md) | Slot menu allows a second submenu level and folds Library 1-4 under New content > Library | Accepted |
+| [0515](0515-built-in-content-keeps-the-shipped-originals-in-defaults-and.md) | Built-in content keeps the shipped originals in defaults and one editable copy in data built-in with a digest record | Accepted |
