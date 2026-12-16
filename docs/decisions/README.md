@@ -505,7 +505,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0470](0470-the-quit-confirmation-defaults-to-cancel-so-enter-does-not.md) | The Quit confirmation defaults to Cancel so Enter does not stop the daemon | Accepted |
 | [0471](0471-the-quit-confirmation-title-bar-shows-the-program-name.md) | The Quit confirmation title bar shows the program name Engram, not the heading again | Accepted |
 | [0474](0474-the-shell-keeps-the-last-peer-state-it-relayed-a-page-reads.md) | The shell keeps the last peer state it relayed; a page reads it after attaching its listener; the app never reads peer.list at boot | Accepted |
-| [0484](0484-modals-render-through-one-shared-modal-with-an-optional-1-s.md) | Modals render through one shared Modal with an optional 1 s input guard, on for popups the user did not open | Accepted |
+| [0484](0484-modals-render-through-one-shared-modal-with-an-optional-1-s.md) | Modals render through one shared Modal with an optional 1 s input guard, on for popups the user did not open | Accepted (partly replaced by ADR-0518: the backdrop action in decisions 1 and 2) |
 | [0485](0485-the-profile-file-is-read-entry-by-entry-an-entry-of-an.md) | The profile file is read entry by entry; an entry of an unknown backend kind is kept as read and written back unchanged | Accepted |
 | [0486](0486-every-atomic-writer-creates-its-temp-file-new-and-draws.md) | Every atomic writer creates its temp file new and draws another name on a collision (amends ADR-0291 R12) | Accepted |
 | [0487](0487-the-daemon-single-instance-guard-lasts-for-run-s-life-not.md) | The daemon single-instance guard lasts for run()'s life, not the process's; the in-flight create window is a known gap (amends ADR-0352) | Accepted |
@@ -515,3 +515,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0509](0509-a-korean-particle-after-a-variable-value-follows-the-values.md) | A Korean particle after a variable value follows the value's last character, with the pair form as fallback, from an in-repo helper | Accepted (partly replaced by ADR-0511: Frontend placement) |
 | [0511](0511-the-korean-particle-rule-runs-wherever-a-real-value-is.md) | The Korean particle rule runs wherever a real value is filled in: t() interpolation and the Sentence filler | Accepted |
 | [0512](0512-the-pc-connection-tab-saves-its-connection-methods-as-one.md) | The PC connection tab saves its connection methods as one card, applies the Name at once, asks before an in-page leave and keeps edits after a failed save | Accepted |
+| [0518](0518-a-press-on-a-modal-backdrop-does-nothing-one-dialog-at-a.md) | A press on a modal backdrop does nothing, one dialog at a time, and the backdrop dims 30% on trial | Accepted |
