@@ -1,7 +1,7 @@
 # ADR-0515: Built-in content keeps the shipped originals in defaults and one editable copy in data built-in with a digest record
 
 - Status: Accepted (2026-12-17, basis: user decision)
-- Related: ADR-0368 (where the built-ins are found) · ADR-0134 (portable data folder) · docs/process/S25-preset-library/trd.md §2-4 hold 11 (closed by this ADR) · Amends ADR-0400 (read-only mount)
+- Related: ADR-0368 (where the built-ins are found) · ADR-0134 (portable data folder) · docs/process/S25-preset-library/trd.md §2-4 hold 11 (closed by this ADR) · Amends ADR-0400 (read-only mount) · Amends ADR-0368 (The built-in folder)
 
 ## Context
 Built-in presets, instructions and skills are editable (PRD SD35, the user's decision). Until now they were read in place from `<install root>\builtin` (ADR-0368) and were read-only. Editing needs a place for the user's edits, a pristine original for "Restore default", and an update rule that does not overwrite edits. TRD §2-4 hold 11 waited for the user on the layout. Research: docs/research/builtin-original-and-user-copy-layout-2026-12-07.md (conclusion 4) and docs/research/default-content-folder-naming-2026-12-08.md.
