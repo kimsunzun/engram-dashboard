@@ -148,11 +148,10 @@ export function StateWord({ word }: { word: string }) {
 export type Notice =
   | { kind: 'done' }
   | { kind: 'moved'; fields: string }
+  /** A new ID from a new key that replaced this PC's key (`id_change: new_key`) — every other PC must remove the old ID. */
   | { kind: 'regenerated'; id: string }
-  /** A new ID from the person's own [Start fresh] — the identity saved under the other machine stays, so no old ID is to be removed. */
+  /** A new ID from a fresh start (`id_change: fresh`) — the identity saved under the other machine stays, so no old ID is to be removed. */
   | { kind: 'fresh'; id: string }
-  /** A new ID from an approved agent request — the daemon picks a new key or a fresh identity then, so the line holds for both. */
-  | { kind: 'newId'; id: string }
   | { kind: 'failed'; message: string }
   /** One of this app's own lines, by its key (a no-answer line, a plain "already gone"). */
   | { kind: 'line'; key: LineKey }
@@ -176,9 +175,6 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
     case 'fresh':
       body = <Sentence text={t('peers.startedFresh', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
       break
-    case 'newId':
-      body = <Sentence text={t('peers.newId', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
-      break
     case 'failed':
       body = <Sentence text={t('peers.failed', { message: '{message}' })} values={{ message: notice.message }} />
       break
@@ -194,20 +190,18 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
 }
 
 /**
- * What one command's answer means for the human — read per command and by what the person pressed (`args`), never by a field that
- * several answers share and never by the peer state (another window may still show a state this one has left): the tab's own
- * [Make a new ID key…] is a regenerated key, an approve sent as [Start fresh] a fresh identity, and any other approve that answers an
- * ID an agent's new-key request, where the daemon picks the operation at approval.
+ * What one command's answer means for the human — read from the answer, never from what was pressed or the peer state (another window
+ * may still show a state this one has left): a new ID comes with `id_change`, the operation the daemon performed — it decides a
+ * [Make a new ID key…] or an approved agent request by the state at that moment.
  */
-export function noticeOf(command: string, answer: unknown, args?: Record<string, unknown>): Notice {
-  const a = (answer ?? {}) as { id?: unknown; moved?: unknown }
+export function noticeOf(command: string, answer: unknown): Notice {
+  const a = (answer ?? {}) as { id?: unknown; id_change?: unknown; moved?: unknown }
   switch (command) {
     case 'peers.regenerateKey':
-      return typeof a.id === 'string' ? { kind: 'regenerated', id: a.id } : { kind: 'done' }
     case 'peers.approve':
       if (Array.isArray(a.moved) && a.moved.length > 0) return { kind: 'moved', fields: a.moved.join(', ') }
-      // An approved new key or a fresh identity answers the new ID; no other approve carries one.
-      if (typeof a.id === 'string') return args?.startFresh === true ? { kind: 'fresh', id: a.id } : { kind: 'newId', id: a.id }
+      // A new key and a fresh identity answer the new ID with its `id_change` (`new_key` | `fresh`); no other answer carries one.
+      if (typeof a.id === 'string') return a.id_change === 'fresh' ? { kind: 'fresh', id: a.id } : { kind: 'regenerated', id: a.id }
       return { kind: 'done' }
     default:
       return { kind: 'done' }
@@ -409,7 +403,7 @@ export function useHumanAct<S extends string>() {
       try {
         const answer = await runAsHuman(id, args)
         on?.ok?.()
-        return { outcome: 'ok', notice: noticeOf(id, answer, args) }
+        return { outcome: 'ok', notice: noticeOf(id, answer) }
       } catch (e) {
         notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
         throw e

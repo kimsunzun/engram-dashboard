@@ -486,6 +486,108 @@ fn regenerate_answers_the_new_id_and_says_every_pc_must_pair_again() {
     );
 }
 
+/// T-221: every answer that carries a new ID names how it was made — `new_key` or `fresh` — whatever was pressed: the direct
+///   [Make a new ID key…] the daemon turns into a fresh start while the adopt question is open, the adopt request's start fresh, and an
+///   approved agent request.
+#[test]
+fn a_new_id_answer_names_the_operation_performed() {
+    let rig = rig();
+    let direct = run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap();
+    assert_eq!(direct["id_change"], "new_key");
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    let turned = run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap();
+    assert_eq!(turned["id"], id_text(0xDD));
+    assert_eq!(turned["id_change"], "fresh");
+
+    let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    assert_eq!(request["outcome"], "requested");
+    assert_eq!(request["id_change"], Value::Null);
+    let request = request["request"].clone();
+    let approved = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap();
+    assert_eq!(approved["id_change"], "new_key");
+
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    rig.commands.approvals.sync_state(&rig.ops.snapshot());
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let adopt = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "adopt")
+        .expect("the adopt request")["request"]
+        .clone();
+    let fresh = run(
+        &rig,
+        APPROVE,
+        json!({ "request": adopt, "start_fresh": true }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(fresh["id_change"], "fresh");
+    let adopted = {
+        rig.ops.with(|state| {
+            state.status = PeerStatus::AdoptOrFresh {
+                machines: vec!["m".to_string()],
+            }
+        });
+        rig.commands.approvals.sync_state(&rig.ops.snapshot());
+        let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+        let adopt = listed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "adopt")
+            .expect("the adopt request")["request"]
+            .clone();
+        run(&rig, APPROVE, json!({ "request": adopt }), &human()).unwrap()
+    };
+    assert_eq!(
+        adopted["id_change"],
+        Value::Null,
+        "an adopt makes no new ID"
+    );
+}
+
+/// T-221: an approval of a new-key request whose operation changed since it was asked is refused (CONFLICT), applies nothing, and the
+///   refusal names the request it is asked again as.
+#[test]
+fn approving_a_new_key_request_whose_operation_changed_asks_it_again() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let refused = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let rows = listed["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "regenerateKey");
+    let again = rows[0]["request"].as_str().unwrap();
+    assert_ne!(again, request);
+    let message = refused.message();
+    assert!(message.starts_with("nothing was changed"), "{message}");
+    assert!(
+        message.contains(&format!("asked again as request {again}")),
+        "{message}"
+    );
+    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
 /// T18: one query for the area; the filter narrows it to one PC.
 #[test]
 fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {

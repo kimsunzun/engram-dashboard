@@ -39,8 +39,8 @@ use engram_dashboard_command::{
 };
 
 use super::approvals::{
-    apply, quote, Answered, Applied, Approvals, Change, Decision, Kind, NetworkPatch, NoRequest,
-    PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
+    apply, quote, Answered, Applied, Approvals, Change, Decision, KeyChange, Kind, NetworkPatch,
+    NoRequest, PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
 };
 pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
@@ -58,7 +58,7 @@ declare_commands! {
     //   and the method flags (`network`, `peer.setNetwork` — ADR-0463), this PC's LAN `name`, `nearby`, `pcs[].last_connected_ms`,
     //   `knocks[].name`, the `enable` request kind, `peer.redial`, `peer.add`'s `entry` and `peer.remove --entry`, a request row's
     //   `popup` (ADR-0468). v4: `peer.ignore` (ADR-0506); the accept-new window (`peer.acceptNew`, `accept_new`, the `acceptNew` and
-    //   `incoming` request kinds) removed.
+    //   `incoming` request kinds) removed; `peer.regenerateKey` and `peer.approve` answer `id_change`.
     catalog_version: 4;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
@@ -294,9 +294,14 @@ declare_commands! {
         message: String,
         /// This PC's ID after the change.
         id: Option<String>,
+        /// How this PC got that ID: fresh (a new identity and an empty trusted list instead of adopting — the identity under the other
+        /// machine id stays) | new_key (a new key replaced this PC's key — every other PC must remove the old ID and pair again).
+        id_change: Option<String>,
     } errors [CONFLICT];
 
-    /// Approves a waiting request — a human only. `--start_fresh true` answers the adopt request with a fresh identity instead.
+    /// Approves a waiting request — a human only. `--start_fresh true` answers the adopt request with a fresh identity instead. A new-key
+    /// request whose operation changed since it was asked (the adopt question opened or was answered) applies nothing: CONFLICT, and it
+    /// is asked again under a new request id.
     #[effect(Write)]
     #[since(1)]
     "peer.approve" => args PeerApproveArgs {
@@ -308,6 +313,8 @@ declare_commands! {
         message: String,
         /// This PC's ID when the approved change made a new one.
         id: Option<String>,
+        /// How this PC got that ID: fresh | new_key (as `peer.regenerateKey` answers).
+        id_change: Option<String>,
         /// The network fields an approved network request replaced although they had changed since it was asked (empty otherwise).
         moved: Vec<String>,
     } errors [NOT_FOUND, CONFLICT];
@@ -550,6 +557,7 @@ impl PeerCommands {
                         request: None,
                         message: applied_message(&applied),
                         id: new_id(&applied),
+                        id_change: id_change(&applied),
                     })
                 }),
             )
@@ -569,8 +577,13 @@ impl PeerCommands {
                             outcome: "applied".to_string(),
                             message: applied_message(&applied),
                             id: new_id(&applied),
+                            id_change: id_change(&applied),
                             moved: moved_fields(&applied),
                         }),
+                        Ok(Answered::Reasked { now, again }) => Err(CommandError::of(
+                            ErrorCode::Conflict,
+                            reasked_message(now, again),
+                        )),
                         Ok(Answered::Failed(e)) => {
                             let mut error = refused(e);
                             let message = format!(
@@ -868,6 +881,7 @@ fn requested_answer(name: &str, requested: &Requested) -> Result<serde_json::Val
             request,
             message,
             id: None,
+            id_change: None,
         }),
         other => {
             return Err(CommandError::internal(format!(
@@ -915,6 +929,44 @@ fn new_id(applied: &Applied) -> Option<String> {
         Applied::Regenerated(regenerated) => Some(regenerated.id.to_text()),
         Applied::Fresh(id) => Some(id.to_text()),
     }
+}
+
+/// How this PC got the new ID an applied change made — the `id_change` word.
+fn id_change(applied: &Applied) -> Option<String> {
+    match applied {
+        Applied::Done | Applied::NetworkMoved(_) => None,
+        Applied::Regenerated(_) => Some("new_key".to_string()),
+        Applied::Fresh(_) => Some("fresh".to_string()),
+    }
+}
+
+/// The refusal of an approved new-key request whose operation changed since it was asked ([`Answered::Reasked`]).
+fn reasked_message(now: KeyChange, again: Result<Requested, Refusal>) -> String {
+    let (asked, would) = match now {
+        KeyChange::Fresh => (
+            "make a new key that replaces this PC's key",
+            "start fresh instead (a new ID and an empty trusted list), because an identity of this account was found under another machine id",
+        ),
+        KeyChange::NewKey => (
+            "start fresh instead of adopting",
+            "make a new key that replaces this PC's key instead, because the adopt question was answered",
+        ),
+    };
+    let next = match again {
+        Ok(requested) if requested.existing => format!(
+            "the same change already waits as request {} (peer.list shows it)",
+            requested.id
+        ),
+        Ok(requested) => format!(
+            "it is asked again as request {} (peer.list shows it)",
+            requested.id
+        ),
+        Err(refusal) => format!(
+            "it was not asked again: {}",
+            request_refused(refusal).message()
+        ),
+    };
+    format!("nothing was changed — the request was asked as \"{asked}\", but approving it now would {would}; {next}")
 }
 
 fn parse_id(text: &str) -> Result<PeerId, CommandError> {

@@ -11,7 +11,9 @@
 //!   app's request list shows every request at once — agent requests capped by [`MAX_PENDING`], plus the system questions below (one
 //!   per kind, not counted in that cap) (ADR-0467 d2). A network change holds only the fields asked for and is merged
 //!   with the settings of the moment it is applied, under the store lock, so approving it later never undoes a change to another field;
-//!   a named field that moved since the request is reported ([`Applied::NetworkMoved`]).
+//!   a named field that moved since the request is reported ([`Applied::NetworkMoved`]). A new-key request performs only the operation
+//!   its question showed ([`KeyChange`]); when the state has moved to the other one, nothing is applied and it is asked again from the
+//!   state now ([`Answered::Reasked`]) — a person never approves one operation and gets the other.
 //! - ★System questions★ derived from the peer state: the trusted-list accept question (changed outside Engram, or damaged) and the
 //!   adopt question (this account's identity under another machine id — one machine id at a time, so planted files cannot open a dialog
 //!   each). They stand while the state needs them. The accept question: "not now" holds it back for [`NOT_NOW_HOLD`], "not this run"
@@ -226,6 +228,36 @@ impl<T: TrustOps> TrustSource for OnceLock<T> {
     }
 }
 
+/// What a new-key change does, decided by the peer state: while the adopt question is open, a fresh identity and an empty trusted list
+///   instead of adopting (the identity under the other machine id stays); otherwise a new key that replaces this PC's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyChange {
+    Fresh,
+    NewKey,
+}
+
+impl KeyChange {
+    pub(crate) fn of(status: &PeerStatus) -> Self {
+        match status {
+            PeerStatus::AdoptOrFresh { .. } => Self::Fresh,
+            _ => Self::NewKey,
+        }
+    }
+}
+
+/// The new-key operation a question written from `snapshot` shows — a new key while the state is not known.
+fn key_shown(snapshot: Option<&PeerSnapshot>) -> KeyChange {
+    snapshot.map_or(KeyChange::NewKey, |s| KeyChange::of(&s.status))
+}
+
+/// Performs exactly `key` — the store refuses it (`NotOffered`, nothing written) when the state no longer offers it.
+fn make_key(ops: &dyn TrustOps, key: KeyChange) -> Result<Applied, PeerError> {
+    match key {
+        KeyChange::Fresh => ops.start_fresh().map(Applied::Fresh),
+        KeyChange::NewKey => ops.regenerate().map(Applied::Regenerated),
+    }
+}
+
 /// What an applied change did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Applied {
@@ -246,10 +278,7 @@ pub(crate) fn apply(ops: &dyn TrustOps, change: &Change) -> Result<Applied, Peer
         Change::Add(peer) => ops.add(peer.clone()).map(|_| Applied::Done),
         Change::SetNetwork(patch) => ops.patch_network(patch).map(|_| Applied::Done),
         Change::Edit { id, edit } => ops.edit(id, edit.clone()).map(|()| Applied::Done),
-        Change::RegenerateKey => match ops.snapshot().status {
-            PeerStatus::AdoptOrFresh { .. } => ops.start_fresh().map(Applied::Fresh),
-            _ => ops.regenerate().map(Applied::Regenerated),
-        },
+        Change::RegenerateKey => make_key(ops, KeyChange::of(&ops.snapshot().status)),
     }
 }
 
@@ -290,6 +319,12 @@ pub(crate) enum Answered {
     Applied(Applied),
     /// Approved, but the change was refused when applied — the request is consumed.
     Failed(PeerError),
+    /// An approved new-key request whose operation changed since its question was shown (`now` = what approving would do now): nothing
+    ///   was applied, the request is consumed, and `again` is the same change asked again from the state now.
+    Reasked {
+        now: KeyChange,
+        again: Result<Requested, Refusal>,
+    },
     Denied,
 }
 
@@ -339,6 +374,8 @@ enum Asked {
         network_then: Option<NetworkSettings>,
         /// This PC's ID then — the LAN name the question showed may be `PC-` + its end (`trusted::NameBasis`).
         id_then: Option<PeerId>,
+        /// A new-key request: the operation its question showed — the only one approving it performs.
+        key_then: Option<KeyChange>,
     },
     System(SystemKey),
 }
@@ -535,7 +572,6 @@ impl Approvals {
             return Err(Refusal::NetworkUnknown);
         }
         let now = self.clock.now();
-        let kind = change.kind();
         let stopped = read(&self.stopped);
         if self.stopping.load(Ordering::Acquire) {
             return Err(Refusal::Stopping);
@@ -545,6 +581,34 @@ impl Approvals {
         if let Some(snapshot) = &snapshot {
             inner.see(snapshot);
         }
+        let origin = inner.origins.get(&agent.id).cloned();
+        let requested =
+            self.record_locked(&mut inner, change, agent, origin, snapshot.as_ref(), now);
+        drop(inner);
+        drop(stopped);
+        if matches!(
+            requested,
+            Ok(Requested {
+                existing: false,
+                ..
+            })
+        ) {
+            self.bump();
+        }
+        requested
+    }
+
+    /// Records an agent's change and asks the user, the question written from `snapshot` — under this module's lock. Refused while that
+    ///   agent is stopped or [`MAX_PENDING`] requests wait; an identical pending request stands instead.
+    fn record_locked(
+        &self,
+        inner: &mut Inner,
+        change: Change,
+        agent: Requester,
+        origin: Option<String>,
+        snapshot: Option<&PeerSnapshot>,
+        now: Instant,
+    ) -> Result<Requested, Refusal> {
         if inner.stopped.contains(&agent.id) {
             return Err(Refusal::Stopped);
         }
@@ -566,19 +630,19 @@ impl Approvals {
         if agent_requests >= MAX_PENDING {
             return Err(Refusal::Full);
         }
-        let origin = inner.origins.get(&agent.id).cloned();
-        let id = request_id(&inner);
-        let question = next_question(&mut inner);
+        let id = request_id(inner);
+        let question = next_question(inner);
         let text = change_question(
             &change,
-            snapshot.as_ref(),
+            snapshot,
             &inner.seen_names,
             &agent,
             origin.as_deref(),
             &id,
         );
         let summary = change_summary(&change);
-        tracing::info!(request = %id, kind = kind.word(), agent = %agent.id, "an agent asked for a trust change — waiting for the user's approval");
+        tracing::info!(request = %id, kind = change.kind().word(), agent = %agent.id, "an agent asked for a trust change — waiting for the user's approval");
+        let key_then = matches!(change, Change::RegenerateKey).then(|| key_shown(snapshot));
         inner.pending.push(Request {
             id: id.clone(),
             question,
@@ -587,21 +651,50 @@ impl Approvals {
                 change,
                 agent,
                 origin,
-                network_then: snapshot.as_ref().and_then(|s| s.network.clone()),
-                id_then: snapshot.as_ref().and_then(|s| s.id),
+                network_then: snapshot.and_then(|s| s.network.clone()),
+                id_then: snapshot.and_then(|s| s.id),
+                key_then,
             },
             summary,
             at: now,
             at_wall: SystemTime::now(),
         });
         self.ask.ask(question, text);
-        drop(inner);
-        drop(stopped);
-        self.bump();
         Ok(Requested {
             id,
             existing: false,
         })
+    }
+
+    /// Asks an approved request's change again from `snapshot` after approving it found its operation changed — as a new request of the
+    ///   same agent and origin, under the same refusals. ★The caller holds the read side of the stop gate★ (`answer`, `answer_question`
+    ///   through `carry_out`), so [`Approvals::stop`] drops what this records.
+    fn ask_again(
+        &self,
+        change: Change,
+        agent: Requester,
+        origin: Option<String>,
+        snapshot: &PeerSnapshot,
+    ) -> Result<Requested, Refusal> {
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(Refusal::Stopping);
+        }
+        let now = self.clock.now();
+        let mut inner = lock(&self.inner);
+        self.expire_locked(&mut inner, now);
+        inner.see(snapshot);
+        let requested = self.record_locked(&mut inner, change, agent, origin, Some(snapshot), now);
+        drop(inner);
+        if matches!(
+            requested,
+            Ok(Requested {
+                existing: false,
+                ..
+            })
+        ) {
+            self.bump();
+        }
+        requested
     }
 
     /// A human's answer by request id (`peer.approve` / `peer.deny`). Consumes the request before applying it.
@@ -724,6 +817,42 @@ impl Approvals {
                 "the peer link is not running".to_string(),
             ));
         };
+        if let Asked::Change {
+            change: Change::RegenerateKey,
+            agent,
+            origin,
+            key_then: Some(shown),
+            ..
+        } = &request.asked
+        {
+            return match make_key(ops, *shown) {
+                Ok(applied) => Answered::Applied(applied),
+                Err(PeerError::NotOffered(why)) => {
+                    let snapshot = ops.snapshot();
+                    let now = KeyChange::of(&snapshot.status);
+                    if now == *shown {
+                        Answered::Failed(PeerError::NotOffered(why))
+                    } else {
+                        let again = self.ask_again(
+                            Change::RegenerateKey,
+                            agent.clone(),
+                            origin.clone(),
+                            &snapshot,
+                        );
+                        match &again {
+                            Ok(asked) => {
+                                tracing::info!(request = %request.id, again = %asked.id, existing = asked.existing, ?now, "an approved new-key request would now do another operation — nothing applied, asked again")
+                            }
+                            Err(refusal) => {
+                                tracing::info!(request = %request.id, ?refusal, ?now, "an approved new-key request would now do another operation — nothing applied, not asked again")
+                            }
+                        }
+                        Answered::Reasked { now, again }
+                    }
+                }
+                Err(e) => Answered::Failed(e),
+            };
+        }
         let applied = match (&request.asked, decision) {
             (Asked::System(SystemKey::Adopt(_)), Decision::StartFresh) => {
                 ops.start_fresh().map(Applied::Fresh)
@@ -1022,8 +1151,7 @@ fn change_question(
             lan_name: announced.as_deref(),
         },
         Change::RegenerateKey => text::Asked::RegenerateKey {
-            instead_of_adopting: snapshot
-                .is_some_and(|s| matches!(s.status, PeerStatus::AdoptOrFresh { .. })),
+            instead_of_adopting: key_shown(snapshot) == KeyChange::Fresh,
         },
         Change::Edit { id, edit } => {
             let row = snapshot.and_then(|s| s.peers.iter().find(|row| row.peer.id == *id));

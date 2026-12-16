@@ -538,10 +538,8 @@ export const en = {
     startFreshConfirm: 'Starting fresh gives this PC a new ID and an empty trusted PC list. The identity saved under the other machine stays as it is. Then add the PCs you want here, and this PC’s new ID on each of them.',
     confirmAgain: 'Click again to confirm',
     regenerated: 'This PC’s ID is now {id}. Remove the old ID on every other PC and add this PC again.',
-    // After the person's own [Start fresh] (the adopt question's third answer): the saved identity stays.
+    // After a fresh start (the daemon answered `id_change: fresh`): the saved identity stays.
     startedFresh: 'This PC’s ID is now {id}. Add the PCs you want to connect to here, then add this PC’s new ID on each of them.',
-    // After an approved agent request for a new key — the daemon makes a new key or a fresh identity then, so this holds for both.
-    newId: 'This PC’s ID is now {id}. Each PC you want to connect to must add this new ID.',
     networkMoved: 'Applied — these settings had changed since the request and were replaced: {fields}',
     done: 'Done',
     failed: 'Failed: {message}',

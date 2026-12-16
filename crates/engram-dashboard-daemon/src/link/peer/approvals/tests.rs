@@ -974,6 +974,179 @@ fn a_regenerate_request_during_adopt_says_it_starts_fresh_and_keeps_the_saved_id
     assert!(!shown.body.contains("abandons"), "{}", shown.body);
 }
 
+fn adopt_or_fresh(state: &mut crate::link::peer::testing::FakeState) {
+    state.status = PeerStatus::AdoptOrFresh {
+        machines: vec!["m".to_string()],
+    };
+}
+
+/// T-221: a new-key request asked as "start fresh" (the adopt question was open) and approved after an adopt in between applies nothing —
+///   no new key replaces the adopted one — and is asked again as a new request saying what approving does now; approving that one
+///   makes the new key.
+#[test]
+fn a_fresh_start_request_approved_after_an_adopt_is_asked_again_as_a_new_key() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::Ready;
+        state.id = Some(pc(0xCC));
+    });
+
+    let answered = rig.approvals.answer(&first.id, Decision::Approve).unwrap();
+    let Answered::Reasked {
+        now: KeyChange::NewKey,
+        again: Ok(again),
+    } = answered
+    else {
+        panic!("asked again as a new key: {answered:?}");
+    };
+    assert!(!again.existing);
+    assert_ne!(again.id, first.id, "a new request id");
+    assert!(
+        !rig.ops.calls().contains(&"regenerate".to_string()),
+        "no new key replaced the adopted one: {:?}",
+        rig.ops.calls()
+    );
+    assert_eq!(
+        rig.ops.snapshot().id,
+        Some(pc(0xCC)),
+        "the adopted ID stays"
+    );
+    let pending = rig.approvals.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, again.id);
+    assert_eq!(pending[0].agent, Some(agent("a1")), "the same agent asks");
+    assert!(
+        !pending[0].text.heading.contains("instead of adopting"),
+        "the question now shows a new key: {}",
+        pending[0].text.heading
+    );
+
+    assert!(matches!(
+        rig.approvals.answer(&again.id, Decision::Approve),
+        Ok(Answered::Applied(Applied::Regenerated(_)))
+    ));
+    assert!(rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
+/// T-221, the other way: a request asked as a new key and approved after the adopt question opened does not start fresh — it is asked
+///   again as "start fresh instead of adopting", and approving that starts fresh.
+#[test]
+fn a_new_key_request_approved_after_the_adopt_question_opened_is_asked_again_as_a_fresh_start() {
+    let rig = rig();
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    rig.ops.with(adopt_or_fresh);
+
+    let answered = rig.approvals.answer(&first.id, Decision::Approve).unwrap();
+    let Answered::Reasked {
+        now: KeyChange::Fresh,
+        again: Ok(again),
+    } = answered
+    else {
+        panic!("asked again as a fresh start: {answered:?}");
+    };
+    assert!(
+        !rig.ops.calls().contains(&"startFresh".to_string()),
+        "{:?}",
+        rig.ops.calls()
+    );
+    let row = rig
+        .approvals
+        .pending()
+        .into_iter()
+        .find(|row| row.id == again.id)
+        .expect("the request asked again");
+    assert!(
+        row.text.heading.contains("instead of adopting"),
+        "{}",
+        row.text.heading
+    );
+    assert_eq!(
+        rig.approvals.answer(&again.id, Decision::Approve),
+        Ok(Answered::Applied(Applied::Fresh(pc(0xDD))))
+    );
+}
+
+/// An approval of a new-key request whose operation still stands performs it — no question again.
+#[test]
+fn a_new_key_request_whose_operation_still_stands_is_applied() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let request = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    assert_eq!(
+        rig.approvals.answer(&request.id, Decision::Approve),
+        Ok(Answered::Applied(Applied::Fresh(pc(0xDD))))
+    );
+    assert!(
+        rig.approvals
+            .pending()
+            .iter()
+            .all(|row| row.kind != Kind::RegenerateKey),
+        "nothing asked again"
+    );
+}
+
+/// The re-ask keeps "deny and don't ask again": an agent stopped meanwhile is not asked again — the approval still applies nothing.
+#[test]
+fn a_changed_new_key_request_of_a_stopped_agent_is_not_asked_again() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let other = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    // Taken out of the pending list as if answered first, so the stop below cannot drop it.
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let stop = {
+        let mut inner = lock(&rig.approvals.inner);
+        let at = inner.pending.iter().position(|r| r.id == first.id).unwrap();
+        rig.approvals
+            .consume(&mut inner, at, Decision::Approve, rig.clock.now())
+    };
+    rig.approvals
+        .answer(&other.id, Decision::DenyAndStop)
+        .unwrap();
+    assert_eq!(
+        rig.approvals.carry_out(&stop, Decision::Approve),
+        Answered::Reasked {
+            now: KeyChange::NewKey,
+            again: Err(Refusal::Stopped),
+        }
+    );
+    assert!(rig.approvals.pending().is_empty());
+    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
+/// The OS dialog's approval takes the same path: the request is asked again, nothing applied.
+#[test]
+fn a_changed_new_key_request_approved_in_the_dialog_is_asked_again() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let shown = next_dialog(&rig.shown);
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    shown.answer(ApprovalAnswer::Approve);
+    eventually("asked again", || {
+        let pending = rig.approvals.pending();
+        pending.len() == 1 && pending[0].id != first.id
+    });
+    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
 /// ADR-0372: every question is written in Korean too, and the Korean text is not the English one.
 #[test]
 fn every_question_has_a_korean_text() {

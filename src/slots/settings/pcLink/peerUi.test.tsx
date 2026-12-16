@@ -1,6 +1,7 @@
 // peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab and its
 // dialogs): the hold (`useHold`), what counts as a move (`useGeometry` and the move stamp), the guarded and the fixed-width
-// button (`Btn`) and the two-step button (`ConfirmBtn`), and which notice a new ID gets — by the button pressed, not the state (`noticeOf`, `NoticeLine`).
+// button (`Btn`) and the two-step button (`ConfirmBtn`), and which notice a new ID gets — by the operation the daemon's answer names
+// (`id_change`), not by the button pressed or the state (`noticeOf`, `NoticeLine`).
 
 import { StrictMode, useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -314,19 +315,21 @@ describe('ConfirmBtn', () => {
   })
 })
 
-describe('the notice for a new ID — by what the person pressed', () => {
+describe('the notice for a new ID — by the operation the daemon names (`id_change`)', () => {
   const ID = 'abababababababababababababababababababababababababababababababab'
 
   it.each([
-    ['the tab\'s own [Make a new ID key…]', 'peers.regenerateKey', {}, 'regenerated'],
-    ['[Start fresh] on the adopt question', 'peers.approve', { request: 'r1', startFresh: true }, 'startedFresh'],
-    ['an approved agent new-key request', 'peers.approve', { request: 'r1' }, 'newId'],
-  ] as const)('%s shows its whole line with the grouped ID', (_, command, args, key) => {
-    render(<NoticeLine notice={noticeOf(command, { id: ID }, args)} />)
+    ['the tab\'s own [Make a new ID key…] that made a new key', 'peers.regenerateKey', 'new_key', 'regenerated'],
+    ['the tab\'s own [Make a new ID key…] the daemon turned into a fresh start', 'peers.regenerateKey', 'fresh', 'startedFresh'],
+    ['[Start fresh] on the adopt question', 'peers.approve', 'fresh', 'startedFresh'],
+    ['an approved agent new-key request done as a new key', 'peers.approve', 'new_key', 'regenerated'],
+    ['an approved agent new-key request done as a fresh start', 'peers.approve', 'fresh', 'startedFresh'],
+  ] as const)('%s shows its whole line with the grouped ID', (_, command, idChange, key) => {
+    render(<NoticeLine notice={noticeOf(command, { id: ID, id_change: idChange })} />)
     expect(screen.getByRole('status').textContent).toBe(en.peers[key].replace('{id}', groupId(ID)))
   })
 
-  it('an approve without an ID is a plain done, also with startFresh', () => {
-    expect(noticeOf('peers.approve', {}, { startFresh: true })).toEqual({ kind: 'done' })
+  it('an approve without an ID is a plain done', () => {
+    expect(noticeOf('peers.approve', { id: null, id_change: null })).toEqual({ kind: 'done' })
   })
 })

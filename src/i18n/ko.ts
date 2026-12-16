@@ -488,7 +488,6 @@ export const ko = {
     confirmAgain: '한 번 더 눌러 확인',
     regenerated: '이 PC의 ID는 이제 {id}입니다. 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가하세요.',
     startedFresh: '이 PC의 ID는 이제 {id}입니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.',
-    newId: '이 PC의 ID는 이제 {id}입니다. 연결할 PC마다 이 새 ID를 추가해야 합니다.',
     networkMoved: '적용됨 — 요청 이후 바뀐 설정을 요청한 값으로 덮어썼습니다: {fields}',
     done: '완료',
     failed: '실패: {message}',

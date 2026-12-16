@@ -289,6 +289,12 @@ impl TrustOps for Arc<FakeOps> {
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         self.record("regenerate".to_string());
         let mut state = self.state.lock().unwrap();
+        // As `PeerStore::regenerate`: not offered while the adopt question is open.
+        if matches!(state.status, PeerStatus::AdoptOrFresh { .. }) {
+            return Err(PeerError::NotOffered(
+                "answer the adopt-or-fresh question first".to_string(),
+            ));
+        }
         let old = state.id;
         state.id = Some(pc(0xBB));
         state.status = PeerStatus::ListChangedOutside;
@@ -316,6 +322,12 @@ impl TrustOps for Arc<FakeOps> {
     fn start_fresh(&self) -> Result<PeerId, PeerError> {
         self.record("startFresh".to_string());
         let mut state = self.state.lock().unwrap();
+        // As `PeerStore::start_fresh`: only while the adopt question is open.
+        if !matches!(state.status, PeerStatus::AdoptOrFresh { .. }) {
+            return Err(PeerError::NotOffered(
+                "there is no adopt-or-fresh question open".to_string(),
+            ));
+        }
         state.status = PeerStatus::Ready;
         state.id = Some(pc(0xDD));
         Ok(pc(0xDD))
