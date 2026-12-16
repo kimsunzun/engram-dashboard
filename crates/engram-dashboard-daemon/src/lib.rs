@@ -1606,7 +1606,7 @@ mod tests {
 
     /// ★The production assembly plugs the real kits★ (WS tests run the Noop kits, so nothing else sees this): built
     /// over a temp data folder, it sweeps what an earlier daemon left in the launch folder, and the plugged service
-    /// launches a plain claude agent with the built-in default preset (`built-in/default`) from the repo `builtin\` — a real plan whose merged instructions file,
+    /// launches a plain claude agent with the built-in default preset (`built-in/default`) from the repo `defaults\` — a real plan whose merged instructions file,
     /// in this launch's volatile folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
@@ -1665,7 +1665,7 @@ mod tests {
         );
         let priming = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../builtin/instructions/priming.md"),
+                .join("../../defaults/instructions/priming.md"),
         )
         .unwrap();
         assert_eq!(

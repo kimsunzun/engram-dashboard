@@ -4176,7 +4176,7 @@ mod tests {
     #[test]
     fn the_priming_pointer_lines_parse_as_help_requests() {
         let priming =
-            std::fs::read_to_string(help_repo_root().join("builtin/instructions/priming.md"))
+            std::fs::read_to_string(help_repo_root().join("defaults/instructions/priming.md"))
                 .expect("priming file exists");
         let pointer = format!("{CLI_EXE_NAME} help ");
         assert_eq!(

@@ -1,4 +1,4 @@
-//! The built-in assets: `built-in/…` → files of the same shape as the library under the distribution's `builtin\`
+//! The built-in assets: `built-in/…` → files of the same shape as the library under the distribution's `defaults\`
 //! folder (a constructor value), read once when the service is made.
 //!
 //! - The id set is closed ([`BuiltinId`] — B23); file names per [`file_of`] (B14).
@@ -325,12 +325,12 @@ pub(crate) mod tests {
         assert!(verdict.problems.is_empty());
     }
 
-    /// The repo's `builtin\` source folder, which `scripts/build-release.ps1` copies into the release — none of the
+    /// The repo's `defaults\` source folder, which `scripts/build-release.ps1` copies into the release — none of the
     /// three may be a stand-in.
     // TRD S25 step-17
     #[test]
     fn the_repo_builtin_folder_reads_without_a_stand_in() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
         let builtins = Builtins::new(Some(&dir), &AgentBackends);
         for id in BuiltinId::ALL {
             assert_eq!(builtins.view(id).stand_in, None, "{id:?}");
@@ -386,7 +386,7 @@ pub(crate) mod tests {
         use engram_dashboard_agent::backend::settings_check::CommandLine;
         use engram_dashboard_agent::profile::AgentOutputFormat;
 
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
         let builtins = Builtins::new(Some(&dir), &AgentBackends);
         assert_eq!(builtins.view(BuiltinId::Priming).stand_in, None);
         let merged = crate::launch::merge_instructions(Some(builtins.priming_text()), &[]);

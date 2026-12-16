@@ -19,7 +19,7 @@
 //!
 //! ## Flags (test-only knobs — not production switches)
 //! - `--builtin-dir <dir>` — the built-in folder the launch reads (absolute as is, relative under the repo root).
-//!   Unset = the repo `builtin\`. A priming variant is a separately copied folder with its own
+//!   Unset = the repo `defaults\`. A priming variant is a separately copied folder with its own
 //!   `instructions\priming.md` (ADR-0370); a no-priming run = a copy with an empty priming file. The library reads
 //!   the folder once, when the service is built, so a variant is fixed for the run.
 //! - `--model <name>` — default sonnet.
@@ -122,7 +122,7 @@ const TASK_PROMPT_B: &str =
 /// ★Seed A→B (ADR-0092 — a natural teammate question, not a mechanical "use tool X")★: an ordinary collaboration
 ///   question in which A asks B for status, so that handing the answer back to A is the natural reaction. How to send
 ///   (tool / CLI) is taught by the **priming variant**, not the body (default = the repo
-///   `builtin\instructions\priming.md`, which teaches only eg_send since ADR-0126 decision 1).
+///   `defaults\instructions\priming.md`, which teaches only eg_send since ADR-0126 decision 1).
 const SEED_A_TO_B: &str =
     "Can you share the status of the auth module? If you're stuck anywhere on the login path, tell me what you need too.";
 
@@ -189,9 +189,9 @@ fn under_root(value: &str, repo_root: &Path) -> PathBuf {
     }
 }
 
-/// The built-in folder of this run: `--builtin-dir` resolved by [`under_root`], unset = the repo `builtin\`.
+/// The built-in folder of this run: `--builtin-dir` resolved by [`under_root`], unset = the repo `defaults\`.
 fn resolve_builtin_dir(selector: Option<&str>, repo_root: &Path) -> PathBuf {
-    under_root(selector.unwrap_or("builtin"), repo_root)
+    under_root(selector.unwrap_or("defaults"), repo_root)
 }
 
 /// What the run's library service starts with: `library.json` read from `<data_dir>\state` (none there — the root stays
@@ -1435,7 +1435,7 @@ mod tests {
     #[test]
     fn resolve_builtin_dir_unset_is_the_repo_builtin() {
         let root = PathBuf::from(if cfg!(windows) { "C:\\repo" } else { "/repo" });
-        assert_eq!(resolve_builtin_dir(None, &root), root.join("builtin"));
+        assert_eq!(resolve_builtin_dir(None, &root), root.join("defaults"));
     }
 
     #[test]
@@ -1482,7 +1482,7 @@ mod tests {
     }
 
     fn repo_builtin() -> PathBuf {
-        repo_root_from_manifest().join("builtin")
+        repo_root_from_manifest().join("defaults")
     }
 
     /// A built-in folder under `root` holding the repo built-ins named in `copied` and the priming text `priming`

@@ -2,7 +2,7 @@
 # scripts/build-release.ps1 — ADR-0100 release packaging (portable-folder-only).
 #
 # ★ADR-0100 invariant (this script owns it) — co-location★
-#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The four exes, prompts/ and builtin/
+#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The four exes, prompts/ and defaults/
 #   **must live together in the same directory (release/)** so that they can find each other at runtime:
 #     - The running app (engram-dashboard.exe) spawns the sibling engram-dashboard-daemon.exe.
 #     - The tray-only launcher (engram-tray.exe) starts the sibling engram-dashboard.exe with --hidden (ADR-0443).
@@ -14,13 +14,13 @@
 #       clean target/release, so if an exe with the old name is left over and you fix only the manifest below to that old name,
 #       both the existence check and the tripwire pass and **that stale binary gets packaged as is** (even though the build did not
 #       update that file). When you fix the manifest, check the output directory too.
-#     - builtin/ is the asset library's built-in folder (engram/…, the priming builtin/instructions/priming.md included),
-#       found relative to find_install_root (data_dir::find_builtin_dir — ADR-0327 · ADR-0370). The file list is $ExpectedBuiltins below,
+#     - defaults/ is the asset library's built-in folder (built-in/…, the priming defaults/instructions/priming.md included),
+#       found relative to find_install_root (data_dir::find_builtin_dir — ADR-0327 · ADR-0370 · ADR-0515). The file list is $ExpectedBuiltins below,
 #       which tests keep equal to the code's set (asset-library builtin.rs · daemon data_dir.rs). A missing built-in will not
 #       block a launch (it is stood in for — ADR-0361), so the tripwire below is what keeps a release from shipping without one.
 #       That rule looks for .git·[workspace] markers among the exe's ancestors regardless of build mode — for a release folder assembled
 #       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\build.bat,
-#       it is that checkout's root, so it reads the repository's prompts/ and builtin/ rather than the distribution folder's.
+#       it is that checkout's root, so it reads the repository's prompts/ and defaults/ rather than the distribution folder's.
 #     - The daemon reads prompts/engram-help.md, the body of the `engram help` screen, with the **same anchor** on every request and serves it as /control/help
 #       (ADR-0092-family externalization · ADR-0285 — engram.exe only asks the daemon for the screen and does not read this file).
 #       ★There is no copy★ — in a distribution missing this file, every help call is answered with a bounce (INTERNAL). The tripwire below is the
@@ -50,14 +50,14 @@ if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
 }
 $PromptsSrc  = Join-Path $ProjectRoot 'prompts'
 # The daemon's data_dir::BUILTIN_DIR — a daemon test reads this line.
-$BuiltinDirName = 'builtin'
+$BuiltinDirName = 'defaults'
 $BuiltinSrc  = Join-Path $ProjectRoot $BuiltinDirName
 # $TargetRel (the cargo output release directory) is not hardcoded — it is fixed below by measuring with cargo metadata (FIX-2).
 
-# ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from builtin/, doc = from the step (0) output. ──
+# ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from defaults/, doc = from the step (0) output. ──
 $ExpectedExes    = @('engram-dashboard.exe', 'engram-dashboard-daemon.exe', 'engram.exe', 'engram-tray.exe')
 $ExpectedPrompts = @('engram-help.md')
-# Paths relative to builtin/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
+# Paths relative to defaults/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
 # ADR-0368
 $ExpectedBuiltins = @('presets/default.yaml', 'instructions/priming.md', 'settings/default.yaml')
 # ADR-0294 · ADR-0100: third-party license notices — the runtime does not read them, so they are unrelated to the co-location invariant above, and are only
@@ -257,7 +257,7 @@ foreach ($doc in $ExpectedDocs)    { Copy-Item (Join-Path $DocsSrc $doc) $Releas
 # ── (d) Verify the manifest (tripwire): whether release/ is exactly the expected set — both missing and extra fail ───────
 $errors = @()
 
-# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the prompts/ and builtin/ directories. Any other file or directory is a stray.
+# Top level: exactly the $ExpectedExes + $ExpectedDocs files + the prompts/ and defaults/ directories. Any other file or directory is a stray.
 # FIX-3: only enumerating hidden/system items too with -Force makes the tripwire's strictness actually hold (prevents evading it with a hidden stray).
 $topFiles = @(Get-ChildItem -Force -File      -Path $ReleaseDir | ForEach-Object Name)
 $topDirs  = @(Get-ChildItem -Force -Directory -Path $ReleaseDir | ForEach-Object Name)
@@ -291,7 +291,7 @@ if (Test-Path $ReleasePrompts) {
     foreach ($d in $pDirs) { $errors += "extra (prompts dir): $d" }
 }
 
-# builtin/: exactly the files of $ExpectedBuiltins (compared as '/'-separated relative paths), and no directory that is
+# defaults/: exactly the files of $ExpectedBuiltins (compared as '/'-separated relative paths), and no directory that is
 #   not the parent of one of them — an empty stray folder would pass a file-only comparison.
 if (Test-Path $ReleaseBuiltin) {
     $relOf = { param($full) $full.Substring($ReleaseBuiltin.Length + 1).Replace('\', '/') }

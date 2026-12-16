@@ -1,4 +1,4 @@
-//! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `builtin\`,
+//! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `defaults\`,
 //! with real claude and codex (scenes L1–L7).
 //!
 //! ★Every scene is `#[ignore]`★ — the claude and codex lanes run them (`.claude/skill-bindings/qa.md`). L1, L2, L4,
@@ -231,13 +231,13 @@ fn put(path: &Path, text: &str) {
 }
 
 fn repo_builtin() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults")
 }
 
 /// The built-in default preset's (`built-in/default`) instructions file as a launch writes it: the shipped priming, merged on its own.
 fn merged_priming() -> String {
     let priming = std::fs::read_to_string(repo_builtin().join("instructions/priming.md"))
-        .expect("read builtin/instructions/priming.md");
+        .expect("read defaults/instructions/priming.md");
     merge_instructions(Some(&priming), &[])
 }
 

@@ -139,7 +139,7 @@ impl LibPath {
     }
 }
 
-/// A built-in asset — the closed set of `built-in/…` ids, backed by files of the distribution's `builtin\` folder.
+/// A built-in asset — the closed set of `built-in/…` ids, backed by files of the distribution's `defaults\` folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BuiltinId {
     /// `built-in/default` — the built-in preset 「Default」.

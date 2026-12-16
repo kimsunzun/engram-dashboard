@@ -981,7 +981,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ### T-118. Improve the agent priming's content
 - **Status:** Decision pending (user) — trigger fired: S25 step 10a is frozen (`9c47851d`, 2026-11-20) and S25 merged (`51c231f8`, 2026-11-26). Original note (user 2026-11-19): 「해당 문서도 나중에 개선하긴 해야되는데 어쨋든 현재는 기존 포맷 맞춰서 진행해」.
-- **What:** `builtin/instructions/priming.md` — 10a translates it to English in its existing format and adds the library pointer lines (step-10a TRD §12 O1 · O2); rewriting its content is left for later.
+- **What:** `defaults/instructions/priming.md` (moved from `builtin/` by ADR-0515) — 10a translates it to English in its existing format and adds the library pointer lines (step-10a TRD §12 O1 · O2); rewriting its content is left for later.
 - **Weigh then:** the codex terminal command-line bound on the priming length (asset-library `builtin.rs` test).
 
 ### T-116. Drop the CI Hangul check once the English habit has settled

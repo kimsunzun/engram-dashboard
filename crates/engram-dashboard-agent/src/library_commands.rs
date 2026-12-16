@@ -2956,7 +2956,7 @@ mod tests {
                     "state": "missing", "state_why": "the stat timed out",
                 },
                 {
-                    "name": "built-in", "path": "C:/dist/builtin", "default": false, "builtin": true, "writable": false,
+                    "name": "built-in", "path": "C:/dist/defaults", "default": false, "builtin": true, "writable": false,
                     "state": "ok", "state_why": null,
                 },
             ],

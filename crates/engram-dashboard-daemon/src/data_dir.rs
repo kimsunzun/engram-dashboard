@@ -169,13 +169,14 @@ fn install_root_of(exe: &Path) -> Option<PathBuf> {
 }
 
 /// The distribution's built-in asset folder (`built-in/…` — the asset library's `builtin_dir` value):
-/// `<install root>\builtin`, on the same anchor as [`find_install_root`] — the repo root for a dev build, the exe's
-/// folder for a release (the release zip puts `builtin\` beside the exes). An install resource, not data, so
+/// `<install root>\defaults`, on the same anchor as [`find_install_root`] — the repo root for a dev build, the exe's
+/// folder for a release (the release zip puts `defaults\` beside the exes). An install resource, not data, so
 /// `ENGRAM_DATA_DIR` does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked
 /// (the asset library stands in for what it cannot read).
 // ADR-0092
 // ADR-0361
 // ADR-0368
+// ADR-0515
 // TRD S25 step-17
 pub fn find_builtin_dir() -> Option<PathBuf> {
     builtin_dir_of(&std::env::current_exe().ok()?)
@@ -188,7 +189,8 @@ fn builtin_dir_of(exe: &Path) -> Option<PathBuf> {
 /// The built-in folder's name under the install root — `scripts/build-release.ps1` ships a folder of this name beside
 /// the exes.
 // ADR-0368
-const BUILTIN_DIR: &str = "builtin";
+// ADR-0515
+const BUILTIN_DIR: &str = "defaults";
 
 fn find_workspace_root(start: &Path) -> Option<PathBuf> {
     let mut cur: Option<&Path> = if start.is_dir() {
@@ -615,7 +617,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
 
         let got = builtin_dir_of(&deps.join("engram-dashboard-daemon.exe")).unwrap();
-        assert_eq!(got, root.join("builtin"));
+        assert_eq!(got, root.join("defaults"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -630,7 +632,7 @@ mod tests {
         let got = builtin_dir_of(&root.join("engram-dashboard-daemon.exe")).unwrap();
         assert_eq!(
             got,
-            root.join("builtin"),
+            root.join("defaults"),
             "no marker above — the exe's folder"
         );
 
@@ -661,7 +663,7 @@ mod tests {
         let got = find_builtin_dir().expect("current_exe is readable under test");
         assert_eq!(
             Some(got),
-            find_install_root().map(|root| root.join("builtin"))
+            find_install_root().map(|root| root.join("defaults"))
         );
     }
 

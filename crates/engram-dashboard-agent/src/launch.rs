@@ -174,7 +174,7 @@ pub struct LaunchPlan {
     /// that backend's [`crate::backend::settings_check::NoticeCodes::hooks_omitted`] notice instead).
     // ADR-0420
     pub hooks: Vec<HookRef>,
-    /// Whether the merged instructions take 「Default」's priming (the shipped `builtin\`). Meaningful only when
+    /// Whether the merged instructions take 「Default」's priming (the shipped `defaults\`). Meaningful only when
     /// [`LaunchPlan::real`] — otherwise nobody reads it, and the launch carries no priming at all (ADR-0370).
     pub include_priming: bool,
     pub notices: Vec<Notice>,

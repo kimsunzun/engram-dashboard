@@ -537,9 +537,9 @@ fn one_turn(manager: &AgentManager, id: AgentId, events: &Events, prompt: &str) 
 fn shipped_priming() -> String {
     std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../builtin/instructions/priming.md"
+        "/../../defaults/instructions/priming.md"
     ))
-    .expect("read builtin/instructions/priming.md")
+    .expect("read defaults/instructions/priming.md")
 }
 
 // ── L1 · L2 · L3 — codex JSON: fresh, changed resume, unchanged resume ──────────────────────────

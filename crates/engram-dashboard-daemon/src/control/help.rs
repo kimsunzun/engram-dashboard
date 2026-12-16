@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn the_priming_pointer_names_help_entries_that_actually_render() {
         let _env = env_guard();
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let pointer = format!("{CLI_EXE_NAME} help");
         assert!(
@@ -695,7 +695,7 @@ mod tests {
     fn no_help_screen_and_not_the_priming_names_the_shell_only_command() {
         let _env = env_guard();
         let source = HelpSource::new(repo_root());
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let screens = HelpTopic::ALL
             .iter()
@@ -723,7 +723,7 @@ mod tests {
     fn no_help_text_offers_an_agent_daemon_stop() {
         let _env = env_guard();
         let source = HelpSource::new(repo_root());
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let agent = screen_of(&source, Some(CLI_GROUP_AGENT));
         for words in [
@@ -750,7 +750,7 @@ mod tests {
     fn the_root_line_and_the_priming_pointer_name_the_library_file_operations() {
         let _env = env_guard();
         let root = screen_of(&HelpSource::new(repo_root()), None);
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let entry = format!("{CLI_EXE_NAME} help {HELP_TOPIC_LIBRARY} ");
         for text in [&root, &priming] {
