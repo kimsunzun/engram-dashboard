@@ -87,7 +87,7 @@ Basis: WinUI ContentDialog "There can only be one ContentDialog open per window 
 
 ### 12. A press outside a dialog does nothing
 
-This rule is app-wide. A press on the dimmed area around a dialog never closes it or answers it; the dialog closes only by its own buttons (and Esc where the dialog allows it). A dialog holding typed text is not lost to a stray click.
+This rule is app-wide. A press on the dimmed area around a dialog never closes it or answers it; the dialog closes only by its own buttons (and Esc where the dialog allows it). A dialog holding typed text is not lost to a stray click. Light-dismiss popups — menus, flyouts and search-and-pick lists such as the agent monitoring picker — are not dialogs and keep closing on an outside press (Microsoft: "A flyout is a light dismiss container", learn.microsoft.com flyouts page; VS Code Quick Open `workbench.quickOpen.closeOnFocusLost` default true).
 
 Basis: user 2026-12-17 「바깥눌러도 닫히지 않게 해」. Industry practice for this was not researched.
 

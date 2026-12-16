@@ -1,7 +1,7 @@
-// Modal (ADR-0484) — the shared modal: the top layer and the modal stack, the window-size cap, the caller's Esc / backdrop / focus policy,
-// the Tab trap skipping disabled controls, the native press inside the box, the shortcut pause, and the input guard (held after mount,
-// window focus, visibility and on top again; button clicks — pointer and keyboard — Esc and the backdrop dropped; released at 1000 ms;
-// off by default; onAttention after each rearm; no focus moved by the guard itself).
+// Modal (ADR-0484) — the shared modal: the top layer and the modal stack, the window-size cap, the caller's Esc / focus policy, a
+// backdrop press doing nothing (settings-ui rule 12), the Tab trap skipping disabled controls, the native press inside the box, the
+// shortcut pause, and the input guard (held after mount, window focus, visibility and on top again; button clicks — pointer and
+// keyboard — and Esc dropped; released at 1000 ms; off by default; onAttention after each rearm; no focus moved by the guard itself).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useRef, type ReactNode, type RefObject } from 'react'
@@ -22,7 +22,6 @@ import { useModalLayer } from './modalStack'
 
 const pressed = vi.fn()
 const escape = vi.fn()
-const backdrop = vi.fn()
 const attention = vi.fn()
 const keyDown = vi.fn()
 
@@ -49,7 +48,6 @@ function Dialog({
       guard={guard}
       initialFocus={initialFocus}
       onEscape={withEscape ? escape : undefined}
-      onBackdrop={backdrop}
       onAttention={attention}
       onKeyDown={keyDown}
     >
@@ -88,7 +86,7 @@ const advance = async (ms: number) => {
 beforeEach(() => {
   vi.useFakeTimers()
   keys.paused.length = 0
-  for (const spy of [pressed, escape, backdrop, attention, keyDown]) spy.mockClear()
+  for (const spy of [pressed, escape, attention, keyDown]) spy.mockClear()
 })
 afterEach(() => {
   cleanup()
@@ -174,14 +172,18 @@ describe("the caller's policy", () => {
     expect(escape).toHaveBeenCalledTimes(1)
   })
 
-  it('a primary press on the backdrop calls onBackdrop with its default prevented; a right press and a press inside do not', () => {
+  it('a press on the backdrop does nothing — primary or right, its mousedown default and its context menu prevented, the focus kept', () => {
     render(<Dialog />)
-    expect(fireEvent.mouseDown(screen.getByTestId('overlay'), { button: 2 })).toBe(false)
-    expect(backdrop).not.toHaveBeenCalled()
-    fireEvent.mouseDown(screen.getByTestId('text'), { button: 0 })
-    expect(backdrop).not.toHaveBeenCalled()
-    expect(fireEvent.mouseDown(screen.getByTestId('overlay'), { button: 0 })).toBe(false)
-    expect(backdrop).toHaveBeenCalledTimes(1)
+    const field = screen.getByTestId('field')
+    field.focus()
+    const overlay = screen.getByTestId('overlay')
+    expect(fireEvent.mouseDown(overlay, { button: 0 })).toBe(false)
+    expect(fireEvent.mouseDown(overlay, { button: 2 })).toBe(false)
+    expect(fireEvent.contextMenu(overlay)).toBe(false)
+    fireEvent.click(overlay)
+    expect([pressed, escape, keyDown, attention].map(f => f.mock.calls.length)).toEqual([0, 0, 0, 0])
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(document.activeElement).toBe(field)
   })
 
   it('a press inside the box keeps its native default — text can be selected, a field takes the caret', () => {
@@ -226,17 +228,16 @@ describe("the caller's policy", () => {
 })
 
 describe('the guard', () => {
-  it('is off by default — a click, Esc and the backdrop act at once', () => {
+  it('is off by default — a click and Esc act at once', () => {
     render(<Dialog />)
     fireEvent.click(screen.getByTestId('first'))
     fireEvent.keyDown(box(), { key: 'Escape' })
-    fireEvent.mouseDown(screen.getByTestId('overlay'), { button: 0 })
-    expect([pressed, escape, backdrop].map(f => f.mock.calls.length)).toEqual([1, 1, 1])
+    expect([pressed, escape].map(f => f.mock.calls.length)).toEqual([1, 1])
     expect(attention).not.toHaveBeenCalled()
     expect(screen.getByTestId('look').hasAttribute('data-held')).toBe(false)
   })
 
-  it('after mount drops button clicks (pointer and keyboard-made), Esc before onKeyDown, and the backdrop — until 1000 ms, not 999', async () => {
+  it('after mount drops button clicks (pointer and keyboard-made) and Esc before onKeyDown — until 1000 ms, not 999', async () => {
     render(<Dialog guard />)
     const first = screen.getByTestId('first')
     const drop = () => {
@@ -244,8 +245,7 @@ describe('the guard', () => {
       // A keyboard-made click (Enter / Space on a focused button) is a click with no pointer.
       act(() => first.click())
       expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
-      fireEvent.mouseDown(screen.getByTestId('overlay'), { button: 0 })
-      expect([pressed, escape, keyDown, backdrop].map(f => f.mock.calls.length)).toEqual([0, 0, 0, 0])
+      expect([pressed, escape, keyDown].map(f => f.mock.calls.length)).toEqual([0, 0, 0])
     }
     expect(screen.getByTestId('look').hasAttribute('data-held')).toBe(true)
     drop()
@@ -258,8 +258,7 @@ describe('the guard', () => {
     fireEvent.click(first)
     act(() => first.click())
     fireEvent.keyDown(box(), { key: 'Escape' })
-    fireEvent.mouseDown(screen.getByTestId('overlay'), { button: 0 })
-    expect([pressed, escape, keyDown, backdrop].map(f => f.mock.calls.length)).toEqual([2, 1, 1, 1])
+    expect([pressed, escape, keyDown].map(f => f.mock.calls.length)).toEqual([2, 1, 1])
   })
 
   it('a click on text is not a button press and is not dropped', () => {

@@ -1,7 +1,7 @@
 // The modal rules of the PC connection tab's dialogs (the shared `Modal`, guard off) as the add and edit dialogs and the remove confirm keep them:
 // a portal in the window's top layer on this window's modal stack (the rest inert, a confirm making the dialog beneath it inert), the
-// shortcut pause taken and released, the overlay stopping events before the slot, the backdrop rule (and none while the add dialog
-// waits), Tab kept inside and the focus given back to the opener.
+// shortcut pause taken and released, the overlay stopping events before the slot, a backdrop press doing nothing (settings-ui rule 12),
+// Tab kept inside and the focus given back to the opener.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useRef, type ReactElement } from 'react'
@@ -255,13 +255,23 @@ describe('the backdrop', () => {
   it.each([
     ['add', { kind: 'add' } as const, 'pc-add-overlay'],
     ['edit', { kind: 'edit', id: PC_ID } as const, 'pc-edit-overlay'],
-  ])('a primary press on the backdrop of the %s dialog closes it with its default prevented; another button does not', async (_n, request, overlayId) => {
+  ])('a press on the backdrop of the %s dialog does nothing — primary or right, its default prevented, the dialog stays open', async (_n, request, overlayId) => {
     await open(request, state({ pcs: [pc('online')] }))
     expect(fireEvent.mouseDown(screen.getByTestId(overlayId), { button: 2 })).toBe(false)
-    expect(seam.closed).toBe(0)
     expect(fireEvent.mouseDown(screen.getByTestId(overlayId), { button: 0 })).toBe(false)
     await act(async () => {})
-    expect(seam.closed).toBe(1)
+    expect(seam.closed).toBe(0)
+    expect(screen.getByTestId(overlayId)).toBeTruthy()
+  })
+
+  it("a press on the backdrop of the edit dialog's remove confirm does nothing — the confirm stays and nothing is sent", async () => {
+    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }))
+    await click(screen.getByTestId('pc-edit-remove'))
+    expect(fireEvent.mouseDown(screen.getByTestId('pc-remove-overlay'), { button: 0 })).toBe(false)
+    await act(async () => {})
+    expect(screen.getByTestId('pc-remove-overlay')).toBeTruthy()
+    expect(seam.closed).toBe(0)
+    expect(sent('peer.remove')).toEqual([])
   })
 
   it('while the add dialog waits for the new PC, a backdrop press and Esc do nothing — nothing is removed', async () => {

@@ -1,6 +1,7 @@
 // ADR-0512: the in-page leave prompt — what `confirmLeave` (`leaveCheck.ts`) shows while a person's leave is asked: "Save changes?"
-//   with [Save] [Discard] [Cancel] on the shared modal (no guard — the person just acted, ADR-0484), the focus on [Cancel]; Esc and a
-//   backdrop press are Cancel. One per window (`WindowLayout`). [Discard] only lets the action run — the drafts go with the panel.
+//   with [Save] [Discard] [Cancel] on the shared modal (no guard — the person just acted, ADR-0484), the focus on [Cancel]; Esc is
+//   Cancel, a backdrop press does nothing (`Modal`). One per window (`WindowLayout`). [Discard] only lets the action run — the drafts
+//   go with the panel.
 // ★It first waits for the runs open in the panels being left★ ("Saving changes…", only [Cancel]) and then asks only if edits remain.
 // ★[Save] checks before it sends★: two panels holding different values for one field send nothing; otherwise each panel saves the patch
 //   the check read, one after another, and the action runs once all succeed. [Cancel] stops the saves not yet sent; a sent one ends on
@@ -203,7 +204,6 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
       describedBy={bodyId}
       boxRef={scroller}
       initialFocus={cancelButton}
-      onBackdrop={cancel}
       onEscape={cancel}
       onTopAgain={() => {
         moveClock.last = performance.now()

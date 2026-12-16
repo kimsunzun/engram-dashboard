@@ -1,7 +1,7 @@
 // LeavePrompt (ADR-0512) — the in-page leave prompt `confirmLeave` opens, over fake registrations: the prompt and its buttons, Discard,
-// Cancel / Esc / backdrop, [Save] (the patch it read, one panel after another, Cancel between them, the conflict check, the turn-on hold,
-// "Saving…" after 1 s), the wait for runs in flight ("Saving changes…"), a leave that stops (the first failure, "and N more", its layout
-// tab active, focus on [Cancel]) and a registration that goes or is replaced (closed as Cancel).
+// Cancel / Esc, a backdrop press doing nothing, [Save] (the patch it read, one panel after another, Cancel between them, the conflict
+// check, the turn-on hold, "Saving…" after 1 s), the wait for runs in flight ("Saving changes…"), a leave that stops (the first
+// failure, "and N more", its layout tab active, focus on [Cancel]) and a registration that goes or is replaced (closed as Cancel).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -112,7 +112,6 @@ describe('LeavePrompt — asking', () => {
   it.each([
     ['[Cancel]', () => fireEvent.click(button('cancel'))],
     ['Esc', () => fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' })],
-    ['a backdrop press', () => fireEvent.mouseDown(prompt()!, { button: 0 })],
   ])('%s runs nothing and resolves false — never a rejection', async (_name, cancel) => {
     const a = panel({ patch: { relay: 'https://r' } })
     mount('s1', a.reg)
@@ -122,6 +121,18 @@ describe('LeavePrompt — asking', () => {
     expect(asked.rejected()).toBe(false)
     expect(a.saves).toEqual([])
     expect(prompt()).toBeNull()
+  })
+
+  it('a backdrop press does nothing — the prompt stays, the leave stays asked and nothing is saved (settings-ui rule 12)', async () => {
+    const a = panel({ patch: { relay: 'https://r' } })
+    mount('s1', a.reg)
+    const asked = await leave(['s1'])
+    expect(fireEvent.mouseDown(prompt()!, { button: 0 })).toBe(false)
+    await act(async () => {})
+    expect(prompt()).not.toBeNull()
+    expect(asked.result()).toBeUndefined()
+    expect(a.saves).toEqual([])
+    expect(document.activeElement).toBe(button('cancel'))
   })
 
   it('a second leave while one is asked does not run — of a clean slot neither — and the first stays asked', async () => {

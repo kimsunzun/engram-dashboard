@@ -1405,12 +1405,12 @@ describe('a new ID key', () => {
     later.remove()
   })
 
-  it('a press on the backdrop cancels, sends nothing and gives the focus back to the button', async () => {
+  it('a press on the backdrop does nothing — the confirm stays with the focus on Cancel, nothing is sent (settings-ui rule 12)', async () => {
     await open()
     browserMouseDown(screen.getByTestId('pc-new-key-overlay'))
     await act(async () => {})
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-new-key'))
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-new-key-cancel'))
     expect(client.peerCommand).not.toHaveBeenCalledWith('peer.regenerateKey', expect.anything())
   })
 

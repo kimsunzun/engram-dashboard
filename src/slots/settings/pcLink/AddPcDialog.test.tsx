@@ -95,6 +95,19 @@ describe('the checks before anything is sent', () => {
   })
 })
 
+describe('the backdrop', () => {
+  it('a backdrop press does not close the form — the typed ID and name stay (settings-ui rule 12)', async () => {
+    await open({ kind: 'add' })
+    type(screen.getByTestId('pc-add-id'), PC_ID)
+    type(screen.getByTestId('pc-add-name'), 'office')
+    fireEvent.mouseDown(screen.getByTestId('pc-add-overlay'), { button: 0 })
+    await act(async () => {})
+    expect(seam.closed).toBe(0)
+    expect((screen.getByTestId('pc-add-id') as HTMLInputElement).value).toBe(PC_ID)
+    expect((screen.getByTestId('pc-add-name') as HTMLInputElement).value).toBe('office')
+  })
+})
+
 describe('the hold of [Add]', () => {
   it('[Add] is held for 1 s after the dialog opens — a press then sends nothing', async () => {
     daemon.answers['peer.add'] = () => addAnswer
@@ -502,7 +515,7 @@ describe('the swapped buttons are held (F1)', () => {
     expect(sent('peer.redial')).toHaveLength(1)
   })
 
-  it('[Close] swapped in while [Cancel] waits works at once — the way out while Esc and the backdrop wait', async () => {
+  it('[Close] swapped in while [Cancel] waits works at once — the way out while Esc does nothing', async () => {
     daemon.answers['peer.remove'] = () => later<unknown>().promise
     await connecting()
     await pastHold()

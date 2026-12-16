@@ -59,11 +59,11 @@ export function PlainButton({
 
 /**
  * A confirm of an act that cannot be taken back (a new ID key, removing a PC). ★The default is Cancel★: it has the focus when the
- * dialog opens, and Enter cancels unless the focus is on the confirm button (then the button's own press acts); Esc and a press on
- * the backdrop cancel. The confirm button is held for HOLD_MS after the dialog appears (a double click on what opened it must not land
- * on it), after anything moves it (`useGeometry`, the window brought to the front included) and after it is on top again.
- * ★While the confirmed act waits★ (`waiting`) only Close closes it — Esc, a backdrop press and Enter anywhere but on Close do nothing,
- * so a stray key cannot hide the act's outcome from the caller's confirm.
+ * dialog opens, and Enter cancels unless the focus is on the confirm button (then the button's own press acts); Esc cancels, a press
+ * on the backdrop does nothing (`Modal`). The confirm button is held for HOLD_MS after the dialog appears (a double click on what
+ * opened it must not land on it), after anything moves it (`useGeometry`, the window brought to the front included) and after it is
+ * on top again. ★While the confirmed act waits★ (`waiting`) only Close closes it — Esc and Enter anywhere but on Close do nothing, so
+ * a stray key cannot hide the act's outcome from the caller's confirm.
  */
 export function ConfirmDialog({
   testId,
@@ -109,7 +109,6 @@ export function ConfirmDialog({
       labelledBy={titleId}
       describedBy={line !== undefined ? descId : undefined}
       boxRef={scroller}
-      onBackdrop={busy ? undefined : onCancel}
       onTopAgain={() => {
         moveClock.last = performance.now()
         setOnTop(n => n + 1)

@@ -19,8 +19,8 @@
 //   remove a PC added again since; to remove again the person reopens Edit on the current row.
 // A PC removed elsewhere while the dialog is open → it says so and offers only [Close]; an open confirm goes with it and does not come
 //   back if the same ID is listed again — `peers.remove` names only the ID, so a stale confirm would remove whatever entry is listed then.
-// ★While [Save] or a Remove of this PC waits, Esc and the backdrop do nothing★; [Close] closes (what landed stays, the outcome is then
-//   only logged — `daemonWait.tsx`, or shown in the Other PCs section for a Remove).
+// ★While [Save] or a Remove of this PC waits, Esc does nothing★; [Close] closes (what landed stays, the outcome is then only logged —
+//   `daemonWait.tsx`, or shown in the Other PCs section for a Remove). A press on the backdrop never closes it (`Modal`).
 // ADR-0394
 
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
@@ -206,7 +206,6 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
         maxWidth={460}
         fill
         boxRef={modalBox}
-        onBackdrop={wait.waiting || removing ? undefined : onClose}
         onTopAgain={lead}
         onKeyDown={e => {
           if (e.key === 'Escape') {

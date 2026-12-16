@@ -137,6 +137,15 @@ describe('saving', () => {
     expect(seam.closed).toBe(1)
   })
 
+  it('a backdrop press does not close it — the typed name stays (settings-ui rule 12)', async () => {
+    await edit()
+    type(screen.getByTestId('pc-edit-name'), 'home')
+    fireEvent.mouseDown(screen.getByTestId('pc-edit-overlay'), { button: 0 })
+    await act(async () => {})
+    expect(seam.closed).toBe(0)
+    expect((screen.getByTestId('pc-edit-name') as HTMLInputElement).value).toBe('home')
+  })
+
   it('[Close] closes while a save is on its way — the answer that comes later is not shown', async () => {
     const answer = later<unknown>()
     daemon.answers['peer.edit'] = () => answer.promise

@@ -10,7 +10,7 @@
 //   A new press of an opener is a new dialog (`PcDialogHost`), so a changed prefill is held again.
 // ★A button whose spot held another action before the last phase change is held the same way★ (Close → Cancel when the wait starts or
 //   the entry token arrives, the wait's Connecting… → Try again); a button that keeps its action keeps working. [Close] is never
-//   held: it is the way out while Esc and the backdrop wait.
+//   held: it is the way out while Esc does nothing.
 // ★Every send waits on the dialog's one lock group★ (`useDaemonWait`, settings-ui rule 6): [Add] "Adding…", [Try again] "Retrying…",
 //   [Cancel] "Cancelling…", each with its own deadline; [Close] stays on while one waits (what landed stays; the outcome is then only
 //   logged). ★No answer in time infers nothing★: the dialog keeps its fields and says the change may or may not have been made, and the
@@ -32,8 +32,8 @@
 //   daemon checks the token under its store lock before it revokes anything: no row → "already removed", a row from another add (or
 //   from before a daemon restart) → "stays in the list"; removed but not saved → the restart warning. Each of those stays with [Close].
 //   Only that button is "Cancel"; every other dismiss button is "Close" (PRD R6).
-// ★While it adds, waits, retries or cancels, Esc and a press on the backdrop do nothing★ — a stray press must not remove the PC it just
-//   added, nor leave the dialog without the outcome; otherwise they close it like [Close].
+// ★While it adds, waits, retries or cancels, Esc does nothing★ — a stray key must not remove the PC it just added, nor leave the dialog
+//   without the outcome; otherwise it closes it like [Close]. A press on the backdrop never closes it (`Modal`).
 // ADR-0394
 
 import { useEffect, useId, useRef, useState } from 'react'
@@ -453,7 +453,6 @@ export function AddPcDialog({
       maxWidth={460}
       fill
       boxRef={modalBox}
-      onBackdrop={dismissible ? onClose : undefined}
       onTopAgain={() => {
         moveClock.last = performance.now()
         setOnTop(n => n + 1)
