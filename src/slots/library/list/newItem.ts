@@ -12,15 +12,14 @@ const NAME_ATTEMPTS = 20
 /**
  * Makes `kind` in `folder` and resolves its library path. `taken` = the names the folder shows now; `generation` = the mounts'
  * `root_generation` the screen read (`library.status`) — a mount changed since refuses (`root-generation-stale`) instead of writing
- * into another folder. `undefined` = the current mounts.
+ * into another folder.
  */
 export async function createNewItem(
   folder: string,
   kind: NewItemKind,
   taken: Iterable<string>,
-  generation: bigint | undefined,
+  generation: bigint,
 ): Promise<string> {
-  const pinned = generation === undefined ? {} : { root_generation: generation }
   const isFolder = kind.file === null
   // hooks.json is the marker name itself — it never takes a number.
   const first = kind.file === 'Hook' ? 1 : firstFreeNumber(kind.defaultName, isFolder, taken)
@@ -30,8 +29,8 @@ export async function createNewItem(
     try {
       const made =
         kind.file === null
-          ? await agentClient.busCommand('library.newFolder', { parent: folder, name, ...pinned })
-          : await agentClient.busCommand('library.newFile', { folder, name, kind: kind.file, ...pinned })
+          ? await agentClient.busCommand('library.newFolder', { parent: folder, name, root_generation: generation })
+          : await agentClient.busCommand('library.newFile', { folder, name, kind: kind.file, root_generation: generation })
       return made.path
     } catch (e) {
       if (!(e instanceof BusCommandError && isNameExists(e)) || n >= last) throw e
@@ -45,8 +44,8 @@ function isNameExists(e: BusCommandError): boolean {
 }
 
 /** Renames the item at `path` to `name` and resolves its new path; `generation` as `createNewItem`'s — the one it was made under. */
-export async function renameItem(path: string, name: string, generation: bigint | undefined): Promise<string> {
-  await agentClient.busCommand('library.rename', { path, name, ...(generation === undefined ? {} : { root_generation: generation }) })
+export async function renameItem(path: string, name: string, generation: bigint): Promise<string> {
+  await agentClient.busCommand('library.rename', { path, name, root_generation: generation })
   const parent = parentFolder(path)
   return parent === null ? name : `${parent}/${name}`
 }

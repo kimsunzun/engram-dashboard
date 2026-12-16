@@ -46,6 +46,11 @@ import './libraryList.css'
 export const INDEXING_CUE_DELAY_MS = 300
 /** The pause in typing after which the search term is sent — one read per settled term, not per key. */
 export const SEARCH_DELAY_MS = 200
+/**
+ * Keys that are not an action: modifiers and mode switches (한/영 included). Not `Process` — an IME reports every composed key
+ * with it, so typing Korean elsewhere is an action.
+ */
+const NON_ACTION_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'HangulMode', 'HanjaMode'])
 
 const FILTER_LABEL: Record<FilterKind, () => string> = {
   instruction: () => t('libraryList.kindInstruction'),
@@ -113,9 +118,18 @@ function revealInBox(box: HTMLElement, line: HTMLElement): void {
 /** The name field of an item made just now: its row, the mounts' generation it was made under, and a refused rename to show. */
 interface NameEdit {
   item: ListItem
-  generation: bigint | undefined
+  generation: bigint
   draft: string
   error: string | null
+}
+
+/**
+ * The one New in progress (`nameFlow` below). `folder` = where the list must stay for it: the folder New started in, then the one
+ * it goes to. `phase`: the item is being made · its name field is open · the name typed there with Enter awaits its rename's answer.
+ */
+interface NameFlow {
+  folder: string | null
+  phase: 'creating' | 'editing' | 'renaming'
 }
 
 interface Menu {
@@ -153,16 +167,60 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const knownKinds = useRef(new Map<string, string>())
   const folderNow = useRef(folder)
   folderNow.current = folder
+  const viewSelectionNow = useRef(view.selection)
+  viewSelectionNow.current = view.selection
 
-  // A search belongs to the folder it was typed in (PRD R12 — it never grows the history either). An item made in the folder just
-  //   entered keeps its name field and focus.
+  /**
+   * The one owner of the New in progress, from its create request until its name is settled — `editing` is set only while it is.
+   * Ended by: a newer New, the list showing another folder than the flow's, leaving the name field (Esc, or the focus going
+   * elsewhere — what is typed is still sent), and any press or key in the window while the item is being made, while its field is
+   * not drawn or does not hold the focus (as leaving it), or while its Enter's rename awaits the answer. Once ended, its item stays
+   * made but no name field opens or reopens for it, nothing of it takes the focus or the selection from something newer, and a
+   * refused rename goes to the notice line instead.
+   */
+  const nameFlow = useRef<NameFlow | null>(null)
   const editingNow = useRef(editing)
   editingNow.current = editing
+  const mounted = useRef(false)
+  const endNameFlow = () => {
+    nameFlow.current = null
+    setEditing(null)
+  }
+  const finishEditNow = useRef<(path: string, typedName: string | null, byEnter: boolean) => void>(() => {})
+  useEffect(() => {
+    mounted.current = true
+    const onAction = (e: Event) => {
+      if (e instanceof KeyboardEvent && (e.repeat || NON_ACTION_KEYS.has(e.key))) return
+      const flow = nameFlow.current
+      if (flow === null) return
+      if (flow.phase !== 'editing') {
+        endNameFlow()
+        return
+      }
+      // A field holding the focus ends by its own Enter, Esc or blur. One not drawn yet, or scrolled out of the virtual window
+      //   (its removal sends no blur), has no blur to come: the action leaves it as a blur would.
+      const field = rootRef.current?.querySelector('[data-library-name-field]') ?? null
+      if (field !== null && (field === document.activeElement || field.contains(e.target as Node))) return
+      const edit = editingNow.current
+      if (edit === null) endNameFlow()
+      else finishEditNow.current(edit.item.path, edit.draft, false)
+    }
+    window.addEventListener('pointerdown', onAction, true)
+    window.addEventListener('keydown', onAction, true)
+    return () => {
+      mounted.current = false
+      nameFlow.current = null
+      window.removeEventListener('pointerdown', onAction, true)
+      window.removeEventListener('keydown', onAction, true)
+    }
+  }, [])
+
+  // A search belongs to the folder it was typed in (PRD R12 — it never grows the history either).
   const focusedNow = useRef(focused)
   focusedNow.current = focused
   useEffect(() => {
     setQuery('')
-    if (editingNow.current && parentFolder(editingNow.current.item.path) !== folder) setEditing(null)
+    if (nameFlow.current !== null && nameFlow.current.folder !== folder) endNameFlow()
     if (focusedNow.current !== null && parentFolder(focusedNow.current) !== folder) {
       setFocused(null)
       anchor.current = null
@@ -310,51 +368,91 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   }, [])
 
   /**
-   * Makes `kind` in `target`; an item made in another folder (a folder row's menu) takes the list there for its name field. When the
-   * list has moved elsewhere while it was being made, the item is only left there — no move back, no name field.
+   * Makes `kind` in `target` as the new `nameFlow`; an item made in another folder (a folder row's menu) takes the list there for
+   * its name field. The create and the later rename carry one mounts' generation — the status read's, or a fresh status read when
+   * none has answered yet.
    */
   const create = (kind: NewItemKind, target: string) => {
     const startedIn = folder
-    const generation = status.data?.root_generation
+    const known = status.data?.root_generation
     const taken = target === folder && list.data ? [...list.data.rows.map(r => r.name), ...list.data.folders.map(f => f.name)] : []
-    createNewItem(target, kind, taken, generation)
-      .then(async path => {
-        setNotice(null)
+    endNameFlow()
+    const flow: NameFlow = { folder: startedIn, phase: 'creating' }
+    nameFlow.current = flow
+    const pinned = known !== undefined ? Promise.resolve(known) : agentClient.busCommand('library.status', {}).then(s => s.root_generation)
+    pinned
+      .then(async generation => {
+        // Ended while the status was read: nothing is made.
+        if (nameFlow.current !== flow) return
+        const path = await createNewItem(target, kind, taken, generation)
         knownKinds.current.set(path, kind.selectionKind)
-        if (folderNow.current !== startedIn) return invalidateLibrary()
+        // The folder too: the list's move may be drawn before the effect that ends the flow has run.
+        if (nameFlow.current !== flow || folderNow.current !== startedIn) return invalidateLibrary()
+        setNotice(null)
+        if (target !== startedIn) {
+          flow.folder = target
+          await actions.navigate(target)
+          if (nameFlow.current !== flow) return invalidateLibrary()
+        }
         // hooks.json is the marker name itself — renaming it would undo the hook.
-        if (kind.file !== 'Hook') setEditing({ item: newItemRow(path, kind), generation, draft: path.slice(path.lastIndexOf('/') + 1), error: null })
+        if (kind.file === 'Hook') nameFlow.current = null
+        else {
+          flow.phase = 'editing'
+          setEditing({ item: newItemRow(path, kind), generation, draft: path.slice(path.lastIndexOf('/') + 1), error: null })
+        }
         setFocused(path)
         anchor.current = path
-        if (target !== startedIn) await actions.navigate(target)
         select([path])
         return invalidateLibrary()
       })
-      .catch(fail('library.new', err => t('libraryList.createFailed', { name: kind.defaultName, err })))
+      .catch((e: unknown) => {
+        if (nameFlow.current === flow) nameFlow.current = null
+        fail('library.new', err => t('libraryList.createFailed', { name: kind.defaultName, err }))(e)
+      })
   }
 
-  /** Ends the name field; a refused rename opens it again with what was typed and the refusal beside it (Esc keeps the name). */
-  const finishEdit = (path: string, typedName: string | null) => {
-    const edit = editing
+  /**
+   * Ends the name field (`byEnter` false = Esc, or the focus left it). Only an Enter keeps the `nameFlow` while its rename is
+   * answered, so a refusal can open the field again with what was typed and the refusal beside it. Enter and Esc hand the focus to
+   * the list, whose focused row is the item — the field going leaves it on <body> otherwise.
+   */
+  const finishEdit = (path: string, typedName: string | null, byEnter: boolean) => {
+    const edit = editingNow.current
+    const flow = nameFlow.current
+    if (byEnter || typedName === null) rootRef.current?.querySelector<HTMLElement>('[data-library-list-body]')?.focus()
     setEditing(null)
     const name = typedName?.trim() ?? ''
-    if (edit === null || name === '' || name === edit.item.name) return
+    const renaming = edit !== null && name !== '' && name !== edit.item.name
+    if (flow !== null) {
+      if (renaming && byEnter) flow.phase = 'renaming'
+      else nameFlow.current = null
+    }
+    if (!renaming) return
     renameItem(path, name, edit.generation)
       .then(renamed => {
         knownKinds.current.set(renamed, selectionKind(edit.item))
-        setFocused(renamed)
-        anchor.current = renamed
-        select([renamed])
+        if (flow !== null && nameFlow.current === flow) nameFlow.current = null
+        // Only where nothing newer took the focus or the selection — and not from a pane gone since (its refs are stale).
+        if (mounted.current) {
+          if (focusedNow.current === path) {
+            setFocused(renamed)
+            anchor.current = renamed
+          }
+          if (sameSet(pending.current ?? viewSelectionNow.current, [path])) select([renamed])
+        }
         return invalidateLibrary()
       })
       .catch((e: unknown) => {
         console.error(`[LibraryListPane] library.rename failed: ${String(e)}`)
         const err = e instanceof Error ? e.message : String(e)
-        if (folderNow.current === parentFolder(path)) {
-          setEditing({ ...edit, draft: name, error: t('libraryList.renameFailed', { name: edit.item.name, err }) })
-        } else setNotice(t('libraryList.renameFailed', { name: edit.item.name, err }))
+        const text = t('libraryList.renameFailed', { name: edit.item.name, err })
+        if (flow !== null && nameFlow.current === flow && folderNow.current === parentFolder(path)) {
+          flow.phase = 'editing'
+          setEditing({ ...edit, draft: name, error: text })
+        } else setNotice(text)
       })
   }
+  finishEditNow.current = finishEdit
 
   /**
    * "New ▸" making its item in `target`. Nothing is made at the library's top (`virtual-root-read-only`) or in a read-only mount
@@ -484,7 +582,11 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     else if (e.key === 'ArrowUp') moveTo(at < 0 ? 0 : at - 1)
     else if (e.key === 'Home') moveTo(0)
     else if (e.key === 'End') moveTo(items.length - 1)
-    else if (e.key === 'Enter' && at >= 0) open(items[at])
+    // A held Enter auto-repeats: only a fresh press opens — the Enter that ends a name field hands the focus here, and its repeat
+    //   would open the item under its old name while the rename is answered. Same rule as the skill Files list.
+    else if (e.key === 'Enter' && at >= 0) {
+      if (!e.repeat) open(items[at])
+    }
     else if (e.key === 'Backspace') goUp()
     else if (ctrl && e.key.toLowerCase() === 'a') select(items.map(i => i.path))
     else return
@@ -576,6 +678,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         focused={focused}
         editing={editing && { path: editing.item.path, draft: editing.draft, error: editing.error }}
         onEditDone={finishEdit}
+        onEditDraft={(path, draft) => setEditing(e => (e !== null && e.item.path === path ? { ...e, draft } : e))}
         onRowClick={onRowClick}
         onRowDoubleClick={open}
         onRowContextMenu={(item, e) => openRowMenu(item, { x: e.clientX, y: e.clientY })}

@@ -215,9 +215,10 @@ interface Press {
 
 /**
  * The three panes and their two boundaries. A drag starts from the drawn widths, shows its widths at once and writes only on release
- * (`setLayout {widths}`): the dragged pane's new width beside the untouched pane's saved one — not its drawn one, which a narrow
- * slot may have shrunk — and nothing when the dragged pane ends where it started. The local widths give way to the saved ones when the shell's notice brings a change, when the write fails, or when the drag is
- * cancelled. The drag follows `Splitter.tsx`: primary button only, window-level listeners (a lost capture does not end it), the body
+ * (`setLayout {widths}`): what is drawn — the dragged pane's new width beside the untouched pane's drawn one, which a narrow slot may
+ * have shrunk below its saved one — so the next draw and a reload show what was let go; nothing when the dragged pane ends where it
+ * started. The local widths give way to the saved ones when the shell's notice brings a change, when the write fails, or when the
+ * drag is cancelled. The drag follows `Splitter.tsx`: primary button only, window-level listeners (a lost capture does not end it), the body
  * text-selection lock, and a cancel — nothing written — on pointercancel, window blur or a move with the button up.
  */
 function Panes({
@@ -256,7 +257,8 @@ function Panes({
       const delta = x - startX
       const other = start[which === 0 ? 1 : 0]
       const room = rowWidth - 2 * BOUNDARY_WIDTH - other - MIN_LIST_WIDTH
-      const max = rowWidth > 0 ? Math.max(MIN_PANE_WIDTH, room) : Number.POSITIVE_INFINITY
+      // Down: in a slot of a fractional width (DPI scaling) a rounded-up limit would leave the list short of its minimum.
+      const max = rowWidth > 0 ? Math.max(MIN_PANE_WIDTH, Math.floor(room)) : Number.POSITIVE_INFINITY
       const raw = which === 0 ? start[0] + delta : start[1] - delta
       const w = Math.round(Math.min(max, Math.max(MIN_PANE_WIDTH, raw)))
       return which === 0 ? [w, start[1]] : [start[0], w]
@@ -302,12 +304,11 @@ function Panes({
       end()
       if (!moved) return
       const [savedTree, savedDetail] = paneWidths(latestSaved.current)
-      const widths: [number, number] = which === 0 ? [latest[0], savedDetail] : [savedTree, latest[1]]
-      if (latest[which] === start[which] || (widths[0] === savedTree && widths[1] === savedDetail)) {
+      if (latest[which] === start[which] || (latest[0] === savedTree && latest[1] === savedDetail)) {
         setDragged(null)
         return
       }
-      const write = actions.setLayout({ widths })
+      const write = actions.setLayout({ widths: latest })
       logFailure('libraryView.setLayout', write)
       write.catch(() => setDragged(null))
     }

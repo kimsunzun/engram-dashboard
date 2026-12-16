@@ -36,7 +36,10 @@ export interface ListTableProps {
   focused: string | null
   /** The item whose name is being edited right after New — its row shows a name field, starting from `draft`, with `error` beside it. */
   editing: { path: string; draft: string; error: string | null } | null
-  onEditDone(path: string, name: string | null): void
+  /** `name` null = Esc; `byEnter` false = Esc, or the focus left the field. */
+  onEditDone(path: string, name: string | null, byEnter: boolean): void
+  /** Each change typed in the name field — kept by the pane, so a field the virtual window draws again starts from it. */
+  onEditDraft(path: string, draft: string): void
   onRowClick(item: ListItem, e: ReactMouseEvent): void
   onRowDoubleClick(item: ListItem): void
   onRowContextMenu(item: ListItem, e: ReactMouseEvent): void
@@ -191,7 +194,9 @@ function Row(props: ListTableProps & { item: ListItem; top: number; columns: str
       <div role="gridcell" className="flex min-w-0 items-center gap-1 px-1">
         <Icon size={14} aria-hidden="true" className="shrink-0" />
         {editing?.path === item.path ? (
-          <NameField item={item} draft={editing.draft} error={editing.error} onDone={name => props.onEditDone(item.path, name)} />
+          <NameField item={item} draft={editing.draft} error={editing.error} onDraft={draft => props.onEditDraft(item.path, draft)}
+            onDone={(name, byEnter) => props.onEditDone(item.path, name, byEnter)}
+          />
         ) : (
           // whitespace-pre keeps a name's own spaces; cut with an ellipsis, the whole name stays in the tooltip.
           <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre" title={item.name}>
@@ -269,12 +274,14 @@ function NameField({
   item,
   draft,
   error,
+  onDraft,
   onDone,
 }: {
   item: ListItem
   draft: string
   error: string | null
-  onDone(name: string | null): void
+  onDraft(draft: string): void
+  onDone(name: string | null, byEnter: boolean): void
 }) {
   // The text as the field opened — a re-fetch while typing brings a new item object and must not select again.
   const [initial] = useState(() => ({
@@ -283,14 +290,19 @@ function NameField({
   }))
   const ref = useRef<HTMLInputElement>(null)
   const reported = useRef(false)
-  const report = (name: string | null) => {
+  const report = (name: string | null, byEnter: boolean) => {
     if (reported.current) return
     reported.current = true
-    onDone(name)
+    onDone(name, byEnter)
   }
   useEffect(() => {
     const input = ref.current
     if (!input) return
+    // Drawn again by the virtual window after a scroll, it takes the focus back only from nowhere (<body>) or from the list —
+    //   never from a control the focus has moved to meanwhile.
+    const active = document.activeElement
+    const list = input.closest('[data-library-list-body]')
+    if (active !== null && active !== document.body && !list?.contains(active)) return
     input.focus()
     input.setSelectionRange(0, initial.stemEnd)
   }, [initial])
@@ -298,19 +310,21 @@ function NameField({
     <>
       <input
         ref={ref}
+        data-library-name-field=""
         aria-label={t('libraryList.nameField')}
         aria-invalid={error !== null}
         title={error ?? undefined}
         defaultValue={initial.name}
         className="min-w-0 flex-1 rounded px-1"
         style={{ background: 'var(--bg)', color: 'var(--text)', border: `1px solid ${error === null ? 'var(--border)' : 'var(--cue-blocking)'}` }}
+        onChange={e => onDraft(e.currentTarget.value)}
         onClick={e => e.stopPropagation()}
         onDoubleClick={e => e.stopPropagation()}
         onKeyDown={e => {
-          if (e.key === 'Enter') report(e.currentTarget.value)
-          else if (e.key === 'Escape') report(null)
+          if (e.key === 'Enter') report(e.currentTarget.value, true)
+          else if (e.key === 'Escape') report(null, false)
         }}
-        onBlur={e => report(e.currentTarget.value)}
+        onBlur={e => report(e.currentTarget.value, false)}
       />
       {error !== null && (
         <span role="alert" className="min-w-0 shrink truncate" style={{ color: 'var(--cue-blocking)' }} title={error}>

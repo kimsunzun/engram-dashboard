@@ -89,12 +89,16 @@ function makeActions() {
   } satisfies LibraryActions
 }
 
-function renderPane(over: Partial<LibraryViewState> = {}) {
+const STATUS_READ: LibraryPaneProps['status'] = { data: STATUS, error: null, isPending: false, isFetching: false }
+
+/** `rerender` keeps the last status it was given. */
+function renderPane(over: Partial<LibraryViewState> = {}, status: LibraryPaneProps['status'] = STATUS_READ) {
   const actions = makeActions()
+  let shownStatus = status
   const props = (v: Partial<LibraryViewState>): LibraryPaneProps => ({
     number: 2,
     view: viewState(v),
-    status: { data: STATUS, error: null, isPending: false, isFetching: false },
+    status: shownStatus,
     actions,
   })
   // Inside a library slot's root, which (like `LayoutLeaf`) has its own context menu.
@@ -106,7 +110,14 @@ function renderPane(over: Partial<LibraryViewState> = {}) {
     </LibraryQueryProvider>
   )
   const result = render(ui(over))
-  return { actions, rerender: (v: Partial<LibraryViewState>) => result.rerender(ui(v)) }
+  return {
+    actions,
+    unmount: result.unmount,
+    rerender: (v: Partial<LibraryViewState>, s?: LibraryPaneProps['status']) => {
+      if (s) shownStatus = s
+      result.rerender(ui(v))
+    },
+  }
 }
 
 const rowPaths = () => [...document.querySelectorAll('[data-library-list-row]')].map(r => r.getAttribute('data-library-list-row'))
@@ -1283,5 +1294,310 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
     await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md']))
     fireEvent.contextMenu(rowOf('m/sub/Abc.md'))
     expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'refresh'])
+  })
+})
+
+describe('LibraryListPane — the pending New (T-216 (6))', () => {
+  /** Answers the bus like the daemon; `hold` names the writes that wait for the test to settle them. */
+  function daemonHolding(hold: Partial<Record<string, (args: Record<string, unknown>) => Promise<unknown>>>, status = STATUS) {
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      const a = args as Record<string, unknown>
+      const held = hold[name]
+      if (held) return held(a)
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.status') return status
+      if (name === 'library.newFile') return { path: `${a.folder}/${a.name}` }
+      if (name === 'library.newFolder') return { path: `${a.parent}/${a.name}` }
+      return {}
+    })
+  }
+  /** A promise the test settles: `settle.ok(value)` / `settle.no(error)`. */
+  function gate<T>() {
+    const settle = { ok: (_v: T) => {}, no: (_e: unknown) => {} }
+    const promise = new Promise<T>((ok, no) => {
+      settle.ok = ok
+      settle.no = no
+    })
+    return { promise, settle }
+  }
+  const newFrom = (target: HTMLElement, id: string) => {
+    fireEvent.contextMenu(target)
+    fireEvent.mouseEnter(document.querySelector('[data-library-list-menu-container="new"]')!)
+    fireEvent.click(menuItem(id))
+  }
+  const calls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name).map(([, a]) => a)
+  const selected = (actions: ReturnType<typeof makeActions>, path: string) => actions.select.mock.calls.some(([paths]) => paths.includes(path))
+  const refused = () => new BusCommandError({ code: 'INVALID', message: 'bad name', args: { code: 'name-invalid' } })
+
+  it('New before the first status reply reads the status first; the create and the rename both carry that one generation', async () => {
+    daemonHolding({}, { ...STATUS, root_generation: 7n })
+    const { rerender } = renderPane({}, { data: undefined, error: null, isPending: true, isFetching: true })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'markdown')
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    expect(calls('library.newFile')).toEqual([{ folder: 'm', name: 'New markdown.md', kind: 'Markdown', root_generation: 7n }])
+    // The status read lands now, with a later generation — the rename stays on the one the item was made under.
+    rerender({}, { data: { ...STATUS, root_generation: 8n }, error: null, isPending: false, isFetching: false })
+    fireEvent.change(field, { target: { value: 'notes.md' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New markdown.md', name: 'notes.md', root_generation: 7n }]))
+  })
+
+  it('a refused status read at New shows its reason and makes nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    daemonHolding({ 'library.status': async () => Promise.reject(new BusCommandError({ code: 'UNAVAILABLE', message: 'no daemon' })) })
+    renderPane({}, { data: undefined, error: null, isPending: true, isFetching: true })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'markdown')
+    expect((await screen.findByRole('alert')).textContent).toContain('no daemon')
+    expect(calls('library.newFile')).toEqual([])
+  })
+
+  it('navigating away and back while the item is made leaves the item — no name field, no move, no selection', async () => {
+    const made = gate<{ path: string }>()
+    daemonHolding({ 'library.newFile': () => made.promise })
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'markdown')
+    await waitFor(() => expect(calls('library.newFile')).toHaveLength(1))
+    rerender({ folder: 'elsewhere' })
+    rerender({ folder: 'm' })
+    await act(async () => made.settle.ok({ path: 'm/New markdown.md' }))
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    expect(selected(actions, 'm/New markdown.md')).toBe(false)
+    expect(actions.navigate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a press', () => fireEvent.pointerDown(body())],
+    ['a key', () => fireEvent.keyDown(body(), { key: 'ArrowDown' })],
+  ])('%s while the item is made is a newer action — the item is left without a name field', async (_what, act2) => {
+    const made = gate<{ path: string }>()
+    daemonHolding({ 'library.newFile': () => made.promise })
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'markdown')
+    await waitFor(() => expect(calls('library.newFile')).toHaveLength(1))
+    act2()
+    await act(async () => made.settle.ok({ path: 'm/New markdown.md' }))
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    expect(selected(actions, 'm/New markdown.md')).toBe(false)
+  })
+
+  it('a newer New takes over: exactly one name field, on the newer item, and the older item is left unselected', async () => {
+    const firstMade = gate<{ path: string }>()
+    daemonHolding({ 'library.newFile': () => firstMade.promise })
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'markdown')
+    await waitFor(() => expect(calls('library.newFile')).toHaveLength(1))
+    newFrom(body(), 'folder')
+    await waitFor(() => expect(rowOf('m/New folder')).toBeTruthy())
+    await act(async () => firstMade.settle.ok({ path: 'm/New markdown.md' }))
+    const fields = screen.getAllByRole('textbox', { name: 'Name' })
+    expect(fields).toHaveLength(1)
+    expect(rowOf('m/New folder').contains(fields[0])).toBe(true)
+    expect(selected(actions, 'm/New markdown.md')).toBe(false)
+    expect(actions.select).toHaveBeenLastCalledWith(['m/New folder'], ['folder'])
+  })
+
+  describe('an invalid name', () => {
+    let dispose: (() => void) | null = null
+    afterEach(() => {
+      dispose?.()
+      dispose = null
+    })
+
+    it('then Ctrl+F: the refusal shows in the notice line, no name field comes back, the search box keeps the focus and the typing', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const renamed = gate<unknown>()
+      daemonHolding({ 'library.rename': () => renamed.promise })
+      dispose = installKeybindings(undefined, false)
+      renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      newFrom(body(), 'folder')
+      const field = await screen.findByRole('textbox', { name: 'Name' })
+      field.focus()
+      fireEvent.change(field, { target: { value: 'bad:name' } })
+      fireEvent.keyDown(field, { key: 'f', ctrlKey: true })
+      const box = screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement
+      expect(document.activeElement).toBe(box)
+      await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New folder', name: 'bad:name', root_generation: 1n }]))
+      fireEvent.change(box, { target: { value: 'ab' } })
+      await act(async () => renamed.settle.no(refused()))
+      expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: INVALID: bad name')
+      expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+      expect(document.activeElement).toBe(box)
+      expect(box.value).toBe('ab')
+    })
+
+    it("then Enter and a press elsewhere before the answer: the refusal shows in the notice line and no name field comes back", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const renamed = gate<unknown>()
+      daemonHolding({ 'library.rename': () => renamed.promise })
+      renderPane()
+      await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+      newFrom(body(), 'folder')
+      const field = await screen.findByRole('textbox', { name: 'Name' })
+      fireEvent.change(field, { target: { value: 'bad:name' } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
+      fireEvent.pointerDown(rowOf('m/b.md'))
+      await act(async () => renamed.settle.no(refused()))
+      expect(screen.getByRole('alert').textContent).toContain('Could not rename New folder: INVALID: bad name')
+      expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    })
+  })
+
+  it('a rename answered after another row was selected leaves that selection and focus', async () => {
+    const renamed = gate<unknown>()
+    daemonHolding({ 'library.rename': () => renamed.promise })
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'folder')
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    field.focus()
+    fireEvent.change(field, { target: { value: 'notes' } })
+    // Leaving the field for the list keeps what was typed — the rename goes out — and the click selects another row.
+    body().focus()
+    await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
+    fireEvent.click(rowOf('m/b.md'))
+    await act(async () => renamed.settle.ok({}))
+    expect(selected(actions, 'm/notes')).toBe(false)
+    expect(actions.select).toHaveBeenLastCalledWith(['m/b.md'], ['instruction'])
+    expect(rowOf('m/b.md').hasAttribute('data-focused')).toBe(true)
+  })
+  it('a rename answered after the pane is gone (the slot showing another number) leaves the selection alone', async () => {
+    const renamed = gate<unknown>()
+    daemonHolding({ 'library.rename': () => renamed.promise })
+    const { actions, unmount } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'folder')
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    fireEvent.change(field, { target: { value: 'notes' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
+    unmount()
+    await act(async () => renamed.settle.ok({}))
+    expect(selected(actions, 'm/notes')).toBe(false)
+  })
+
+  it('an action while the first status read is pending ends the New before anything is made', async () => {
+    const read = gate<LibraryStatusOk>()
+    daemonHolding({ 'library.status': () => read.promise })
+    renderPane({}, { data: undefined, error: null, isPending: true, isFetching: true })
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'markdown')
+    await waitFor(() => expect(calls('library.status')).toHaveLength(1))
+    fireEvent.pointerDown(body())
+    await act(async () => read.settle.ok(STATUS))
+    expect(calls('library.newFile')).toEqual([])
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  })
+
+  it("a press after a folder row's New moved the list but before its field is drawn: the field never comes", async () => {
+    daemonHolding({})
+    const { actions, rerender } = renderPane()
+    await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
+    newFrom(rowOf('m/sub'), 'markdown')
+    await waitFor(() => expect(actions.select).toHaveBeenCalledWith(['m/sub/New markdown.md'], ['instruction']))
+    fireEvent.pointerDown(body())
+    listAnswer = async () => answer([])
+    rerender({ folder: 'm/sub' })
+    await waitFor(() => expect(rowOf('m/sub/New markdown.md')).toBeUndefined())
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    expect(calls('library.rename')).toEqual([])
+  })
+
+  it("a mode key (한/영) or a held Enter's repeat on the list while Enter's rename is answered is no action — it opens nothing, and a refusal reopens the field", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const renamed = gate<unknown>()
+    let made = false
+    listAnswer = async () => answer([row('m/b.md', 'Instruction')], made ? [{ path: 'm/New folder', name: 'New folder' }] : [])
+    daemonHolding({
+      'library.rename': () => renamed.promise,
+      'library.newFolder': async () => {
+        made = true
+        return { path: 'm/New folder' }
+      },
+    })
+    const { actions } = renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'folder')
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    fireEvent.change(field, { target: { value: 'bad:name' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(calls('library.rename')).toHaveLength(1))
+    // Enter handed the focus to the list, whose focused row is the new folder: the repeat lands on the list's own key handler.
+    expect(document.activeElement).toBe(body())
+    await waitFor(() => expect(rowOf('m/New folder')).toBeTruthy())
+    fireEvent.keyDown(body(), { key: 'HangulMode' })
+    fireEvent.keyDown(body(), { key: 'Enter', repeat: true })
+    expect(actions.navigate).not.toHaveBeenCalled()
+    await act(async () => renamed.settle.no(refused()))
+    const again = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+    expect(again.value).toBe('bad:name')
+  })
+
+  it.each([
+    ['Enter', 'notes'],
+    ['Escape', null],
+  ] as const)('%s in the name field hands the focus to the list, not <body>', async (key, typed) => {
+    daemonHolding({})
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'folder')
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    field.focus()
+    if (typed !== null) fireEvent.change(field, { target: { value: typed } })
+    fireEvent.keyDown(field, { key })
+    expect(document.activeElement).toBe(body())
+  })
+
+  describe('a name field scrolled out of the virtual window', () => {
+    const scrollBody = (top: number) =>
+      act(() => {
+        Object.defineProperty(body(), 'scrollTop', { configurable: true, value: top })
+        body().dispatchEvent(new Event('scroll'))
+      })
+    async function typedThenScrolledOut() {
+      daemonHolding({})
+      listAnswer = async () => answer(Array.from({ length: 80 }, (_, i) => row(`m/a${String(i).padStart(2, '0')}.md`, 'Instruction')))
+      renderPane()
+      await waitFor(() => expect(rowOf('m/a00.md')).toBeTruthy())
+      newFrom(body(), 'folder')
+      const field = await screen.findByRole('textbox', { name: 'Name' })
+      field.focus()
+      fireEvent.change(field, { target: { value: 'typed' } })
+      scrollBody(22 * 60)
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull())
+    }
+
+    it('comes back with what was typed and the focus', async () => {
+      await typedThenScrolledOut()
+      scrollBody(0)
+      const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+      expect(field.value).toBe('typed')
+      expect(document.activeElement).toBe(field)
+    })
+
+    it('comes back with what was typed but leaves the focus where it moved meanwhile', async () => {
+      await typedThenScrolledOut()
+      const box = screen.getByRole('textbox', { name: 'Search' })
+      box.focus()
+      scrollBody(0)
+      const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+      expect(field.value).toBe('typed')
+      expect(document.activeElement).toBe(box)
+    })
+
+    it('a press elsewhere meanwhile leaves it as a blur would: what was typed is sent and no field comes back', async () => {
+      await typedThenScrolledOut()
+      fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Search' }))
+      await waitFor(() => expect(calls('library.rename')).toEqual([{ path: 'm/New folder', name: 'typed', root_generation: 1n }]))
+      scrollBody(0)
+      await waitFor(() => expect(rowOf('m/a00.md')).toBeTruthy())
+      expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    })
   })
 })

@@ -288,14 +288,14 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
   })
 
   it.each([
-    ['folder', 'Resize the folder pane', 80, [134, 320]],
-    ['detail', 'Resize the detail pane', 120, [240, 157]],
+    ['folder', 'Resize the folder pane', 80, [134, 177]],
+    ['detail', 'Resize the detail pane', 120, [154, 157]],
   ] as const)(
-    "in a narrow slot a drag of the %s pane writes its new width beside the other pane's saved one, not its drawn one",
+    "in a narrow slot a drag of the %s pane writes the widths it draws — the other pane's drawn one, not its saved one — and they draw again as let go, also on a reload",
     async (_pane, name, toX, widths) => {
       const rect = rowMeasuring(() => 500)
       try {
-        await mount(notice(3, null, {}, [240, 320]))
+        const { unmount } = await mount(notice(3, null, {}, [240, 320]))
         const boundary = screen.getByRole('separator', { name })
         fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
         fireEvent.pointerMove(boundary, { clientX: toX, pointerId: 1, buttons: 1 })
@@ -303,11 +303,64 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
         await waitFor(() =>
           expect(screenCalls()).toEqual([{ name: 'libraryView.setLayout', args: { number: 2, widths: [...widths] } }]),
         )
+        const drawn = () => [screen.getByRole('region', { name: 'Folders' }).style.width, screen.getByRole('region', { name: 'Details' }).style.width]
+        const asLetGo = widths.map(w => `${w}px`)
+        act(() => shell.handlers.get('library-view:updated')!({ payload: notice(5, null, {}, [...widths]) }))
+        expect(drawn()).toEqual(asLetGo)
+        unmount()
+        resetLibraryViewStoreForTest()
+        await mount(notice(5, null, {}, [...widths]))
+        expect(drawn()).toEqual(asLetGo)
       } finally {
         rect.mockRestore()
       }
     },
   )
+
+  // Saved [240, 320] in a 500.5 px row draw as [154, 177]; the folder pane's limit is 500.5 - 8 - 177 - 160 = 155.5.
+  it('in a slot of a fractional width a drag to the limit writes the widths it draws, and the list keeps its minimum', async () => {
+    const rect = rowMeasuring(() => 500.5)
+    try {
+      await mount(notice(3, null, {}, [240, 320]))
+      const tree = screen.getByRole('region', { name: 'Folders' })
+      const detail = screen.getByRole('region', { name: 'Details' })
+      expect([tree.style.width, detail.style.width]).toEqual(['154px', '177px'])
+      const boundary = screen.getByRole('separator', { name: 'Resize the folder pane' })
+      fireEvent.pointerDown(boundary, { clientX: 100, pointerId: 1 })
+      fireEvent.pointerMove(boundary, { clientX: 400, pointerId: 1, buttons: 1 })
+      fireEvent.pointerUp(boundary, { clientX: 400, pointerId: 1 })
+      await waitFor(() => expect(screenCalls()).toEqual([{ name: 'libraryView.setLayout', args: { number: 2, widths: [155, 177] } }]))
+      act(() => shell.handlers.get('library-view:updated')!({ payload: notice(5, null, {}, [155, 177]) }))
+      expect([tree.style.width, detail.style.width]).toEqual(['155px', '177px'])
+      expect(500.5 - 8 - 155 - 177).toBeGreaterThanOrEqual(160)
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
+  // Saved [240, 320] in a 500 px row draw as [154, 177]; the list keeps 500 - 8 - widths ≥ 160 throughout.
+  it('in a narrow slot a pane can be widened to a chosen width once another gave up room — each release draws as let go', async () => {
+    const rect = rowMeasuring(() => 500)
+    try {
+      await mount(notice(3, null, {}, [240, 320]))
+      const tree = screen.getByRole('region', { name: 'Folders' })
+      const detail = screen.getByRole('region', { name: 'Details' })
+      const release = async (name: string, fromX: number, toX: number, revision: number, widths: [number, number]) => {
+        const boundary = screen.getByRole('separator', { name })
+        fireEvent.pointerDown(boundary, { clientX: fromX, pointerId: 1 })
+        fireEvent.pointerMove(boundary, { clientX: toX, pointerId: 1, buttons: 1 })
+        fireEvent.pointerUp(boundary, { clientX: toX, pointerId: 1 })
+        await waitFor(() => expect(screenCalls()[screenCalls().length - 1]).toEqual({ name: 'libraryView.setLayout', args: { number: 2, widths } }))
+        act(() => shell.handlers.get('library-view:updated')!({ payload: notice(revision, null, {}, widths) }))
+        expect([tree.style.width, detail.style.width]).toEqual(widths.map(w => `${w}px`))
+      }
+      // The detail pane gives up 47 px, then the folder pane takes 40 of them.
+      await release('Resize the detail pane', 100, 147, 5, [154, 130])
+      await release('Resize the folder pane', 100, 140, 7, [194, 130])
+    } finally {
+      rect.mockRestore()
+    }
+  })
 
   it.each([
     [350, 91],
