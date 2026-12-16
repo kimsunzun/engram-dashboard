@@ -524,3 +524,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0513](0513-every-do-not-ask-me-again-choice-lives-in-one-shared-hidden.md) | Every 'Do not ask me again' choice lives in one shared hidden-confirmation list | Accepted |
 | [0514](0514-slot-menu-allows-a-second-submenu-level-and-folds-library-1.md) | Slot menu allows a second submenu level and folds Library 1-4 under New content > Library | Accepted |
 | [0515](0515-built-in-content-keeps-the-shipped-originals-in-defaults-and.md) | Built-in content keeps the shipped originals in defaults and one editable copy in data built-in with a digest record | Accepted |
+| [0517](0517-library-slot-pane-drag-saves-the-drawn-widths-and-one-owner.md) | Library slot pane drag saves the drawn widths and one owner holds a pending New until its name settles | Accepted |
