@@ -3,8 +3,6 @@
 //   `onClose` is called; `PcDialogHost` renders the dialog for `request` (`AddPcDialog.tsx`, `EditPcDialog.tsx` — each a modal of
 //   the shared `Modal`). ★Every request is a new dialog★: a new object (a new press) remounts it, so typed values, the add dialog's wait and
 //   its hold start again — a changed prefill is held again.
-// ★Render it under the panel's `RemoveGuards`★ (`PcConnectionTab.tsx`): the edit dialog reaches its PC's Remove guard through
-//   `PcRemovalContext` and throws without it.
 // ★The focus goes back to what had it when the dialog opened★ (the button that opened it), after the dialog is gone and the window is
 //   no longer inert — if that element is still there.
 

@@ -96,7 +96,7 @@ Daemon
 - AC18 — Every new string switches with `ui.language` without reload.
 - AC19 — (R15) A tree slot lists "This PC" and each connected PC as groups; its PC filter defaults to all, refuses to uncheck the last PC, survives an app restart, and `layout.setSlotContent` can set it.
 - AC20 — Route: with the app running (main shown, minimized or hidden to the tray) an agent request shows the in-app popup and no OS dialog; after quitting the app the open question moves to the OS dialog (within 60 s of when the popup showed it — one per-kind clock for both); an incoming card never moves to the OS dialog; ✕ or Esc on the popup denies.
-- AC21 — Edit dialog: renaming saves; [제거] asks 「「{name}」를 제거하시겠습니까?」 and only [제거] there removes the row.
+- AC21 — **Amended 2026-12-17 (ADR-0518): [Remove] is on each row and opens one confirm from the page; the edit dialog has no [Remove].** Edit dialog: renaming saves; [제거] asks 「「{name}」를 제거하시겠습니까?」 and only [제거] there removes the row.
 - AC22 — Inside the window: a fourth unknown PC raises no card (it is a row under "PCs that tried to connect"); [무시] on a card raises no new card from that ID while the window stays open; when the window closes, the open incoming cards disappear and a [추가] pressed after that adds nothing — also when Stop and the press race; a fourth attempt does not replace a shown card.
 - AC23 — With the switch on and every method off, 「새 PC 연결 허용」 is disabled with its hint and `peer.acceptNew --open true` / `peer.redial` answer `CONFLICT`.
 

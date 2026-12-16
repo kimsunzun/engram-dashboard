@@ -1,11 +1,9 @@
-// EditPcDialog (ADR-0463, PRD R6a) — through the tab's seam over the real peer store, the real `peers.*` commands and the panel's real
-// Remove guards (`RemoveGuards`); only the daemon call is a fake (no answer = it rejecting with `CommandDeadlineError`, the client
-// deadline's own error). Measures: rename and address saved only when changed and only as shown, the remove confirm (Cancel by default,
-// Enter cancels, only its [Remove] removes, only Close while it waits), a refusal in the dialog, the draft rule and a PC removed
-// elsewhere, the waits (one lock group across both RPCs, no answer, the rebase after a refusal) and where a Remove's outcome shows.
+// EditPcDialog (ADR-0463, PRD R6a) — through the tab's seam over the real peer store and the real `peers.*` commands; only the daemon
+// call is a fake (no answer = it rejecting with `CommandDeadlineError`, the client deadline's own error). Measures: rename and address
+// saved only when changed and only as shown, only [Close] and [Save] (no Remove — ADR-0518 d2), a refusal in the dialog, the draft rule
+// and a PC removed elsewhere, the waits (one lock group across both RPCs, no answer, the rebase after a refusal).
 
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({
@@ -14,19 +12,15 @@ const client = vi.hoisted(() => ({
 vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
-import { SHOW_AFTER_MS, WaitScope, WaitScopeProvider } from '../../../components/ui/daemonWait'
+import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
 import { groupId } from './peerUi'
-import { advance, ask, click, daemon, isOff, later, open, pastHold, PC_ID, pc, push, seam, state, type } from './testing/dialogFixtures'
+import { advance, click, daemon, isOff, later, open, PC_ID, pc, push, seam, state, type } from './testing/dialogFixtures'
 
 const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
 const sent = (name: string) => daemon.sent(client.peerCommand, name)
-const removed = { id: PC_ID, name: 'office', saved: true, message: 'm' }
-const refusal = (code: string, message = 'refused') => () => {
-  throw new BusCommandError({ code, message })
-}
 
 /** A state with External direct on, so the address field shows. */
 function direct(over: Parameters<typeof state>[0] = {}) {
@@ -56,6 +50,13 @@ describe('saving', () => {
     expect(screen.getByTestId('pc-edit-id').textContent).toBe(groupId(PC_ID))
     expect(document.activeElement).toBe(screen.getByTestId('pc-edit-name'))
     expect(screen.queryByTestId('pc-edit-address')).toBeNull()
+  })
+
+  it('offers only [Close] and [Save] — no [Remove] (ADR-0518 d2: removing is the row\'s)', async () => {
+    await edit()
+    const buttons = within(screen.getByRole('dialog')).getAllByRole('button')
+    expect(buttons.map(b => b.textContent)).toEqual([t('pcLink.close'), t('peers.save')])
+    expect(screen.queryByTestId('pc-edit-remove')).toBeNull()
   })
 
   it('renaming sends peers.rename with the name on screen and closes', async () => {
@@ -190,114 +191,8 @@ describe('saving', () => {
     push(state({ pcs: [] }))
     expect(screen.getByTestId('pc-edit-gone').textContent).toBe(t('pcLink.alreadyRemoved'))
     expect(screen.queryByTestId('pc-edit-save')).toBeNull()
-    expect(screen.queryByTestId('pc-edit-remove')).toBeNull()
     await click(screen.getByTestId('pc-edit-close'))
     expect(seam.closed).toBe(1)
-  })
-})
-
-describe('removing', () => {
-  async function confirm() {
-    await click(screen.getByTestId('pc-edit-remove'))
-    return screen.getByRole('alertdialog')
-  }
-
-  it('[Remove] asks first — Cancel has the focus, and Enter cancels and sends nothing', async () => {
-    await edit()
-    const dialog = await confirm()
-    expect(within(dialog).getByRole('heading').textContent).toBe(t('pcLink.removeTitle', { name: 'office' }))
-    expect(document.activeElement).toBe(within(dialog).getByTestId('pc-remove-cancel'))
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Enter' })
-    await act(async () => {})
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(sent('peer.remove')).toEqual([])
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-edit-remove'))
-  })
-
-  it('[Cancel] keeps the PC and the edit dialog', async () => {
-    await edit()
-    const dialog = await confirm()
-    await click(within(dialog).getByTestId('pc-remove-cancel'))
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(sent('peer.remove')).toEqual([])
-    expect(seam.closed).toBe(0)
-  })
-
-  it('only the confirm\'s [Remove] removes — held for 1 s, then peers.remove and the dialog closes', async () => {
-    daemon.answers['peer.remove'] = () => removed
-    await edit()
-    const dialog = await confirm()
-    await click(within(dialog).getByTestId('pc-remove-confirm'))
-    expect(sent('peer.remove')).toEqual([])
-    await pastHold()
-    await click(within(dialog).getByTestId('pc-remove-confirm'))
-    expect(sent('peer.remove')).toEqual([{ id: PC_ID }])
-    expect(seam.closed).toBe(1)
-  })
-
-  it('removed but not saved closes the dialog and puts the restart warning in the Other PCs section line — never "already removed"', async () => {
-    const answer = later<unknown>()
-    daemon.answers['peer.remove'] = () => {
-      daemon.listed = state({ pcs: [] })
-      return answer.promise
-    }
-    await edit()
-    const dialog = await confirm()
-    await pastHold()
-    await click(within(dialog).getByTestId('pc-remove-confirm'))
-    // The push that drops the PC comes before the answer: the dialog waits for its own outcome.
-    push(state({ pcs: [] }))
-    expect(screen.queryByTestId('pc-edit-gone')).toBeNull()
-    expect(screen.getByRole('alertdialog')).toBeTruthy()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await act(async () => answer.resolve({ ...removed, saved: false }))
-    expect(seam.closed).toBe(1)
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(seam.lines[seam.lines.length - 1]).toEqual({ kind: 'removeNotSaved' })
-    expect(warn).toHaveBeenCalledWith('[RemoveGuards] peers.remove: removed for this run, not saved:', JSON.stringify(PC_ID))
-    warn.mockRestore()
-  })
-
-  it('a PC removed by a push while the confirm is open takes the confirm away — nothing is sent, and it does not come back when the ID is listed again', async () => {
-    // What each commit shows, read before passive effects run — the confirm must be gone in the very commit that says the PC is gone.
-    const frames: { gone: boolean; confirm: boolean }[] = []
-    function Probe() {
-      usePeerStore(s => s.state)
-      useLayoutEffect(() => {
-        frames.push({ gone: screen.queryByTestId('pc-edit-gone') !== null, confirm: screen.queryByRole('alertdialog') !== null })
-      })
-      return null
-    }
-    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }), tab => (
-      <>
-        {tab}
-        <Probe />
-      </>
-    ))
-    await confirm()
-    push(state({ pcs: [] }))
-    expect(frames.some(f => f.gone)).toBe(true)
-    expect(frames.filter(f => f.gone && f.confirm)).toEqual([])
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(screen.getByTestId('pc-edit-gone')).toBeTruthy()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-edit-close'))
-    push(state({ pcs: [pc('online')] }))
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    await pastHold()
-    expect(sent('peer.remove')).toEqual([])
-  })
-
-  it('a refused removal shows its text in the dialog', async () => {
-    daemon.answers['peer.remove'] = () => {
-      throw new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' })
-    }
-    await edit()
-    const dialog = await confirm()
-    await pastHold()
-    await click(within(dialog).getByTestId('pc-remove-confirm'))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'CONFLICT: the peer link is not running' }))
-    expect(seam.closed).toBe(0)
   })
 })
 
@@ -323,8 +218,6 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     expect(sent('peer.edit')).toHaveLength(2)
     expect(isOff(save())).toBe(true)
     expect(save().textContent).toBe(t('pcLink.saving'))
-    // [Remove] is off with it.
-    expect(isOff(screen.getByTestId('pc-edit-remove'))).toBe(true)
     await act(async () => address.resolve({}))
     expect(seam.closed).toBe(1)
   })
@@ -412,159 +305,6 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
   })
 })
 
-describe("a Remove's wait — the panel's per-row guard", () => {
-  async function confirmed() {
-    await click(screen.getByTestId('pc-edit-remove'))
-    await pastHold()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-confirm'))
-  }
-
-  it('no answer: the confirm closes, the dialog that sent it shows the line and offers only [Close] — [Remove] does not come back', async () => {
-    daemon.answers['peer.remove'] = () => Promise.reject(new CommandDeadlineError('peer.remove', 10_000))
-    await edit()
-    await confirmed()
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
-    expect(screen.queryByTestId('pc-edit-remove')).toBeNull()
-    expect(screen.queryByTestId('pc-edit-save')).toBeNull()
-    expect(screen.queryByTestId('pc-edit-gone')).toBeNull()
-    expect(seam.lines).toEqual([undefined])
-    await pastHold()
-    expect(screen.queryByTestId('pc-edit-remove')).toBeNull()
-    await click(screen.getByTestId('pc-edit-close'))
-    expect(seam.closed).toBe(1)
-  })
-
-  it('while it waits the confirm says Removing… after 1 s and only its Close closes it — Esc, the backdrop and Enter elsewhere do nothing', async () => {
-    const answer = later<unknown>()
-    daemon.answers['peer.remove'] = () => answer.promise
-    await edit()
-    await confirmed()
-    const dialog = screen.getByRole('alertdialog')
-    const confirmButton = within(dialog).getByTestId('pc-remove-confirm')
-    const close = within(dialog).getByTestId('pc-remove-cancel')
-    expect(isOff(confirmButton)).toBe(true)
-    expect(close.textContent).toBe(t('pcLink.close'))
-    await advance(SHOW_AFTER_MS)
-    expect(confirmButton.textContent).toBe(t('pcLink.removing'))
-    fireEvent.keyDown(confirmButton, { key: 'Escape' })
-    fireEvent.keyDown(confirmButton, { key: 'Enter' })
-    fireEvent.keyDown(dialog, { key: 'Enter' })
-    fireEvent.mouseDown(screen.getByTestId('pc-remove-overlay'), { button: 0 })
-    await act(async () => {})
-    expect(screen.getByRole('alertdialog')).toBeTruthy()
-    fireEvent.keyDown(close, { key: 'Enter' })
-    await act(async () => {})
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(sent('peer.remove')).toEqual([{ id: PC_ID }])
-    await act(async () => answer.resolve(removed))
-    expect(seam.closed).toBe(1)
-  })
-
-  it('Close → reopen while the first Remove waits: [Remove] is off, and on again once it settles', async () => {
-    const answer = later<unknown>()
-    daemon.answers['peer.remove'] = () => answer.promise
-    await edit()
-    await confirmed()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-cancel'))
-    await click(screen.getByTestId('pc-edit-close'))
-    expect(seam.closed).toBe(1)
-    await ask({ kind: 'edit', id: PC_ID })
-    expect(isOff(screen.getByTestId('pc-edit-remove'))).toBe(true)
-    await click(screen.getByTestId('pc-edit-remove'))
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    await act(async () => answer.resolve(Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }))))
-    // The outcome goes to the dialog open now, and its [Remove] comes back.
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'CONFLICT: the peer link is not running' }))
-    expect(isOff(screen.getByTestId('pc-edit-remove'))).toBe(false)
-    expect(seam.lines).toEqual([undefined])
-  })
-
-  it('no answer with a dialog reopened during the wait: the line shows there and its [Remove] comes back', async () => {
-    const answer = later<unknown>()
-    daemon.answers['peer.remove'] = () => answer.promise
-    await edit()
-    await confirmed()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-cancel'))
-    await click(screen.getByTestId('pc-edit-close'))
-    await ask({ kind: 'edit', id: PC_ID })
-    await act(async () => answer.resolve(Promise.reject(new CommandDeadlineError('peer.remove', 10_000))))
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
-    expect(isOff(screen.getByTestId('pc-edit-remove'))).toBe(false)
-    expect(isOff(screen.getByTestId('pc-edit-close'))).toBe(false)
-  })
-
-  it('a reopened dialog of a PC whose Remove waits does not say "already removed" when the push drops it — it closes on the outcome', async () => {
-    const answer = later<unknown>()
-    daemon.answers['peer.remove'] = () => answer.promise
-    await edit()
-    await confirmed()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-cancel'))
-    await click(screen.getByTestId('pc-edit-close'))
-    await ask({ kind: 'edit', id: PC_ID })
-    push(state({ pcs: [] }))
-    expect(screen.queryByTestId('pc-edit-gone')).toBeNull()
-    await act(async () => answer.resolve(removed))
-    expect(seam.closed).toBe(2)
-    expect(screen.queryByTestId('pc-edit-dialog')).toBeNull()
-  })
-
-  it('NOT_FOUND closes the dialog and the section line says the PC is no longer in the list — never "already removed"', async () => {
-    daemon.answers['peer.remove'] = refusal('NOT_FOUND', 'no trusted PC has the ID')
-    await edit()
-    await confirmed()
-    expect(seam.closed).toBe(1)
-    expect(screen.queryByTestId('pc-edit-gone')).toBeNull()
-    expect(seam.lines[seam.lines.length - 1]).toEqual({ kind: 'line', key: 'pcLink.ignoreGone' })
-  })
-
-  it.each([
-    ['removed and saved', () => removed, { kind: 'done' }],
-    ['removed but not saved', () => ({ ...removed, saved: false }), { kind: 'removeNotSaved' }],
-    ['NOT_FOUND', refusal('NOT_FOUND', 'gone'), { kind: 'line', key: 'pcLink.ignoreGone' }],
-    ['a refusal', refusal('CONFLICT', 'the peer link is not running'), { kind: 'failed', message: 'CONFLICT: the peer link is not running' }],
-    ['no answer', () => Promise.reject(new CommandDeadlineError('peer.remove', 10_000)), { kind: 'line', key: 'pcLink.noAnswerChange' }],
-  ] as const)('with no Edit dialog for that PC open, %s shows in the Other PCs section line', async (_name, answer, line) => {
-    const pending = later<unknown>()
-    daemon.answers['peer.remove'] = () => pending.promise
-    await edit()
-    await confirmed()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-cancel'))
-    await click(screen.getByTestId('pc-edit-close'))
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await act(async () => pending.resolve(Promise.resolve().then(answer)))
-    warn.mockRestore()
-    expect(seam.lines).toEqual([undefined, line])
-  })
-
-  it.each([
-    ['removed', () => removed],
-    ['a refusal', refusal('CONFLICT', 'no')],
-    ['no answer', () => Promise.reject(new CommandDeadlineError('peer.remove', 10_000))],
-  ] as const)('the confirm closes on every outcome — %s', async (_name, answer) => {
-    daemon.answers['peer.remove'] = answer
-    await edit()
-    await confirmed()
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-  })
-
-  it("the Remove outlives the dialog in the panel's wait scope, settling with its line", async () => {
-    const scope = new WaitScope()
-    const answer = later<unknown>()
-    daemon.answers['peer.remove'] = () => answer.promise
-    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }), tab => <WaitScopeProvider scope={scope}>{tab}</WaitScopeProvider>)
-    await confirmed()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-cancel'))
-    await click(screen.getByTestId('pc-edit-close'))
-    push(state({ pcs: [] }))
-    const runs = scope.inFlight()
-    expect(runs).toHaveLength(1)
-    await act(async () => answer.resolve(Promise.reject(new CommandDeadlineError('peer.remove', 10_000))))
-    await expect(runs[0]).resolves.toEqual({ outcome: 'noAnswer', label: t('pcLink.noAnswerChange') })
-    expect(scope.inFlight()).toEqual([])
-  })
-})
-
 describe('the focus on the dialog box', () => {
   it('a press on the dialog text gives the box the focus, and a push taking the address field away leaves it there', async () => {
     await edit(direct({ pcs: [pc('online')] }))
@@ -577,17 +317,6 @@ describe('the focus on the dialog box', () => {
 })
 
 describe('review fixes', () => {
-  it('a refused Remove removed nothing: a removal elsewhere afterwards says "already removed"', async () => {
-    daemon.answers['peer.remove'] = refusal('CONFLICT', 'the peer link is not running')
-    await edit()
-    await click(screen.getByTestId('pc-edit-remove'))
-    await pastHold()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-confirm'))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'CONFLICT: the peer link is not running' }))
-    push(state({ pcs: [] }))
-    expect(screen.getByTestId('pc-edit-gone').textContent).toBe(t('pcLink.alreadyRemoved'))
-  })
-
   it('after a refusal, a rebase read showing another saved name (changed elsewhere) keeps the refused name pending', async () => {
     daemon.answers['peer.edit'] = () => {
       daemon.listed = state({ pcs: [pc('online', { name: 'theirs' })] })
@@ -618,12 +347,8 @@ describe('review fixes', () => {
     expect((screen.getByTestId('pc-edit-name') as HTMLInputElement).readOnly).toBe(false)
   })
 
-  it('the fields are read-only once a push has dropped the PC while its Remove waits', async () => {
-    daemon.answers['peer.remove'] = () => later<unknown>().promise
+  it('the fields are read-only once a push has dropped the PC', async () => {
     await edit()
-    await click(screen.getByTestId('pc-edit-remove'))
-    await pastHold()
-    await click(within(screen.getByRole('alertdialog')).getByTestId('pc-remove-confirm'))
     expect((screen.getByTestId('pc-edit-name') as HTMLInputElement).readOnly).toBe(false)
     push(state({ pcs: [] }))
     expect((screen.getByTestId('pc-edit-name') as HTMLInputElement).readOnly).toBe(true)

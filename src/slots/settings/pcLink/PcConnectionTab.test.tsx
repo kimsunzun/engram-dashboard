@@ -4,10 +4,12 @@
 // system questions of ② with the hold and the answered placeholder, the turn-on hint, the rows of ③ and ④ and of the PCs that tried to
 // connect, ⑥ inert, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the store's rule that a late read
 // does not overwrite a newer broadcast, and each control's lock group while it waits for the daemon (no answer = the fake client
-// rejecting with `CommandDeadlineError`, the client deadline's own error), a PC's Remove on the panel's per-row guard with its outcome in
-// the Other PCs section line, and what the store's read() comes to.
+// rejecting with `CommandDeadlineError`, the client deadline's own error), a PC's Remove from its row — its confirm, the per-row guard
+// and where its outcome shows (the confirm, the Other PCs section line) — and what the store's read() comes to.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
@@ -19,8 +21,8 @@ const client = vi.hoisted(() => ({
 vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 // The add and edit dialogs are measured by their own tests (`AddPcDialog.test`, `EditPcDialog.test`) — the seam records what the tab
-// asked for, and the panel's Remove guards an Edit dialog would reach.
-const dialogs = vi.hoisted(() => ({ requests: [] as unknown[], removals: null as PcRemovals | null }))
+// asked for.
+const dialogs = vi.hoisted(() => ({ requests: [] as unknown[] }))
 // The confirm pauses the shortcut dispatcher while it is open.
 const keys = vi.hoisted(() => ({ paused: [] as boolean[] }))
 vi.mock('../../../commands/keybindings', async importOriginal => ({
@@ -31,17 +33,12 @@ vi.mock('../../../commands/keybindings', async importOriginal => ({
   },
 }))
 
-vi.mock('./PcDialogs', async () => {
-  const { useContext } = await import('react')
-  const { PcRemovalContext } = await import('./EditPcDialog')
-  return {
-    PcDialogHost: ({ request }: { request: unknown }) => {
-      dialogs.removals = useContext(PcRemovalContext)
-      if (request !== null) dialogs.requests.push(request)
-      return null
-    },
-  }
-})
+vi.mock('./PcDialogs', () => ({
+  PcDialogHost: ({ request }: { request: unknown }) => {
+    if (request !== null) dialogs.requests.push(request)
+    return null
+  },
+}))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { setLanguage, t } from '../../../i18n'
@@ -50,9 +47,9 @@ import { ko } from '../../../i18n/ko'
 import { usePeerStore } from '../../../store/peerStore'
 import { useViewStore } from '../../../store/viewStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import { useModalLayer } from '../../../components/ui/modalStack'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
-import type { PcRemovals } from './EditPcDialog'
 import PcConnectionTab, { ago } from './PcConnectionTab'
 import { ANSWERED_MS, groupId, HOLD_MS } from './peerUi'
 
@@ -2040,13 +2037,295 @@ describe('the leave prompt over this panel', () => {
   })
 })
 
-describe("a PC's Remove — the panel's per-row guard", () => {
-  const removeOf = (id: string) => {
-    const guard = dialogs.removals?.guardOf(id)
-    if (guard === undefined) throw new Error(`no Remove guard for ${id}`)
-    return guard
-  }
+describe("a PC's Remove — the row's [Remove] and its confirm (ADR-0518 d2)", () => {
+  const rowOf = (id: string) => document.querySelector(`[data-pc="${id}"]`) as HTMLElement
+  const removeButton = (id: string = PC_ID) => within(rowOf(id)).getByTestId('pc-remove')
   const line = () => screen.getByTestId('pc-others-line').textContent
+  const confirmButton = () => screen.getByTestId('pc-remove-confirm')
+  const cancelButton = () => screen.getByTestId('pc-remove-cancel')
+  /** Opens the confirm from the row and presses its [Remove] past the hold. */
+  async function removeFromRow(id: string = PC_ID) {
+    await click(removeButton(id))
+    await pastHold()
+    await click(confirmButton())
+  }
+
+  it('each row shows [Edit] and [Remove] side by side; [Remove] is named for its PC', async () => {
+    await mount(state({ pcs: [pc('online')] }))
+    const buttons = within(rowOf(PC_ID)).getAllByRole('button')
+    expect(buttons.map(b => b.textContent)).toEqual([t('pcLink.edit'), t('peers.remove')])
+    expect(screen.getByRole('button', { name: t('pcLink.removeLabel', { name: 'office' }) })).toBe(removeButton())
+  })
+
+  it('[Remove] opens one confirm from the page — no dialog asked of the seam; Cancel has the focus, Enter cancels and sends nothing', async () => {
+    await mount(state({ pcs: [pc('online')] }))
+    await click(removeButton())
+    const dialog = screen.getByRole('alertdialog')
+    expect(within(dialog).getByRole('heading').textContent).toBe(t('pcLink.removeTitle', { name: 'office' }))
+    // One dialog at a time (settings-ui rule 11): the confirm is the only modal and the edit seam was not asked.
+    expect(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).toHaveLength(1)
+    expect(keys.paused).toEqual([true])
+    expect(dialogs.requests).toEqual([])
+    expect(document.activeElement).toBe(within(dialog).getByTestId('pc-remove-cancel'))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Enter' })
+    await act(async () => {})
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(sent('peer.remove')).toEqual([])
+    expect(document.activeElement).toBe(removeButton())
+  })
+
+  it("only the confirm's [Remove] removes — held for 1 s; removed and saved closes it, the row goes and no line shows", async () => {
+    await mount(state({ pcs: [pc('online')] }))
+    // The list read after the answer no longer has the PC.
+    const reply = holdCommand(state(), 'peer.remove')
+    await click(removeButton())
+    expect(isOff(confirmButton())).toBe(true)
+    await click(confirmButton())
+    expect(sent('peer.remove')).toEqual([])
+    await pastHold()
+    await click(confirmButton())
+    expect(sent('peer.remove')).toEqual([['peer.remove', { id: PC_ID }]])
+    push(state())
+    // The confirm waits for its own outcome after the push took the row.
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    await reply({ ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(rowOf(PC_ID)).toBeNull()
+    expect(line()).toBe('')
+    // The row is gone, so the focus goes to the section's [Add PC].
+    expect(document.activeElement).toBe(screen.getByTestId('pc-add'))
+  })
+
+  it('a refusal shows in the confirm and its buttons turn back on (settings-ui rule 6)', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
+    const dialog = screen.getByRole('alertdialog')
+    expect(within(dialog).getByRole('status').textContent).toBe(t('peers.failed', { message: 'CONFLICT: the peer link is not running' }))
+    expect(cancelButton().textContent).toBe(t('peers.cancel'))
+    expect(isOff(cancelButton())).toBe(false)
+    await pastHold()
+    expect(isOff(confirmButton())).toBe(false)
+    expect(line()).toBe('')
+  })
+
+  it('no answer shows the no-answer line in the confirm; [Remove] and [Cancel] are on again and a second press sends again (T-222)', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    let reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    await reply({ error: noAnswer('peer.remove') })
+    const dialog = screen.getByRole('alertdialog')
+    expect(within(dialog).getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(cancelButton().textContent).toBe(t('peers.cancel'))
+    expect(isOff(cancelButton())).toBe(false)
+    await pastHold()
+    expect(isOff(confirmButton())).toBe(false)
+    reply = holdCommand(s, 'peer.remove')
+    await click(confirmButton())
+    expect(sent('peer.remove')).toEqual([
+      ['peer.remove', { id: PC_ID }],
+      ['peer.remove', { id: PC_ID }],
+    ])
+    // A new send clears the line it showed.
+    expect(within(dialog).queryByRole('status')).toBeNull()
+    await reply({ ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('no answer after a push took the row: the confirm keeps its [Remove], and a NOT_FOUND then closes it with the section line', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    let reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    push(state())
+    await reply({ error: noAnswer('peer.remove') })
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    await pastHold()
+    expect(isOff(confirmButton())).toBe(false)
+    reply = holdCommand(state(), 'peer.remove')
+    await click(confirmButton())
+    expect(sent('peer.remove')).toHaveLength(2)
+    await reply({ error: notFound() })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(line()).toBe(t('pcLink.ignoreGone'))
+  })
+
+  it('a push dropping the PC takes away a confirm that has sent nothing in that same commit — nothing is sent, and it does not come back when the ID is listed again', async () => {
+    // What each commit shows, read in a layout effect after the tab's — the confirm must be gone in the commit that drops the row.
+    const frames: { row: boolean; confirm: boolean }[] = []
+    function Probe() {
+      usePeerStore(x => x.state)
+      useLayoutEffect(() => {
+        frames.push({ row: document.querySelector('[data-pc]') !== null, confirm: screen.queryByRole('alertdialog') !== null })
+      })
+      return null
+    }
+    const s = state({ pcs: [pc('online')] })
+    client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? s : {}))
+    render(
+      <>
+        <div data-testid="panel" style={{ overflow: 'auto' }}>
+          <PcConnectionTab viewId={null} slotId="s1" />
+        </div>
+        <Probe />
+      </>,
+    )
+    await act(async () => {})
+    await click(removeButton())
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    push(state())
+    expect(frames.some(f => !f.row)).toBe(true)
+    expect(frames.filter(f => !f.row && f.confirm)).toEqual([])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-add'))
+    push(s)
+    await pastHold()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(sent('peer.remove')).toEqual([])
+  })
+
+  it('a refused Remove removed nothing: a push dropping the PC afterwards takes the confirm away too', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    push(state())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(sent('peer.remove')).toHaveLength(1)
+  })
+
+  it('a refusal after a push dropped the PC closes the confirm and its line goes to the Other PCs section line', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(state(), 'peer.remove')
+    await removeFromRow()
+    push(state())
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(line()).toBe(t('peers.failed', { message: 'CONFLICT: the peer link is not running' }))
+    expect(sent('peer.remove')).toHaveLength(1)
+  })
+
+  it('the PC dropped and listed again while its Remove waits: the confirm closes, a refusal then shows in the section line, nothing more is sent', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    push(state())
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    push(s)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(line()).toBe(t('peers.failed', { message: 'CONFLICT: the peer link is not running' }))
+    await pastHold()
+    expect(sent('peer.remove')).toHaveLength(1)
+  })
+
+  it('the PC listed again after no answer: the confirm closes with its no-answer line in the section line, and no second send is possible from it', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(state(), 'peer.remove')
+    await removeFromRow()
+    push(state())
+    await reply({ error: noAnswer('peer.remove') })
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    push(s)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(line()).toBe(t('pcLink.noAnswerChange'))
+    await pastHold()
+    expect(screen.queryByTestId('pc-remove-confirm')).toBeNull()
+    expect(sent('peer.remove')).toHaveLength(1)
+  })
+
+  it('a Remove waiting when the push drops the PC keeps its confirm, which closes on its own outcome', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(state(), 'peer.remove')
+    await removeFromRow()
+    push(state())
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    await reply({ ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it("the answer before the push: the focus goes back to the row's [Remove], then to [Add PC] when the push takes the row", async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    // The read after the answer still lists the PC; the push that drops it comes later.
+    const reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    await reply({ ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(removeButton())
+    push(state())
+    expect(rowOf(PC_ID)).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-add'))
+  })
+
+  it("Close while it waits, then the push: the focus goes back to the row's [Remove], then to [Add PC] when the push takes the row", async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(state(), 'peer.remove')
+    await removeFromRow()
+    await click(cancelButton())
+    expect(document.activeElement).toBe(removeButton())
+    push(state())
+    expect(rowOf(PC_ID)).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-add'))
+    await reply({ ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } })
+    expect(document.activeElement).toBe(screen.getByTestId('pc-add'))
+  })
+
+  it.each([
+    ['removed but not saved', { ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } }, () => t('pcLink.removeNotSaved')],
+    ['no longer listed (NOT_FOUND)', { error: notFound() }, () => t('pcLink.ignoreGone')],
+  ] as const)('%s closes the confirm and shows in the Other PCs section line', async (_name, answer, text) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    await reply(answer)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(line()).toBe(text())
+    warn.mockRestore()
+  })
+
+  it('while it waits: Removing… after 1 s and only Close closes the confirm; the row\'s [Remove] is off, the rest of the tab is not held', async () => {
+    const s = state({ pcs: [pc('online')] })
+    await mount(s)
+    const reply = holdCommand(s, 'peer.remove')
+    await removeFromRow()
+    const dialog = screen.getByRole('alertdialog')
+    expect(isOff(confirmButton())).toBe(true)
+    expect(cancelButton().textContent).toBe(t('pcLink.close'))
+    await advance(SHOW_AFTER_MS)
+    expect(confirmButton().textContent).toBe(t('pcLink.removing'))
+    fireEvent.keyDown(confirmButton(), { key: 'Escape' })
+    fireEvent.keyDown(confirmButton(), { key: 'Enter' })
+    fireEvent.keyDown(dialog, { key: 'Enter' })
+    browserMouseDown(screen.getByTestId('pc-remove-overlay'))
+    await act(async () => {})
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    fireEvent.keyDown(cancelButton(), { key: 'Enter' })
+    await act(async () => {})
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(removeButton())
+    expect(isOff(removeButton())).toBe(true)
+    for (const id of ['pc-edit', 'pc-add', 'pc-switch', 'pc-new-key']) expect(isOff(screen.getByTestId(id))).toBe(false)
+    // An off [Remove] opens nothing.
+    await click(removeButton())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'no' }) })
+    expect(isOff(removeButton())).toBe(false)
+  })
 
   it.each([
     ['removed and saved', { ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } }, () => t('peers.done')],
@@ -2055,56 +2334,69 @@ describe("a PC's Remove — the panel's per-row guard", () => {
     ['a refusal', { error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) }, () =>
       t('peers.failed', { message: 'CONFLICT: the peer link is not running' })],
     ['no answer', { error: noAnswer('peer.remove') }, () => t('pcLink.noAnswerChange')],
-  ] as const)('with no Edit dialog open, %s shows in the Other PCs section line, below the rows the push took', async (_name, answer, text) => {
+  ] as const)('with the confirm closed while it waited, %s shows in the Other PCs section line, below the rows the push took', async (_name, answer, text) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
-    act(() => removeOf(PC_ID).remove())
-    expect(sent('peer.remove')).toEqual([['peer.remove', { id: PC_ID }]])
+    await removeFromRow()
+    await click(cancelButton())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
     push(state())
     expect(document.querySelector('[data-pc]')).toBeNull()
-    // Its guard stays while the Remove waits.
-    expect(removeOf(PC_ID).wait.waiting).toBe(true)
     await reply(answer)
     expect(line()).toBe(text())
     warn.mockRestore()
   })
 
-  it('a second Remove of that PC while one waits sends nothing; a Remove of another PC is its own group', async () => {
+  it("another PC's Remove is its own group while one waits", async () => {
     const OTHER = 'd'.repeat(64)
     const s = state({ pcs: [pc('online'), pc('online', { id: OTHER, name: 'study' })] })
     await mount(s)
     holdCommand(s, 'peer.remove')
-    act(() => removeOf(PC_ID).remove())
-    act(() => removeOf(PC_ID).remove())
-    expect(sent('peer.remove')).toHaveLength(1)
-    expect(removeOf(OTHER).wait.waiting).toBe(false)
-    act(() => removeOf(OTHER).remove())
-    expect(sent('peer.remove')).toHaveLength(2)
+    await removeFromRow(PC_ID)
+    await click(cancelButton())
+    expect(isOff(removeButton(PC_ID))).toBe(true)
+    expect(isOff(removeButton(OTHER))).toBe(false)
+    await removeFromRow(OTHER)
+    expect(sent('peer.remove')).toEqual([
+      ['peer.remove', { id: PC_ID }],
+      ['peer.remove', { id: OTHER }],
+    ])
   })
 
   it('a new Remove clears the line', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
-    act(() => removeOf(PC_ID).remove())
+    await removeFromRow()
+    await click(cancelButton())
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'no' }) })
     expect(line()).not.toBe('')
-    act(() => removeOf(PC_ID).remove())
+    holdCommand(s, 'peer.remove')
+    await removeFromRow()
     expect(line()).toBe('')
   })
 
-  it('a Remove counts in what a leave waits for; removed but not saved settles as done (the leave goes on) and is logged', async () => {
+  it('a leave waits for a Remove; removed but not saved settles as done, the leave goes on, and it is logged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const s = state({ pcs: [pc('online')] })
     await mount(s)
+    render(<LeavePrompt label="main" />)
     const reply = holdCommand(s, 'peer.remove')
-    act(() => removeOf(PC_ID).remove())
+    await removeFromRow()
+    await click(cancelButton())
     const open = registrationOf('s1')!.inFlight()
     expect(open).toHaveLength(1)
+    let answer: boolean | undefined
+    await act(async () => {
+      void confirmLeave(['s1']).then(r => (answer = r))
+    })
+    expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
+    expect(answer).toBeUndefined()
     await reply({ ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } })
     await expect(open[0]).resolves.toStrictEqual({ outcome: 'ok' })
+    expect(answer).toBe(true)
     expect(warn).toHaveBeenCalledWith('[RemoveGuards] peers.remove: removed for this run, not saved:', JSON.stringify(PC_ID))
     warn.mockRestore()
   })
@@ -2113,14 +2405,60 @@ describe("a PC's Remove — the panel's per-row guard", () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     let reply = holdCommand(s, 'peer.remove')
-    act(() => removeOf(PC_ID).remove())
+    await removeFromRow()
     let open = registrationOf('s1')!.inFlight()
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
     await expect(open[0]).resolves.toStrictEqual({ outcome: 'failed', message: 'CONFLICT: the peer link is not running' })
     reply = holdCommand(s, 'peer.remove')
-    act(() => removeOf(PC_ID).remove())
+    await pastHold()
+    await click(confirmButton())
     open = registrationOf('s1')!.inFlight()
     await reply({ error: notFound() })
     await expect(open[0]).resolves.toStrictEqual({ outcome: 'failed', message: 'NOT_FOUND: nothing there', label: t('pcLink.ignoreGone') })
+  })
+
+  it('a press on the backdrop does nothing — the confirm stays with the focus on Cancel, nothing is sent (settings-ui rule 12)', async () => {
+    await mount(state({ pcs: [pc('online')] }))
+    await click(removeButton())
+    browserMouseDown(screen.getByTestId('pc-remove-overlay'))
+    await act(async () => {})
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    expect(document.activeElement).toBe(cancelButton())
+    expect(sent('peer.remove')).toEqual([])
+  })
+
+  it("the confirm's [Remove] waits out the hold again when a modal above it closes", async () => {
+    /** A newer modal on this window's stack — main's approval popup, as far as the stack can tell. */
+    function Above() {
+      const ref = useRef<HTMLDivElement>(null)
+      useModalLayer(ref)
+      return createPortal(<div ref={ref} data-testid="above" />, document.body)
+    }
+    await mount(state({ pcs: [pc('online')] }))
+    await click(removeButton())
+    await pastHold()
+    expect(isOff(confirmButton())).toBe(false)
+    const above = render(<Above />)
+    await act(async () => {})
+    above.unmount()
+    await act(async () => {})
+    expect(isOff(confirmButton())).toBe(true)
+    await click(confirmButton())
+    expect(sent('peer.remove')).toEqual([])
+  })
+
+  it.each([
+    ['the window gains the focus', () => window.dispatchEvent(new Event('focus'))],
+    ['the window is resized', () => window.dispatchEvent(new Event('resize'))],
+    ['the page becomes visible', () => document.dispatchEvent(new Event('visibilitychange'))],
+  ])("the confirm's [Remove] waits out the hold again when %s", async (_name, happen) => {
+    await mount(state({ pcs: [pc('online')] }))
+    await click(removeButton())
+    await pastHold()
+    expect(isOff(confirmButton())).toBe(false)
+    act(happen)
+    expect(isOff(confirmButton())).toBe(true)
+    await click(confirmButton())
+    expect(sent('peer.remove')).toEqual([])
   })
 })

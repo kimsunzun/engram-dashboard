@@ -1,9 +1,9 @@
-// The modal rules of the PC connection tab's dialogs (the shared `Modal`, guard off) as the add and edit dialogs and the remove confirm keep them:
-// a portal in the window's top layer on this window's modal stack (the rest inert, a confirm making the dialog beneath it inert), the
-// shortcut pause taken and released, the overlay stopping events before the slot, a backdrop press doing nothing (settings-ui rule 12),
-// Tab kept inside and the focus given back to the opener.
+// The modal rules of the PC connection tab's add and edit dialogs (the shared `Modal`, guard off): a portal in the window's top layer on
+// this window's modal stack (the rest inert), the shortcut pause taken and released, the overlay stopping events before the slot, a
+// backdrop press doing nothing (settings-ui rule 12), Tab kept inside and the focus given back to the opener. The remove confirm opens
+// from the page (`PcConnectionTab.test`).
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useRef, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,23 +76,6 @@ describe('the top layer and the modal stack', () => {
     await ask(null)
     expect(behind.hasAttribute('inert')).toBe(false)
     expect(keys.paused).toEqual([true, false])
-  })
-
-  it('the remove confirm goes on top: the edit dialog is inert beneath it with its own pause, and active again after', async () => {
-    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }))
-    const editOverlay = screen.getByTestId('pc-edit-overlay')
-    await click(screen.getByTestId('pc-edit-remove'))
-    const confirm = screen.getByTestId('pc-remove-overlay')
-    expect(editOverlay.hasAttribute('inert')).toBe(true)
-    expect(confirm.hasAttribute('inert')).toBe(false)
-    expect(keys.paused).toEqual([true, true])
-    fireEvent.keyDown(within(confirm).getByTestId('pc-remove-cancel'), { key: 'Escape' })
-    await act(async () => {})
-    expect(screen.queryByTestId('pc-remove-overlay')).toBeNull()
-    expect(editOverlay.hasAttribute('inert')).toBe(false)
-    expect(keys.paused).toEqual([true, true, false])
-    // Esc in the confirm closed only the confirm.
-    expect(screen.getByTestId('pc-edit-overlay')).toBeTruthy()
   })
 
   it('the focus goes back to the button that opened the dialog when it closes', async () => {
@@ -178,34 +161,6 @@ describe('on top again', () => {
     await act(async () => {})
     expect(document.activeElement).toBe(screen.getByTestId('pc-edit-close'))
   })
-
-  it("a confirm's acting button waits out the hold again when a modal above it closes", async () => {
-    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }))
-    await click(screen.getByTestId('pc-edit-remove'))
-    await pastHold()
-    expect(isOff(screen.getByTestId('pc-remove-confirm'))).toBe(false)
-    await aboveOpensAndCloses()
-    expect(isOff(screen.getByTestId('pc-remove-confirm'))).toBe(true)
-    await click(screen.getByTestId('pc-remove-confirm'))
-    expect(sent('peer.remove')).toEqual([])
-  })
-})
-
-describe('the window comes to the front', () => {
-  it.each([
-    ['the window gains the focus', () => window.dispatchEvent(new Event('focus'))],
-    ['the window is resized', () => window.dispatchEvent(new Event('resize'))],
-    ['the page becomes visible', () => document.dispatchEvent(new Event('visibilitychange'))],
-  ])("a confirm's acting button waits out the hold again when %s", async (_name, happen) => {
-    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }))
-    await click(screen.getByTestId('pc-edit-remove'))
-    await pastHold()
-    expect(isOff(screen.getByTestId('pc-remove-confirm'))).toBe(false)
-    act(happen)
-    expect(isOff(screen.getByTestId('pc-remove-confirm'))).toBe(true)
-    await click(screen.getByTestId('pc-remove-confirm'))
-    expect(sent('peer.remove')).toEqual([])
-  })
 })
 
 describe('events and keys', () => {
@@ -262,16 +217,6 @@ describe('the backdrop', () => {
     await act(async () => {})
     expect(seam.closed).toBe(0)
     expect(screen.getByTestId(overlayId)).toBeTruthy()
-  })
-
-  it("a press on the backdrop of the edit dialog's remove confirm does nothing — the confirm stays and nothing is sent", async () => {
-    await open({ kind: 'edit', id: PC_ID }, state({ pcs: [pc('online')] }))
-    await click(screen.getByTestId('pc-edit-remove'))
-    expect(fireEvent.mouseDown(screen.getByTestId('pc-remove-overlay'), { button: 0 })).toBe(false)
-    await act(async () => {})
-    expect(screen.getByTestId('pc-remove-overlay')).toBeTruthy()
-    expect(seam.closed).toBe(0)
-    expect(sent('peer.remove')).toEqual([])
   })
 
   it('while the add dialog waits for the new PC, a backdrop press and Esc do nothing — nothing is removed', async () => {

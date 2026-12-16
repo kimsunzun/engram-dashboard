@@ -25,9 +25,9 @@
 //   held by them. ★Every group joins the panel's one `WaitScope`★, owned by the wrapper above the panel (a hook in the provider's own
 //   component would not join), and the panel registers that scope with its card under its slot id (`../leaveCheck.ts`) — what an
 //   in-page leave reads.
-// ★The new-ID-key confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 · ADR-0431 — `Modal.tsx`); the
-//   confirm's default answer is Cancel and its confirm button waits out the hold (`ConfirmDialog`). The tab opens the add and edit
-//   dialogs through `PcDialogHost` (`PcDialogs.tsx`).
+// ★The new-ID-key confirm, a PC's remove confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 ·
+//   ADR-0431 — `Modal.tsx`), one at a time (settings-ui rule 11); a confirm's default answer is Cancel and its confirm button waits out
+//   the hold (`ConfirmDialog`). The tab opens the add and edit dialogs through `PcDialogHost` (`PcDialogs.tsx`).
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 import {
@@ -61,7 +61,6 @@ import type { SettingsPanelProps } from '../settingsTabs'
 import { CARD_KEYS, isMethod, type CardKey, type Method } from './cardFields'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { ConfirmDialog } from './ConfirmDialog'
-import { PcRemovalContext, type PcRemovals, type RemoveOutcome } from './EditPcDialog'
 import {
   Btn,
   CopyButton,
@@ -161,7 +160,6 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
   const [cardGhosts, setCardGhosts] = useState<Ghost[]>([])
   const [systemGhosts, setSystemGhosts] = useState<Ghost[]>([])
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
-  const [othersLine, setOthersLine] = useState<OthersLine | undefined>(undefined)
   const root = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLElement | null>(null)
   const moveClock = useRef<MoveClock>({ last: -Infinity }).current
@@ -308,14 +306,11 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
               </Section>
             )}
             <KnocksSection state={state} act={act} notice={notices.knocks} shownWhile={panelMounted} openDialog={setDialog} />
-            <OtherPcsSection state={state} openDialog={setDialog} line={othersLine} />
+            <OtherPcsSection state={state} openDialog={setDialog} />
             <NearbySection state={state} openDialog={setDialog} />
             <ComingSoonSection />
             {state.network !== null && <MethodsCard network={state.network} card={card} held={held} />}
-            {/* The edit dialog needs the guards' context (`PcDialogs.tsx` head). */}
-            <RemoveGuards ids={state.pcs.map(pc => pc.id)} showLine={setOthersLine}>
-              <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
-            </RemoveGuards>
+            <PcDialogHost request={dialog} state={state} onClose={() => setDialog(null)} />
           </>
         )}
       </div>
@@ -761,21 +756,44 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
   )
 }
 
-function OtherPcsSection({
-  state,
-  openDialog,
-  line,
-}: {
-  state: PeerState
-  openDialog: (request: PcDialogRequest) => void
-  /** A Remove's outcome no Edit dialog took — below the rows, since the row goes with any removal. */
-  line: OthersLine | undefined
-}) {
+/**
+ * ③ — the listed PCs, each row with [Edit] and [Remove] (ADR-0518 d2). [Remove] opens one confirm from the page ([`RemoveConfirm`]); the
+ * Remove itself runs on the PC's guard ([`RemoveGuards`]), so it outlives the confirm and the row. A Remove's outcome the confirm does
+ * not show goes to the section's line, below the rows, since the row goes with any removal.
+ */
+function OtherPcsSection({ state, openDialog }: { state: PeerState; openDialog: (request: PcDialogRequest) => void }) {
   const up = state.endpoint === 'up'
+  const [line, setLine] = useState<OthersLine | undefined>(undefined)
+  // The PC whose remove confirm is open, named as its row showed it when [Remove] was pressed.
+  const [asking, setAsking] = useState<{ id: string; name: string } | null>(null)
+  const sectionRef = useRef<HTMLElement>(null)
+  const wasAsking = useRef<string | null>(null)
+  // A row went with the focus inside it (its [Remove] after a confirm closed, say): the focus goes to [Add PC], not to the body.
+  const focusLost = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusLost.current) return
+    focusLost.current = false
+    const add = sectionRef.current?.querySelector<HTMLElement>('[data-testid="pc-add"]')
+    if (add && add.closest('[inert]') === null) add.focus()
+  })
+  // Back to the row's [Remove] once the confirm is gone and the window is no longer inert; with the row gone, to [Add PC] — WAI-ARIA
+  //   APG dialog pattern: focus goes to the invoking element, or to one in the logical work flow when it no longer exists.
+  useEffect(() => {
+    const was = wasAsking.current
+    wasAsking.current = asking?.id ?? null
+    const box = sectionRef.current
+    if (was === null || asking !== null || box === null) return
+    const rowEl = [...box.querySelectorAll<HTMLElement>('[data-pc]')].find(el => el.dataset.pc === was)
+    const back = rowEl?.querySelector<HTMLElement>('[data-testid="pc-remove"]') ?? box.querySelector<HTMLElement>('[data-testid="pc-add"]')
+    back?.focus()
+  }, [asking])
+  const listed = state.pcs.map(pc => pc.id)
+  const listedIds = new Set(listed)
   return (
     <Section
       title={t('pcLink.otherPcs')}
       testId="pc-others"
+      sectionRef={sectionRef}
       actions={
         <Btn testId="pc-add" onClick={() => openDialog({ kind: 'add' })}>
           {t('pcLink.addPc')}
@@ -788,9 +806,36 @@ function OtherPcsSection({
         </div>
       )}
       {state.pcs.length === 0 && <div style={muted}>{t('pcLink.noPcs')}</div>}
-      {state.pcs.map(pc => (
-        <PcRow key={pc.id} pc={pc} onEdit={() => openDialog({ kind: 'edit', id: pc.id })} />
-      ))}
+      {/* The open confirm's PC keeps its guard once no longer listed, so its [Remove] can be pressed again after no answer (`RemoveConfirm`). */}
+      <RemoveGuards ids={asking === null ? listed : [...listed, asking.id]} showLine={setLine}>
+        {removals => (
+          <>
+            {state.pcs.map(pc => {
+              const guard = removals.guardOf(pc.id)
+              return (
+                <PcRow
+                  key={pc.id}
+                  pc={pc}
+                  onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
+                  removeOff={guard === undefined || guard.wait.waiting}
+                  onRemove={() => setAsking({ id: pc.id, name: pc.name })}
+                  onFocusLost={() => (focusLost.current = true)}
+                />
+              )
+            })}
+            {asking !== null && (
+              <RemoveConfirm
+                key={asking.id}
+                pc={asking}
+                listed={listedIds.has(asking.id)}
+                removals={removals}
+                showLine={setLine}
+                onClose={() => setAsking(null)}
+              />
+            )}
+          </>
+        )}
+      </RemoveGuards>
       <div data-testid="pc-others-line">
         {line?.kind === 'removeNotSaved' ? (
           <div role="status" style={{ ...muted, marginTop: 4 }}>
@@ -804,27 +849,125 @@ function OtherPcsSection({
   )
 }
 
+/**
+ * The confirm of one PC's Remove, opened from its row — one dialog at a time (settings-ui rule 11). While it is open it shows the
+ * Remove's outcome: removed (saved or not) or no longer listed closes it, the warnings going to the section's line; a refusal or no
+ * answer shows in it with its buttons on again, so [Remove] can be pressed again (settings-ui rule 6 — T-222).
+ * ★Once its PC has left the list it never acts on a listed entry again★ — `peers.remove` names only the ID, so it would remove an entry
+ * added again meanwhile. It closes, sending nothing, when its PC is not listed and no Remove it sent may have removed it (none sent, or
+ * the last one refused), and whenever the same ID is listed again after leaving; only a Remove waiting or unanswered keeps it open while
+ * the PC is not listed (the T-222 retry). The line it shows as it closes goes to the section's line, and it does not come back.
+ */
+function RemoveConfirm({
+  pc,
+  listed,
+  removals,
+  showLine,
+  onClose,
+}: {
+  pc: { id: string; name: string }
+  /** Its PC is in the list. */
+  listed: boolean
+  removals: PcRemovals
+  /** Sets the Other PCs section's line — where this confirm's line goes when it closes on its own. */
+  showLine: (line: OthersLine) => void
+  onClose: () => void
+}) {
+  const guard = removals.guardOf(pc.id)
+  const [notice, setNotice] = useState<Notice | undefined>(undefined)
+  // Set as the Remove is sent; a refusal removed nothing, so only no answer keeps it.
+  const [mayHaveRemoved, setMayHaveRemoved] = useState(false)
+  const close = useRef(onClose)
+  close.current = onClose
+  const { listen } = removals
+  useEffect(
+    () =>
+      listen(pc.id, outcome => {
+        if ('close' in outcome) {
+          close.current()
+          return
+        }
+        setNotice(outcome.notice)
+        setMayHaveRemoved(outcome.noAnswer)
+      }),
+    [listen, pc.id],
+  )
+  // Sticky: its PC left the list while this confirm was open.
+  const [left, setLeft] = useState(false)
+  if (!listed && !left) setLeft(true)
+  const stale = (!listed && !mayHaveRemoved) || (left && listed)
+  const shown = useRef({ notice, showLine })
+  shown.current = { notice, showLine }
+  // Gone in the very commit that makes it stale; the panel forgets it before paint, and its line moves to the section's.
+  useLayoutEffect(() => {
+    if (!stale) return
+    const { notice: line, showLine: show } = shown.current
+    if (line !== undefined) show(line)
+    close.current()
+  }, [stale])
+  // Placed before the row could open this confirm, and kept while it is open (`OtherPcsSection`).
+  if (guard === undefined || stale) return null
+  return (
+    <ConfirmDialog
+      testId="pc-remove"
+      title={<Sentence text={t('pcLink.removeTitle', { name: '{name}' })} values={{ name: pc.name }} />}
+      confirmLabel={t('peers.remove')}
+      notice={notice}
+      onCancel={onClose}
+      onConfirm={() => {
+        setNotice(undefined)
+        setMayHaveRemoved(true)
+        guard.remove()
+      }}
+      waiting={{ wait: guard.wait, busyLabel: t('pcLink.removing') }}
+    />
+  )
+}
+
 /** The Other PCs section's line — a Remove's outcome ([`RemoveGuards`]). */
-export type OthersLine = Notice | { kind: 'removeNotSaved' }
+type OthersLine = Notice | { kind: 'removeNotSaved' }
+
+/** What a Remove of one PC came to, as the remove confirm open for that PC is told. */
+type RemoveOutcome =
+  /** Removed (saved or not) or no longer listed: the confirm closes — a warning shows in the Other PCs section. */
+  | { close: true }
+  /** Refused, or no answer in time: shown in the confirm, or in the Other PCs section line when the confirm closes itself. */
+  | { notice: Notice; noAnswer: boolean }
+
+/** The panel's Remove guard of one PC. */
+interface RemoveGuard {
+  /** Its lock group — waiting while a Remove of that PC is on its way. */
+  wait: DaemonWait
+  /** Sends `peers.remove --id` on it; nothing while it waits. */
+  remove(): void
+}
+
+/** The panel's Remove guards, as the Other PCs rows and the remove confirm reach them. */
+interface PcRemovals {
+  /** The guard of a placed PC — `undefined` until [`RemoveGuards`] has placed it. */
+  guardOf(id: string): RemoveGuard | undefined
+  /** Makes `show` the receiver of that PC's Remove outcomes until the returned call — the remove confirm open for that PC. */
+  listen(id: string, show: (outcome: RemoveOutcome) => void): () => void
+}
 
 /**
- * ★The panel's per-row Remove guards★ (`PcRemovals`, `EditPcDialog.tsx`): one lock group per PC, held here and not in the dialog, so a
- * Remove outlives the Edit dialog that sent it and counts in the panel's wait scope. A guard is placed for every listed PC and stays
- * while its Remove waits — also after the push that drops the row (`PeerStore::remove` drops the PC before it saves). ★Where the
- * outcome shows★: in the Edit dialog open for that PC then (`listen`) — a refusal or no answer; removed (saved or not) or no longer
- * listed (`NOT_FOUND`) closes it. `showLine` gets every outcome while no Edit dialog for that PC is open, and "not saved" / "no
- * longer in the list" always; a send clears it. Removed but not saved is not a failure (a leave waiting on it goes on), so it is also
- * logged — the line goes with the panel such a leave removes (`docs/reference/failure-reporting-conventions.md` exception).
+ * ★The panel's per-row Remove guards★: one lock group per PC, held here and not in the confirm, so a Remove outlives the confirm that
+ * sent it and counts in the panel's wait scope. A guard is placed for every PC in `ids` and stays while its Remove waits — also after
+ * the push that drops the row (`PeerStore::remove` drops the PC before it saves). ★Where the outcome shows★: in the remove confirm open
+ * for that PC then (`listen`) — a refusal or no answer; removed (saved or not) or no longer listed (`NOT_FOUND`) closes it.
+ * `showLine` gets every outcome while no confirm for that PC is open, and "not saved" / "no longer in the list" always; a send clears
+ * it. Removed but not saved is not a failure (a leave waiting on it goes on), so it is also logged — the line goes with the panel such a
+ * leave removes (`docs/reference/failure-reporting-conventions.md` exception).
  */
-export function RemoveGuards({
+function RemoveGuards({
   ids,
   showLine,
   children,
 }: {
-  /** The listed PCs. */
+  /** The PCs to place a guard for. */
   ids: string[]
   showLine: (line: OthersLine | undefined) => void
-  children: ReactNode
+  children: (removals: PcRemovals) => ReactNode
 }) {
   const [waits, setWaits] = useState<ReadonlyMap<string, DaemonWait>>(() => new Map())
   const listeners = useRef(new Map<string, (outcome: RemoveOutcome) => void>())
@@ -893,12 +1036,12 @@ export function RemoveGuards({
   const placed = new Set(ids)
   for (const [id, wait] of waits) if (wait.waiting) placed.add(id)
   return (
-    <PcRemovalContext.Provider value={removals}>
+    <>
       {[...placed].map(id => (
         <RemoveGuard key={id} id={id} publish={publish} />
       ))}
-      {children}
-    </PcRemovalContext.Provider>
+      {children(removals)}
+    </>
   )
 }
 
@@ -930,9 +1073,33 @@ function PcState({ pc }: { pc: PeerStatePc }) {
   }
 }
 
-function PcRow({ pc, onEdit }: { pc: PeerStatePc; onEdit: () => void }) {
+function PcRow({
+  pc,
+  onEdit,
+  removeOff,
+  onRemove,
+  onFocusLost,
+}: {
+  pc: PeerStatePc
+  onEdit: () => void
+  /** Off while a Remove of this PC waits ([`RemoveGuards`]). */
+  removeOff: boolean
+  onRemove: () => void
+  /** Called as the row goes with the focus inside it — before the browser drops that focus. */
+  onFocusLost: () => void
+}) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const lost = useRef(onFocusLost)
+  lost.current = onFocusLost
+  // A layout cleanup runs while the row is still in the document, so the focus can still be seen inside it.
+  useLayoutEffect(() => {
+    const el = rowRef.current
+    return () => {
+      if (el?.contains(document.activeElement)) lost.current()
+    }
+  }, [])
   return (
-    <div data-pc={pc.id} style={{ padding: '4px 0', borderTop: '1px solid var(--border)' }}>
+    <div ref={rowRef} data-pc={pc.id} style={{ padding: '4px 0', borderTop: '1px solid var(--border)' }}>
       <div style={row}>
         <span style={{ flex: 1, minWidth: 0 }}>
           <strong>
@@ -944,6 +1111,9 @@ function PcRow({ pc, onEdit }: { pc: PeerStatePc; onEdit: () => void }) {
         </span>
         <Btn testId="pc-edit" ariaLabel={t('pcLink.editTitle', { name: pc.name })} onClick={onEdit}>
           {t('pcLink.edit')}
+        </Btn>
+        <Btn testId="pc-remove" ariaLabel={t('pcLink.removeLabel', { name: pc.name })} off={removeOff} onClick={onRemove}>
+          <span style={{ color: 'var(--status-danger)' }}>{t('peers.remove')}</span>
         </Btn>
       </div>
       {pc.warning !== null && (

@@ -7,7 +7,7 @@ import { useContext, useEffect, useId, useRef, useState, type ReactNode, type Re
 import { WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
 import { Modal } from '../../../components/ui/Modal'
 import { t } from '../../../i18n'
-import { Btn, HOLD_MS, MoveClockContext, muted, useGeometry, useHold, type MoveClock } from './peerUi'
+import { Btn, HOLD_MS, MoveClockContext, muted, NoticeLine, useGeometry, useHold, type MoveClock, type Notice } from './peerUi'
 
 /**
  * The plain button of a dialog — the default answer of a confirm, the dismiss button of the others. `guarded` = a press within
@@ -69,6 +69,7 @@ export function ConfirmDialog({
   testId,
   title,
   line,
+  notice,
   confirmLabel,
   onCancel,
   onConfirm,
@@ -78,6 +79,8 @@ export function ConfirmDialog({
   testId: string
   title: ReactNode
   line?: ReactNode
+  /** The confirmed act's outcome while the dialog stays open — a refusal, no answer. */
+  notice?: Notice
   confirmLabel: string
   onCancel: () => void
   onConfirm: () => void
@@ -130,6 +133,11 @@ export function ConfirmDialog({
           <p id={descId} style={{ margin: '0 0 12px' }}>
             {line}
           </p>
+        )}
+        {notice !== undefined && (
+          <div style={{ margin: '0 0 12px' }}>
+            <NoticeLine notice={notice} />
+          </div>
         )}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
           <PlainButton buttonRef={cancel} testId={`${testId}-cancel`} onClick={onCancel}>

@@ -440,6 +440,8 @@ export const en = {
     alreadyAdded: 'A PC with that ID is already added.',
     noResponse: 'Could not connect to the other PC. Check that it is turned on and the ID is correct.',
     removeTitle: 'Remove “{name}”?',
+    // A row's [Remove] as a screen reader names it.
+    removeLabel: 'Remove “{name}”',
     removeNotSaved: 'Could not save the removal. The PC may be listed again after the daemon restarts.',
     staysListed: 'The PC stays in the list.',
     alreadyRemoved: 'The PC was already removed.',

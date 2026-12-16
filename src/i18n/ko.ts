@@ -398,6 +398,7 @@ export const ko = {
     alreadyAdded: '이미 추가된 PC의 ID입니다.',
     noResponse: '상대 PC에 연결하지 못했습니다. 상대 PC가 켜져 있는지, ID가 맞는지 확인하세요.',
     removeTitle: '「{name}」를 제거하시겠습니까?',
+    removeLabel: '「{name}」 제거',
     removeNotSaved: '제거를 저장하지 못했습니다. 데몬이 다시 시작되면 해당 PC가 목록에 다시 나타날 수 있습니다.',
     staysListed: '해당 PC는 목록에 남아 있습니다.',
     alreadyRemoved: '해당 PC는 이미 제거되었습니다.',
