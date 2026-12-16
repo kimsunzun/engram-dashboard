@@ -200,7 +200,7 @@ export function Modal({
         justifyContent: 'center',
         padding: 16,
         boxSizing: 'border-box',
-        background: 'rgba(0, 0, 0, 0.55)',
+        background: 'rgba(0, 0, 0, 0.3)', // settings-ui-conventions: dimming behind a dialog — 30%, as the WinUI ContentDialog smoke layer
         fontFamily: 'var(--font-ui)',
         fontSize: 12,
       }}
