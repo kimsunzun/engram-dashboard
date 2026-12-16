@@ -1,7 +1,7 @@
 # ADR-0459: Native backends keep only chat.legacy and the named mechanisms after the terminal switch-over
 
-- Status: Accepted (2026-12-06, basis: main decision during S52.3b chunk 7, under the user's delegation of implementation decisions — 「결정은 너 진행하면서 내도 되니깐」)
-- Related: ADR-0458 (switch-over routing) · ADR-0436 (built-in plugin, reserved ids) · ADR-0441 (harness ids, harness-word gate) · ADR-0440 (store limits) · ADR-0218 (nil resume id) · ADR-0004 (backend extension)
+- Status: Accepted (2026-12-06, basis: main decision during S52.3b chunk 7, under the user's delegation of implementation decisions — 「결정은 너 진행하면서 내도 되니깐」) · partly replaced by ADR-0516 (decision 2 key-only lookup until S52.6)
+- Related: ADR-0458 (switch-over routing) · ADR-0436 (built-in plugin, reserved ids) · ADR-0441 (harness ids, harness-word gate) · ADR-0440 (store limits) · ADR-0218 (nil resume id) · ADR-0004 (backend extension) · Amended by ADR-0516 (decision 2 key-only lookup until S52.6)
 
 ## Context
 Since S52.3b chunk 6 (ADR-0458) terminal mode of `claude`/`codex` runs in the built-in wasm plugin through plugin-host `RoutedHarness`, and the daemon serves every id from the plugin registry with no native fallback. The agent crate still held the native terminal policy (argv building, terminal materialize, priming), the native usage probers and the native settings views. In production only the chat path (`chat.legacy`) and the named mechanisms (pid-json, held-file-thread-id, turn-leftover-sweep) were still reached; the rest ran only in tests, where hundreds of tests used it as their oracle. Plan rows G and H (`docs/process/S52-agent-harness-plugins/s523b-plan.md`) remove it.
