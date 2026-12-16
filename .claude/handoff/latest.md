@@ -1,53 +1,55 @@
-# Handoff: S25 edition-1 polish + bug-fix rounds committed; last commit 6fe885a3 (ADR-0513) needs QA; then user decisions (T-216 #1 pending)
+# Handoff: S25 overnight — menu nesting + library bugs + defaults rename committed (QA blocked: codex lane q5 + locked session); single-instance TRD held at rework cap; editable built-in model fork waits for the user
 
 ## Know first
-- User is present-mode (not away). User standards set this session: bugs are fixed without asking ("버그는 알아서 수정해"); if codex is unavailable, proceed with Claude reviewers only; report overall progress plainly (no internal step labels like "15a" without saying what they are).
-- Nothing pushed. Branch is local-only for these commits. origin/master...HEAD = 43 behind / 121 ahead (measured 20261214-182708, before this handoff commit).
-- QA known-failure list (.claude/skill-bindings/qa.md) now has T-202 and T-83 as LOCAL-ONLY known failures (user delegated the flaky handling). The asset-library agent_edit flake was made deterministic (57b68b76).
-- QA workers stall when they hold one long foreground wait — brief them to use run-detached.ps1 with a quoted -Command and short polls.
+- User went to sleep (away mode 🌙 70%). Standing user rules this session: bugs are fixed without asking; report progress in bundles, not between questions (「야 아직 대답 안끝난것같은데 뭘 계속작업해 뭐 하고있는거야」); lead with the issue itself when asking (「지금 쟁점이 폴더를 어디다 두냐인거잔항」).
+- Nothing pushed. Branch local-only. origin/master...HEAD = 43 behind / 136 ahead (measured 20261217-051706, before this handoff commit).
+- QA must run in an isolated worktree made with `git -c core.autocrlf=false worktree add` while coders edit the main tree; never run two `cargo test --workspace` at once (case09 30 s stall under load).
+- The Windows session was locked overnight (LogonUI) — GUI live runs could not be driven.
 
 ## One-line state · next first action
-**Next: re-run /engram-qa on HEAD 6fe885a3 (brief .review/s25-code/confirm-qa-brief.md — update HEAD/baseline to the commit; it also covers 57b68b76, review pending). The previous QA worker stalled before reporting.** Then continue the user-decision walk: T-216 #1 is asked and unanswered (library 1–4 in "New content" as four flat rows ★ vs a nested submenu that needs ADR-0065 changed).
+**Next: ask the user the questions below (one at a time, scene first), then finish QA of d6d2e532 / fc183eba / 5ac7309a / 17143711 (mutation + GUI, codex lane q5 decision).** Last QA (17143711, brief .review/s25-code/qa-1217b-brief.md): everything PASS (cargo workspace 8455, gates incl. Hangul, vitest 4399, tsc, claude lane) except codex lane `backend_contract q5_multiline_body_enters_whole` — fails at HEAD (`:2161` "something else is between them", adjacent=false) and at baseline 1f1cb5ff with a different message (`:2179` "474 new characters … 6s", adjacent=true); both runs showed codex's "⚠ 5h limit: 17% left" banner in the TUI — 미검 추정: the usage-limit banner, not our code (backend_contract.rs and the q5 harness unchanged since 1f1cb5ff). Mutation and GUI were not run (§3 stop).
 
-## Repo state (measured 20261214-182708)
-- Branch v0.5.0/feat/library-screen, HEAD 6fe885a3 (+ this handoff commit). Uncommitted: none of ours (untracked .claude/explain/*.html are not ours).
-- Commits this session (oldest → newest): 48bd1f8b ADR-0503 · 39e476fc edition-1 polish (protocol 13) · 66a13147 tracking · 776a1803 T-202 diagnostics · 830f6d65 unverified rows · 2858e151 bug-fix rounds (ADR-0511) · dea35e56 library list pane · 68416ee3 tracking (tree vs search by design) · b3c7cf16 T-221 · 57b68b76 flaky tests + qa.md (review pending) · 449d5206 T-213 closed · 6fe885a3 ADR-0513 confirm.hidden unify (QA not run).
+## Questions for the user (in this order)
+1. **Editable built-in model (TRD 11a (6), ADR-0515)** — coder stopped (report in task output; summary): built-in today is a closed 3-id view, not in Catalog. A = real mount `<data>\built-in` scanned into Catalog (PRD R43/SD35 "edit · move · rename · delete · new like any folder"; costs: two spellings built-in/default vs presets/default.yaml, rename/move/delete of the default file, AssetRef::parse refuses new files, trash, mount rename, list/folders virtual rows, graph, ops — ~20 sites in 9 files) vs B = keep the closed-id view and read the editable copy (edits only, no structural ops; conflicts with PRD R43). Also: delete inside Engram allowed? where (no .trash under built-in per ADR-0400 d20)? field name for "differs from shipped". Costly to reverse — not implemented.
+2. **Single-instance TRD** (docs/process/S25-preset-library/{prd,trd}-single-instance.md, commit 45363619): held at the rework cap (6 review rounds). Lead PASS; codex FIX with 3 narrow must: detail_only is not persisted, so a restart promotes a detail-only number to editor; an equal non-explicit re-select (End on the same row) clears detail_only; a repeated libraryView.reveal during a pending claim has two outcomes. Lead batched: the equality check must include detail_only. Ask: one more round then implement (recommended — findings are narrow), or simplify. Forks waiting in the TRD: F1 keyboard focus into the editor (결정 대기), F2 AgentPresets one per agent (ask — reverses 2026-10-15 「유저들이 알아서」), F3 draft key without the number (ask, hold 23), F13 explicit-only redirect, F15 no hand-over without a gesture.
+3. codex lane q5: re-measure after the codex limit resets, or list as local-only known failure.
+4. ~15 items built with defaults to confirm one by one: T-217 preset editor (1)-(6); T-211; T-212 (2) empty-value settings.set; TRD §2-4 holds 4, 8, 12, 15, 16 (likely settled by ADR-0513 — close), 18, 20; screen look (640 px split, tree vs search mount state).
+5. Leftover QA artifacts to delete or keep: claude sessions under ~/.claude/projects and codex threads (QA 1216: 3c2df3b9…, 7e4115d3…, 9cbb99bc…, c0803f70…; codex 01a27e1b…, 01a27e1c-092a…, -2e63…, -53ed…; QA 1217b codex 01a2807a-36a6…, -899f…, -acd9…, -d8ff…).
+
+## Repo state (measured 20261217-051706)
+- Branch v0.5.0/feat/library-screen, HEAD 17143711 (+ this handoff commit). Uncommitted: none of ours (untracked .claude/explain/*.html are not ours).
+- Commits this session: fbe95596 T-83/T-202 entries · 40c30ad4/a688558e ADR-0514 · 7ebb7a8f/d63f9957/edc8ed19/19a69a58 ADR-0515 + links · d6d2e532 nested slot menu · 4f789121 ADR-0517 · fc183eba library bugs · 5b8aa3e0 research · 5ac7309a builtin→defaults · 45363619 single-instance PRD/TRD draft · 17143711 Hangul fix.
 
 ## Verification state
-- 39e476fc..dea35e56: reviewed (deep/full, codex + Claude) and QA'd — PASS (last full QA on dea35e56's tree: FAIL only by an override for the unrelated asset-library flake; frontend 4360, mutation 2/2, GUI via CDP).
-- 57b68b76: review pending (small-fix path); asset-library crate 1069 passed; launcherWiring 6/6.
-- 6fe885a3: review PASS (Claude lead + codex, 2 rounds); QA NOT RUN (gate not passed). Coder ran lib_unit 1966, layout_commands 208, fmt, vitest 130, tsc.
-- Unverified rows added: docs/unverified-tests.md (Menu key, OS tooltip, real wheel, tray Quit "Don't ask again" restart cycle, OS folder picker, block window foreground).
-- Re-run QA: /engram-qa with .review/s25-code/confirm-qa-brief.md.
+- 6fe885a3 (ADR-0513) + 57b68b76: QA PASS (1216 run). 57b68b76 review PASS (light) + fixes fbe95596 review PASS.
+- d6d2e532 nested menu: review full PASS (3 rounds, codex + Claude); fc183eba library bugs: review deep PASS (3 rounds); 5ac7309a rename: review deep PASS; 17143711: check-hangul + LibraryListPane 86/86. 「미커밋」 none. 「게이트 미통과」: d6d2e532, fc183eba, 5ac7309a, 17143711 — QA not passed (q5 + mutation + GUI pending).
+- Unverified, never run: GUI scenes (nested menu hover/diagonal/keyboard; narrow-slot drag; New→Enter focus, Ctrl+F, held Enter) — list in .review/s25-code/qa-1217b-brief.md.
+- Re-run QA: /engram-qa with .review/s25-code/qa-1217b-brief.md (update HEAD).
 
 ## Failed approaches (do-not)
-- Do not let a QA worker wait in one long foreground call — it stalls (watchdog 600 s); also pass run-detached -Command quoted (an unquoted one never starts).
-- A codex thread whose last "tokens used" > ~200k: start a fresh call with findings + delta instead of resume.
-- adr.mjs new --no-git numbers from the local folder only — check the number across all refs first (0512 is taken on feat/pc-link-followups; ADR-0513 used).
-- Library notice box: fixing visibility instance by instance looped 4 rounds — fix the rule (reveal the arrived item) at once.
-- Raising MIN_LIST_WIDTH to fit the table squeezed side panes — rejected; table scrolls sideways instead.
+- Running QA in the main tree while a coder builds there — concurrent cargo runs made case09 stall at block 98.
+- A worktree with system core.autocrlf=true — lib_unit `the_destroyed_arm_hands_every_label…` fails on CRLF; use core.autocrlf=false.
+- Single-instance design with a stored `editing` role and auto hand-over kept producing ordering cases; derived editor + detail_only mark + claims converged — continue from that model.
+- A coder brief listing only 3 call sites for the editable built-in — real scope ~20 sites in 9 files; do not brief it as a small change.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt1 log --oneline -13`
+`git -C I:/Engram/apps/engram-dashboard-wt1 log --oneline -16`
 
 ## Decisions
 User:
-- (묻지 않음) 버그 처리 기준 · 상황: QA가 본 화면 문제를 사용자에게 고를지 물었음 · 선택지 없음 · 고른 것 「ㅇㅇ 버그는 알아서 수정하고 쭉쭉 진행해.」 · 추천과 — · 조건: 「버그는 알아서 수정해」
-- (묻지 않음) codex 한도 시 리뷰 · 상황: codex 한도로 재리뷰 3건이 멈춤, Claude 대체 ★ / 회복 대기 · 고른 것 「codex 풀림 진행해. 근데 다음에 막히면 claude 만으로 그냥 진행해.」 · 추천과 갈림(이번은 대기) · 조건: 「다음에 막히면 claude 만으로 그냥 진행해」
-- 작은 창에서 키보드 메뉴가 행을 가림 · 상황: 공용 배치 ADR-0498, 아주 작은 창만 · 선택지 그대로 둠 ★ / ADR-0498 수정 · 고른 것 「그대로 둬도 되는데 … 창이 작아졌을때 … 그런 것들이 일관화 되는게 좋을것 같아서」 + 「ㅇㅇ 트레킹으로 두고」 · 추천과 같음 · 근거: 작은 공간 처리가 화면마다 달라 일관화 필요 → T-221
-- 불안정 시험 처리 · 상황: T-202·T-83·asset-library 시험이 로컬 부하로만 실패, CI 100회 중 실패 기록 없음 · 선택지 미상 · 고른 것 「다른사례 참조해서 이건 너가 알아서 처리하면 되고」, 「불완전 시험은 너가 알아서하고」 · 추천과 — 
-- T-213 허용 목록 밖 파일 더블클릭 · 상황: 스킬 폴더 안 스크립트·exe, 내용은 상세 칸에서 봄 · 선택지 탐색기에서 위치만 ★ / Windows처럼 실행 · 고른 것 「일단 실행은 시키지 말고 폴더 경로 열기는 있으니깐 그걸로 윈도우로 이동시켜서 실행하면 되겠네」 · 추천과 같음
-- T-212 다시 묻지 않기 · 상황: 기록이 confirm.hidden과 app.confirmQuit 두 곳으로 나뉨 · 선택지 한곳으로 공용화 ★ / 버튼이 둘 다 지우기 · 고른 것 「ㅇㅇ 공용화를 하면 되잖아. 한곳에 모은다는거잖아. 그리고 초기화는 옵션? 에 있는거고. 기존 저장되있는건 그냥 날리면 되고」 · 추천과 같음 · 조건: 「기존 저장되있는건 그냥 날리면 되고」
-- (지적) 「그런 세세한걸 지시로 넣을 필요는 없음」 → handoff 보고 방식 피드백 행 기각
-- (지적) 「15a 라는 스탭은 누가 만들라고 햇어? 차라리 그럴바에는 전체를 얼마 남긴지 펼치던가」 → 진행 보고는 전체 덩어리와 남은 양으로
-- (지적) 「버그라는거지? 내가 선택해야되는게 아니고. 버그는 알아서 수정해」 → QA 화면 문제 4건을 묻지 않고 수정
-Main (Claude): ADR-0503 (polish decisions d1–d10 applying PRD lines), ADR-0511 (bug-fix follow-ups), list pane keeps 160 px min and scrolls sideways (rejected 316 px min — squeezed side panes), tree-vs-search mount state kept by design (ADR-0400 d4/d7; coder's change reverted), T-216 (2)(3)(5)(7) keep / (4)(6) are bugs to fix.
-Open — ask the user (one at a time, scene first): T-216 #1 (asked); T-217 preset editor 6 items; T-211; TRD §2-4 holds 4, 8, 11, 12, 15, 16 (likely settled by ADR-0513 — check), 18, 20, 23; T-212 (2) empty-value id-set; screen look (default pane split at 640 px, tree vs search mount state). T-219 (12) renumber T-215/216/217 at master merge.
+- New content의 라이브러리 1-4 배치 · 상황: 메뉴 7줄 평면, ADR-0065가 하위 메뉴 한 단계로 제한 · 선택지 Library 한 줄(빈 번호로 열기) ★ / 두 단계 중첩 · 고른 것 「Library 는 안으로 한단계 들어가야지.」, 「일단 Library는 한댑스 만들라니깐.」 · 추천과 갈림 · 근거: 「일단 컨텐츠 메뉴가 많아지면 안좋잖아. 뎁스가 하나 있어야 되는거 아님?」
+- 기본 제공 원본·수정본 폴더 · 상황: TRD 보류 11, 서버 작업 막힘 · 선택지 원본 `defaults\` + 수정본 `data\built-in\` + 해시 기록 ★ / `data\defaults` · 고른 것 「그렇게해」 · 추천과 같음 · 근거(Claude): 업데이트가 data 밖만 덮어씀, Blender·PortableApps 관례
+- 여러 창 저장 안 한 수정본(보류 23) · 상황: 리뷰 4회 경계 사례 계속 · 선택지 (a) 공유 / (b) 처음 연 창 ★ · 고른 것 「일단 음.. 프리셋은 창 1개로 제한하는게 좋을것 같은데. 이걸 좀 공용화로 해서 어떤건 1개이고 어떤건 푸는걸 해야될듯? 내말은 같은 프리셋 말하는거 1,2,3,4는 각각 되야지」 · 추천과 갈림
+- 이미 열린 대상을 다시 열 때 · 상황: 라이브러리 번호는 이미 그 자리를 보여 줌 · 선택지 이미 열린 곳으로 이동 ★ / 알림 · 고른 것 「포커스가 가는게 맞아 보이는데? 근데 그 포커스? 처리를 어떻게 할거? 관행 뒤져봐. 알림은 아닌것같고.」 · 추천과 같음
+- (묻지 않음) 한 곳에서만 열기 공용화 · 선택지 없음 · 고른 것 「어쨋든 공용기능이니깐 다른데도 쓸 수 있도록 공용화하고」 · 추천과 —
+- TRD 통과 후 구현까지 · 상황: CLAUDE.md는 TRD 뒤 사용자 결정 요구, 자리 비움 · 선택지 확인 없이 구현 ★ / TRD까지만 · 고른 것 「알아서 구현까지 진행해.」 · 추천과 같음
+- (지적) 「야 아직 대답 안끝난것같은데 뭘 계속작업해 뭐 하고있는거야」 → 백그라운드 결과는 질문 사이에 끼우지 않고 모아서 보고
+- (지적) 「음? 그래서 어떻게 하겠다고 기본안이 뭐야? 지금 쟁점이 폴더를 어디다 두냐인거잔항.」 → 쟁점(폴더 위치)을 표로 먼저 제시
+Main (Claude): ADR-0514 child rows keep "Library 1-4" titles (bare numbers read poorly in the accessibility tree); 300 ms submenu close delay + key capture cancels ancestor timers; ADR-0517 save-what-is-drawn (reverses the step-13 brief's keep-saved-preference); T-83 30 s timeout NOT listed as known failure (a fan-out stall regression prints the same); T-202 exit = bring 5b8b658f from feat/pc-link-followups; window-wide capture listeners end a pending New on input in another slot; folder rename keeps Rust identifiers (find_builtin_dir, BUILTIN_DIR); single-instance: oldest-selection editor rule (writer's deviation from window order, accepted), detail_only mark, claims, F2 not implemented (memo row 163 「유저들이 알아서」).
+Open: questions 1-5 above; T-219 (12) renumber T-215/216/217 at master merge; edition 2 waits for feat/agent-harness-plugins; T-221 small-space rules not started.
 
-## Not done / next work
-- Fix T-216 (4) narrow-slot pane drag (save what is drawn) and (6) New → inline rename races — bugs, no need to ask.
-- Edition 2 (file operations screen) waits for v0.5.0/feat/agent-harness-plugins (ADR-0452 / T-164) to merge.
-- T-221 app-wide small-space rules: research first (sourced conventions), then a docs/reference conventions doc, then shared components.
+## Unfixed recommendations (list, not stockpiled)
+- Name field: each keystroke re-sorts the list (unmeasured). A field that declined focus closes on Tab (rare). Sibling submenu containers would overlap 300 ms (none exist). setLayout failure after a drag only logs.
 
 ## References
-- docs/tracking.md T-212, T-213, T-216, T-217, T-219, T-220, T-221, T-202, T-83; ADR-0503, ADR-0511, ADR-0513; .review/s25-code/ (briefs, verdicts, polish-inventory.md, t220-inventory.md, flaky-research.md).
+- ADR-0514, 0515, 0517; docs/process/S25-preset-library/trd.md §5-4 11a (6) and §2-4; prd-single-instance.md / trd-single-instance.md; docs/research/reopen-focus-existing-item-2026-12-17.md; .review/s25-code/{qa-1217b-brief.md, single-instance/, builtin-edit/, menu2-review/, libbug-review/}.
