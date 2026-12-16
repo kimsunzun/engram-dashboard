@@ -1,4 +1,4 @@
-// The app's one context menu — rows, separators, disabled and checked rows, one submenu level — placed through `FloatingLayer`
+// The app's one context menu — rows, separators, disabled and checked rows, up to two submenu levels — placed through `FloatingLayer`
 //   (PRD R59: no per-feature copy). Its role is drawing and closing: a row's action is the caller's `onSelect`, so the slot menu routes
 //   it to the command registry (`SlotContextMenu`) and a screen to its own handler. It closes on a press outside it (capture phase —
 //   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`) and after a row runs.
@@ -17,9 +17,9 @@ import type { CSSProperties, KeyboardEvent, SyntheticEvent } from 'react'
 
 import { useLanguage } from '../../i18n/react'
 import FloatingLayer from './FloatingLayer'
-import { FLOATING_MARGIN, type FloatingAnchor, type Rect } from './floatingPlacement'
+import { FLOATING_MARGIN, placeFloating, viewportRect, type FloatingAnchor, type Rect } from './floatingPlacement'
 
-/** One row — an action (`onSelect`) or a submenu (`children`, one level only: a child's own `children` are ignored). A disabled submenu row does not open. */
+/** One row — an action (`onSelect`) or a submenu (`children`, two levels at most: a third level's `children` are ignored, ADR-0514). A disabled submenu row does not open. */
 export interface ContextMenuItem {
   /** Unique among its siblings; carried in the row's marker attribute for tests and automation. */
   id: string
@@ -54,6 +54,10 @@ export type ContextMenuProps = ContextMenuPlace & {
   /** Where the focus goes when the menu closes holding it and its opener cannot take it; absent = nowhere (`<body>`). */
   focusFallback?: () => HTMLElement | null
 }
+
+// Windows' default menu show delay (`MenuShowDelay`) is 400 ms; the submenu waits a little less before closing on pointer leave, so a
+//   diagonal move from its row toward its flyout that cuts across the space outside both does not close it.
+export const SUBMENU_CLOSE_DELAY_MS = 300
 
 // Not `placeFloating`: its flip to the left needs FLOATING_MARGIN of room and it pushes from the row's right edge — folding it in would move the flyout in those edge cases.
 export function flyoutPosition(
@@ -191,7 +195,7 @@ export default function ContextMenu(props: ContextMenuProps) {
           {item.separatorBefore && (
             <div role="separator" style={{ height: '1px', background: 'var(--border)', margin: '2px 0' }} />
           )}
-          <MenuRow item={item} prefix={markerPrefix} onClose={onClose} />
+          <MenuRow item={item} prefix={markerPrefix} onClose={onClose} level={1} />
         </div>
       ))}
     </FloatingLayer>
@@ -229,7 +233,23 @@ function LeafRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
   )
 }
 
-function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: string; onClose: () => void }) {
+/**
+ * `level` = the submenu level this row's flyout opens at (1 = from the menu itself, 2 = from a flyout row; ADR-0514 stops at 2).
+ * `parentPlace` = where the flyout holding this row sits (level 2 only).
+ */
+function MenuRow({
+  item,
+  prefix,
+  onClose,
+  level,
+  parentPlace,
+}: {
+  item: ContextMenuItem
+  prefix: string
+  onClose: () => void
+  level: 1 | 2
+  parentPlace?: { top: number; left: number } | null
+}) {
   const isContainer = !!item.children && item.children.length > 0
   const rowRef = useRef<HTMLDivElement>(null)
   const flyoutRef = useRef<HTMLDivElement>(null)
@@ -241,13 +261,29 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
   // ADR-0373: the flyout's size follows its labels' language — measure again on a switch.
   const lang = useLanguage()
   const enabled = !item.disabled
+  const closeTimer = useRef<number | null>(null)
+  const cancelClose = () => {
+    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+    closeTimer.current = null
+  }
   // Every close of the submenu goes through here: a focused row inside it would go with it and leave the focus on <body>, where
   //   the menu's keys no longer reach — so the focus moves to the submenu's own row first.
   const closeSubmenu = () => {
+    cancelClose()
     if (flyoutRef.current?.contains(document.activeElement)) itemRef.current?.focus()
     setOpen(false)
     setFlyoutPos(null)
   }
+  // Every open cancels a pending pointer-leave close, so it cannot shut a submenu that the pointer came back to or the keyboard opened.
+  const openSubmenu = () => {
+    cancelClose()
+    setOpen(true)
+  }
+  const closeSubmenuSoon = () => {
+    cancelClose()
+    closeTimer.current = window.setTimeout(closeSubmenu, SUBMENU_CLOSE_DELAY_MS)
+  }
+  useEffect(() => cancelClose, [])
   // Disabled while open: close, so the row is not left expanded and does not reopen from the old state when enabled again.
   useLayoutEffect(() => {
     if (open && !enabled) closeSubmenu()
@@ -258,9 +294,18 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
     const anchor = rowRef.current.getBoundingClientRect()
     const fly = flyoutRef.current.getBoundingClientRect()
     setFlyoutPos(
-      flyoutPosition(anchor.left, anchor.right, anchor.top, fly.width, fly.height, window.innerWidth, window.innerHeight),
+      level === 1
+        ? flyoutPosition(anchor.left, anchor.right, anchor.top, fly.width, fly.height, window.innerWidth, window.innerHeight)
+        // ADR-0498 · ADR-0514: the second level is a new floating part, so it takes the shared rule; the first level is not yet moved.
+        : placeFloating({
+            anchor: { kind: 'side', rect: anchor, side: 'right' },
+            size: { width: fly.width, height: fly.height },
+            boundary: viewportRect(),
+            gap: 0,
+          }),
     )
-  }, [isContainer, open, lang])
+    // The parent flyout's place is a dependency: on a language switch it is placed after this one measured, which moves this row.
+  }, [isContainer, open, lang, level, parentPlace?.top, parentPlace?.left])
 
   useEffect(() => {
     if (!open || !focusChild || !flyoutPos || !flyoutRef.current) return
@@ -281,7 +326,7 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
     if (!enabled) return
     const inFlyout = flyoutRef.current?.contains(e.target as Node) ?? false
     if (!inFlyout && e.target === itemRef.current && (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) {
-      setOpen(true)
+      openSubmenu()
       setFocusChild(true)
     } else if (inFlyout && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
       closeSubmenu()
@@ -298,8 +343,12 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
       {...{ [`data-${prefix}-container`]: item.id }}
       role="none"
       style={{ position: 'relative' }}
-      onMouseEnter={enabled ? () => setOpen(true) : undefined}
-      onMouseLeave={closeSubmenu}
+      // The flyout is inside this element, so the pointer reaching it (or coming back to the row) counts as entering.
+      onMouseEnter={enabled ? openSubmenu : undefined}
+      onMouseLeave={closeSubmenuSoon}
+      // Any key inside this row or its flyouts keeps it open: the capture phase reaches every ancestor row before a nested row
+      //   stops the key, so a pointer-leave close pending on an outer row cannot shut the flyout the keyboard is working in.
+      onKeyDownCapture={cancelClose}
       onKeyDown={onKeyDown}
       // The focus left the row and its submenu (↑ / ↓ to another row): the submenu closes.
       onBlur={e => {
@@ -344,9 +393,13 @@ function MenuRow({ item, prefix, onClose }: { item: ContextMenuItem; prefix: str
             zIndex: 1001,
           }}
         >
-          {item.children!.map(child => (
-            <LeafRow key={child.id} item={child} prefix={prefix} onClose={onClose} />
-          ))}
+          {item.children!.map(child =>
+            level === 1 ? (
+              <MenuRow key={child.id} item={child} prefix={prefix} onClose={onClose} level={2} parentPlace={flyoutPos} />
+            ) : (
+              <LeafRow key={child.id} item={child} prefix={prefix} onClose={onClose} />
+            ),
+          )}
         </div>
       )}
     </div>

@@ -85,7 +85,7 @@ describe('slot.fill.referenceGraph (ADR-0428)', () => {
 })
 
 describe('spawn cleanup — "Create" removal regression (ADR-0067)', () => {
-  it('the empty "New content" submenu has only tree · usage · reference graph · Library 1–4 (Create removed)', () => {
+  it('the empty "New content" submenu has only tree · usage · reference graph · Library (Create removed)', () => {
     const container = buildSlotMenu('empty').find(i => i.id === 'container:slot.newContent')
     expect(container).toBeDefined()
     const childIds = container!.children!.map(c => c.id)
@@ -93,12 +93,34 @@ describe('spawn cleanup — "Create" removal regression (ADR-0067)', () => {
       'slot.fill.agentList',
       'slot.fill.usage',
       'slot.fill.referenceGraph',
-      'slot.fill.library1',
-      'slot.fill.library2',
-      'slot.fill.library3',
-      'slot.fill.library4',
+      'container:slot.newContent.library',
     ])
     expect(childIds).not.toContain('slot.createAgentHere')
+  })
+})
+
+// ADR-0514: Library 1–4 fold one level deeper, under New content › Library.
+describe('New content › Library (ADR-0514)', () => {
+  const libraryContainer = () =>
+    buildSlotMenu('empty')
+      .find(i => i.id === 'container:slot.newContent')!
+      .children!.find(c => c.id === 'container:slot.newContent.library')
+
+  it('is titled "Library" and holds Library 1–4 in number order, keeping their command titles', () => {
+    const library = libraryContainer()
+    expect(library).toBeDefined()
+    expect(library!.title).toBe('Library')
+    expect(library!.children!.map(c => [c.id, c.title])).toEqual([
+      ['slot.fill.library1', 'Library 1'],
+      ['slot.fill.library2', 'Library 2'],
+      ['slot.fill.library3', 'Library 3'],
+      ['slot.fill.library4', 'Library 4'],
+    ])
+  })
+
+  it('its rows run the same registry commands the LLM calls', async () => {
+    await libraryContainer()!.children![1].run({ viewId: 'view-1', slotId: 'slot-2' })
+    expect(screenMock.run).toHaveBeenCalledWith('libraryView.open', { number: 2, view_id: 'view-1', slot_id: 'slot-2' })
   })
 })
 

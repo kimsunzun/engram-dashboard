@@ -116,9 +116,9 @@ register({
 })
 
 // group='content' — rendered above the common slot-ops.
-// ★"New content ▶" one-level submenu (ADR-0065)★: folds the content-filling items (tree · usage · reference graph · Library 1–4) into one
-//   container to tidy the empty slot menu ("what goes into this area" = separating the content plane). Child order = tree → usage →
-//   reference graph → Library 1–4 (flat rows — the menu has one submenu level).
+// ★"New content ▶" submenu (ADR-0065)★: folds the content-filling items into one container to tidy the empty slot menu ("what goes
+//   into this area" = separating the content plane). Child order = tree → usage → reference graph → "Library ▶".
+// ADR-0514: Library 1–4 sit one level deeper under "Library ▶" so New content stays short.
 //   The commands stay directly callable as the registry single source (§5 unchanged) — the submenu is presentation only.
 //   An extension spot where future backend types (codex/gemini) attach as children.
 // ADR-0067: `slot.createAgentHere` was removed from this menu — spawning lives in the tree (reserved profile double-click + agent_list menu `agentlist.createAgent`); the definition stays for direct calls · possible future reuse.
@@ -132,7 +132,13 @@ registerSlotMenu('empty', [
       { commandId: 'slot.fill.agentList', group: 'content', order: 10 },
       { commandId: 'slot.fill.usage', group: 'content', order: 30 },
       { commandId: 'slot.fill.referenceGraph', group: 'content', order: 40 },
-      ...LIBRARY_NUMBERS.map(number => ({ commandId: `slot.fill.library${number}`, group: 'content', order: 50 + number })),
+      {
+        id: 'slot.newContent.library',
+        title: () => t('slot.newContentLibrary'),
+        group: 'content',
+        order: 50,
+        children: LIBRARY_NUMBERS.map(number => ({ commandId: `slot.fill.library${number}`, group: 'content', order: number })),
+      },
     ],
   },
 ])

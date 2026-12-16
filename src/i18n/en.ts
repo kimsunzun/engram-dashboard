@@ -38,6 +38,7 @@ export const en = {
     fillUsage: 'Open usage limits',
     fillReferenceGraph: 'Open reference graph',
     newContent: 'New content', // ADR-0065 "New content ▶" submenu container label.
+    newContentLibrary: 'Library', // ADR-0514 "New content ▶ Library ▶" container label.
     renderModeSet: 'Set render mode',
     renderModeClear: 'Clear render mode',
     domModeEnable: 'Turn on DOM mode',
@@ -47,7 +48,7 @@ export const en = {
     scrollToBottom: 'Scroll to bottom',
     // A slot kind this build does not know — the screen draws only an icon; this text is its name and tooltip.
     foreignContent: 'Unknown content',
-    // ADR-0428: `libraryTitle` names a library slot (its region, top-line root and the New content row); the other three are the agent
+    // ADR-0428: `libraryTitle` names a library slot (its region, top-line root and the New content › Library row); the other three are the agent
     //   preset slot's stand-in panel until its screen is built — the slot's name, then one line.
     libraryTitle: 'Library {number}',
     presetsTitle: 'Presets - {agent}',

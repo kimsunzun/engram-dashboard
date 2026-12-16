@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import ContextMenu, { type ContextMenuItem } from './ContextMenu'
+import ContextMenu, { SUBMENU_CLOSE_DELAY_MS, type ContextMenuItem } from './ContextMenu'
 
 afterEach(cleanup)
 
@@ -144,6 +144,34 @@ describe('ContextMenu — the shared menu (PRD R59 · ADR-0493)', () => {
     rerender(menu(false))
     expect(parent().getAttribute('aria-expanded')).toBe('false')
     expect(flyout()).toBeNull()
+  })
+
+  // ADR-0514: two submenu levels at most — a third level is not drawn.
+  it('a submenu row opens a second-level flyout; a row with children inside that flyout is a plain row', () => {
+    const deep = vi.fn()
+    render(
+      <ContextMenu
+        x={0}
+        y={0}
+        items={[
+          {
+            id: 'one',
+            label: 'One',
+            children: [{ id: 'two', label: 'Two', children: [{ id: 'three', label: 'Three', onSelect: deep, children: [{ id: 'four', label: 'Four' }] }] }],
+          },
+        ]}
+        onClose={() => {}}
+      />,
+    )
+    fireEvent.mouseEnter(document.querySelector('[data-context-menu-container="one"]') as HTMLElement)
+    fireEvent.mouseEnter(document.querySelector('[data-context-menu-container="two"]') as HTMLElement)
+    expect(document.querySelector('[data-context-menu-flyout="two"]')).not.toBeNull()
+    expect(document.querySelector('[data-context-menu-container="three"]')).toBeNull()
+    expect(row('three').getAttribute('aria-haspopup')).toBeNull()
+    fireEvent.mouseEnter(row('three'))
+    expect(document.querySelector('[data-context-menu-flyout="three"]')).toBeNull()
+    fireEvent.click(row('three'))
+    expect(deep).toHaveBeenCalledTimes(1)
   })
 
   it('a press outside closes it; a press inside does not', () => {
@@ -320,7 +348,16 @@ describe('ContextMenu — keyboard', () => {
     press('ArrowDown')
     press('ArrowRight')
     expect(document.activeElement).toBe(row('folder'))
-    fireEvent.mouseLeave(document.querySelector('[data-context-menu-container="new"]') as HTMLElement)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.mouseLeave(document.querySelector('[data-context-menu-container="new"]') as HTMLElement)
+      expect(vi.getTimerCount()).toBe(1)
+      act(() => {
+        vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY_MS)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
     expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
     expect(document.activeElement).toBe(document.querySelector('[data-context-menu-container="new"] [role="menuitem"]'))
     press('Escape')
@@ -354,5 +391,105 @@ describe('ContextMenu — keyboard', () => {
     expect(menu()).toBeNull()
     expect(document.activeElement).toBe(field)
     field.remove()
+  })
+})
+
+// The pointer leaving a submenu row closes its flyout only after SUBMENU_CLOSE_DELAY_MS — a diagonal move from the row toward its
+//   flyout crosses the space outside both on the way.
+describe('ContextMenu — submenu close delay on pointer leave', () => {
+  const items: ContextMenuItem[] = [
+    {
+      id: 'new',
+      label: 'New',
+      children: [
+        { id: 'tree', label: 'Tree' },
+        { id: 'library', label: 'Library', children: [1, 2, 3, 4].map(n => ({ id: `lib${n}`, label: `Library ${n}` })) },
+      ],
+    },
+    { id: 'other', label: 'Other' },
+  ]
+  const container = (id: string) => document.querySelector(`[data-context-menu-container="${id}"]`) as HTMLElement
+  const flyout = (id: string) => document.querySelector(`[data-context-menu-flyout="${id}"]`)
+  const openBoth = () => {
+    render(<ContextMenu x={0} y={0} items={items} onClose={() => {}} />)
+    fireEvent.mouseEnter(container('new'))
+    fireEvent.mouseEnter(container('library'))
+    expect(flyout('library')).not.toBeNull()
+  }
+  const advance = (ms: number) =>
+    act(() => {
+      vi.advanceTimersByTime(ms)
+    })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('leaving both rows and reaching the second-level flyout within the delay keeps both flyouts open', () => {
+    openBoth()
+    // Out of the Library row past the bottom of the New flyout: outside every row (relatedTarget null = left to nowhere in the menu).
+    fireEvent.mouseLeave(container('library'))
+    expect(vi.getTimerCount()).toBe(2)
+    advance(SUBMENU_CLOSE_DELAY_MS - 1)
+    expect(flyout('library')).not.toBeNull()
+    // Into "Library 3" in the second-level flyout, which sits inside both rows' elements.
+    fireEvent.mouseEnter(row('lib3'))
+    expect(vi.getTimerCount()).toBe(0)
+    advance(SUBMENU_CLOSE_DELAY_MS)
+    expect(flyout('new')).not.toBeNull()
+    expect(flyout('library')).not.toBeNull()
+  })
+
+  it('the pointer going elsewhere closes both flyouts once the delay has passed, not before', () => {
+    openBoth()
+    // From the Library row (where the pointer is) straight to "Other" in the top menu: both rows are left.
+    fireEvent.mouseOut(container('library'), { relatedTarget: row('other') })
+    expect(vi.getTimerCount()).toBe(2)
+    advance(SUBMENU_CLOSE_DELAY_MS - 1)
+    expect(flyout('new')).not.toBeNull()
+    expect(flyout('library')).not.toBeNull()
+    advance(1)
+    expect(flyout('new')).toBeNull()
+    expect(flyout('library')).toBeNull()
+  })
+
+  it('a key in the second-level flyout\'s row cancels the pending close of the first-level row too', async () => {
+    vi.useRealTimers()
+    render(<ContextMenu x={0} y={0} items={items} onClose={() => {}} />)
+    await nextFrame()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowDown')
+    const libraryRow = container('library').querySelector('[role="menuitem"]') as HTMLElement
+    expect(document.activeElement).toBe(libraryRow)
+    // Hover "Library", then leave both flyouts: both rows arm their close. Counted as a change — the focus moves above leave
+    //   timers of their own in jsdom (not this component's).
+    fireEvent.mouseEnter(container('library'))
+    const armedBefore = vi.getTimerCount()
+    fireEvent.mouseLeave(container('library'))
+    expect(vi.getTimerCount()).toBe(armedBefore + 2)
+    advance(100)
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('lib1'))
+    advance(SUBMENU_CLOSE_DELAY_MS)
+    expect(flyout('new')).not.toBeNull()
+    expect(flyout('library')).not.toBeNull()
+    expect(document.activeElement).toBe(row('lib1'))
+  })
+
+  it('a keyboard open cancels a pending pointer-leave close', () => {
+    render(<ContextMenu x={0} y={0} items={items} onClose={() => {}} />)
+    fireEvent.mouseEnter(container('new'))
+    fireEvent.mouseLeave(container('new'))
+    expect(vi.getTimerCount()).toBe(1)
+    const parentRow = container('new').querySelector('[role="menuitem"]') as HTMLElement
+    parentRow.focus()
+    fireEvent.keyDown(parentRow, { key: 'ArrowRight' })
+    advance(SUBMENU_CLOSE_DELAY_MS)
+    expect(flyout('new')).not.toBeNull()
   })
 })

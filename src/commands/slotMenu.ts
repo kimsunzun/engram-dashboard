@@ -21,7 +21,7 @@ export interface SlotMenuCtx {
 /**
  * ADR-0064 fixed schema + ADR-0065 additive extension. One of two shapes:
  *   - Execution item: `commandId`, no `children`.
- *   - Container (1-level submenu): `children` + own `id` and `title`, no `commandId`.
+ *   - Container (submenu): `children` + own `id` and `title`, no `commandId`. ADR-0514: at most two submenu levels — top menu → container → container → execution items.
  * Neither or both is a dev error (fail-loud, ADR-0065 §Impact/invariants).
  */
 export interface SlotMenuItem {
@@ -36,7 +36,7 @@ export interface SlotMenuItem {
   order: number
   /** ADR-0065 exclusion — hides the item in slots of the listed content types (subtraction only, not an allowlist). E.g. `['empty']` keeps the '*' registration but drops it from empty slots. */
   hideOn?: SlotContent['type'][]
-  /** ADR-0065 1-level submenu children (flat execution items only). Present → container. */
+  /** ADR-0065 · ADR-0514 submenu children — execution items, or containers down to the second submenu level. Present → container. */
   children?: SlotMenuItem[]
   /**
    * Toggle ☑ (renderer = `menuitemcheckbox`); not for containers. ★Reads only ctx, never the store★ (ADR-0064) — the title is fixed at build time, so ctx is the only state carrier.
@@ -125,25 +125,33 @@ function withCtxPredicates(entry: ResolvedSlotMenuItem, item: SlotMenuItem): Res
   }
 }
 
+// ADR-0514: top menu → container → container → execution items; a container deeper than this is a dev error.
+const MAX_SUBMENU_DEPTH = 2
+
+/** The one container test — the shape check, resolve and the boot check all use it, so an empty `children` never makes a container. */
+function hasChildren(item: SlotMenuItem): item is SlotMenuItem & { children: SlotMenuItem[] } {
+  return Array.isArray(item.children) && item.children.length > 0
+}
+
 /**
  * ADR-0065 §Impact/invariants shape check: execution item (commandId, no children) XOR container (non-empty children + id + title, no commandId). Violation → console.error, return false (skip).
- * ★1 level only★: nested=true (already a container child) with children is forbidden.
+ * `depth` = how many containers enclose the item (0 = top menu); a container at depth MAX_SUBMENU_DEPTH would open a third submenu level and is forbidden.
  */
-function validateItemShape(item: SlotMenuItem, target: SlotMenuTarget, nested: boolean): boolean {
+function validateItemShape(item: SlotMenuItem, target: SlotMenuTarget, depth: number): boolean {
   const hasCmd = typeof item.commandId === 'string' && item.commandId.length > 0
-  const hasChildren = Array.isArray(item.children) && item.children.length > 0
+  const isContainer = hasChildren(item)
   const label = item.commandId ?? item.id ?? '(untitled)'
-  if (hasCmd && hasChildren) {
+  if (hasCmd && isContainer) {
     console.error(`[slotMenu] item "${label}" (target=${target}) — cannot have both commandId and children (execution item XOR container) — skipped`)
     return false
   }
-  if (!hasCmd && !hasChildren) {
+  if (!hasCmd && !isContainer) {
     console.error(`[slotMenu] item "${label}" (target=${target}) — has neither commandId nor children (execution item XOR container required) — skipped`)
     return false
   }
-  if (hasChildren) {
-    if (nested) {
-      console.error(`[slotMenu] item "${label}" (target=${target}) — nesting of 2+ levels not allowed (children inside children) — skipped`)
+  if (isContainer) {
+    if (depth >= MAX_SUBMENU_DEPTH) {
+      console.error(`[slotMenu] item "${label}" (target=${target}) — nesting deeper than ${MAX_SUBMENU_DEPTH} submenu levels not allowed — skipped`)
       return false
     }
     if (typeof item.id !== 'string' || item.id.length === 0) {
@@ -165,11 +173,42 @@ function validateItemShape(item: SlotMenuItem, target: SlotMenuTarget, nested: b
 }
 
 /**
+ * A container's resolved children, declaration order kept (ADR-0065 — no re-sorting, unlike the top level). `depth` = how many containers enclose them.
+ * ★Empty container omitted (FIX-1)★: if all children are skipped it would be a dead leaf, so console.error + return null (the caller skips it).
+ */
+function resolveContainer(item: SlotMenuItem, contentType: SlotContent['type'], depth: number): ResolvedSlotMenuItem | null {
+  const children: ResolvedSlotMenuItem[] = []
+  for (const child of item.children ?? []) {
+    if (child.hideOn?.includes(contentType) ?? false) continue
+    if (!validateItemShape(child, contentType, depth)) continue
+    if (hasChildren(child)) {
+      const nested = resolveContainer(child, contentType, depth + 1)
+      if (nested) children.push(nested)
+    } else {
+      const rc = resolveRunnable(child.commandId as string, contentType)
+      if (rc) children.push(withCtxPredicates(rc, child))
+    }
+  }
+  if (children.length === 0) {
+    console.error(`[slotMenu] container "${item.id}" (target=${contentType}) — all children were skipped, leaving an empty container — omitted`)
+    return null
+  }
+  return {
+    // ADR-0373: id comes from the container's own id so the React key · data-attr survive a language switch. run is a no-op.
+    id: `container:${item.id}`,
+    title: (item.title as () => string)(),
+    run: () => undefined,
+    group: '',
+    separatorBefore: false,
+    children,
+  }
+}
+
+/**
  * Contributions for contentType ∪ '*', sorted, resolved against the registry.
  * ★Order is independent of registration order★ (ADR-0064): (GROUP_ORDER rank, order), ties by key — no wobble from import/HMR order.
- * ★hideOn (ADR-0065)★: removed first (subtraction; '*' universality kept). Applies to children too (FIX-2).
- * ★1-level submenu (ADR-0065)★: children keep declaration order; a child with children is 2-level nesting → dev error + skip.
- * ★Empty container omitted (FIX-1)★: if all children are skipped it would be a dead leaf, so console.error + skip the whole container.
+ * ★hideOn (ADR-0065)★: removed first (subtraction; '*' universality kept). Applies at every submenu level (FIX-2).
+ * ★Submenus (ADR-0065 · ADR-0514)★: up to two levels; a container deeper than that is a dev error + skip.
  * ★dedupe (FIX-2)★: same key from '*' and contentType → keep the first in final order (defensive; content sorts before slot-ops).
  * ★fail-loud but crash-free (FIX-1)★: unregistered commandId or shape violation → console.error + skip, never throw.
  * separatorBefore: true on the first item of each new group (not the very first).
@@ -188,45 +227,14 @@ export function buildSlotMenu(contentType: SlotContent['type']): ResolvedSlotMen
     // ★A skip does not update seen · prevGroup★ — so the divider calculation follows the actual render order.
     const key = itemKey(item)
     if (seen.has(key)) continue
-    if (!validateItemShape(item, contentType, false)) continue
+    if (!validateItemShape(item, contentType, 0)) continue
 
-    let entry: ResolvedSlotMenuItem
-    if (item.children) {
-      const children: ResolvedSlotMenuItem[] = []
-      for (const child of item.children) {
-        if (child.hideOn?.includes(contentType) ?? false) continue
-        if (!validateItemShape(child, contentType, true)) continue
-        // A container's children are always execution items (validateItemShape nested=true prevents them from holding children again).
-        const rc = resolveRunnable(child.commandId as string, contentType)
-        if (rc) children.push(withCtxPredicates(rc, child))
-      }
-      if (children.length === 0) {
-        console.error(
-          `[slotMenu] container "${item.id}" (target=${contentType}) — all children were skipped, leaving an empty container — omitted`,
-        )
-        continue
-      }
-      entry = {
-        // ADR-0373: id comes from the container's own id so the React key · data-attr survive a language switch. run is a no-op.
-        id: `container:${item.id}`,
-        title: (item.title as () => string)(),
-        run: () => undefined,
-        group: item.group,
-        separatorBefore: prevGroup !== null && prevGroup !== item.group,
-        children,
-      }
-    } else {
-      const rr = resolveRunnable(item.commandId as string, contentType)
-      if (!rr) continue
-      entry = withCtxPredicates(
-        {
-          ...rr,
-          group: item.group,
-          separatorBefore: prevGroup !== null && prevGroup !== item.group,
-        },
-        item,
-      )
-    }
+    const rr = hasChildren(item) ? resolveContainer(item, contentType, 1) : resolveRunnable(item.commandId as string, contentType)
+    if (!rr) continue
+    const entry = withCtxPredicates(
+      { ...rr, group: item.group, separatorBefore: prevGroup !== null && prevGroup !== item.group },
+      item,
+    )
     seen.add(key)
     resolved.push(entry)
     prevGroup = item.group
@@ -234,32 +242,23 @@ export function buildSlotMenu(contentType: SlotContent['type']): ResolvedSlotMen
   return resolved
 }
 
+function validateContribution(item: SlotMenuItem, target: SlotMenuTarget, depth: number): void {
+  // FIX-3: on violation the commandId validation below is meaningless, so skip.
+  if (!validateItemShape(item, target, depth)) return
+  if (hasChildren(item)) {
+    for (const child of item.children) validateContribution(child, target, depth + 1)
+  } else if (item.commandId && !getCommand(item.commandId)) {
+    console.error(`[slotMenu] unregistered commandId "${item.commandId}" (target=${target}) — contribution will be skipped at render`)
+  }
+}
+
 /**
- * Boot-time validation of every registered contribution (no right click needed): (1) shape, recursively into children (FIX-3); (2) commandId exists in the registry for execution items and container children (FIX-1).
+ * Boot-time validation of every registered contribution (no right click needed): (1) shape, recursively into children (FIX-3); (2) commandId exists in the registry for execution items at every level (FIX-1).
  * console.error only, never throw. ★No sorting/resolve/hideOn★ — pure validation.
  */
 export function validateSlotMenuContributions(): void {
   for (const [target, items] of contributions) {
-    for (const item of items) {
-      // FIX-3: on violation the commandId validation below is meaningless, so skip.
-      if (!validateItemShape(item, target, false)) continue
-      if (item.children) {
-        for (const child of item.children) {
-          if (!validateItemShape(child, target, true)) continue
-          if (child.commandId && !getCommand(child.commandId)) {
-            console.error(
-              `[slotMenu] unregistered commandId "${child.commandId}" (target=${target}) — contribution will be skipped at render`,
-            )
-          }
-        }
-        continue
-      }
-      if (item.commandId && !getCommand(item.commandId)) {
-        console.error(
-          `[slotMenu] unregistered commandId "${item.commandId}" (target=${target}) — contribution will be skipped at render`,
-        )
-      }
-    }
+    for (const item of items) validateContribution(item, target, 0)
   }
 }
 

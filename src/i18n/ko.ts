@@ -29,6 +29,7 @@ export const ko = {
     fillUsage: '사용량 한도 열기',
     fillReferenceGraph: '참조 그래프 열기',
     newContent: '새 콘텐츠', // ADR-0065 "New content ▶" submenu container label.
+    newContentLibrary: '라이브러리', // ADR-0514 "New content ▶ Library ▶" container label.
     renderModeSet: '렌더 모드 지정',
     renderModeClear: '렌더 모드 해제',
     domModeEnable: 'DOM 모드 켜기',

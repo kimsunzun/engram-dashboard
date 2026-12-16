@@ -145,6 +145,10 @@ describe('core content (slotContentCommands) routing', () => {
       'slot.fill.agentList',
       'slot.fill.usage',
       'slot.fill.referenceGraph',
+      'container:slot.newContent.library',
+    ])
+    // ADR-0514: Library 1–4 one level deeper.
+    expect(items[1].children?.[3].children?.map(c => c.id)).toEqual([
       'slot.fill.library1',
       'slot.fill.library2',
       'slot.fill.library3',
@@ -175,32 +179,25 @@ describe('language switch — slot menu and list() titles', () => {
 
   type Shape = { id: string; title: string; children?: Shape[] }
   const shape = (items: ReturnType<typeof buildSlotMenu>): Shape[] =>
-    items.map(i => ({
-      id: i.id,
-      title: i.title,
-      ...(i.children ? { children: i.children.map(c => ({ id: c.id, title: c.title })) } : {}),
-    }))
+    items.map(i => ({ id: i.id, title: i.title, ...(i.children ? { children: shape(i.children) } : {}) }))
 
   it('the empty-slot menu: same ids in the same order, titles in the current language', () => {
     const before = shape(buildSlotMenu('empty'))
     setLanguage('ko')
     const after = shape(buildSlotMenu('empty'))
 
-    const ids = (s: Shape[]) => s.map(i => [i.id, i.children?.map(c => c.id)])
+    type Ids = [string, Ids[] | undefined]
+    const ids = (s: Shape[]): Ids[] => s.map(i => [i.id, i.children && ids(i.children)])
     expect(ids(after)).toEqual(ids(before))
     const container = before.find(i => i.id === 'container:slot.newContent')!
     expect(container.title).toBe('New content')
-    expect(container.children!.map(c => c.title)).toEqual([
-      'Open agent tree',
-      'Open usage limits',
-      'Open reference graph',
-      'Library 1',
-      'Library 2',
-      'Library 3',
-      'Library 4',
-    ])
+    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph', 'Library'])
+    expect(container.children![3].children!.map(c => c.title)).toEqual(['Library 1', 'Library 2', 'Library 3', 'Library 4'])
     expect(before.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
-    expect(after.find(i => i.id === 'container:slot.newContent')!.title).toBe('새 콘텐츠') // hangul-ok
+    const afterContainer = after.find(i => i.id === 'container:slot.newContent')!
+    expect(afterContainer.title).toBe('새 콘텐츠') // hangul-ok
+    expect(afterContainer.children![3].title).toBe('라이브러리') // hangul-ok
+    expect(afterContainer.children![3].children![1].title).toBe('라이브러리 2') // hangul-ok
   })
 
   it('list() returns titles in the current language', () => {

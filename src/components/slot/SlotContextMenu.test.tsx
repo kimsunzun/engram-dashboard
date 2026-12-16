@@ -11,8 +11,8 @@ vi.mock('../../commands/dispatch', () => ({
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
 }))
 
-import { ANCHOR_GAP, clampMenuPosition } from '../ui/floatingPlacement'
-import { flyoutPosition } from '../ui/ContextMenu'
+import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN, placeFloating } from '../ui/floatingPlacement'
+import { flyoutPosition, SUBMENU_CLOSE_DELAY_MS } from '../ui/ContextMenu'
 import SlotContextMenu from './SlotContextMenu'
 import { OVERLAY_SELECTOR } from './interruptKey'
 
@@ -499,5 +499,216 @@ describe('SlotContextMenu — placement after a language switch', () => {
 
     expect(parseInt(menu.style.top, 10)).toBe(vh - 50 - ANCHOR_GAP - 200)
     expect(parseInt(flyout().style.left, 10)).not.toBe(150)
+  })
+})
+
+// ADR-0514: New content › Library › Library 1–4 — a flyout opened from a flyout row, by pointer and by keyboard.
+describe('SlotContextMenu — second submenu level (ADR-0514)', () => {
+  const ctx = { viewId: 'v1', slotId: 's1', agentId: null }
+  const LIBRARY = 'container:slot.newContent.library'
+  const menuItems = (): ResolvedSlotMenuItem[] => [
+    item('container:slot.newContent', {
+      title: 'New content',
+      children: [
+        item('slot.fill.agentList', { title: 'Open agent tree' }),
+        item(LIBRARY, {
+          title: 'Library',
+          children: [1, 2, 3, 4].map(n => item(`slot.fill.library${n}`, { title: `Library ${n}` })),
+        }),
+      ],
+    }),
+    item('slot.close', { title: 'Close', separatorBefore: true }),
+  ]
+  const container = (id: string) => document.querySelector(`[data-slot-menu-container="${id}"]`) as HTMLElement
+  const containerRow = (id: string) => container(id).querySelector('[role="menuitem"]') as HTMLElement
+  const flyout = (id: string) => document.querySelector(`[data-slot-menu-flyout="${id}"]`) as HTMLElement | null
+  const row = (id: string) => document.querySelector(`[data-slot-menu-item="${id}"]`) as HTMLElement
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+  const nextFrame = () =>
+    act(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+    })
+
+  it('hovering the Library row in the New content flyout opens its flyout; clicking "Library 2" runs slot.fill.library2 and closes', () => {
+    const onClose = vi.fn()
+    render(<SlotContextMenu x={0} y={0} items={menuItems()} ctx={ctx} onClose={onClose} />)
+    fireEvent.mouseEnter(container('container:slot.newContent'))
+    expect(flyout(LIBRARY)).toBeNull()
+    fireEvent.mouseEnter(container(LIBRARY))
+    expect(flyout(LIBRARY)).not.toBeNull()
+    expect(containerRow(LIBRARY).getAttribute('aria-haspopup')).toBe('menu')
+    expect(containerRow(LIBRARY).getAttribute('aria-expanded')).toBe('true')
+    expect([...flyout(LIBRARY)!.querySelectorAll('[role="menuitem"]')].map(r => r.textContent)).toEqual([
+      'Library 1',
+      'Library 2',
+      'Library 3',
+      'Library 4',
+    ])
+    fireEvent.click(screen.getByText('Library 2'))
+    expect(dispatchMock.fireAndForget).toHaveBeenCalledTimes(1)
+    expect(dispatchMock.fireAndForget).toHaveBeenCalledWith('slot.fill.library2', ctx)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('the pointer leaving the New content row closes both flyouts; moving from the Library row to its sibling closes only its flyout', () => {
+    render(<SlotContextMenu x={0} y={0} items={menuItems()} ctx={ctx} onClose={vi.fn()} />)
+    fireEvent.mouseEnter(container('container:slot.newContent'))
+    fireEvent.mouseEnter(container(LIBRARY))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const afterCloseDelay = () =>
+      act(() => {
+        vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY_MS)
+      })
+    try {
+      // React derives leave from mouseout's relatedTarget — the sibling row keeps the pointer inside the New content row.
+      fireEvent.mouseOut(container(LIBRARY), { relatedTarget: row('slot.fill.agentList') })
+      expect(vi.getTimerCount()).toBe(1)
+      afterCloseDelay()
+      expect(flyout(LIBRARY)).toBeNull()
+      expect(flyout('container:slot.newContent')).not.toBeNull()
+      fireEvent.mouseEnter(container(LIBRARY))
+      // From the Library row straight to "Close" in the top menu: both rows are left.
+      fireEvent.mouseOut(container(LIBRARY), { relatedTarget: row('slot.close') })
+      expect(vi.getTimerCount()).toBe(2)
+      afterCloseDelay()
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(flyout('container:slot.newContent')).toBeNull()
+    expect(flyout(LIBRARY)).toBeNull()
+  })
+
+  it('keyboard: → / Enter open the Library flyout onto "Library 1"; ← and Esc close only it; Enter on "Library 2" runs it', async () => {
+    const onClose = vi.fn()
+    render(<SlotContextMenu x={0} y={0} items={menuItems()} ctx={ctx} onClose={onClose} />)
+    await nextFrame()
+    press('ArrowDown')
+    expect(document.activeElement).toBe(containerRow('container:slot.newContent'))
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('slot.fill.agentList'))
+    press('ArrowDown')
+    expect(document.activeElement).toBe(containerRow(LIBRARY))
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('slot.fill.library1'))
+    // ↓ moves within the Library flyout only (wraps there).
+    press('End')
+    expect(document.activeElement).toBe(row('slot.fill.library4'))
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('slot.fill.library1'))
+    press('ArrowLeft')
+    expect(flyout(LIBRARY)).toBeNull()
+    expect(flyout('container:slot.newContent')).not.toBeNull()
+    expect(document.activeElement).toBe(containerRow(LIBRARY))
+    press('Enter')
+    expect(document.activeElement).toBe(row('slot.fill.library1'))
+    press('Escape')
+    expect(flyout(LIBRARY)).toBeNull()
+    expect(flyout('container:slot.newContent')).not.toBeNull()
+    expect(document.activeElement).toBe(containerRow(LIBRARY))
+    expect(onClose).not.toHaveBeenCalled()
+    press(' ')
+    press('ArrowDown')
+    expect(document.activeElement).toBe(row('slot.fill.library2'))
+    press('Enter')
+    expect(dispatchMock.fireAndForget).toHaveBeenCalledTimes(1)
+    expect(dispatchMock.fireAndForget).toHaveBeenCalledWith('slot.fill.library2', ctx)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('keyboard: ← on the Library row closes the New content flyout with the Library flyout in it', async () => {
+    render(<SlotContextMenu x={0} y={0} items={menuItems()} ctx={ctx} onClose={vi.fn()} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowDown')
+    fireEvent.mouseEnter(container(LIBRARY))
+    expect(flyout(LIBRARY)).not.toBeNull()
+    press('ArrowLeft')
+    expect(flyout('container:slot.newContent')).toBeNull()
+    expect(flyout(LIBRARY)).toBeNull()
+    expect(document.activeElement).toBe(containerRow('container:slot.newContent'))
+  })
+
+  describe('placement (ADR-0498 placeFloating)', () => {
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    afterEach(() => {
+      HTMLElement.prototype.getBoundingClientRect = origRect
+    })
+
+    it('opens to the right of its row; near the right edge it flips left, near the bottom it is pushed up, and it flips by the shared rule (not flyoutPosition)', () => {
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      let libraryRow = { left: 200, right: 350, top: 100 }
+      const rect = (left: number, top: number, w: number, h: number) =>
+        ({ left, top, width: w, height: h, right: left + w, bottom: top + h, x: left, y: top, toJSON() {} }) as DOMRect
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.getAttribute('data-slot-menu-flyout') === LIBRARY) return rect(0, 0, 120, 90)
+        if (this.getAttribute('data-slot-menu-container') === LIBRARY) {
+          return rect(libraryRow.left, libraryRow.top, libraryRow.right - libraryRow.left, 24)
+        }
+        return rect(0, 0, 150, 60)
+      }
+      const open = () => {
+        render(<SlotContextMenu x={0} y={0} items={menuItems()} ctx={ctx} onClose={vi.fn()} />)
+        fireEvent.mouseEnter(container('container:slot.newContent'))
+        fireEvent.mouseEnter(container(LIBRARY))
+        return flyout(LIBRARY)!
+      }
+
+      let fly = open()
+      expect(fly.style.visibility).toBe('visible')
+      expect([parseInt(fly.style.left, 10), parseInt(fly.style.top, 10)]).toEqual([350, 100])
+      cleanup()
+
+      libraryRow = { left: vw - 160, right: vw - 10, top: vh - 40 }
+      fly = open()
+      expect(parseInt(fly.style.left, 10)).toBe(vw - 160 - 120)
+      expect(parseInt(fly.style.top, 10)).toBe(vh - 90 - FLOATING_MARGIN)
+      cleanup()
+
+      // 2 px of room on the left: placeFloating flips there; flyoutPosition (the first level) would need FLOATING_MARGIN and stay right.
+      libraryRow = { left: 122, right: vw - 10, top: 100 }
+      fly = open()
+      expect(parseInt(fly.style.left, 10)).toBe(2)
+    })
+
+    it('is placed again when the New content flyout moves — a language switch places that flyout after this one measured', () => {
+      let newContentWidth = 100
+      const rect = (left: number, top: number, w: number, h: number) =>
+        ({ left, top, width: w, height: h, right: left + w, bottom: top + h, x: left, y: top, toJSON() {} }) as DOMRect
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.getAttribute('data-slot-menu-flyout') === LIBRARY) return rect(0, 0, 120, 90)
+        if (this.getAttribute('data-slot-menu-flyout') === 'container:slot.newContent') return rect(0, 0, newContentWidth, 60)
+        if (this.getAttribute('data-slot-menu-container') === LIBRARY) {
+          // The Library row sits inside the New content flyout, so it follows that flyout's placed left edge.
+          const left = parseInt(flyout('container:slot.newContent')!.style.left, 10)
+          return rect(left, 130, newContentWidth, 24)
+        }
+        return rect(0, 100, 150, 24)
+      }
+      render(<SlotContextMenu x={0} y={0} items={menuItems()} ctx={ctx} onClose={vi.fn()} />)
+      fireEvent.mouseEnter(container('container:slot.newContent'))
+      fireEvent.mouseEnter(container(LIBRARY))
+      // New content opens right of its 150 px row; Library opens right of its row in that flyout.
+      expect(parseInt(flyout('container:slot.newContent')!.style.left, 10)).toBe(150)
+      expect(parseInt(flyout(LIBRARY)!.style.left, 10)).toBe(150 + 100)
+
+      // Wider labels: New content no longer fits on the right and flips left of its row; the Library row moves with it.
+      newContentWidth = window.innerWidth - 100
+      act(() => {
+        setLanguage('ko')
+      })
+      const newLeft = parseInt(flyout('container:slot.newContent')!.style.left, 10)
+      expect(newLeft).not.toBe(150)
+      expect(flyout(LIBRARY)!.style.left).toBe(`${placeFloating({
+        anchor: { kind: 'side', rect: rect(newLeft, 130, newContentWidth, 24), side: 'right' },
+        size: { width: 120, height: 90 },
+        boundary: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight },
+        gap: 0,
+      }).left}px`)
+      act(() => {
+        setLanguage('en')
+      })
+    })
   })
 })
