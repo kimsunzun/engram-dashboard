@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::demand::{DemandLock, DemandSource, RuntimeDemand};
 use engram_dashboard_agent::runtime::layout::LockHash;
 use engram_dashboard_agent::runtime::lock::{validate_npm_pair, PluginLock};
 use engram_dashboard_agent::runtime::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot};
@@ -51,6 +51,7 @@ pub fn builtin_demands() -> Vec<RuntimeDemand> {
                     adapter: adapter.clone(),
                     lock_hash: LockHash::of(&package_lock),
                 },
+                source: DemandSource::MayDownload,
             }
         })
         .collect()

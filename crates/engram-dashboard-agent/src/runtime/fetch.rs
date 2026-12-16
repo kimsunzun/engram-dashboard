@@ -283,6 +283,12 @@ impl FetchError {
         FetchError::new(target, failure)
     }
 
+    /// A download of `target` refused before any request — what a fetcher that allows none answers (the bundle builder's
+    /// self-check, ADR-0516).
+    pub fn refused(target: &FetchTarget, why: &'static str) -> FetchError {
+        FetchError::new(target, FetchFailure::Refused(why))
+    }
+
     fn unowned(failure: FetchFailure) -> FetchError {
         FetchError {
             origin: None,

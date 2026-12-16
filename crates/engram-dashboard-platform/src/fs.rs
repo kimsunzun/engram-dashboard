@@ -373,6 +373,19 @@ pub fn forward_slash_text(path: &Path) -> String {
     }
 }
 
+/// Whether `meta` (a file's, not followed through a link) carries an executable bit: any of the unix `x` bits. Windows
+/// has no such bit, so there it is always false.
+// ADR-0516: the runtime bundle's tree digest and its tar entries record this bit.
+#[cfg(unix)]
+pub fn is_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+#[cfg(not(unix))]
+pub fn is_executable(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// [`share_root`] with the drive-letter question (`network(letter, "X:\")` — whether that drive is a network drive)
 /// passed in, so the path rules are tested without a mapped drive.
 #[cfg(windows)]
@@ -576,6 +589,24 @@ mod tests {
         };
         assert_eq!(forward_slash_text(Path::new(share)), expected);
         assert_eq!(forward_slash_text(Path::new("/srv/a b/x")), "/srv/a b/x");
+    }
+
+    // ADR-0516
+    #[test]
+    fn a_file_is_executable_only_with_a_unix_x_bit() {
+        let scratch = Scratch::new("exec-bit");
+        let file = scratch.0.join("tool");
+        std::fs::write(&file, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!is_executable(&std::fs::metadata(&file).unwrap()));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o744)).unwrap();
+            assert!(is_executable(&std::fs::metadata(&file).unwrap()));
+        }
+        #[cfg(not(unix))]
+        assert!(!is_executable(&std::fs::metadata(&file).unwrap()));
     }
 
     // ADR-0365: a file opens and reads; a link at the name is never opened through — opened as itself (its metadata says

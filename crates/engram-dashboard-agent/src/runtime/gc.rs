@@ -34,7 +34,7 @@ use super::snapshot::RuntimeKey;
 
 /// A rename into or out of the store: right after npm or an unpack wrote them, a virus scanner can hold files in the
 /// folder (about 5 s).
-pub(crate) const RENAME_RETRY: Retry = Retry {
+pub const RENAME_RETRY: Retry = Retry {
     retries: 20,
     pause: Duration::from_millis(250),
 };

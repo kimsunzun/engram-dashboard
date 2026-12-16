@@ -345,6 +345,8 @@ fn build_store(paths: RuntimePaths, boot: RuntimeBoot) -> Result<RuntimeStore, S
         installer: Arc::new(NpmInstaller::new(fetcher)),
         clock: Arc::new(SystemClock),
         parent_env: std::env::vars_os().collect::<Vec<(OsString, OsString)>>(),
+        // ADR-0516: every run is a checkout run until the release flag lands.
+        bundle: None,
     };
     #[allow(unused_mut)]
     let mut seams = StoreSeams::default();
@@ -428,8 +430,8 @@ impl RuntimeHandle {
     /// `ensure(needs.demands)`; both run on the store's worker, so this returns at once. With prefetch off only the
     /// `ensure` (every entry `Unavailable("prefetch off")`): the test seam removes nothing either. Call after `daemon.json` is
     /// published (`lib.rs` 8.6) and once per start.
-    /// ★A second GC trigger in one daemon run — the S52.6 installer copy included — must first add the in-use set★
-    ///   (`RuntimeStore::gc`).
+    /// ★A second GC trigger in one daemon run must first add the in-use set★ (`RuntimeStore::gc`); the bundle copy is not
+    ///   one (ADR-0516).
     pub fn prefetch(&self, needs: RuntimeNeeds) {
         let Some(store) = &self.store else {
             return;

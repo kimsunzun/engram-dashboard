@@ -374,6 +374,7 @@ fn real_hosts_install_node_and_the_builtin_adapters_at_a_deep_path_and_each_adap
         installer: Arc::new(NpmInstaller::new(fetcher)),
         clock,
         parent_env: std::env::vars_os().collect::<Vec<(OsString, OsString)>>(),
+        bundle: None,
     })
     .expect("store");
     let _stop = StopOnDrop(&store);

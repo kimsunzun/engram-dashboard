@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use engram_dashboard_agent::commands::runtime_status_ok;
-use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::demand::{DemandLock, DemandSource, RuntimeDemand};
 use engram_dashboard_agent::runtime::fetch::ProxySettings;
 use engram_dashboard_agent::runtime::layout::LockHash;
 use engram_dashboard_agent::runtime::lock::PluginLock;
@@ -379,6 +379,7 @@ fn registry_demand(plugin: &Path, base: &str, tgz: &[u8]) -> RuntimeDemand {
             adapter: plugin_lock.adapters["a"].clone(),
             lock_hash: LockHash::of(&lock),
         },
+        source: DemandSource::MayDownload,
     }
 }
 
@@ -736,6 +737,7 @@ fn a_missing_host_lock_is_unavailable_without_a_warning() {
             key: key("a"),
             plugin_dir: scratch.path("plugin"),
             lock: DemandLock::Missing,
+            source: DemandSource::MayDownload,
         };
         let boot = RuntimeBoot {
             host_lock: Some(scratch.path("absent.lock.toml")),

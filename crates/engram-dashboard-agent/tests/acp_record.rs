@@ -90,6 +90,7 @@ fn ready_store() -> RuntimeStore {
         installer: Arc::new(NpmInstaller::new(fetcher)),
         clock: Arc::new(SystemClock),
         parent_env: std::env::vars_os().collect::<Vec<(OsString, OsString)>>(),
+        bundle: None,
     })
     .expect("the store over the shared data folder");
     let demands = builtin_demands();

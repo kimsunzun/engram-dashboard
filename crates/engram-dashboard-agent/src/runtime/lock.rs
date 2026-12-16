@@ -370,7 +370,7 @@ fn check_version(version: &str) -> Result<(), LockError> {
 
 /// A relative, `/`-separated path that stays inside its folder on every OS: no `\`, no `:` (a Windows drive or stream),
 /// and no segment that is empty, `.`, `..`, holds a control character or fails [`is_portable_segment`].
-fn check_relative_path(field: &str, path: &str) -> Result<(), LockError> {
+pub(crate) fn check_relative_path(field: &str, path: &str) -> Result<(), LockError> {
     let bad = |why| LockError::Path {
         field: field.to_owned(),
         why,
@@ -408,7 +408,7 @@ pub(crate) fn is_portable_segment(segment: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
 }
 
-fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
+pub(crate) fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
     // `from_str_radix` alone would take a leading `+`.
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -787,7 +787,7 @@ fn check_entry(path: &str, entry: &Value, registry: &Url) -> Result<LockEntry, N
 /// A plain SemVer 2.0 version — what a registry entry pins: `<major>.<minor>.<patch>` with an optional `-<prerelease>`
 /// and `+<build>` of dot-separated, non-empty `[0-9A-Za-z-]` identifiers; numeric core and prerelease identifiers have no
 /// leading zero. A range, tag or URL is not a version.
-fn is_plain_version(version: &str) -> bool {
+pub(crate) fn is_plain_version(version: &str) -> bool {
     let (rest, build) = match version.split_once('+') {
         Some((rest, build)) => (rest, Some(build)),
         None => (version, None),

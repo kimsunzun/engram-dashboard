@@ -2,7 +2,8 @@
 //! store's test seams. The cancel tests use the real downloader over the local file server where a real wait is the point
 //! (a body read, a backoff) and the real npm install with a hanging npm CLI; the end-to-end tests at the bottom run the
 //! whole pipeline over local servers with a Node.js archive built here from the runner's Node.js (on PATH, or the one
-//! `ENGRAM_TEST_NODE` names). Real time appears only as hang guards.
+//! `ENGRAM_TEST_NODE` names). The release bundle tests (ADR-0516) build their fixture bundles here, and the builder test runs
+//! the `runtime-bundle` bin over the same local servers. Real time appears only as hang guards.
 
 // `file_server` is shared with tests/runtime_fetch.rs and tests/runtime_npm.rs (this file uses its plain HTTP server only),
 // `store_snapshot` with tests/runtime_real_hosts.rs.
@@ -22,8 +23,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
+use engram_dashboard_agent::runtime::bundle::{
+    bundle_path, damaged, mismatched, missing, tree_count, tree_summary, BundleManifest,
+    BundledAdapter, BundledNode, TreeCount, TreeSummary, BUNDLE_MANIFEST,
+};
 use engram_dashboard_agent::runtime::cancel::Cancel;
-use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::demand::{DemandLock, DemandSource, RuntimeDemand};
 use engram_dashboard_agent::runtime::fetch::{
     FetchError, FetchFailure, FetchLimits, FetchTarget, HttpFetcher, ProxySettings,
 };
@@ -36,11 +41,12 @@ use engram_dashboard_agent::runtime::snapshot::{EntryState, RuntimeKey, RuntimeS
 use engram_dashboard_agent::runtime::store::{
     Fetcher, Installer, NpmInstaller, RuntimeStore, StoreConfig, StoreSeams, NO_LOCK, PREFETCH_OFF,
 };
-use engram_dashboard_agent::runtime::unpack::UnpackError;
+use engram_dashboard_agent::runtime::unpack::{unpack_tar_gz, unpack_zip, UnpackError};
 use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_base::time::{Clock, ManualClock, SystemClock};
 use engram_dashboard_platform::os::runtime_platform_key;
 use engram_dashboard_platform::process::pid_alive;
+use engram_dashboard_platform::testing::{make_executable, symlink_file, HAS_EXECUTABLE_BIT};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::json;
@@ -156,11 +162,15 @@ fn archive_of(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 /// The fake Node.js: files where the lock says, and npm's version.
 fn fake_archive() -> Vec<u8> {
-    archive_of(&[
+    archive_of(&fake_node_files())
+}
+
+fn fake_node_files() -> Vec<(String, Vec<u8>)> {
+    vec![
         (node_path(), b"node".to_vec()),
         (NPM_CLI.to_owned(), b"// npm".to_vec()),
         (NPM_MANIFEST.to_owned(), br#"{"version":"9.8.7"}"#.to_vec()),
-    ])
+    ]
 }
 
 fn archive_name() -> String {
@@ -404,6 +414,7 @@ fn demand(adapter: &str, lock: &[u8]) -> RuntimeDemand {
             adapter: plugin_lock.adapters[adapter].clone(),
             lock_hash: LockHash::of(lock),
         },
+        source: DemandSource::MayDownload,
     }
 }
 
@@ -462,6 +473,8 @@ struct Rig {
     seams: StoreSeams,
     override_dir: Option<PathBuf>,
     prefetch: bool,
+    /// [`StoreConfig::bundle`].
+    bundle: Option<PathBuf>,
 }
 
 impl Rig {
@@ -474,6 +487,7 @@ impl Rig {
             seams: StoreSeams::default(),
             override_dir: None,
             prefetch: true,
+            bundle: None,
         };
         rig.write_lock(&lock_text(UNUSED_BASE, &fake_archive()));
         rig
@@ -517,6 +531,7 @@ impl Rig {
                 installer,
                 clock,
                 parent_env: std::env::vars_os().collect(),
+                bundle: self.bundle.clone(),
             },
             self.seams.clone(),
         )
@@ -2034,14 +2049,31 @@ fn runner_archive() -> Vec<u8> {
 
 /// The adapter package (`dist/index.js`) as a registry tarball.
 fn adapter_tgz() -> Vec<u8> {
+    adapter_tgz_with(&[])
+}
+
+/// [`adapter_tgz`] with `extra` files under `package/`.
+fn adapter_tgz_with(extra: &[(&str, &str)]) -> Vec<u8> {
+    adapter_tgz_of("console.log('adapter');\n", extra)
+}
+
+/// The adapter package with `index` as its `dist/index.js` and `extra` files under `package/`.
+fn adapter_tgz_of(index: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    let extra: Vec<(String, &str)> = extra
+        .iter()
+        .map(|(path, body)| (format!("package/{path}"), *body))
+        .collect();
     for (path, body) in [
         (
             "package/package.json",
             r#"{"name":"adapter","version":"1.0.0"}"#,
         ),
-        ("package/dist/index.js", "console.log('adapter');\n"),
-    ] {
+        ("package/dist/index.js", index),
+    ]
+    .into_iter()
+    .chain(extra.iter().map(|(path, body)| (path.as_str(), *body)))
+    {
         let mut header = tar::Header::new_gnu();
         header.set_size(body.len() as u64);
         header.set_mode(0o644);
@@ -2093,6 +2125,7 @@ fn registry_demand(plugin: &Path, base: &str, tgz: &[u8]) -> RuntimeDemand {
             adapter: plugin_lock.adapters["a"].clone(),
             lock_hash: LockHash::of(&lock),
         },
+        source: DemandSource::MayDownload,
     }
 }
 
@@ -2108,6 +2141,7 @@ fn real_store(rig: &Rig) -> RuntimeStore {
         installer: Arc::new(NpmInstaller::new(real_fetcher(0, Duration::from_secs(1)))),
         clock,
         parent_env: std::env::vars_os().collect::<Vec<(OsString, OsString)>>(),
+        bundle: None,
     })
     .expect("store")
 }
@@ -2183,4 +2217,1383 @@ fn a_404_on_the_node_archive_fails_with_its_origin_and_file_name_but_not_its_pat
     );
     assert_eq!(server.paths(), [format!("/v{VERSION}/{}", archive_name())]);
     stop(&store);
+}
+
+// ---- the release bundle (ADR-0516) ----
+
+/// A path past the 100 bytes a plain tar header holds once it is under an archive's top folder.
+const LONG_PATH: &str =
+    "lib/a-folder-name-long-enough-for-ustar/another-folder-name-to-pass-one-hundred/file-with-a-long-name.js";
+
+/// The lockfile the fixture bundle's adapter `p/a` was installed from.
+const ADAPTER_LOCK: &[u8] = b"lock-a";
+
+/// One entry of a fixture tree.
+enum Fixture {
+    /// The content and whether the unpacked file carries an executable bit.
+    File(Vec<u8>, bool),
+    Link(String),
+}
+
+/// The tree summary by the rule in `runtime::bundle`'s header, worked out here from the fixture's own description — every
+/// folder the paths imply plus `folders`, each file's size, SHA-256 and executable bit, each link's target — not by the
+/// store's code.
+fn rule_summary(entries: &[(String, Fixture)], folders: &[&str]) -> TreeSummary {
+    let record = |fields: &[&[u8]]| -> Vec<u8> {
+        fields
+            .iter()
+            .flat_map(|f| f.iter().copied().chain([0u8]))
+            .collect()
+    };
+    let mut records: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for folder in folders {
+        records.insert((*folder).to_owned(), record(&[b"d", folder.as_bytes()]));
+    }
+    let (mut files, mut bytes) = (0, 0);
+    for (path, kind) in entries {
+        for (end, _) in path.match_indices('/') {
+            let folder = &path[..end];
+            records.insert(folder.to_owned(), record(&[b"d", folder.as_bytes()]));
+        }
+        let entry = match kind {
+            Fixture::File(body, executable) => {
+                files += 1;
+                bytes += body.len() as u64;
+                record(&[
+                    b"f",
+                    path.as_bytes(),
+                    body.len().to_string().as_bytes(),
+                    hex(&Sha256::digest(body)).as_bytes(),
+                    if *executable { b"x" } else { b"-" },
+                ])
+            }
+            Fixture::Link(target) => {
+                files += 1;
+                record(&[b"l", path.as_bytes(), target.as_bytes()])
+            }
+        };
+        records.insert(path.clone(), entry);
+    }
+    let mut hasher = Sha256::new();
+    for entry in records.values() {
+        hasher.update(entry);
+    }
+    TreeSummary {
+        count: TreeCount { files, bytes },
+        digest: hasher.finalize().into(),
+    }
+}
+
+/// The fake Node.js as unpacked: a tar's `0o755` keeps its executable bit; a zip (`win-*` keys) carries none.
+fn node_fixture() -> Vec<(String, Fixture)> {
+    let executable = !host_key().starts_with("win-");
+    fake_node_files()
+        .into_iter()
+        .map(|(path, body)| (path, Fixture::File(body, executable)))
+        .collect()
+}
+
+/// The fixture adapter install: (path, content, tar mode). The long-name file is `0o755`.
+fn adapter_files() -> Vec<(&'static str, &'static [u8], u32)> {
+    vec![
+        (BIN, b"module.exports = 1;\n", 0o644),
+        ("package.json", b"{}", 0o644),
+        (LONG_PATH, b"long", 0o755),
+    ]
+}
+
+fn adapter_fixture() -> Vec<(String, Fixture)> {
+    adapter_files()
+        .into_iter()
+        .map(|(path, body, mode)| {
+            // The bit survives only where the OS has one (`platform::fs::is_executable`).
+            let executable = HAS_EXECUTABLE_BIT && mode & 0o111 != 0;
+            (path.to_owned(), Fixture::File(body.to_vec(), executable))
+        })
+        .collect()
+}
+
+/// A tar.gz of `files` under the single top folder `top`, written here and not by the builder; a name past 100 bytes
+/// goes in as a GNU long-name entry.
+fn tgz_of(top: &str, files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for (path, body, mode) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(*mode);
+        header.set_mtime(0);
+        builder
+            .append_data(&mut header, format!("{top}/{path}"), *body)
+            .expect("tar entry");
+    }
+    builder.into_inner().expect("tar").finish().expect("gzip")
+}
+
+enum ManifestFile {
+    Written,
+    Text(String),
+    Absent,
+}
+
+/// A bundle as a release of the rig's pins ships it: the fake Node.js and adapter `p/a` (lock [`ADAPTER_LOCK`]). A test
+/// edits the parts before [`BundleParts::write`].
+struct BundleParts {
+    manifest: BundleManifest,
+    manifest_file: ManifestFile,
+    /// `None` = the file is left out.
+    node_archive: Option<Vec<u8>>,
+    adapter_archive: Option<Vec<u8>>,
+    /// Where the adapter archive is written, whatever the manifest says.
+    adapter_rel: String,
+}
+
+fn bundle_parts() -> BundleParts {
+    let lock = LockHash::of(ADAPTER_LOCK);
+    let adapter_archive = tgz_of(&lock.folder_name(), &adapter_files());
+    let adapter_rel = format!("adapters/p/a-{}.tar.gz", lock.folder_name());
+    BundleParts {
+        manifest: BundleManifest {
+            platform: host_key().into(),
+            node: BundledNode {
+                version: VERSION.into(),
+                file: archive_name(),
+                tree: rule_summary(&node_fixture(), &[]),
+            },
+            adapters: vec![BundledAdapter {
+                plugin: "p".into(),
+                adapter: "a".into(),
+                lock_hash: lock.hex(),
+                omit_optional: true,
+                npm_host: npm_host().id(),
+                node_version: VERSION.into(),
+                npm_version: "9.8.7".into(),
+                archive: adapter_rel.clone(),
+                sha256: Sha256::digest(&adapter_archive).into(),
+                tree: rule_summary(&adapter_fixture(), &[]),
+            }],
+        },
+        manifest_file: ManifestFile::Written,
+        node_archive: Some(fake_archive()),
+        adapter_archive: Some(adapter_archive),
+        adapter_rel,
+    }
+}
+
+impl BundleParts {
+    fn write(&self, dir: &Path) {
+        std::fs::create_dir_all(dir.join("adapters").join("p")).unwrap();
+        if let Some(archive) = &self.node_archive {
+            std::fs::write(dir.join(archive_name()), archive).unwrap();
+        }
+        if let Some(archive) = &self.adapter_archive {
+            std::fs::write(bundle_path(dir, &self.adapter_rel), archive).unwrap();
+        }
+        let manifest = match &self.manifest_file {
+            ManifestFile::Written => Some(self.manifest.to_toml()),
+            ManifestFile::Text(text) => Some(text.clone()),
+            ManifestFile::Absent => None,
+        };
+        if let Some(text) = manifest {
+            std::fs::write(dir.join(BUNDLE_MANIFEST), text).unwrap();
+        }
+    }
+}
+
+/// A rig whose store is a release's — `parts` written as its bundle — with every download failing.
+fn release_rig(tag: &str, parts: &BundleParts) -> Rig {
+    let mut rig = Rig::new(tag);
+    *rig.fetcher.fallback.lock().unwrap() =
+        Fallback::Fail(FetchFailure::Network("the network is down".into()));
+    let dir = rig.scratch.0.join("install").join("runtime");
+    parts.write(&dir);
+    rig.bundle = Some(dir);
+    rig
+}
+
+fn bundled(adapter: &str, lock: &[u8]) -> RuntimeDemand {
+    RuntimeDemand {
+        source: DemandSource::BundledOnly,
+        ..demand(adapter, lock)
+    }
+}
+
+fn assert_no_download_or_npm(rig: &Rig) {
+    assert_eq!(rig.fetcher.calls(), 0, "downloads");
+    assert!(
+        rig.installer.calls().is_empty(),
+        "npm installs: {:?}",
+        rig.installer.calls()
+    );
+}
+
+fn reinstall(reason: &str) -> bool {
+    reason.ends_with(" — reinstall Engram")
+}
+
+#[test]
+fn a_bundle_manifest_reads_back_as_written_and_refuses_unknown_keys_and_bad_values() {
+    let manifest = bundle_parts().manifest;
+    let text = manifest.to_toml();
+    assert_eq!(BundleManifest::parse(&text), Ok(manifest.clone()));
+    for (at, insert) in [
+        ("platform = ", "extra = 1\n"),
+        ("[node]\n", "[node]\nextra = 1\n"),
+        ("[[adapters]]\n", "[[adapters]]\nextra = 1\n"),
+    ] {
+        let broken = if at.starts_with('[') {
+            text.replacen(at, insert, 1)
+        } else {
+            text.replacen(at, &format!("{insert}{at}"), 1)
+        };
+        let err = BundleManifest::parse(&broken).expect_err("an unknown key");
+        assert!(err.to_string().contains("unknown key"), "{err}");
+    }
+    let secret = "secret-token-value";
+    type Edit = Box<dyn Fn(&mut BundleManifest)>;
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "adapters[0].sha256",
+            Box::new(|m| m.adapters[0].sha256 = [0; 32]),
+        ),
+        (
+            "platform key",
+            Box::new(|m| m.platform = "Not A Key".into()),
+        ),
+        (
+            "node.file",
+            Box::new(|m| m.node.file = "sub/node.zip".into()),
+        ),
+        (
+            "adapters[0].archive",
+            Box::new(|m| m.adapters[0].archive = "../escape.tar.gz".into()),
+        ),
+        (
+            "adapters[0].archive",
+            Box::new(|m| m.adapters[0].archive = "adapters/p/a.zip".into()),
+        ),
+        (
+            "adapters[0].npm_version",
+            Box::new(move |m| m.adapters[0].npm_version = secret.into()),
+        ),
+        (
+            "adapters[1].adapter",
+            Box::new(|m| m.adapters.push(m.adapters[0].clone())),
+        ),
+    ];
+    for (field, edit) in cases {
+        let mut bad = manifest.clone();
+        edit(&mut bad);
+        let mut text = bad.to_toml();
+        if field == "adapters[0].sha256" {
+            text = text.replacen(
+                &format!("sha256 = \"{}\"", hex(&[0; 32])),
+                "sha256 = \"not-hex\"",
+                1,
+            );
+        }
+        let err = BundleManifest::parse(&text).expect_err(field).to_string();
+        assert!(err.contains(field), "{field}: {err}");
+        assert!(!err.contains(secret), "the value is not repeated: {err}");
+    }
+}
+
+#[test]
+fn a_release_copies_node_and_a_bundled_adapter_from_its_bundle_with_no_download_or_npm() {
+    let parts = bundle_parts();
+    let rig = release_rig("bundle-copy", &parts);
+    let store = rig.start();
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    let node_dir = rig.layout().node_dir(VERSION);
+    let adapter_dir = rig.layout().adapter_dir(&a, &LockHash::of(ADAPTER_LOCK));
+    assert_eq!(
+        snapshot.node,
+        EntryState::Ready {
+            path: node_dir.clone()
+        }
+    );
+    assert_eq!(
+        adapter_state(&snapshot, &a),
+        Some(EntryState::Ready {
+            path: adapter_dir.clone()
+        })
+    );
+    assert_no_download_or_npm(&rig);
+    assert_eq!(
+        rig.journal(None),
+        [
+            EntryState::Verifying,
+            EntryState::Unpacking,
+            EntryState::Ready {
+                path: node_dir.clone()
+            }
+        ]
+    );
+    assert_eq!(
+        rig.journal(Some(&a)),
+        [
+            EntryState::Queued,
+            EntryState::Verifying,
+            EntryState::Unpacking,
+            EntryState::Ready {
+                path: adapter_dir.clone()
+            }
+        ]
+    );
+    // The store wrote both markers itself, naming this host's pins.
+    let marker = |dir: &Path| -> ReadyMarker {
+        serde_json::from_slice(&std::fs::read(StoreLayout::ready_marker(dir)).unwrap()).unwrap()
+    };
+    let ReadyMarker::Node {
+        node_version,
+        npm_version,
+        artifact_key,
+        archive_sha256,
+        ..
+    } = marker(&node_dir)
+    else {
+        panic!("not a Node marker");
+    };
+    assert_eq!(
+        (
+            node_version.as_str(),
+            npm_version.as_str(),
+            artifact_key.as_str()
+        ),
+        (VERSION, "9.8.7", host_key())
+    );
+    assert_eq!(archive_sha256, rig.pinned_sha());
+    let ReadyMarker::Adapter {
+        node_version,
+        npm_version,
+        lock_hash,
+        omit_optional,
+        platform,
+        ..
+    } = marker(&adapter_dir)
+    else {
+        panic!("not an adapter marker");
+    };
+    assert_eq!(
+        (node_version.as_str(), npm_version.as_str(), omit_optional),
+        (VERSION, "9.8.7", true)
+    );
+    assert_eq!(
+        (lock_hash, platform),
+        (LockHash::of(ADAPTER_LOCK).hex(), npm_host().id())
+    );
+    // The copies hold what the manifest describes by the one rule — the marker on disk counted out of both.
+    let cancel = Cancel::new();
+    assert_eq!(
+        tree_summary(&node_dir, &cancel).unwrap(),
+        parts.manifest.node.tree
+    );
+    assert_eq!(
+        tree_summary(&adapter_dir, &cancel).unwrap(),
+        parts.manifest.adapters[0].tree
+    );
+    assert_eq!(
+        std::fs::read(bundle_path(&adapter_dir, LONG_PATH)).unwrap(),
+        b"long"
+    );
+    let launch = store.adapter_launch(&a).expect("launch");
+    assert_eq!(launch.node, node_dir.join(node_path()));
+    assert_eq!(launch.script, adapter_dir.join(BIN));
+    assert!(rig.tmp_left().is_empty(), "{:?}", rig.tmp_left());
+    stop(&store);
+}
+
+#[test]
+fn the_override_and_a_ready_store_folder_come_before_the_bundle() {
+    // The bundle folder does not exist: reaching it would fail the entry.
+    let mut rig = Rig::new("bundle-order");
+    *rig.fetcher.fallback.lock().unwrap() =
+        Fallback::Fail(FetchFailure::Network("the network is down".into()));
+    rig.bundle = Some(rig.scratch.0.join("install").join("runtime"));
+    let node_dir = node_copy(&rig.root(), host_key(), &rig.pinned_sha(), true);
+    let stored_b = adapter_copy(&rig.root(), "b", b"lock-b", &npm_host().id());
+    let copy = rig.scratch.0.join("copy");
+    let override_a = adapter_copy(&copy, "a", b"lock-a", &npm_host().id());
+    rig.override_dir = Some(copy);
+    let store = rig.start();
+    let (a, b) = (key("a"), key("b"));
+    store.ensure(&[bundled("a", b"lock-a"), bundled("b", b"lock-b")]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, &[a.clone(), b.clone()]));
+    assert_eq!(snapshot.node, EntryState::Ready { path: node_dir });
+    let Some(EntryState::Override { path }) = adapter_state(&snapshot, &a) else {
+        panic!("{snapshot:?}");
+    };
+    assert!(same_file(&path, &override_a), "{path:?}");
+    assert_eq!(
+        adapter_state(&snapshot, &b),
+        Some(EntryState::Ready { path: stored_b })
+    );
+    assert_no_download_or_npm(&rig);
+    stop(&store);
+}
+
+#[test]
+fn a_may_download_demand_in_a_release_is_installed_not_copied() {
+    let rig = release_rig("bundle-third-party", &bundle_parts());
+    let store = rig.start();
+    let q = key("q");
+    store.ensure(&[demand("q", b"lock-q")]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&q)));
+    let node_dir = rig.layout().node_dir(VERSION);
+    assert_eq!(
+        snapshot.node,
+        EntryState::Ready {
+            path: node_dir.clone()
+        }
+    );
+    assert!(
+        matches!(adapter_state(&snapshot, &q), Some(EntryState::Ready { .. })),
+        "{snapshot:?}"
+    );
+    assert_eq!(rig.fetcher.calls(), 0, "Node came from the bundle");
+    assert_eq!(rig.installer.calls(), [(q, node_dir.join(node_path()))]);
+    stop(&store);
+}
+
+/// Runs a release over `parts` with `p/a` bundled-only and returns its settled snapshot; nothing was downloaded or
+/// installed and no staging folder is left.
+fn settle_release(
+    tag: &str,
+    parts: &BundleParts,
+    setup: impl FnOnce(&Rig),
+) -> (Rig, RuntimeSnapshot) {
+    let rig = release_rig(tag, parts);
+    setup(&rig);
+    let store = rig.start();
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert_no_download_or_npm(&rig);
+    assert!(rig.tmp_left().is_empty(), "{tag}: {:?}", rig.tmp_left());
+    stop(&store);
+    (rig, snapshot)
+}
+
+#[test]
+fn a_missing_or_damaged_bundle_fails_node_with_the_reinstall_reason_and_never_downloads() {
+    let file = archive_name();
+    type Edit = Box<dyn Fn(&mut BundleParts)>;
+    let cases: Vec<(&str, Edit, String)> = vec![
+        (
+            "no manifest",
+            Box::new(|p| p.manifest_file = ManifestFile::Absent),
+            missing(BUNDLE_MANIFEST),
+        ),
+        (
+            "unreadable manifest",
+            Box::new(|p| p.manifest_file = ManifestFile::Text("not = [toml".into())),
+            "(bundle.toml: line 1".into(),
+        ),
+        (
+            "no archive",
+            Box::new(|p| p.node_archive = None),
+            missing(&file),
+        ),
+        (
+            "changed archive",
+            Box::new(|p| p.node_archive.as_mut().unwrap()[0] ^= 1),
+            damaged(&format!("{file}: the bytes do not match the pinned hash")),
+        ),
+        (
+            "one file more",
+            Box::new(|p| p.manifest.node.tree.count.files += 1),
+            "the manifest says".into(),
+        ),
+        (
+            "one byte more",
+            Box::new(|p| p.manifest.node.tree.count.bytes += 1),
+            "the manifest says".into(),
+        ),
+        (
+            "another platform",
+            Box::new(|p| p.manifest.platform = "zz-other".into()),
+            mismatched("platform key"),
+        ),
+        (
+            "another Node",
+            Box::new(|p| p.manifest.node.version = "9.9.9".into()),
+            mismatched("Node version"),
+        ),
+    ];
+    for (name, edit, expected) in cases {
+        let mut parts = bundle_parts();
+        edit(&mut parts);
+        let (rig, snapshot) = settle_release("bundle-node-damage", &parts, |_| {});
+        let EntryState::Failed { reason, url: None } = &snapshot.node else {
+            panic!("{name}: {snapshot:?}");
+        };
+        assert!(
+            reason.contains(&expected) && reinstall(reason),
+            "{name}: {reason}"
+        );
+        assert!(
+            matches!(adapter_state(&snapshot, &key("a")), Some(EntryState::Failed { reason, .. }) if reason.starts_with("needs Node: ")),
+            "{name}: {snapshot:?}"
+        );
+        assert!(!rig.layout().node_dir(VERSION).exists(), "{name}");
+    }
+}
+
+/// Hash and count hold, yet the unpacked Node.js lacks its `node` or brings its own ready marker: install damage, with
+/// the reinstall reason.
+#[test]
+fn a_bundled_node_without_its_executable_or_with_its_own_marker_fails_with_the_reinstall_reason() {
+    let file = archive_name();
+    let executable = !host_key().starts_with("win-");
+    let without_node: Vec<(String, Vec<u8>)> = fake_node_files()
+        .into_iter()
+        .filter(|(path, _)| *path != node_path())
+        .collect();
+    let mut with_marker = fake_node_files();
+    with_marker.push((READY_MARKER_NAME.to_owned(), b"{}".to_vec()));
+    // The tree the manifest describes leaves out the top-level marker, as the store's count does.
+    let summary_of = |files: &[(String, Vec<u8>)]| {
+        let fixture: Vec<(String, Fixture)> = files
+            .iter()
+            .filter(|(path, _)| path != READY_MARKER_NAME)
+            .map(|(path, body)| (path.clone(), Fixture::File(body.clone(), executable)))
+            .collect();
+        rule_summary(&fixture, &[])
+    };
+    for (name, files, expected) in [
+        (
+            "no node",
+            without_node,
+            damaged(&format!("{file} has no {}", node_path())),
+        ),
+        (
+            "own marker",
+            with_marker,
+            damaged(&format!("{file} holds its own ready marker")),
+        ),
+    ] {
+        let archive = archive_of(&files);
+        let mut parts = bundle_parts();
+        parts.manifest.node.tree = summary_of(&files);
+        parts.node_archive = Some(archive.clone());
+        let (rig, snapshot) = settle_release("bundle-node-incomplete", &parts, |rig| {
+            rig.write_lock(&lock_text(UNUSED_BASE, &archive))
+        });
+        assert_eq!(
+            snapshot.node,
+            EntryState::Failed {
+                reason: expected,
+                url: None
+            },
+            "{name}"
+        );
+        assert!(!rig.layout().node_dir(VERSION).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_missing_damaged_or_mismatched_bundled_adapter_fails_with_its_reason_and_never_downloads() {
+    let lock = LockHash::of(ADAPTER_LOCK);
+    // Reasons name the archive by its file name.
+    let file = format!("a-{}.tar.gz", lock.folder_name());
+    let smuggled = {
+        let mut files = adapter_files();
+        files.push((READY_MARKER_NAME, b"{\"kind\":\"adapter\"}", 0o644));
+        tgz_of(&lock.folder_name(), &files)
+    };
+    let binless_files: Vec<_> = adapter_files()
+        .into_iter()
+        .filter(|(path, _, _)| *path != BIN)
+        .collect();
+    let binless = tgz_of(&lock.folder_name(), &binless_files);
+    let binless_tree = rule_summary(
+        &adapter_fixture()
+            .into_iter()
+            .filter(|(path, _)| path.as_str() != BIN)
+            .collect::<Vec<_>>(),
+        &[],
+    );
+    type Edit = Box<dyn Fn(&mut BundleParts)>;
+    let cases: Vec<(&str, Edit, bool, String)> = vec![
+        (
+            "not in the manifest",
+            Box::new(|p| p.manifest.adapters.clear()),
+            false,
+            missing("adapter p/a"),
+        ),
+        (
+            "no archive",
+            Box::new(|p| p.adapter_archive = None),
+            false,
+            missing(&file),
+        ),
+        (
+            "changed archive",
+            Box::new(|p| p.adapter_archive.as_mut().unwrap()[20] ^= 1),
+            false,
+            damaged(&format!("{file}: the bytes do not match the pinned hash")),
+        ),
+        (
+            "one file more",
+            Box::new(|p| p.manifest.adapters[0].tree.count.files += 1),
+            false,
+            "the manifest says".into(),
+        ),
+        (
+            "one byte more",
+            Box::new(|p| p.manifest.adapters[0].tree.count.bytes += 1),
+            false,
+            "the manifest says".into(),
+        ),
+        (
+            "another lock",
+            Box::new(|p| p.manifest.adapters[0].lock_hash = LockHash::of(b"other").hex()),
+            false,
+            mismatched("lock hash"),
+        ),
+        (
+            "optional kept",
+            Box::new(|p| p.manifest.adapters[0].omit_optional = false),
+            false,
+            mismatched("omit_optional"),
+        ),
+        (
+            "another npm host",
+            Box::new(|p| p.manifest.adapters[0].npm_host = "zz-other".into()),
+            false,
+            mismatched("npm host"),
+        ),
+        (
+            "another Node",
+            Box::new(|p| p.manifest.adapters[0].node_version = "9.9.9".into()),
+            false,
+            mismatched("Node version"),
+        ),
+        // Node from the store folder, so the platform check is the adapter's own.
+        (
+            "another platform",
+            Box::new(|p| p.manifest.platform = "zz-other".into()),
+            true,
+            mismatched("platform key"),
+        ),
+        // The archive brings its own ready marker: counted out, and never taken — the store writes the marker.
+        (
+            "a marker in the archive",
+            Box::new(move |p| {
+                p.manifest.adapters[0].sha256 = Sha256::digest(&smuggled).into();
+                p.adapter_archive = Some(smuggled.clone());
+            }),
+            false,
+            damaged(&format!("{file} holds its own ready marker")),
+        ),
+        // Hash and counts agree with the manifest, but the entry script is not there.
+        (
+            "no entry script",
+            Box::new(move |p| {
+                p.manifest.adapters[0].sha256 = Sha256::digest(&binless).into();
+                p.manifest.adapters[0].tree = binless_tree;
+                p.adapter_archive = Some(binless.clone());
+            }),
+            false,
+            damaged(&format!("{file} has no {BIN}")),
+        ),
+    ];
+    for (name, edit, node_in_store, expected) in cases {
+        let mut parts = bundle_parts();
+        edit(&mut parts);
+        let (rig, snapshot) = settle_release("bundle-adapter-damage", &parts, |rig| {
+            if node_in_store {
+                node_copy(&rig.root(), host_key(), &rig.pinned_sha(), true);
+            }
+        });
+        assert!(snapshot.node.usable(), "{name}: {snapshot:?}");
+        let Some(EntryState::Failed { reason, url: None }) = adapter_state(&snapshot, &key("a"))
+        else {
+            panic!("{name}: {snapshot:?}");
+        };
+        assert!(
+            reason.contains(&expected) && reinstall(&reason),
+            "{name}: {reason}"
+        );
+        assert!(
+            !rig.layout().adapter_dir(&key("a"), &lock).exists(),
+            "{name}"
+        );
+    }
+}
+
+/// The ready marker's file name, as `layout::READY_MARKER`.
+const READY_MARKER_NAME: &str = ".engram-ready.json";
+
+#[test]
+fn a_release_missing_a_lock_fails_with_the_reinstall_reason_where_a_checkout_leaves_it_unavailable()
+{
+    // Release, no host lock: Node fails at once, and the adapter for want of it.
+    let rig = release_rig("bundle-no-host-lock", &bundle_parts());
+    std::fs::remove_file(rig.lock_path()).unwrap();
+    let store = rig.start();
+    let no_host_lock = EntryState::Failed {
+        reason: missing("runtime.lock.toml"),
+        url: None,
+    };
+    assert_eq!(store.snapshot().node, no_host_lock);
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert_eq!(snapshot.node, no_host_lock);
+    assert!(
+        matches!(adapter_state(&snapshot, &a), Some(EntryState::Failed { reason, .. }) if reason.starts_with("needs Node: ") && reinstall(&reason)),
+        "{snapshot:?}"
+    );
+    assert_no_download_or_npm(&rig);
+    stop(&store);
+
+    // Release, a bundled-only demand without its plugin lock.
+    let rig = release_rig("bundle-no-plugin-lock", &bundle_parts());
+    let store = rig.start();
+    let mut lockless = bundled("a", ADAPTER_LOCK);
+    lockless.lock = DemandLock::Missing;
+    store.ensure(&[lockless]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert_eq!(
+        adapter_state(&snapshot, &a),
+        Some(EntryState::Failed {
+            reason: missing("the plugin's runtime.lock.toml"),
+            url: None
+        })
+    );
+    assert_no_download_or_npm(&rig);
+    stop(&store);
+
+    // Release whose host lock pins no Node for this host (Node `Unavailable`): a bundled-only demand without its plugin
+    //   lock still fails as an incomplete install.
+    let rig = release_rig("bundle-no-node-build", &bundle_parts());
+    rig.write_lock(&format!(
+        "[node]\nversion = \"{VERSION}\"\nbase_url = \"{UNUSED_BASE}\"\n\n[node.artifacts.zz-other]\nfile = \"node-v{VERSION}-zz-other.tar.gz\"\nsha256 = \"{}\"\nnode = \"bin/node\"\nnpm_cli = \"{NPM_CLI}\"\n",
+        hex(&[0; 32])
+    ));
+    let store = rig.start();
+    assert!(
+        matches!(store.snapshot().node, EntryState::Unavailable { .. }),
+        "{:?}",
+        store.snapshot()
+    );
+    let mut lockless = bundled("a", ADAPTER_LOCK);
+    lockless.lock = DemandLock::Missing;
+    store.ensure(&[lockless]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert_eq!(
+        adapter_state(&snapshot, &a),
+        Some(EntryState::Failed {
+            reason: missing("the plugin's runtime.lock.toml"),
+            url: None
+        })
+    );
+    assert_no_download_or_npm(&rig);
+    stop(&store);
+
+    // A bundled-only demand with no bundle at all.
+    let rig = Rig::new("bundle-none");
+    let store = rig.start();
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert_eq!(
+        adapter_state(&snapshot, &a),
+        Some(EntryState::Failed {
+            reason: missing("runtime/"),
+            url: None
+        })
+    );
+    assert!(rig.installer.calls().is_empty());
+    stop(&store);
+
+    // Checkout: both stay `Unavailable` as before.
+    let rig = Rig::new("checkout-no-locks");
+    std::fs::remove_file(rig.lock_path()).unwrap();
+    let store = rig.start();
+    let mut lockless = demand("a", ADAPTER_LOCK);
+    lockless.lock = DemandLock::Missing;
+    store.ensure(&[lockless]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    let unavailable = EntryState::Unavailable {
+        reason: NO_LOCK.into(),
+    };
+    assert_eq!(snapshot.node, unavailable);
+    assert_eq!(adapter_state(&snapshot, &a), Some(unavailable));
+    stop(&store);
+}
+
+#[test]
+fn unpack_reads_only_the_staged_copy_of_a_bundled_archive() {
+    let parts = bundle_parts();
+    let mut rig = release_rig("bundle-staged", &parts);
+    let bundle = rig.bundle.clone().unwrap();
+    let tmp = rig.layout().tmp_dir();
+    let unpacked = Arc::new(Mutex::new(Vec::new()));
+    {
+        let unpacked = unpacked.clone();
+        let (node_file, adapter_file) = (
+            bundle.join(archive_name()),
+            bundle_path(&bundle, &parts.adapter_rel),
+        );
+        rig.seams.unpack = Some(Arc::new(
+            move |archive: &Path, staging: &Path, cancel: &Cancel| {
+                unpacked.lock().unwrap().push(archive.to_owned());
+                // The bundled file changes under its own unpack: the unpack must not read it.
+                let adapter = staging.file_name() == Some("adapter".as_ref());
+                std::fs::write(
+                    if adapter { &adapter_file } else { &node_file },
+                    b"replaced",
+                )
+                .unwrap();
+                if adapter || !host_key().starts_with("win-") {
+                    unpack_tar_gz(archive, staging, cancel)
+                } else {
+                    unpack_zip(archive, staging, cancel)
+                }
+            },
+        ));
+    }
+    let store = rig.start();
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert!(snapshot.node.usable(), "{snapshot:?}");
+    assert!(
+        matches!(adapter_state(&snapshot, &a), Some(EntryState::Ready { .. })),
+        "{snapshot:?}"
+    );
+    let unpacked = unpacked.lock().unwrap().clone();
+    assert_eq!(unpacked.len(), 2, "{unpacked:?}");
+    for archive in &unpacked {
+        assert!(
+            archive.starts_with(&tmp),
+            "unpacked from the staged copy: {archive:?}"
+        );
+    }
+    let cancel = Cancel::new();
+    let adapter_dir = rig.layout().adapter_dir(&a, &LockHash::of(ADAPTER_LOCK));
+    assert_eq!(
+        tree_summary(&adapter_dir, &cancel).unwrap(),
+        parts.manifest.adapters[0].tree
+    );
+    stop(&store);
+}
+
+#[test]
+fn cancel_during_the_staged_copy_ends_the_worker_and_leaves_the_staging_folder_to_the_next_sweep() {
+    let mut rig = release_rig("bundle-cancel-copy", &bundle_parts());
+    let (entered, release) = (Latch::default(), Latch::default());
+    {
+        let (entered, release) = (entered.clone(), release.clone());
+        rig.seams.pause = Some(Arc::new(move |point| {
+            if point == "bundle-copy-chunk" && !entered.is_open() {
+                entered.open();
+                assert!(release.wait(), "released");
+            }
+        }));
+    }
+    let store = rig.start();
+    store.ensure(&[]);
+    assert!(entered.wait(), "copying");
+    store.cancel();
+    release.open();
+    assert!(store.wait_exit(HANG_GUARD));
+    assert_eq!(store.snapshot().node, EntryState::Verifying);
+    assert!(!rig.layout().node_dir(VERSION).exists());
+    assert!(
+        !rig.tmp_left().is_empty(),
+        "the staging folder waits for the sweep"
+    );
+    assert_no_download_or_npm(&rig);
+    rig.seams.pause = None;
+    assert_swept_by_next_start(&rig);
+}
+
+#[test]
+fn cancel_during_a_bundled_adapter_unpack_ends_the_worker_and_leaves_the_staging_folder_to_the_next_sweep(
+) {
+    let mut rig = release_rig("bundle-cancel-unpack", &bundle_parts());
+    let entered = Latch::default();
+    {
+        let entered = entered.clone();
+        rig.seams.unpack = Some(Arc::new(
+            move |archive: &Path, staging: &Path, cancel: &Cancel| {
+                if staging.file_name() != Some("adapter".as_ref()) {
+                    return if host_key().starts_with("win-") {
+                        unpack_zip(archive, staging, cancel)
+                    } else {
+                        unpack_tar_gz(archive, staging, cancel)
+                    };
+                }
+                std::fs::write(staging.join("partial"), "x").unwrap();
+                entered.open();
+                // As the real unpack: the cancel is seen between entries.
+                assert!(cancel.wait(HANG_GUARD), "cancelled");
+                Err(UnpackError::Cancelled)
+            },
+        ));
+    }
+    let store = rig.start();
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    assert!(entered.wait(), "unpacking");
+    store.cancel();
+    assert!(store.wait_exit(HANG_GUARD));
+    assert_eq!(
+        adapter_state(&store.snapshot(), &a),
+        Some(EntryState::Unpacking)
+    );
+    assert!(!rig
+        .layout()
+        .adapter_dir(&a, &LockHash::of(ADAPTER_LOCK))
+        .exists());
+    assert!(
+        !rig.tmp_left().is_empty(),
+        "the staging folder waits for the sweep"
+    );
+    assert_no_download_or_npm(&rig);
+    rig.seams.unpack = None;
+    assert_swept_by_next_start(&rig);
+}
+
+/// The staged copy is hashed as it is written: bytes of the bundled archive that change after the first chunk was read
+/// fail the hash, so what is unpacked is what was checked.
+#[test]
+fn the_staged_copy_is_hashed_in_the_same_read_that_writes_it() {
+    let mut parts = bundle_parts();
+    let lock = LockHash::of(ADAPTER_LOCK);
+    // Incompressible content, so the archive spans several 64 KiB chunks.
+    let mut noise = Vec::new();
+    let mut block: [u8; 32] = Sha256::digest(b"seed").into();
+    while noise.len() < 256 * 1024 {
+        block = Sha256::digest(block).into();
+        noise.extend_from_slice(&block);
+    }
+    let mut files: Vec<(&str, &[u8], u32)> = adapter_files();
+    files.push(("noise.bin", &noise, 0o644));
+    let archive = tgz_of(&lock.folder_name(), &files);
+    assert!(archive.len() > 128 * 1024, "{}", archive.len());
+    parts.manifest.adapters[0].sha256 = Sha256::digest(&archive).into();
+    parts.adapter_archive = Some(archive.clone());
+    let mut rig = release_rig("bundle-same-read", &parts);
+    let source = bundle_path(rig.bundle.as_ref().unwrap(), &parts.adapter_rel);
+    let node_dir = rig.layout().node_dir(VERSION);
+    let changed = Arc::new(AtomicUsize::new(0));
+    {
+        let (source, changed) = (source.clone(), changed.clone());
+        rig.seams.pause = Some(Arc::new(move |point| {
+            // Node's archive is a single chunk; once Node is in place, the first chunk is the adapter's.
+            if point == "bundle-copy-chunk"
+                && node_dir.is_dir()
+                && changed.load(Ordering::SeqCst) == 0
+            {
+                let mut bytes = std::fs::read(&source).unwrap();
+                for byte in &mut bytes[128 * 1024..] {
+                    *byte ^= 0xff;
+                }
+                std::fs::write(&source, bytes).unwrap();
+                changed.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+    }
+    let store = rig.start();
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    let snapshot = wait_for(&store, "settled", |s| settled(s, std::slice::from_ref(&a)));
+    assert_eq!(
+        changed.load(Ordering::SeqCst),
+        1,
+        "the source changed mid-copy"
+    );
+    let file = format!("a-{}.tar.gz", lock.folder_name());
+    assert_eq!(
+        adapter_state(&snapshot, &a),
+        Some(EntryState::Failed {
+            reason: damaged(&format!("{file}: the bytes do not match the pinned hash")),
+            url: None
+        })
+    );
+    assert!(!rig.layout().adapter_dir(&a, &lock).exists());
+    assert!(rig.tmp_left().is_empty(), "{:?}", rig.tmp_left());
+    stop(&store);
+}
+
+/// A bundle path that is a folder is never opened as a file: the manifest's fails Node, an archive's fails its entry.
+#[test]
+fn a_bundled_path_that_is_not_a_regular_file_fails_as_damage() {
+    let mut parts = bundle_parts();
+    parts.manifest_file = ManifestFile::Absent;
+    let (_, snapshot) = settle_release("bundle-manifest-folder", &parts, |rig| {
+        std::fs::create_dir(rig.bundle.as_ref().unwrap().join(BUNDLE_MANIFEST)).unwrap();
+    });
+    assert_eq!(
+        snapshot.node,
+        EntryState::Failed {
+            reason: damaged(&format!("{BUNDLE_MANIFEST}: not a regular file")),
+            url: None
+        }
+    );
+
+    let mut parts = bundle_parts();
+    let rel = parts.adapter_rel.clone();
+    parts.adapter_archive = None;
+    let (_, snapshot) = settle_release("bundle-archive-folder", &parts, |rig| {
+        std::fs::create_dir(bundle_path(rig.bundle.as_ref().unwrap(), &rel)).unwrap();
+    });
+    let file = rel.rsplit('/').next().unwrap();
+    assert!(snapshot.node.usable(), "{snapshot:?}");
+    assert_eq!(
+        adapter_state(&snapshot, &key("a")),
+        Some(EntryState::Failed {
+            reason: damaged(&format!("{file}: not a regular file")),
+            url: None
+        })
+    );
+}
+
+/// The S52.5 §9.6 regression with bundle-sourced entries: the one GC of a daemon run keeps what this process copied from
+/// the bundle, so the launch it handed out still runs.
+#[test]
+fn gc_keeps_the_bundle_copies_this_process_made_even_when_the_keep_set_omits_them() {
+    let rig = release_rig("bundle-gc-used", &bundle_parts());
+    let store = rig.start();
+    let a = key("a");
+    store.ensure(&[bundled("a", ADAPTER_LOCK)]);
+    wait_for(&store, "ready", |s| settled(s, std::slice::from_ref(&a)));
+    let launch = store
+        .adapter_launch(&a)
+        .expect("a bundle copy hands out its launch");
+    let GcOutcome::Done { removed, .. } = gc(&store, None, BTreeMap::new()) else {
+        panic!("gc skipped");
+    };
+    assert!(removed.is_empty(), "{removed:?}");
+    assert!(
+        launch.node.exists(),
+        "the launch's Node is gone: {launch:?}"
+    );
+    assert!(
+        launch.script.exists(),
+        "the launch's script is gone: {launch:?}"
+    );
+    stop(&store);
+}
+
+/// Makes `link` a symbolic link to the file `target` (relative); `false` = this machine cannot (Windows without the
+/// privilege), and the link part is skipped with a line saying so.
+fn try_file_link(target: &str, link: &Path) -> bool {
+    match symlink_file(target, link) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("skipped: no symbolic link here ({e})");
+            false
+        }
+    }
+}
+
+#[test]
+fn the_tree_digest_follows_the_one_rule_for_folders_files_and_links_and_leaves_out_the_marker() {
+    let scratch = Scratch::new("digest-rule");
+    let dir = scratch.0.join("tree");
+    let mut fixture = vec![
+        (
+            "a/b/file.js".to_owned(),
+            Fixture::File(b"one".to_vec(), false),
+        ),
+        ("top.txt".to_owned(), Fixture::File(Vec::new(), false)),
+    ];
+    for (path, kind) in &fixture {
+        if let Fixture::File(body, _) = kind {
+            let path = bundle_path(&dir, path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+    }
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    if try_file_link("a/b/file.js", &dir.join("link")) {
+        fixture.push(("link".to_owned(), Fixture::Link("a/b/file.js".into())));
+    }
+    let cancel = Cancel::new();
+    let summary = tree_summary(&dir, &cancel).unwrap();
+    assert_eq!(summary, rule_summary(&fixture, &["empty"]));
+    // The marker at the top is not part of the tree; one deeper is.
+    std::fs::write(dir.join(READY_MARKER_NAME), b"{}").unwrap();
+    assert_eq!(tree_summary(&dir, &cancel).unwrap(), summary);
+    assert_eq!(tree_count(&dir, &cancel).unwrap(), summary.count);
+    std::fs::write(dir.join("a").join(READY_MARKER_NAME), b"{}").unwrap();
+    assert_ne!(tree_summary(&dir, &cancel).unwrap(), summary);
+    std::fs::remove_file(dir.join("a").join(READY_MARKER_NAME)).unwrap();
+    // Content of the same size changes the digest but not the count; so does the executable bit where the OS has one.
+    std::fs::write(dir.join("a").join("b").join("file.js"), b"two").unwrap();
+    let changed = tree_summary(&dir, &cancel).unwrap();
+    assert_eq!(changed.count, summary.count);
+    assert_ne!(changed.digest, summary.digest);
+    if HAS_EXECUTABLE_BIT {
+        make_executable(&dir.join("top.txt")).unwrap();
+        assert_ne!(tree_summary(&dir, &cancel).unwrap().digest, changed.digest);
+    }
+}
+
+// ---- the bundle builder (ADR-0516) ----
+
+/// Runs the `runtime-bundle` bin with no proxy taken from the environment (the local servers are on loopback).
+fn runtime_bundle(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_runtime-bundle"));
+    command.args(args);
+    for name in [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+    ] {
+        command.env_remove(name);
+    }
+    command.output().expect("runtime-bundle runs")
+}
+
+#[test]
+fn the_builder_bundles_node_and_an_adapter_over_local_servers_and_its_check_refuses_a_changed_archive(
+) {
+    let scratch = Scratch::new("builder");
+    let BuilderFixture {
+        server,
+        archive,
+        host_lock,
+        plugin,
+        demand,
+    } = builder_fixture(&scratch, adapter_tgz_with(&[(LONG_PATH, "// long\n")]));
+    // A parent folder that does not exist yet: the builder creates it.
+    let out = scratch.0.join("out").join("bundle");
+    let locks = [
+        "--host-lock".as_ref(),
+        host_lock.as_os_str(),
+        "--plugin".as_ref(),
+        plugin.as_os_str(),
+    ];
+    let mut args: Vec<&std::ffi::OsStr> = vec!["build".as_ref(), "--out".as_ref(), out.as_os_str()];
+    args.extend(locks);
+    let built = runtime_bundle(&args);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let manifest = BundleManifest::read(&out).expect("bundle.toml");
+    assert_eq!(manifest.platform, host_key());
+    assert_eq!(manifest.node.version, VERSION);
+    assert_eq!(manifest.node.file, archive_name());
+    assert_eq!(
+        std::fs::read(out.join(archive_name())).unwrap(),
+        archive,
+        "the pinned archive, byte for byte"
+    );
+    let DemandLock::Locked { lock_hash, .. } = &demand.lock else {
+        panic!("a locked demand");
+    };
+    let [entry] = manifest.adapters.as_slice() else {
+        panic!("{manifest:?}");
+    };
+    assert_eq!((entry.plugin.as_str(), entry.adapter.as_str()), ("p", "a"));
+    assert_eq!(entry.lock_hash, lock_hash.hex());
+    assert_eq!(
+        entry.archive,
+        format!("adapters/p/a-{}.tar.gz", lock_hash.folder_name())
+    );
+    assert!(entry.omit_optional);
+    assert_eq!(entry.npm_host, npm_host().id());
+    assert_eq!(entry.node_version, VERSION);
+    // The packed install unpacks by the store's own rules — its long name included — to the tree the manifest describes.
+    let cancel = Cancel::new();
+    let unpacked = scratch.0.join("unpacked");
+    std::fs::create_dir(&unpacked).unwrap();
+    let packed = bundle_path(&out, &entry.archive);
+    unpack_tar_gz(&packed, &unpacked, &cancel).expect("the packed install unpacks");
+    assert!(bundle_path(&unpacked, &format!("node_modules/adapter/{LONG_PATH}")).is_file());
+    assert_eq!(tree_summary(&unpacked, &cancel).unwrap(), entry.tree);
+
+    let building = |scratch: &Path| -> Vec<String> {
+        std::fs::read_dir(scratch)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("bundle.building"))
+            .collect()
+    };
+    let parent = out.parent().unwrap();
+    assert!(building(parent).is_empty(), "{:?}", building(parent));
+
+    // The check compares each copied tree's digest, which the store does not: hashes and counts that hold with a wrong
+    //   digest fail it.
+    let manifest_path = out.join(BUNDLE_MANIFEST);
+    let written = std::fs::read_to_string(&manifest_path).unwrap();
+    for (what, edit) in [
+        (
+            "node",
+            Box::new(|m: &mut BundleManifest| m.node.tree.digest = [0; 32])
+                as Box<dyn Fn(&mut BundleManifest)>,
+        ),
+        (
+            "p/a",
+            Box::new(|m: &mut BundleManifest| m.adapters[0].tree.digest = [0; 32]),
+        ),
+    ] {
+        let mut wrong = manifest.clone();
+        edit(&mut wrong);
+        std::fs::write(&manifest_path, wrong.to_toml()).unwrap();
+        let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), out.as_os_str()];
+        args.extend(locks);
+        let checked = runtime_bundle(&args);
+        let stderr = String::from_utf8_lossy(&checked.stderr);
+        assert!(!checked.status.success(), "{what}: {stderr}");
+        assert!(
+            stderr.contains(&format!("{what}: the copied tree is")),
+            "{what}: {stderr}"
+        );
+    }
+    std::fs::write(&manifest_path, &written).unwrap();
+
+    // One changed byte: the check refuses the bundle, without a request.
+    let requests = server.paths().len();
+    let mut bytes = std::fs::read(&packed).unwrap();
+    bytes[20] ^= 1;
+    std::fs::write(&packed, bytes).unwrap();
+    let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), out.as_os_str()];
+    args.extend(locks);
+    let checked = runtime_bundle(&args);
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(!checked.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("damaged") && stderr.contains("reinstall Engram"),
+        "{stderr}"
+    );
+    assert_eq!(server.paths().len(), requests);
+}
+
+#[test]
+fn a_failed_build_leaves_no_output_folder() {
+    let scratch = Scratch::new("builder-fails");
+    let server = FileServer::http(|_| Reply::Status(404));
+    let host_lock = scratch.0.join("runtime.lock.toml");
+    std::fs::write(&host_lock, lock_text(&server.base(), &fake_archive())).unwrap();
+    let plugin = scratch.0.join("plugin");
+    registry_demand(&plugin, &server.base(), &adapter_tgz());
+    std::fs::write(plugin.join("plugin.toml"), "id = \"p\"\n").unwrap();
+    std::fs::write(
+        plugin.join("runtime.lock.toml"),
+        format!(
+            "registry = \"{}\"\n[adapters.a]\ndir = \"runtime/a\"\nbin = \"node_modules/adapter/dist/index.js\"\n",
+            server.base()
+        ),
+    )
+    .unwrap();
+    let out = scratch.0.join("bundle");
+    // An `--out` that leaves and re-enters its folder is refused before any folder is made (checked below).
+    let refused = runtime_bundle(&[
+        "build".as_ref(),
+        "--out".as_ref(),
+        out.join("..").join("bundle").as_os_str(),
+    ]);
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let built = runtime_bundle(&[
+        "build".as_ref(),
+        "--out".as_ref(),
+        out.as_os_str(),
+        "--host-lock".as_ref(),
+        host_lock.as_os_str(),
+        "--plugin".as_ref(),
+        plugin.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert!(!built.status.success(), "{stderr}");
+    assert!(stderr.contains("HTTP status 404"), "{stderr}");
+    let left: Vec<String> = std::fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("bundle"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A host lock and plugin `p` with adapter `a`, both served by one local server: the runner's Node.js archive and `tgz`.
+struct BuilderFixture {
+    server: FileServer,
+    archive: Vec<u8>,
+    host_lock: PathBuf,
+    plugin: PathBuf,
+    demand: RuntimeDemand,
+}
+
+fn builder_fixture(scratch: &Scratch, tgz: Vec<u8>) -> BuilderFixture {
+    let archive = runner_archive();
+    let node_url = format!("/v{VERSION}/{}", archive_name());
+    let server = {
+        let (archive, tgz) = (archive.clone(), tgz.clone());
+        FileServer::http(move |path| {
+            if path == node_url {
+                Reply::Ok(archive.clone())
+            } else if path == "/adapter/-/adapter-1.0.0.tgz" {
+                Reply::Ok(tgz.clone())
+            } else {
+                Reply::Status(404)
+            }
+        })
+    };
+    let host_lock = scratch.0.join("runtime.lock.toml");
+    std::fs::write(&host_lock, lock_text(&server.base(), &archive)).unwrap();
+    let plugin = scratch.0.join("plugin");
+    let demand = registry_demand(&plugin, &server.base(), &tgz);
+    std::fs::write(plugin.join("plugin.toml"), "id = \"p\"\n").unwrap();
+    std::fs::write(
+        plugin.join("runtime.lock.toml"),
+        format!(
+            "registry = \"{}\"\n[adapters.a]\ndir = \"runtime/a\"\nbin = \"node_modules/adapter/dist/index.js\"\n",
+            server.base()
+        ),
+    )
+    .unwrap();
+    BuilderFixture {
+        server,
+        archive,
+        host_lock,
+        plugin,
+        demand,
+    }
+}
+
+/// The build gets through the install and the packing, and its self-check's `node --check` refuses the entry script: the
+/// build fails naming that check, and neither `--out` nor its staging folder is left.
+#[test]
+fn a_build_whose_self_check_fails_leaves_no_output_folder() {
+    let scratch = Scratch::new("builder-check-fails");
+    let fixture = builder_fixture(&scratch, adapter_tgz_of("console.log(\n", &[]));
+    let out = scratch.0.join("bundle");
+    let built = runtime_bundle(&[
+        "build".as_ref(),
+        "--out".as_ref(),
+        out.as_os_str(),
+        "--host-lock".as_ref(),
+        fixture.host_lock.as_os_str(),
+        "--plugin".as_ref(),
+        fixture.plugin.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert!(!built.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("build failed: p/a:") && stderr.contains("--check"),
+        "{stderr}"
+    );
+    let left: Vec<String> = std::fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("bundle"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

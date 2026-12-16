@@ -17,6 +17,19 @@ pub struct RuntimeDemand {
     /// The plugin's folder; the lock's `dir` is relative to it (`npm::NpmJob::plugin_dir`).
     pub plugin_dir: PathBuf,
     pub lock: DemandLock,
+    pub source: DemandSource,
+}
+
+/// Where the store may take a demanded adapter from once neither the override folder nor its own store folder has it
+/// ready.
+// ADR-0516
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DemandSource {
+    /// A download and offline npm install — third-party adapters, and every adapter of a checkout run.
+    MayDownload,
+    /// Only the release's bundle (`store::StoreConfig::bundle`), never a download or an npm install: a missing bundle, a
+    /// bundle that lacks or mismatches the adapter, or a missing plugin lock fails the entry with the reinstall reason.
+    BundledOnly,
 }
 
 /// What the plugin's lock says about a demanded adapter.

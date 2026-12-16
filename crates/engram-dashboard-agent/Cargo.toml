@@ -34,6 +34,13 @@ path = "src/bin/fake_acp/main.rs"
 required-features = ["test-support"]
 test = false
 
+# ADR-0516: the release's built-in runtime bundle builder and its self-check (script, layout and checks in its `main`
+#   head). Built and run by `build-release.ps1` with its own `--bin runtime-bundle`; never shipped.
+[[bin]]
+name = "runtime-bundle"
+path = "src/bin/runtime_bundle.rs"
+test = false
+
 [dependencies]
 # ★The workspace dependencies are only the three below (command · base · platform) — **do not add protocol here**★ —
 #   declaring `agent.*` needs tools, and getting them from protocol would make the core see wire types too.

@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use engram_dashboard_agent::runtime::demand::{DemandLock, RuntimeDemand};
+use engram_dashboard_agent::runtime::demand::{DemandLock, DemandSource, RuntimeDemand};
 use engram_dashboard_agent::runtime::layout::LockHash;
 use engram_dashboard_agent::runtime::lock::{
     validate_npm_pair, AdapterLock, PluginLock, Registry, MAX_NPM_FILE_BYTES,
@@ -136,6 +136,8 @@ impl RuntimeScan {
                     key,
                     plugin_dir: folder.to_owned(),
                     lock,
+                    // ADR-0516: bundled-only marking comes with the release flag.
+                    source: DemandSource::MayDownload,
                 });
             }
         }

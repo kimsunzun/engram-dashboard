@@ -5,8 +5,10 @@
 //!   demanded adapter in demand order. [`RuntimeStore::ensure`] only queues; a `Failed` entry is tried again only by a
 //!   later `ensure` naming it, and an `Unavailable` one only when its demand changed.
 //! - An entry is taken from the first place that has it ready: the user's override copy (read-only, contents not
-//!   re-hashed), the store's own folder, then an install. A folder is ready only with a ready marker that names this host's
-//!   pins; a store folder without one is moved into `.tmp/` before the install renames the new one in.
+//!   re-hashed), the store's own folder, then an install — a download, or with [`StoreConfig::bundle`] a copy from the
+//!   release's bundle for Node and each bundled-only demand, which never falls back to a download (ADR-0516). A folder is
+//!   ready only with a ready marker that names this host's pins, and only the store writes one; a store folder without
+//!   one is moved into `.tmp/` before the install renames the new one in.
 //! - The listener runs on `runtime-notify`, never on the worker, as `notify::Coalescer` says; so a push and the settle
 //!   push go out while the worker is blocked in a download.
 //! - Both threads are detached: process exit never waits for them. [`RuntimeStore::cancel`] stops both without waiting,
@@ -33,12 +35,16 @@ use engram_dashboard_base::time::{now_epoch_ms, Clock};
 use engram_dashboard_platform::fs::{is_within, open_final, rename_no_replace};
 use engram_dashboard_platform::os::runtime_platform_key;
 
+use super::bundle::{
+    bundle_path, damaged, mismatched, missing, stage_archive, tree_count, BundleManifest,
+    StageError, TreeCount, TreeError,
+};
 use super::cancel::Cancel;
-use super::demand::{DemandLock, RuntimeDemand};
+use super::demand::{DemandLock, DemandSource, RuntimeDemand};
 use super::fetch::{FetchError, FetchFailure, FetchTarget, HttpFetcher};
 use super::gc::{self, GcOutcome, Halt, Keep, RENAME_RETRY};
 use super::layout::{LockHash, ReadyMarker, StoreLayout};
-use super::lock::{check_base_url, shown, AdapterLock, HostLock, NodeArtifact, NpmHost};
+use super::lock::{check_base_url, shown, AdapterLock, HostLock, NodeArtifact, NpmHost, Registry};
 use super::notify::{Coalescer, Entry};
 use super::npm::{NpmError, NpmJob, NpmSeams, NpmTool};
 use super::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot, SnapshotCell};
@@ -139,13 +145,19 @@ pub struct StoreConfig {
     pub clock: Arc<dyn Clock>,
     /// What npm's environment allow-list picks from — this process's environment in production.
     pub parent_env: Vec<(OsString, OsString)>,
+    /// `Some(<install>/runtime)` = a release: Node and every [`DemandSource::BundledOnly`] demand come from this bundle
+    /// and never from a download, and a missing host lock fails Node with the reinstall reason instead of leaving it
+    /// `Unavailable`. `None` = a checkout run: everything downloads as before.
+    // ADR-0516
+    pub bundle: Option<PathBuf>,
 }
 
 /// The store's test seams; production uses none.
 // ADR-0469: every field exists only under `test-support`, which no production graph turns on.
 #[derive(Default, Clone)]
 pub struct StoreSeams {
-    /// Replaces unpacking the Node.js archive: (archive, empty staging folder, cancel).
+    /// Replaces unpacking an archive — the Node.js archive, downloaded or bundled, and a bundled adapter's: (archive,
+    /// empty staging folder, cancel).
     #[cfg(feature = "test-support")]
     pub unpack: Option<Arc<UnpackFn>>,
     /// Stops each GC delete after its rename into `.tmp/`, as a crash there would.
@@ -156,7 +168,8 @@ pub struct StoreSeams {
     pub journal: Journal,
     /// Called at the named points of a thread — `"notify-before-check"`: `runtime-notify` holds a due snapshot and has
     /// not yet re-checked the cancel; `"adapter-before-finish"`: the worker has an adapter's outcome and has not yet
-    /// published it. A test parks the thread there.
+    /// published it; `"bundle-copy-chunk"`: the worker has staged one more chunk of a bundled archive. A test parks the
+    /// thread there.
     #[cfg(feature = "test-support")]
     pub pause: Option<Arc<PauseFn>>,
     /// Replaces the host lock's `base_url` — the daemon's `runtime-fixtures` seam that points a lock at a local server. Checked
@@ -307,9 +320,15 @@ impl HostState {
         }
     }
 
-    /// Node's state before any job: `Queued` when there is something to install.
-    fn first_state(&self) -> EntryState {
+    /// Node's state before any job: `Queued` when there is something to install. `bundled` = [`StoreConfig::bundle`] is
+    /// set.
+    fn first_state(&self, bundled: bool) -> EntryState {
         match self {
+            // ADR-0516: a release ships its host lock; without it the install is incomplete.
+            HostState::Missing if bundled => EntryState::Failed {
+                reason: missing("runtime.lock.toml"),
+                url: None,
+            },
             HostState::Missing => EntryState::Unavailable {
                 reason: NO_LOCK.to_owned(),
             },
@@ -512,7 +531,11 @@ impl RuntimeStore {
         //   the link checks of GC and the sweep start below it.
         let layout = StoreLayout::new(dunce::canonicalize(&config.root)?);
         let host = HostState::read(config.host_lock.as_deref(), seams.base_url());
+        let bundled = config.bundle.is_some();
         match &host {
+            HostState::Missing if bundled => {
+                tracing::warn!(path = ?config.host_lock, "runtime lock missing from this release")
+            }
             HostState::Missing => {
                 tracing::info!(path = ?config.host_lock, "runtime lock missing; nothing to install")
             }
@@ -525,7 +548,7 @@ impl RuntimeStore {
             HostState::Pinned { .. } => {}
         }
         let first = if config.prefetch {
-            host.first_state()
+            host.first_state(bundled)
         } else {
             tracing::info!("runtime prefetch off");
             EntryState::Unavailable {
@@ -563,6 +586,7 @@ impl RuntimeStore {
             override_dir: config.override_dir,
             overlay: None,
             host,
+            bundle: config.bundle,
             log_dir: config.log_dir,
             fetcher: config.fetcher,
             installer: config.installer,
@@ -715,8 +739,9 @@ impl RuntimeStore {
     /// skipped; the outcome also goes to the receiver. A GC not yet begun is answered without running after a cancel —
     /// `Skipped("cancelled")` — and once the worker ended otherwise (a panic) — `Skipped("the runtime store worker
     /// ended")`. A cancel during the GC's planning walk answers `Skipped("cancelled")` too.
-    /// ★A second GC trigger in one daemon run — the S52.6 installer copy included — must first add the in-use set★: a running
-    ///   agent's adapter is safe today only because this process's folders are always kept.
+    /// ★A second GC trigger in one daemon run must first add the in-use set★: a running agent's adapter is safe today only
+    ///   because this process's folders are always kept. The bundle copy is a step of the Node and adapter jobs, not a
+    ///   trigger (ADR-0516).
     pub fn gc(
         &self,
         blocker: Option<String>,
@@ -936,6 +961,8 @@ struct Worker {
     override_dir: Option<PathBuf>,
     overlay: Option<StoreLayout>,
     host: HostState,
+    /// [`StoreConfig::bundle`].
+    bundle: Option<PathBuf>,
     log_dir: PathBuf,
     fetcher: Arc<dyn Fetcher>,
     installer: Arc<dyn Installer>,
@@ -1059,8 +1086,9 @@ impl Worker {
             ..
         } = &self.host
         else {
-            // Only an invalid lock leaves Node `Failed`, so only it is queued again; it stays failed.
-            self.publish(Entry::Node, self.host.first_state());
+            // Only an invalid lock — or a missing one under a bundle — leaves Node `Failed`, so only it is queued again; it
+            //   stays failed.
+            self.publish(Entry::Node, self.host.first_state(self.bundle.is_some()));
             return Ok(());
         };
         let want = NodeWant {
@@ -1090,19 +1118,37 @@ impl Worker {
                 return Ok(());
             }
         }
-        tracing::info!(version = %host_lock.version, "runtime node install started");
-        match self.install_node(host_lock, &want, &dir) {
-            Ok(tool) => {
-                tracing::info!(version = %host_lock.version, "runtime node installed");
-                self.node_usable(tool, EntryState::Ready { path: dir });
-                Ok(())
+        match &self.bundle {
+            None => {
+                tracing::info!(version = %host_lock.version, "runtime node install started");
+                match self.install_node(host_lock, &want, &dir) {
+                    Ok(tool) => {
+                        tracing::info!(version = %host_lock.version, "runtime node installed");
+                        self.node_usable(tool, EntryState::Ready { path: dir });
+                        Ok(())
+                    }
+                    Err(Stop::Cancelled) => Err(Cancelled),
+                    Err(Stop::Failed { reason, url }) => {
+                        tracing::warn!(version = %host_lock.version, "runtime node install failed: {reason}");
+                        self.publish(Entry::Node, EntryState::Failed { reason, url });
+                        Ok(())
+                    }
+                }
             }
-            Err(Stop::Cancelled) => Err(Cancelled),
-            Err(Stop::Failed { reason, url }) => {
-                tracing::warn!(version = %host_lock.version, "runtime node install failed: {reason}");
-                self.publish(Entry::Node, EntryState::Failed { reason, url });
-                Ok(())
-            }
+            // ADR-0516: a release never downloads Node.
+            Some(bundle) => match self.copy_node(bundle, &want, &dir) {
+                Ok(tool) => {
+                    tracing::info!(version = %host_lock.version, "runtime node from bundle");
+                    self.node_usable(tool, EntryState::Ready { path: dir });
+                    Ok(())
+                }
+                Err(Stop::Cancelled) => Err(Cancelled),
+                Err(Stop::Failed { reason, url }) => {
+                    tracing::warn!(version = %host_lock.version, "runtime node bundle copy failed: {reason}");
+                    self.publish(Entry::Node, EntryState::Failed { reason, url });
+                    Ok(())
+                }
+            },
         }
     }
 
@@ -1147,6 +1193,39 @@ impl Worker {
                 cancel,
             )
             .map_err(Stop::fetch)?;
+        self.unpack_node(&staging, target.label(), want, dir, None)
+    }
+
+    /// Node from the release's bundle: the archive staged and hashed against the host lock's SHA-256, then unpacked from
+    /// that staged copy only, its count and bytes compared with the manifest's.
+    // ADR-0516
+    fn copy_node(&self, bundle: &Path, want: &NodeWant<'_>, dir: &Path) -> Result<NpmTool, Stop> {
+        let manifest = BundleManifest::read(bundle).map_err(Stop::failed)?;
+        if let Some(what) = manifest.node_mismatch(want.key, want.version, &want.artifact.file) {
+            return Err(Stop::failed(mismatched(what)));
+        }
+        let label = shown(&want.artifact.file);
+        let staging = self.stage_bundled(
+            Entry::Node,
+            &bundle_path(bundle, &want.artifact.file),
+            &label,
+            &want.artifact.sha256,
+        )?;
+        self.unpack_node(&staging, &label, want, dir, Some(manifest.node.tree.count))
+    }
+
+    /// Unpacks `<staging>/archive` and moves the Node.js in it into `dir` with its ready marker. `bundled` = the count the
+    /// bundle's manifest gives the unpacked tree.
+    fn unpack_node(
+        &self,
+        staging: &Staging,
+        label: &str,
+        want: &NodeWant<'_>,
+        dir: &Path,
+        bundled: Option<TreeCount>,
+    ) -> Result<NpmTool, Stop> {
+        let cancel = &self.inner.cancel;
+        let local = |what: &str, e: io::Error| Stop::failed(format!("{what}: {}", e.kind()));
         self.publish(Entry::Node, EntryState::Unpacking);
         // The host lock allows only a .zip or a .tar.gz file name.
         let format = ArchiveFormat::of_file(&want.artifact.file)
@@ -1154,26 +1233,26 @@ impl Worker {
         let unpacked = staging.path().join("node");
         fs::create_dir(&unpacked).map_err(|e| local("create the staging folder", e))?;
         self.seams
-            .unpack(format, &archive, &unpacked, cancel)
+            .unpack(format, &staging.path().join("archive"), &unpacked, cancel)
             .map_err(|e| match e {
                 UnpackError::Cancelled => Stop::Cancelled,
-                e => Stop::failed(format!("{}: {e}", target.label())),
+                e => Stop::failed(format!("{label}: {e}")),
             })?;
+        // ADR-0516: from a bundle, a missing file or a marker of its own is install damage, as a wrong count is.
+        let incomplete = |what: String| match bundled {
+            Some(_) => Stop::failed(damaged(&what)),
+            None => Stop::failed(what),
+        };
+        if let Some(expected) = bundled {
+            self.check_count(&unpacked, expected, label)?;
+        }
         for path in [&want.artifact.node, &want.artifact.npm_cli] {
             if !unpacked.join(path).is_file() {
-                return Err(Stop::failed(format!(
-                    "{} has no {}",
-                    target.label(),
-                    shown(path)
-                )));
+                return Err(incomplete(format!("{label} has no {}", shown(path))));
             }
         }
-        let npm_version = npm_version(&unpacked.join(&want.artifact.npm_cli)).ok_or_else(|| {
-            Stop::failed(format!(
-                "{}: npm's package.json names no version",
-                target.label()
-            ))
-        })?;
+        let npm_version = npm_version(&unpacked.join(&want.artifact.npm_cli))
+            .ok_or_else(|| Stop::failed(format!("{label}: npm's package.json names no version")))?;
         let marker = ReadyMarker::Node {
             node_version: want.version.to_owned(),
             npm_version: npm_version.clone(),
@@ -1181,9 +1260,63 @@ impl Worker {
             archive_sha256: hex(&want.artifact.sha256),
             written_at_ms: u64::try_from(now_epoch_ms()).unwrap_or(0),
         };
-        write_marker(&unpacked, &marker).map_err(|e| local("write the ready marker", e))?;
+        write_marker(&unpacked, &marker).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                incomplete(format!("{label} holds its own ready marker"))
+            }
+            _ => local("write the ready marker", e),
+        })?;
         self.replace(&unpacked, dir)?;
         Ok(want.tool(dir, npm_version))
+    }
+
+    /// Stages the bundled archive `source` as `<staging>/archive` under `Verifying`, hashed in the same read, and checks it
+    /// against `expected`. `label` names it in a reason.
+    // ADR-0516
+    fn stage_bundled(
+        &self,
+        entry: Entry,
+        source: &Path,
+        label: &str,
+        expected: &[u8; 32],
+    ) -> Result<Staging, Stop> {
+        let cancel = &self.inner.cancel;
+        self.publish(entry, EntryState::Verifying);
+        let staging = Staging::create(&self.layout.tmp_dir(), "bundle", cancel)
+            .map_err(|e| Stop::failed(format!("create the staging folder: {}", e.kind())))?;
+        let sha256 = stage_archive(source, &staging.path().join("archive"), cancel, &mut || {
+            self.seams.pause("bundle-copy-chunk")
+        })
+        .map_err(|e| match e {
+            StageError::Cancelled => Stop::Cancelled,
+            StageError::Missing => Stop::failed(missing(label)),
+            StageError::Unreadable(_) | StageError::NotAFile => {
+                Stop::failed(damaged(&format!("{label}: {e}")))
+            }
+            StageError::Local { .. } => Stop::failed(e.to_string()),
+        })?;
+        if sha256 != *expected {
+            return Err(Stop::failed(damaged(&format!(
+                "{label}: the bytes do not match the pinned hash"
+            ))));
+        }
+        Ok(staging)
+    }
+
+    /// The unpacked tree `dir` holds the files and bytes the bundle's manifest says.
+    // ADR-0516
+    fn check_count(&self, dir: &Path, expected: TreeCount, label: &str) -> Result<(), Stop> {
+        let count = tree_count(dir, &self.inner.cancel).map_err(|e| match e {
+            TreeError::Cancelled => Stop::Cancelled,
+            e => Stop::failed(format!("{label}: {e}")),
+        })?;
+        if count != expected {
+            return Err(Stop::failed(damaged(&format!(
+                "{label}: {} files and {} bytes unpacked, the manifest says {} and {}",
+                count.files, count.bytes, expected.files, expected.bytes
+            ))));
+        }
+        Ok(())
     }
 
     /// Renames `staged` to `dir`, first moving a stale `dir` into `.tmp/`: the rename never replaces.
@@ -1225,6 +1358,15 @@ impl Worker {
         };
         let mut needs_node = false;
         let (state, script) = match (node, tool) {
+            // ADR-0516: whatever Node's state, a bundled-only demand without its plugin lock is an incomplete install.
+            _ if demand.source == DemandSource::BundledOnly
+                && matches!(demand.lock, DemandLock::Missing) =>
+            {
+                let key = &demand.key;
+                tracing::warn!(plugin = %key.plugin(), adapter = %key.adapter(), "runtime adapter lock missing from this release");
+                let reason = missing("the plugin's runtime.lock.toml");
+                (EntryState::Failed { reason, url: None }, None)
+            }
             (EntryState::Unavailable { reason }, _) => (EntryState::Unavailable { reason }, None),
             (node, Some(tool)) if node.usable() => self.adapter_with(demand, &tool)?,
             // Node's job runs before any adapter's, so here it is failed.
@@ -1247,6 +1389,7 @@ impl Worker {
     ) -> Result<(EntryState, Option<PathBuf>), Cancelled> {
         let key = &demand.key;
         let (registry, adapter, lock_hash) = match &demand.lock {
+            // A bundled-only demand never gets here without its lock (`Worker::adapter`).
             DemandLock::Missing => {
                 let reason = NO_LOCK.to_owned();
                 return Ok((EntryState::Unavailable { reason }, None));
@@ -1263,7 +1406,12 @@ impl Worker {
             } => (registry, adapter, lock_hash),
         };
         // Node is usable only with a pinned host, so this always matches.
-        let HostState::Pinned { npm_host, .. } = &self.host else {
+        let HostState::Pinned {
+            npm_host,
+            key: platform,
+            ..
+        } = &self.host
+        else {
             let reason = "needs Node: none pinned for this host".to_owned();
             return Ok((EntryState::Failed { reason, url: None }, None));
         };
@@ -1289,7 +1437,50 @@ impl Worker {
                 return Ok((EntryState::Failed { reason, url: None }, None));
             }
         }
-        let installed = self.move_stale(&dir).and_then(|()| {
+        let installed = match (demand.source, &self.bundle) {
+            (DemandSource::MayDownload, _) => {
+                self.install_adapter(demand, registry, &want, tool, &dir)
+            }
+            (DemandSource::BundledOnly, Some(bundle)) => self
+                .copy_adapter(bundle, key, &want, platform, tool, &dir)
+                .map(|()| dir.clone()),
+            (DemandSource::BundledOnly, None) => Err(Stop::failed(missing("runtime/"))),
+        };
+        match installed {
+            Ok(path) => {
+                if demand.source == DemandSource::BundledOnly {
+                    tracing::info!(plugin = %key.plugin(), adapter = %key.adapter(), "runtime adapter from bundle");
+                }
+                let script = path.join(&adapter.bin);
+                Ok((EntryState::Ready { path }, Some(script)))
+            }
+            Err(Stop::Cancelled) => Err(Cancelled),
+            Err(Stop::Failed { reason, url }) => {
+                match demand.source {
+                    DemandSource::MayDownload => {
+                        tracing::warn!(plugin = %key.plugin(), adapter = %key.adapter(), "runtime adapter install failed: {reason}")
+                    }
+                    DemandSource::BundledOnly => {
+                        tracing::warn!(plugin = %key.plugin(), adapter = %key.adapter(), "runtime adapter bundle copy failed: {reason}")
+                    }
+                }
+                Ok((EntryState::Failed { reason, url }, None))
+            }
+        }
+    }
+
+    /// The download and offline npm install of one adapter into `dir`.
+    fn install_adapter(
+        &self,
+        demand: &RuntimeDemand,
+        registry: &Registry,
+        want: &AdapterWant<'_>,
+        tool: &NpmTool,
+        dir: &Path,
+    ) -> Result<PathBuf, Stop> {
+        let key = &demand.key;
+        let (adapter, npm_host, lock_hash) = (want.adapter, want.npm_host, want.lock_hash);
+        self.move_stale(dir).and_then(|()| {
             tracing::info!(plugin = %key.plugin(), adapter = %key.adapter(), "runtime adapter install started");
             let log_path = self.log_dir.join(log_file_name(key));
             let job = NpmJob {
@@ -1315,18 +1506,88 @@ impl Worker {
                     NpmError::Fetch(e) => Stop::fetch(e),
                     e => Stop::failed(e.to_string()),
                 })
-        });
-        match installed {
-            Ok(path) => {
-                let script = path.join(&adapter.bin);
-                Ok((EntryState::Ready { path }, Some(script)))
-            }
-            Err(Stop::Cancelled) => Err(Cancelled),
-            Err(Stop::Failed { reason, url }) => {
-                tracing::warn!(plugin = %key.plugin(), adapter = %key.adapter(), "runtime adapter install failed: {reason}");
-                Ok((EntryState::Failed { reason, url }, None))
-            }
+        })
+    }
+
+    /// One adapter from the release's bundle into `dir`: its manifest entry matched against this run first, the archive
+    /// staged and hashed against the manifest, unpacked from that staged copy only, its count and bytes compared, then
+    /// the ready marker the store writes itself.
+    // ADR-0516
+    fn copy_adapter(
+        &self,
+        bundle: &Path,
+        key: &RuntimeKey,
+        want: &AdapterWant<'_>,
+        platform: &str,
+        tool: &NpmTool,
+        dir: &Path,
+    ) -> Result<(), Stop> {
+        let cancel = &self.inner.cancel;
+        let manifest = BundleManifest::read(bundle).map_err(Stop::failed)?;
+        let entry = manifest.adapter(key).ok_or_else(|| {
+            Stop::failed(missing(&format!(
+                "adapter {}/{}",
+                key.plugin(),
+                key.adapter()
+            )))
+        })?;
+        let npm_host = want.npm_host.id();
+        if let Some(what) = entry.mismatch(
+            &manifest,
+            platform,
+            want.lock_hash,
+            want.adapter.omit_optional,
+            &npm_host,
+            &tool.node_version,
+        ) {
+            return Err(Stop::failed(mismatched(what)));
         }
+        // The file name, short enough for `shown`'s cut; the folders are `adapters/<plugin>/`.
+        let label = shown(entry.archive.rsplit('/').next().unwrap_or_default());
+        let staging = self.stage_bundled(
+            Entry::Adapter(key.clone()),
+            &bundle_path(bundle, &entry.archive),
+            &label,
+            &entry.sha256,
+        )?;
+        self.publish(Entry::Adapter(key.clone()), EntryState::Unpacking);
+        let unpacked = staging.path().join("adapter");
+        fs::create_dir(&unpacked)
+            .map_err(|e| Stop::failed(format!("create the staging folder: {}", e.kind())))?;
+        self.seams
+            .unpack(
+                ArchiveFormat::TarGz,
+                &staging.path().join("archive"),
+                &unpacked,
+                cancel,
+            )
+            .map_err(|e| match e {
+                UnpackError::Cancelled => Stop::Cancelled,
+                e => Stop::failed(format!("{label}: {e}")),
+            })?;
+        self.check_count(&unpacked, entry.tree.count, &label)?;
+        // ADR-0516: a missing entry script or a marker of its own is install damage, as a wrong count is.
+        if !unpacked.join(&want.adapter.bin).is_file() {
+            return Err(Stop::failed(damaged(&format!(
+                "{label} has no {}",
+                shown(&want.adapter.bin)
+            ))));
+        }
+        let marker = ReadyMarker::Adapter {
+            node_version: entry.node_version.clone(),
+            npm_version: entry.npm_version.clone(),
+            lock_hash: want.lock_hash.hex(),
+            omit_optional: want.adapter.omit_optional,
+            platform: npm_host,
+            written_at_ms: u64::try_from(now_epoch_ms()).unwrap_or(0),
+        };
+        write_marker(&unpacked, &marker).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                Stop::failed(damaged(&format!("{label} holds its own ready marker")))
+            }
+            kind => Stop::failed(format!("write the ready marker: {kind}")),
+        })?;
+        self.replace(&unpacked, dir)
     }
 
     /// Publishes an adapter's final state — unless a later `ensure` dropped it (then nothing), changed its demand, or
@@ -1511,7 +1772,7 @@ fn npm_version(npm_cli: &Path) -> Option<String> {
     .then(|| version.to_owned())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1603,6 +1864,7 @@ mod tests {
             installer: Arc::new(NoInstall),
             clock: Arc::new(SystemClock),
             parent_env: Vec::new(),
+            bundle: None,
         })
         .unwrap()
     }
@@ -1629,6 +1891,7 @@ mod tests {
                     key: key.clone(),
                     plugin_dir: dir.join("plugin"),
                     lock: DemandLock::Missing,
+                    source: DemandSource::MayDownload,
                 }]);
                 assert!(engram_dashboard_base::testing::wait_until(
                     Duration::from_secs(60),
