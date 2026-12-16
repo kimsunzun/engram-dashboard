@@ -47,7 +47,7 @@ export const INDEXING_CUE_DELAY_MS = 300
 /** The pause in typing after which the search term is sent — one read per settled term, not per key. */
 export const SEARCH_DELAY_MS = 200
 /**
- * Keys that are not an action: modifiers and mode switches (한/영 included). Not `Process` — an IME reports every composed key
+ * Keys that are not an action: modifiers and mode switches (the Korean/English toggle HangulMode included). Not `Process` — an IME reports every composed key
  * with it, so typing Korean elsewhere is an action.
  */
 const NON_ACTION_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'HangulMode', 'HanjaMode'])

@@ -1509,7 +1509,7 @@ describe('LibraryListPane — the pending New (T-216 (6))', () => {
     expect(calls('library.rename')).toEqual([])
   })
 
-  it("a mode key (한/영) or a held Enter's repeat on the list while Enter's rename is answered is no action — it opens nothing, and a refusal reopens the field", async () => {
+  it("a mode key (HangulMode) or a held Enter's repeat on the list while Enter's rename is answered is no action — it opens nothing, and a refusal reopens the field", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const renamed = gate<unknown>()
     let made = false
