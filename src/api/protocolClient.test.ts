@@ -2384,6 +2384,23 @@ describe('busCommand — one Command envelope, settled by its CommandReply', () 
     await expect(p).rejects.toThrow('INTERNAL: a command reply with no outcome')
   })
 
+  // ADR-0519: no outcome does not say the command was not applied — the no-answer class, never a refusal.
+  it.each([
+    ['no outcome', {}],
+    ['an empty outcome', { outcome: {} }],
+    ['an Err that is not an object', { outcome: { Err: 'refused' } }],
+  ])('a reply with %s rejects as OutcomeUnknownError with its text, not as a BusCommandError', async (_name, shape) => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.remove', { id: 'x' })
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id, ...shape } } })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
+    expect(err).not.toBeInstanceOf(BusCommandError)
+    expect((err as Error).message).toBe('INTERNAL: a command reply with no outcome')
+  })
+
   it('a reply without a request_id wakes nothing and is logged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const t = new MockTransport()

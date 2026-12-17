@@ -7,7 +7,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SHOW_AFTER_MS, type RunResult } from '../../components/ui/daemonWait'
+import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
+import { ko } from '../../i18n/ko'
 import { useViewStore, type CachedView } from '../../store/viewStore'
 import { askedLeave, confirmLeave, register, type CardPatch, type Registration, type SaveResult } from './leaveCheck'
 import LeavePrompt from './LeavePrompt'
@@ -257,8 +259,12 @@ describe('LeavePrompt — [Save]', () => {
   })
 
   it.each([
-    ['refused', { outcome: 'failed', message: 'relay: not a URL' } as SaveResult, 'relay: not a URL'],
-    ['not answered', { outcome: 'noAnswer', label: en.pcLink.noAnswerMethods } as SaveResult, en.pcLink.noAnswerMethods],
+    [
+      'refused',
+      { outcome: 'failed', refusal: { code: 'INVALID_ARGUMENT', detail: 'relay: not a URL', tag: 'methods' } } as SaveResult,
+      `${en.pcLink.refusedSetting} ${en.pcLink.refusalCheckValue} relay: not a URL`,
+    ],
+    ['not answered', { outcome: 'noAnswer', label: 'pcLink.noAnswerMethods' } as SaveResult, en.pcLink.noAnswerMethods],
   ])('a save %s stops the leave: the prompt stays with its text and only [Cancel], focus on [Cancel], later saves not sent', async (_n, result, text) => {
     const a = panel({ patch: { relay: 'x' }, save: async () => result })
     const b = panel({ patch: { port: '47200' } })
@@ -407,9 +413,9 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     // Away from [Cancel], where the prompt opened it, so the stop's move is seen.
     act(() => button('save').focus())
     expect(document.activeElement).toBe(button('save'))
-    await runB.resolve({ outcome: 'failed', message: 'b refused' })
+    await runB.resolve({ outcome: 'failed', refusal: { detail: 'b refused' } })
     expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
-    await runA.resolve({ outcome: 'noAnswer', message: 'deadline', label: en.pcLink.noAnswerName })
+    await runA.resolve({ outcome: 'noAnswer', label: 'pcLink.noAnswerName' })
     const error = screen.getByTestId('leave-prompt-error')
     expect([...error.querySelectorAll('p')].map(p => p.textContent)).toEqual([en.pcLink.noAnswerName, en.pcLink.andMore.replace('{count}', '1')])
     expect(switchTab).toHaveBeenCalledWith('main', 'v2')
@@ -422,18 +428,62 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     const late = deferred<RunResult>()
     mount('s1', panel({ runs: [early.promise, late.promise] }).reg)
     await leave(['s1'])
-    await late.resolve({ outcome: 'failed', message: 'late' })
-    await early.resolve({ outcome: 'failed', message: 'early' })
-    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe('early')
+    await late.resolve({ outcome: 'failed', refusal: { detail: 'late' } })
+    await early.resolve({ outcome: 'failed', refusal: { detail: 'early' } })
+    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe(`${en.pcLink.refusedOther} early`)
   })
 
   it('a stopped prompt stays when its panel goes — its text may be the only place the outcome shows', async () => {
     const run = deferred<RunResult>()
     const unregister = register('s1', panel({ runs: [run.promise] }).reg)
     const asked = await leave(['s1'])
-    await run.resolve({ outcome: 'failed', message: 'refused' })
+    await run.resolve({ outcome: 'failed', refusal: { detail: 'refused' } })
     await act(async () => unregister())
-    expect(screen.getByTestId('leave-prompt-error').textContent).toBe('refused')
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(`${en.pcLink.refusedOther} refused`)
     expect(asked.result()).toBeUndefined()
+  })
+
+  // ADR-0519 · ADR-0373: the stopped prompt keeps the outcome as data, so a language switch re-words it.
+  it.each([
+    [
+      'a refusal',
+      { outcome: 'failed', refusal: { code: 'INTERNAL', detail: 'disk full', tag: 'remove' } } as RunResult,
+      `${en.pcLink.refusedRemove} ${en.pcLink.refusalTryAgain} disk full`,
+      `${ko.pcLink.refusedRemove} ${ko.pcLink.refusalTryAgain} disk full`,
+    ],
+    ['a caller line', { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' } as RunResult, en.pcLink.noAnswerChange, ko.pcLink.noAnswerChange],
+  ])('a language switch re-words a stopped prompt showing %s', async (_name, result, english, korean) => {
+    const run = deferred<RunResult>()
+    mount('s1', panel({ runs: [run.promise] }).reg)
+    await leave(['s1'])
+    await run.resolve(result)
+    const line = () => screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent
+    expect(line()).toBe(english)
+    try {
+      act(() => {
+        setLanguage('ko')
+      })
+      expect(line()).toBe(korean)
+    } finally {
+      act(() => {
+        setLanguage('en')
+      })
+    }
+    expect(line()).toBe(english)
+  })
+
+  it.each([
+    ['an approval used up wins over the not-found line', { reason: 'applied_failed' }, `${en.pcLink.refusedAppliedFailed} applying failed`],
+    ['any other not-found refusal shows the not-found line', undefined, en.pcLink.noLongerWaiting],
+  ])('a stopped answer run: %s', async (_name, args, text) => {
+    const run = deferred<RunResult>()
+    mount('s1', panel({ runs: [run.promise] }).reg)
+    await leave(['s1'])
+    await run.resolve({
+      outcome: 'failed',
+      refusal: { code: 'NOT_FOUND', ...(args ? { args } : {}), detail: 'applying failed', tag: 'answer' },
+      label: 'pcLink.noLongerWaiting',
+    })
+    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe(text)
   })
 })

@@ -488,6 +488,29 @@ export const en = {
     // When Engram found nothing left to act on (`NOT_FOUND`) — not a failure.
     noLongerWaiting: 'This request is no longer waiting.',
     ignoreGone: 'That PC is no longer in the list.',
+    // ADR-0519: a refused command's line — the head says which action did not happen (by operation), the action what to do (by the
+    //   daemon's code and reason); the daemon's detail follows as the cause (`refusalLine` in `pcLink/peerUi.tsx`).
+    refusedAdd: 'Couldn’t add the PC.',
+    refusedRedial: 'Couldn’t try again.',
+    refusedAddCancel: 'Couldn’t cancel adding the PC.',
+    refusedRename: 'Couldn’t rename the PC. Nothing was changed.',
+    refusedSetAddress: 'Couldn’t change the address.',
+    refusedSetAddressAfterRename: 'The name was saved, but the address couldn’t be changed.',
+    refusedRemove: 'Couldn’t remove the PC.',
+    refusedSetting: 'Couldn’t change the setting.',
+    refusedAnswer: 'Couldn’t send your answer.',
+    refusedIgnore: 'Couldn’t ignore the PC.',
+    refusedNewKey: 'Couldn’t make a new ID key.',
+    refusedOther: 'Couldn’t finish that.',
+    refusedAppliedFailed: 'Your approval was recorded, but the change couldn’t be applied.',
+    reaskedAsked: 'Nothing was changed — this request would now do something else, so it was asked again.',
+    reaskedPending: 'Nothing was changed — the same change is already waiting as another request.',
+    reaskedNotAsked: 'Nothing was changed — this request would now do something else, and it couldn’t be asked again.',
+    refusalLinkOff: 'Turn on “Connect with other PCs” and a connection method, then try again.',
+    refusalLinkDown: 'PC connection isn’t running right now.',
+    refusalCheckValue: 'Check the value and try again.',
+    refusalNotListed: 'It’s no longer in the list.',
+    refusalTryAgain: 'Try again.',
   },
   // ADR-0394: the PC link's words (the PC connection tab, its dialogs and main's approval popup). Names, IDs and other text that come from
   //   the daemon or an agent are placed into these as values only.
@@ -542,7 +565,6 @@ export const en = {
     startedFresh: 'This PC’s ID is now {id}. Add the PCs you want to connect to here, then add this PC’s new ID on each of them.',
     networkMoved: 'Applied — these settings had changed since the request and were replaced: {fields}',
     done: 'Done',
-    failed: 'Failed: {message}',
     endpointError: 'Connection error: {error}',
     stateNotStarted: 'PC connection has not started.',
     stateNoIdentity: 'This PC has no ID yet.',

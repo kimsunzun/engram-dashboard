@@ -27,7 +27,7 @@ import { Modal } from '../../../components/ui/Modal'
 import { usePeerStore } from '../../../store/peerStore'
 import { DialogField, PlainButton } from './ConfirmDialog'
 import { pcNameError } from './pcName'
-import { Btn, groupId, input, muted, NoticeLine, Outside, Sentence, type Notice } from './peerUi'
+import { Btn, groupId, input, muted, NoticeLine, Outside, peerCall, Sentence, type Notice } from './peerUi'
 
 /**
  * A field's value: what the person typed, else the saved value (`null` = the PC is gone). Typed text whose word equals the saved
@@ -112,11 +112,19 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
       async () => {
         setRefusal(undefined)
         setReadFailed(false)
-        if (newName !== undefined) await runAsHuman('peers.rename', { id, name: newName })
-        if (newAddress !== undefined) await runAsHuman('peers.setAddress', { id, address: newAddress })
+        // ADR-0519: an address refused after the rename landed says the name was saved.
+        let renamed = false
+        if (newName !== undefined) {
+          await peerCall('rename', () => runAsHuman('peers.rename', { id, name: newName }))
+          renamed = true
+        }
+        if (newAddress !== undefined) {
+          const op = renamed ? 'setAddressAfterRename' : 'setAddress'
+          await peerCall(op, () => runAsHuman('peers.setAddress', { id, address: newAddress }))
+        }
       },
       'save',
-      { noAnswerLabel: t('pcLink.noAnswerChange') },
+      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
     if ('ok' in result) {

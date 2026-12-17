@@ -46,7 +46,8 @@ vi.mock('./PcDialogs', () => ({ PcDialogHost: () => null }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { useModalLayer } from '../../../components/ui/modalStack'
-import { t } from '../../../i18n'
+import { setLanguage, t } from '../../../i18n'
+import { en } from '../../../i18n/en'
 import { usePeerStore } from '../../../store/peerStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import ApprovalPopup from './ApprovalPopup'
@@ -420,8 +421,58 @@ describe('answers', () => {
       return {}
     })
     await click(inPopup().getByTestId('peers-deny'))
-    expect(inPopup().getByRole('status').textContent).toContain('NOT_FOUND')
+    expect(inPopup().getByRole('status').textContent).toBe(`${t('pcLink.refusedAnswer')} NOT_FOUND`)
     expect(popup()).not.toBeNull()
+  })
+})
+
+// ADR-0519: what a refused answer says — from the daemon's code and reason, worded at render.
+describe('a refused answer', () => {
+  async function refusedWith(error: unknown) {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.approve') throw error
+      return name === 'peer.list' ? usePeerStore.getState().state : {}
+    })
+    await click(inPopup().getByTestId('peers-approve'))
+    return inPopup().getByRole('status')
+  }
+  const appliedFailed = (code: string) =>
+    new BusCommandError({ code, message: 'the request was approved and is used up, but applying it failed: x', args: { reason: 'applied_failed' } })
+
+  it.each(['NOT_FOUND', 'INTERNAL', 'CONFLICT'])(
+    'an approval used up whose apply failed (%s) says it was recorded and not applied — no other line, no action',
+    async code => {
+      const status = await refusedWith(appliedFailed(code))
+      expect(status.textContent).toBe(`${t('pcLink.refusedAppliedFailed')} the request was approved and is used up, but applying it failed: x`)
+    },
+  )
+
+  it.each([
+    ['asked', 'pcLink.reaskedAsked'],
+    ['pending', 'pcLink.reaskedPending'],
+    ['not_asked', 'pcLink.reaskedNotAsked'],
+  ] as const)('a re-asked request (%s) says nothing was changed and why', async (reask, key) => {
+    const status = await refusedWith(new BusCommandError({ code: 'CONFLICT', message: 'asked again', args: { reason: 'reasked', reask, request: 'r9' } }))
+    expect(status.textContent).toBe(`${t(key)} asked again`)
+  })
+
+  it('a language switch re-words the kept refusal; the cause stays as the daemon wrote it', async () => {
+    const status = await refusedWith(new BusCommandError({ code: 'INTERNAL', message: 'could not save the decision' }))
+    expect(status.textContent).toBe(`${t('pcLink.refusedAnswer')} ${t('pcLink.refusalTryAgain')} could not save the decision`)
+    try {
+      act(() => {
+        setLanguage('ko')
+      })
+      expect(inPopup().getByRole('status').textContent).toBe(`${t('pcLink.refusedAnswer')} ${t('pcLink.refusalTryAgain')} could not save the decision`)
+      expect(t('pcLink.refusedAnswer')).not.toBe(en.pcLink.refusedAnswer)
+    } finally {
+      act(() => {
+        setLanguage('en')
+      })
+    }
   })
 })
 

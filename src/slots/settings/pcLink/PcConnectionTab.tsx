@@ -77,6 +77,7 @@ import {
   NoticeLine,
   OnlineWord,
   Outside,
+  peerCall,
   RequestList,
   row,
   section,
@@ -92,11 +93,12 @@ import {
   type Ghost,
   type MoveClock,
   type Notice,
+  type PeerOp,
 } from './peerUi'
 
 /** Where a notice shows — next to what was acted on. */
 type Scope = 'switch' | 'requests' | 'system' | 'my' | 'key' | 'knocks'
-type Act = (scope: Scope | null, id: string, args?: Record<string, unknown>, on?: ActOn) => Promise<Done | null>
+type Act = (scope: Scope | null, op: PeerOp, id: string, args: Record<string, unknown> | undefined, on: ActOn) => Promise<Done | null>
 
 /**
  * Calls `clear` when `requests` lists one the last render did not while the request the section's line is about (`about`) is no
@@ -216,7 +218,7 @@ function PcConnectionTab({ viewId, slotId, scope }: SettingsPanelProps & { scope
   useRevealNew(systemRef, system)
   useClearOnNew(system, () => lineAbout.current.system, () => setNotice('system', undefined))
 
-  const run = (id: string, args: Record<string, unknown>, on: ActOn) => act(null, id, args, on)
+  const run = (op: PeerOp, id: string, args: Record<string, unknown>, on: ActOn) => act(null, op, id, args, on)
 
   return (
     <MoveClockContext.Provider value={moveClock}>
@@ -448,7 +450,7 @@ function useMethodsCard(network: PeerStateNetwork | null, act: Act): MethodsCard
   }, [clean, line])
 
   const send = async (fields: CardPatch): Promise<SaveResult> => {
-    const done = await act(null, 'peers.setNetwork', fields, {
+    const done = await act(null, 'methods', 'peers.setNetwork', fields, {
       wait,
       noAnswer: 'pcLink.noAnswerMethods',
       admitted: () => setLine(undefined),
@@ -458,8 +460,8 @@ function useMethodsCard(network: PeerStateNetwork | null, act: Act): MethodsCard
     if (done === null) return { outcome: 'failed' }
     if (done.outcome === 'ok') return { outcome: 'ok' }
     setLine(done.notice)
-    if (done.outcome === 'noAnswer') return { outcome: 'noAnswer', label: t('pcLink.noAnswerMethods') }
-    return done.notice.kind === 'failed' ? { outcome: 'failed', message: done.notice.message } : { outcome: 'failed' }
+    if (done.outcome === 'noAnswer') return { outcome: 'noAnswer', label: 'pcLink.noAnswerMethods' }
+    return done.notice.kind === 'failed' ? { outcome: 'failed', refusal: done.notice.refusal } : { outcome: 'failed' }
   }
 
   return {
@@ -646,7 +648,7 @@ function SwitchSection({ state, held, act, notice }: { state: PeerState; held: b
             busy={wait.waiting}
             held={held}
             testId="pc-switch"
-            onChange={on => void act('switch', 'peers.setNetwork', { enabled: on }, { wait, noAnswer: 'pcLink.noAnswerSwitch' })}
+            onChange={on => void act('switch', 'networkSwitch', 'peers.setNetwork', { enabled: on }, { wait, noAnswer: 'pcLink.noAnswerSwitch' })}
           />
           <strong id={labelId} style={{ fontSize: 13 }}>
             {t('pcLink.switch')}
@@ -705,7 +707,7 @@ function NameRow({ network, effective, act }: { network: PeerStateNetwork; effec
       return
     }
     if (pcNameError(name) !== null) return
-    void act(null, 'peers.setNetwork', { lan_name: name }, { wait, noAnswer: 'pcLink.noAnswerName', admitted: () => setKept(null) }).then(done => {
+    void act(null, 'lanName', 'peers.setNetwork', { lan_name: name }, { wait, noAnswer: 'pcLink.noAnswerName', admitted: () => setKept(null) }).then(done => {
       if (done === null) return
       if (done.outcome === 'ok') {
         setText(null)
@@ -1009,7 +1011,7 @@ function RemoveGuards({
           async () => {
             line.current(undefined)
             try {
-              const answer = await runAsHuman('peers.remove', { id })
+              const answer = await peerCall('remove', () => runAsHuman('peers.remove', { id }))
               saved = (answer as { saved?: unknown } | null)?.saved !== false
             } catch (e) {
               notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
@@ -1017,7 +1019,7 @@ function RemoveGuards({
             }
           },
           undefined,
-          { noAnswerLabel: t('pcLink.noAnswerChange'), notFoundLabel: t('pcLink.ignoreGone') },
+          { noAnswerLabel: 'pcLink.noAnswerChange', notFoundLabel: 'pcLink.ignoreGone' },
         )
         .then(result => {
           if ('busy' in result) return
@@ -1315,7 +1317,7 @@ function KnockRow({
         testId="pc-knock-ignore"
         off={wait.waiting}
         onClick={() =>
-          void act('knocks', 'peers.ignore', { id: k.id }, { wait, noAnswer: 'pcLink.noAnswerIgnore', notFound: 'pcLink.ignoreGone' })
+          void act('knocks', 'ignore', 'peers.ignore', { id: k.id }, { wait, noAnswer: 'pcLink.noAnswerIgnore', notFound: 'pcLink.ignoreGone' })
         }
       >
         <WaitLabel wait={wait} label={t('pcLink.ignore')} busyLabel={t('pcLink.ignoring')} />
@@ -1466,7 +1468,7 @@ function NewKeyRow({
   }, [asking])
   const close = () => setAsking(false)
   const make = async () => {
-    const done = await act(null, 'peers.regenerateKey', undefined, {
+    const done = await act(null, 'newKey', 'peers.regenerateKey', undefined, {
       wait,
       noAnswer: 'pcLink.noAnswerNewKey',
       admitted: () => setNotice('key', undefined),

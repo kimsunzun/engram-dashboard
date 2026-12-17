@@ -9,7 +9,7 @@ import { BusCommandError, CommandDeadlineError, OutcomeUnknownError, PEER_COMMAN
 import { ProtocolClient } from '../../api/protocolClient'
 import { SHELL_SENT_OUTCOME_UNKNOWN } from '../../api/tauriTransport'
 import type { InboundMessage, Transport } from '../../api/transport'
-import { useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type WaitResult } from './daemonWait'
+import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type WaitResult } from './daemonWait'
 
 /** A promise the test settles by hand. */
 function deferred<T = unknown>() {
@@ -181,10 +181,10 @@ describe('useDaemonWait — outcomes', () => {
     await expect(p).resolves.toEqual({ noAnswer: true })
   })
 
-  it('a refusal is failed with its message, and the group is free again', async () => {
+  it('a refusal is failed with its code and detail, and the group is free again', async () => {
     const { result } = renderHook(() => useDaemonWait())
     const p = start(() => result.current, () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'no such request' })))
-    await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: 'NOT_FOUND: no such request' } })
+    await expect(p).resolves.toStrictEqual({ failed: { kind: 'failed', refusal: { code: 'NOT_FOUND', detail: 'no such request' } } })
     await act(async () => {})
     expect(result.current.waiting).toBe(false)
   })
@@ -199,7 +199,43 @@ describe('useDaemonWait — outcomes', () => {
     const { result } = renderHook(() => useDaemonWait())
     const unsent = 'daemon disconnected — command not sent (safe to resend)'
     const p = start(() => result.current, () => Promise.reject(unsent))
-    await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: unsent } })
+    await expect(p).resolves.toStrictEqual({ failed: { kind: 'failed', refusal: { detail: unsent } } })
+  })
+
+  it('a refusal is logged once when it comes, prefixed with the tag its rejection carries', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { result, unmount } = renderHook(() => useDaemonWait())
+    const refused = Object.assign(new BusCommandError({ code: 'INTERNAL', message: 'disk\nfull' }), { tag: 'remove' })
+    const p = start(() => result.current, () => Promise.reject(refused))
+    await expect(p).resolves.toStrictEqual({ failed: { kind: 'failed', refusal: { code: 'INTERNAL', detail: 'disk\nfull', tag: 'remove' } } })
+    unmount()
+    await act(async () => {})
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith('[remove] refused:', JSON.stringify('INTERNAL: disk\nfull'))
+  })
+
+  it('an untagged refusal is logged under the wait itself, without a code when it has none', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { result } = renderHook(() => useDaemonWait())
+    await start(() => result.current, () => Promise.reject(new Error('not connected')))
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith('[daemonWait] refused:', JSON.stringify('not connected'))
+  })
+})
+
+describe('refusalOf', () => {
+  it('a daemon refusal: its code, its arguments, its text without the code prefix and its tag', () => {
+    const e = Object.assign(new BusCommandError({ code: 'CONFLICT', message: 'off', args: { reason: 'link_off' } }), { tag: 'add' })
+    expect(refusalOf(e)).toStrictEqual({ code: 'CONFLICT', args: { reason: 'link_off' }, detail: 'off', tag: 'add' })
+  })
+
+  it('a daemon refusal with no arguments and no tag carries neither', () => {
+    expect(refusalOf(new BusCommandError({ code: 'INTERNAL', message: 'x' }))).toStrictEqual({ code: 'INTERNAL', detail: 'x' })
+  })
+
+  it('any other rejection: its text as the detail, no code — a coded-looking text stays as it is', () => {
+    expect(refusalOf(Object.assign(new Error('INTERNAL: boom'), { tag: 'remove' }))).toStrictEqual({ detail: 'INTERNAL: boom', tag: 'remove' })
+    expect(refusalOf('not sent')).toStrictEqual({ detail: 'not sent' })
   })
 })
 
@@ -250,7 +286,7 @@ describe('useDaemonWait over the real peerCommand deadline', () => {
     expect(result.current.waiting).toBe(true)
     const notConnected = 'not connected to the daemon — no commands are taken now (the caller decides when to retry)'
     await act(async () => send.reject(notConnected))
-    await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: notConnected } })
+    await expect(p).resolves.toStrictEqual({ failed: { kind: 'failed', refusal: { detail: notConnected } } })
   })
 
   it('a daemon TIMEOUT settles its RPC at once, before the client deadline', async () => {
@@ -344,8 +380,9 @@ describe('WaitButton — the label', () => {
     unmount()
     await act(async () => answer.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' })))
     expect(onOutcome).not.toHaveBeenCalled()
+    // ADR-0519: the refusal's own line, once — not again as a late outcome.
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[daemonWait] outcome after its control unmounted:', 'failed', JSON.stringify('CONFLICT: x'))
+    expect(warn).toHaveBeenCalledWith('[daemonWait] refused:', JSON.stringify('CONFLICT: x'))
   })
 
   it('a button unmounted while its group stays mounted does not call onOutcome, and logs the outcome once', async () => {
@@ -394,7 +431,8 @@ describe('WaitButton — the label', () => {
     act(() => {
       fireEvent.click(screen.getByTestId('save'))
     })
-    answer.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' }))
+    // No answer: a refusal is logged when it comes (`run`), so only a late no-answer is the button's to log.
+    answer.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS))
     // The hook settles (leaving the scope) while mounted; the button's continuation is queued after that.
     for (let i = 0; scope.inFlight().length > 0; i++) {
       if (i === 50) throw new Error('the run never settled')
@@ -404,7 +442,11 @@ describe('WaitButton — the label', () => {
     await act(async () => {})
     expect(onOutcome).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[daemonWait] outcome after its button unmounted:', 'failed', JSON.stringify('CONFLICT: x'))
+    expect(warn).toHaveBeenCalledWith(
+      '[daemonWait] outcome after its button unmounted:',
+      'noAnswer',
+      JSON.stringify(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS).message),
+    )
   })
 
   it('a press while the group waits sends nothing', async () => {
@@ -448,32 +490,32 @@ describe('WaitScope — what a leave waits on', () => {
     expect(scope.inFlight()).toHaveLength(0)
   })
 
-  const labels = { noAnswerLabel: 'No answer line', notFoundLabel: 'Gone line' }
+  const labels = { noAnswerLabel: 'pcLink.noAnswerChange', notFoundLabel: 'pcLink.ignoreGone' } as const
   it.each([
     ['ok', () => Promise.resolve('x'), labels, { outcome: 'ok' }],
     [
-      'failed: its message, no label',
+      'failed: its refusal, no label',
       () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' })),
       labels,
-      { outcome: 'failed', message: 'CONFLICT: x' },
+      { outcome: 'failed', refusal: { code: 'CONFLICT', detail: 'x' } },
     ],
     [
       'NOT_FOUND with a not-found line: that line as its label',
       () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
       labels,
-      { outcome: 'failed', message: 'NOT_FOUND: gone', label: 'Gone line' },
+      { outcome: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' }, label: 'pcLink.ignoreGone' },
     ],
     [
       'NOT_FOUND without a not-found line: no label',
       () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
-      { noAnswerLabel: 'No answer line' },
-      { outcome: 'failed', message: 'NOT_FOUND: gone' },
+      { noAnswerLabel: 'pcLink.noAnswerChange' },
+      { outcome: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' } },
     ],
     [
       'no answer: its no-answer line as its label',
       () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
       labels,
-      { outcome: 'noAnswer', label: 'No answer line' },
+      { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' },
     ],
     [
       'no answer without a line: no label',
@@ -511,9 +553,10 @@ describe('after unmount', () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(scope.inFlight()).toHaveLength(1)
     const open = scope.inFlight()[0]
-    answer.reject(new BusCommandError({ code: 'CONFLICT', message: 'refused' }))
-    await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: 'CONFLICT: refused' } })
-    await expect(open).resolves.toStrictEqual({ outcome: 'failed', message: 'CONFLICT: refused' })
+    // No answer — the outcome the unmount log would report, were the owner not showing it.
+    answer.reject(new CommandDeadlineError('peer.ignore', PEER_COMMAND_DEADLINE_MS))
+    await expect(p).resolves.toStrictEqual({ noAnswer: true })
+    await expect(open).resolves.toStrictEqual({ outcome: 'noAnswer' })
     expect(scope.inFlight()).toHaveLength(0)
     expect(warn).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
@@ -546,7 +589,8 @@ describe('after unmount', () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(scope.inFlight()).toHaveLength(0)
     answer.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' }))
-    await expect(p).resolves.toEqual({ failed: { kind: 'failed', message: 'NOT_FOUND: gone' } })
-    expect(warn).toHaveBeenCalledWith('[daemonWait] outcome after its control unmounted:', 'failed', JSON.stringify('NOT_FOUND: gone'))
+    await expect(p).resolves.toStrictEqual({ failed: { kind: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' } } })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith('[daemonWait] refused:', JSON.stringify('NOT_FOUND: gone'))
   })
 })

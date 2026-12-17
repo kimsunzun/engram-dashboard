@@ -349,7 +349,7 @@ describe('waiting for the new PC', () => {
     await advance(CONNECT_WAIT_MS)
     await pastHold()
     await click(screen.getByTestId('pc-add-retry'))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'NOT_FOUND: no trusted PC has the ID' }))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRedial')} ${t('pcLink.refusalNotListed')} no trusted PC has the ID`)
     expect(screen.getByTestId('pc-add-retry')).toBeTruthy()
   })
 
@@ -396,6 +396,18 @@ describe('[Cancel] while connecting', () => {
     expect(seam.closed).toBe(0)
     await click(screen.getByTestId('pc-add-close'))
     expect(seam.closed).toBe(1)
+  })
+
+  it('any other refusal says the cancel did not happen, with the action and the cause, and offers [Close]', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    daemon.answers['peer.remove'] = refusal('INTERNAL', 'could not save the list')
+    await connecting()
+    await pastHold()
+    await click(screen.getByTestId('pc-add-cancel'))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAddCancel')} ${t('pcLink.refusalTryAgain')} could not save the list`)
+    expect(screen.getByTestId('pc-add-close')).toBeTruthy()
+    // ADR-0519: logged once, by the wait that ran it, under the operation's tag.
+    expect(warn.mock.calls.filter(call => String(call[0]).includes('refused'))).toEqual([['[addCancel] refused:', JSON.stringify('INTERNAL: could not save the list')]])
   })
 })
 
@@ -473,9 +485,19 @@ describe("the daemon's refusals", () => {
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await pastHold()
     await click(screen.getByTestId('pc-add-submit'))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'INVALID_ARGUMENT: name: too long' }))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAdd')} ${t('pcLink.refusalCheckValue')} name: too long`)
     expect((screen.getByTestId('pc-add-name') as HTMLInputElement).readOnly).toBe(false)
     expect(seam.closed).toBe(0)
+  })
+
+  it('a refusal because the link is off says to turn it on', async () => {
+    daemon.answers['peer.add'] = () => {
+      throw new BusCommandError({ code: 'CONFLICT', message: 'the peer link is off', args: { reason: 'link_off' } })
+    }
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    await pastHold()
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAdd')} ${t('pcLink.refusalLinkOff')} the peer link is off`)
   })
 
   it('after a refusal [Add] waits out the hold again and the focus is on the ID field — a press at once sends nothing', async () => {

@@ -5,8 +5,11 @@
 //   so an action of several RPCs gives each its full wait while the group stays locked across all of them. An action whose RPCs carry no
 //   deadline waits as long as they do.
 // ★No answer is not a failure★: an outcome-unknown rejection (`OutcomeUnknownError` — a deadline, a connection lost after the send, the
-//   shell's sent-without-reply) or the daemon's `TIMEOUT` / `OUTCOME_UNKNOWN` ends the action as `noAnswer` (the command may have been
-//   applied); any other rejection is `failed`. The caller shows its own line for either and turns its controls back on.
+//   shell's sent-without-reply, a reply with no outcome) or the daemon's `TIMEOUT` / `OUTCOME_UNKNOWN` ends the action as `noAnswer` (the
+//   command may have been applied); any other rejection is `failed`, carried as a neutral [`Refusal`]. The caller shows its own line for
+//   either and turns its controls back on.
+// ADR-0519: ★a refusal is logged once, here★ — when it comes, by every run (`[<tag>] refused: …`, the tag the rejection carries); the
+//   unmount log adds only what was not logged (a late success or no answer).
 // ★After unmount nothing is shown★: the label timer clears and the run leaves its `WaitScope`; the outcome, when it comes, is only logged —
 //   an accepted exception to `docs/reference/failure-reporting-conventions.md` rule a, recorded there. `WaitButton` likewise never hands an
 //   outcome to `onOutcome` once it has unmounted. The one opt-in exception is [`DaemonWaitOptions.shownWhile`]: a control whose outcome
@@ -17,13 +20,22 @@ import { createContext, useCallback, useContext, useEffect, useId, useRef, useSt
 import { LoaderCircle } from 'lucide-react'
 
 import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
+import type { PlainKey } from '../../i18n'
 import './loading-panel.css' // The rotation keyframes (always spins, even under reduced-motion · e-ink).
 
 /** How long a run waits before its button shows the caller's "<Verb>ing…" label with a spinner — under it nothing changes but the lock. */
 export const SHOW_AFTER_MS = 1000
 
-/** What a failed run carries — the shape of the PC link's failed notice. */
-export type WaitFailure = { kind: 'failed'; message: string }
+/**
+ * A refused command, kept as data for its reader to word at render (ADR-0373). `code` / `args` = the daemon's refusal
+ * (`BusCommandError`), absent for any other rejection; `detail` = its text without the `CODE: ` prefix; `tag` = the word the caller
+ * tagged the rejection with at the command call (a `tag` property on it), which the reader knows and this piece does not.
+ */
+// ADR-0519
+export type Refusal = { code?: string; args?: Record<string, unknown>; detail: string; tag?: string }
+
+/** What a failed run carries: the refusal, for the caller to word. */
+export type WaitFailure = { kind: 'failed'; refusal: Refusal }
 
 /** How `run` ended. `busy` = the group was already waiting, so nothing was called. */
 export type WaitResult<T> = { ok: T } | { failed: WaitFailure } | { noAnswer: true } | { busy: true }
@@ -32,16 +44,16 @@ export type WaitResult<T> = { ok: T } | { failed: WaitFailure } | { noAnswer: tr
 export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
 
 /**
- * What an admitted run settles with in its [`WaitScope`] — what a leave waiting on [`WaitScope.inFlight`] reads and shows: `label`
- * when set, else `message`. `message` = a failure's text; `label` = the caller's line for the outcome ([`RunLabels`]) — its no-answer
+ * What an admitted run settles with in its [`WaitScope`] — what a leave waiting on [`WaitScope.inFlight`] reads and shows, worded at
+ * render. `refusal` = a failure's [`Refusal`]; `label` = the key of the caller's line for the outcome ([`RunLabels`]) — its no-answer
  * line on `noAnswer`, its not-found line on a `NOT_FOUND` failure, none on any other failure.
  */
-export type RunResult = { outcome: WaitOutcome; message?: string; label?: string }
+export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: PlainKey }
 
-/** The caller's lines a run settles with in its scope, as worded when the run starts. */
+/** The keys of the caller's lines a run settles with in its scope — keys, so a language switch re-words them (ADR-0373). */
 export interface RunLabels {
-  noAnswerLabel?: string
-  notFoundLabel?: string
+  noAnswerLabel?: PlainKey
+  notFoundLabel?: PlainKey
 }
 
 /** The daemon's answers that leave the outcome unknown (`engram-dashboard-command` `ErrorCode`). */
@@ -55,13 +67,34 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** The [`Refusal`] a rejection carries. */
+export function refusalOf(e: unknown): Refusal {
+  const tag = typeof e === 'object' && e !== null && typeof (e as { tag?: unknown }).tag === 'string' ? (e as { tag: string }).tag : undefined
+  const refusal: Refusal = { detail: messageOf(e) }
+  if (e instanceof BusCommandError) {
+    const prefix = `${e.code}: `
+    refusal.code = e.code
+    if (e.args !== null) refusal.args = e.args
+    if (e.message.startsWith(prefix)) refusal.detail = e.message.slice(prefix.length)
+  }
+  if (tag !== undefined) refusal.tag = tag
+  return refusal
+}
+
+/** The one console line of a refusal (module head). The text is outside text, so it is quoted. */
+function logRefusal(refusal: Refusal): void {
+  const text = refusal.code === undefined ? refusal.detail : `${refusal.code}: ${refusal.detail}`
+  console.warn(`[${refusal.tag ?? 'daemonWait'}] refused:`, JSON.stringify(text))
+}
+
 /** What a settled run reads as in its scope — the label set by outcome. */
-function runResult(result: WaitResult<unknown>, error: unknown, labels: RunLabels | undefined): RunResult {
+function runResult(result: Exclude<WaitResult<unknown>, { busy: true }>, labels: RunLabels | undefined): RunResult {
   if ('ok' in result) return { outcome: 'ok' }
   if ('noAnswer' in result) return labels?.noAnswerLabel === undefined ? { outcome: 'noAnswer' } : { outcome: 'noAnswer', label: labels.noAnswerLabel }
-  const message = 'failed' in result ? result.failed.message : ''
-  const notFound = error instanceof BusCommandError && error.code === 'NOT_FOUND'
-  return notFound && labels?.notFoundLabel !== undefined ? { outcome: 'failed', message, label: labels.notFoundLabel } : { outcome: 'failed', message }
+  const refusal = result.failed.refusal
+  return refusal.code === 'NOT_FOUND' && labels?.notFoundLabel !== undefined
+    ? { outcome: 'failed', refusal, label: labels.notFoundLabel }
+    : { outcome: 'failed', refusal }
 }
 
 /**
@@ -118,11 +151,11 @@ type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<RunResul
  */
 const settled = new WeakMap<object, { cause: unknown; logged: boolean }>()
 
+/** A late outcome's line — not a refusal, which `run` logged when it came. */
 function logLate(where: string, result: WaitResult<unknown>, error?: unknown): void {
   if ('ok' in result) console.info(`[daemonWait] done after its ${where} unmounted`)
-  else if (!('busy' in result)) {
-    const message = 'failed' in result ? result.failed.message : error === undefined ? '' : messageOf(error)
-    console.warn(`[daemonWait] outcome after its ${where} unmounted:`, 'noAnswer' in result ? 'noAnswer' : 'failed', JSON.stringify(message))
+  else if ('noAnswer' in result) {
+    console.warn(`[daemonWait] outcome after its ${where} unmounted:`, 'noAnswer', JSON.stringify(error === undefined ? '' : messageOf(error)))
   }
 }
 
@@ -173,18 +206,23 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
       open.current = me
       scope?.join(outcome)
       setShown({ tag: tag ?? null, showing: false })
-      let result: WaitResult<T>
+      let result: Exclude<WaitResult<T>, { busy: true }>
       let error: unknown
       try {
         result = { ok: await action() }
       } catch (e) {
         error = e
-        result = isNoAnswer(e) ? { noAnswer: true } : { failed: { kind: 'failed', message: messageOf(e) } }
+        if (isNoAnswer(e)) result = { noAnswer: true }
+        else {
+          const refusal = refusalOf(e)
+          logRefusal(refusal)
+          result = { failed: { kind: 'failed', refusal } }
+        }
       }
       clearTimeout(me.timer)
       open.current = null
       me.scope?.leave(outcome)
-      settle(runResult(result, error, labels))
+      settle(runResult(result, labels))
       const shownAbove = !mounted.current && (shownWhile.current?.() ?? false)
       settled.set(result, { cause: error, logged: !mounted.current })
       if (mounted.current) setShown(null)

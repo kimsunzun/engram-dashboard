@@ -57,6 +57,7 @@ import {
   muted,
   NoticeLine,
   Outside,
+  peerCall,
   Sentence,
   useHold,
   type MoveClock,
@@ -327,10 +328,10 @@ export function AddPcDialog({
         setAlreadyAdded(null)
         submit(id)
         setPhase('adding')
-        return runAsHuman('peers.add', { id, name, ...(address !== '' ? { address } : {}) })
+        return peerCall('add', () => runAsHuman('peers.add', { id, name, ...(address !== '' ? { address } : {}) }))
       },
       'add',
-      { noAnswerLabel: t('pcLink.noAnswerChange') },
+      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
     // A push took the added path meanwhile: only the first add's own token is taken up (head).
@@ -380,10 +381,10 @@ export function AddPcDialog({
       async () => {
         setRefusal(undefined)
         setPhase('retrying')
-        return runAsHuman('peers.redial', { id: pc.id })
+        return peerCall('redial', () => runAsHuman('peers.redial', { id: pc.id }))
       },
       'retry',
-      { noAnswerLabel: t('pcLink.noAnswerChange') },
+      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
     if ('ok' in result) {
@@ -405,14 +406,14 @@ export function AddPcDialog({
         setRefusal(undefined)
         setPhase('cancelling')
         try {
-          return await runAsHuman('peers.remove', { id: pc.id, entry })
+          return await peerCall('addCancel', () => runAsHuman('peers.remove', { id: pc.id, entry }))
         } catch (e) {
           refused.code = e instanceof BusCommandError ? e.code : null
           throw e
         }
       },
       'cancel',
-      { noAnswerLabel: t('pcLink.noAnswerChange') },
+      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
     if ('noAnswer' in result) {

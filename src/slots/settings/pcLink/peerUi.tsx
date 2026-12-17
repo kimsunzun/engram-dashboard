@@ -23,6 +23,8 @@
 // ★Text from outside is data★: PC names, agent names, IDs, the daemon's lines and errors are React text nodes only (no HTML), each in a
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
+// ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]); a refusal
+//   reads as that operation's head, an action chosen by code and reason, and the daemon's detail as the cause ([`refusalLine`]).
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 // ADR-0394
@@ -30,13 +32,12 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
-import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
-import { useDaemonWait, WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
+import { useDaemonWait, WaitLabel, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS, useModalGuard } from '../../../components/ui/Modal'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
-import type { StringKey } from '../../../i18n'
+import type { PlainKey, StringKey } from '../../../i18n'
 import { useViewStore } from '../../../store/viewStore'
 
 /** How long the buttons that say yes stay held after the request cards change — the shared modal's guard, so every hold is one length. */
@@ -152,7 +153,7 @@ export type Notice =
   | { kind: 'regenerated'; id: string }
   /** A new ID from a fresh start (`id_change: fresh`) — the identity saved under the other machine stays, so no old ID is to be removed. */
   | { kind: 'fresh'; id: string }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; refusal: Refusal }
   /** One of this app's own lines, by its key (a no-answer line, a plain "already gone"). */
   | { kind: 'line'; key: LineKey }
 
@@ -176,7 +177,7 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
       body = <Sentence text={t('peers.startedFresh', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
       break
     case 'failed':
-      body = <Sentence text={t('peers.failed', { message: '{message}' })} values={{ message: notice.message }} />
+      body = <RefusalText refusal={notice.refusal} />
       break
     case 'line':
       body = t(notice.key)
@@ -187,6 +188,145 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
       {body}
     </div>
   )
+}
+
+// ── refusals: data, worded at render (ADR-0519) ──────────────────────────────
+
+/** Which action a peer command call is — the head of its refusal line. One daemon command serves several (`peers.setNetwork`). */
+export type PeerOp =
+  | 'add'
+  | 'redial'
+  | 'addCancel'
+  | 'rename'
+  | 'setAddress'
+  /** The Edit dialog's address, sent after its rename succeeded in the same Save. */
+  | 'setAddressAfterRename'
+  | 'remove'
+  | 'networkSwitch'
+  | 'lanName'
+  | 'methods'
+  | 'answer'
+  | 'ignore'
+  | 'newKey'
+
+const OP_HEAD = {
+  add: 'pcLink.refusedAdd',
+  redial: 'pcLink.refusedRedial',
+  addCancel: 'pcLink.refusedAddCancel',
+  rename: 'pcLink.refusedRename',
+  setAddress: 'pcLink.refusedSetAddress',
+  setAddressAfterRename: 'pcLink.refusedSetAddressAfterRename',
+  remove: 'pcLink.refusedRemove',
+  networkSwitch: 'pcLink.refusedSetting',
+  lanName: 'pcLink.refusedSetting',
+  methods: 'pcLink.refusedSetting',
+  answer: 'pcLink.refusedAnswer',
+  ignore: 'pcLink.refusedIgnore',
+  newKey: 'pcLink.refusedNewKey',
+} as const satisfies Record<PeerOp, PlainKey>
+
+/** The operations that send a value the person typed — an `INVALID_ARGUMENT` refusal of one asks to check it. */
+const INPUT_OPS: ReadonlySet<string> = new Set<PeerOp>(['add', 'rename', 'setAddress', 'setAddressAfterRename', 'lanName', 'methods'])
+
+/**
+ * The daemon's refusal reasons (`args.reason`) this build words — the vocabulary on `refused()` in the daemon's peer commands; a new
+ * word goes there and here together. A word not here, or on a code it does not go with, reads as no reason.
+ */
+type RefusalReason = 'link_off' | 'link_down' | 'reasked' | 'applied_failed'
+
+/** The heads of a `reasked` refusal by its `reask` outcome. */
+const REASK_HEAD = {
+  asked: 'pcLink.reaskedAsked',
+  pending: 'pcLink.reaskedPending',
+  not_asked: 'pcLink.reaskedNotAsked',
+} as const satisfies Record<string, PlainKey>
+
+function reasonOf(refusal: Refusal): RefusalReason | undefined {
+  const word = refusal.args?.reason
+  if (word === 'applied_failed') return word
+  return refusal.code === 'CONFLICT' && (word === 'link_off' || word === 'link_down' || word === 'reasked') ? word : undefined
+}
+
+/** An approved request used up whose apply failed — the answer was recorded, so no line that says otherwise replaces it. */
+function appliedFailed(refusal: Refusal): boolean {
+  return reasonOf(refusal) === 'applied_failed'
+}
+
+/** The request a re-asked refusal names — asked again as, or already waiting as — else `undefined`. */
+function reaskedAs(notice: Notice): string | undefined {
+  if (notice.kind !== 'failed' || reasonOf(notice.refusal) !== 'reasked') return undefined
+  const request = notice.refusal.args?.request
+  return typeof request === 'string' ? request : undefined
+}
+
+/**
+ * A refusal's line as keys: `head` = which action did not happen (by the tagged operation; an untagged or unknown one has the generic
+ * head), `action` = what to do, when the code and reason tell it. Some reasons replace the head and have no action.
+ */
+export function refusalLine(refusal: Refusal): { head: PlainKey; action?: PlainKey } {
+  const reason = reasonOf(refusal)
+  if (reason === 'applied_failed') return { head: 'pcLink.refusedAppliedFailed' }
+  if (reason === 'reasked') {
+    const reask = refusal.args?.reask
+    const head = typeof reask === 'string' ? lookup(REASK_HEAD, reask) : undefined
+    if (head !== undefined) return { head }
+  }
+  const head = (refusal.tag === undefined ? undefined : lookup(OP_HEAD, refusal.tag)) ?? 'pcLink.refusedOther'
+  let action: PlainKey | undefined
+  switch (refusal.code) {
+    case 'CONFLICT':
+      action = reason === 'link_off' ? 'pcLink.refusalLinkOff' : reason === 'link_down' ? 'pcLink.refusalLinkDown' : undefined
+      break
+    case 'INVALID_ARGUMENT':
+      action = refusal.tag !== undefined && INPUT_OPS.has(refusal.tag) ? 'pcLink.refusalCheckValue' : undefined
+      break
+    case 'NOT_FOUND':
+      action = 'pcLink.refusalNotListed'
+      break
+    case 'INTERNAL':
+      action = 'pcLink.refusalTryAgain'
+      break
+  }
+  return action === undefined ? { head } : { head, action }
+}
+
+/** A refusal's line: its head, its action, then the daemon's detail as the cause — outside text, English in every language. */
+function RefusalText({ refusal }: { refusal: Refusal }) {
+  const { head, action } = refusalLine(refusal)
+  return (
+    <>
+      {t(head)}
+      {action !== undefined && ` ${t(action)}`}
+      {refusal.detail !== '' && (
+        <>
+          {' '}
+          <Outside>{refusal.detail}</Outside>
+        </>
+      )}
+    </>
+  )
+}
+
+/** A settled run's line, as a leave that waited for it shows it: the caller's line when set, else the refusal's. */
+export function RunLine({ result }: { result: RunResult }) {
+  const { refusal, label } = result
+  // ADR-0519: an approval used up wins over the caller's not-found line.
+  if (refusal !== undefined && (label === undefined || appliedFailed(refusal))) return <RefusalText refusal={refusal} />
+  return label === undefined ? null : <>{t(label)}</>
+}
+
+/**
+ * Calls one peer command as operation `op`. A rejection is rethrown as the same object — its class and fields kept, so the
+ * `instanceof` and `code` checks still work — with `tag` = `op`, which [`refusalOf`] reads; one that is not an object becomes an
+ * `Error` with its text.
+ */
+// ADR-0519
+export async function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T>> {
+  try {
+    return await call()
+  } catch (e) {
+    throw Object.assign(typeof e === 'object' && e !== null ? e : new Error(String(e)), { tag: op })
+  }
 }
 
 /**
@@ -380,49 +520,37 @@ export type ActOn = {
   ok?: () => void
 }
 
-/** Runs one human-only command on a lock group — `null` when the group already waits (nothing sent). */
-export type RunCommand = (id: string, args: Record<string, unknown>, on: ActOn) => Promise<Done | null>
+/** Runs one human-only command as operation `op` on a lock group — `null` when the group already waits (nothing sent). */
+export type RunCommand = (op: PeerOp, id: string, args: Record<string, unknown>, on: ActOn) => Promise<Done | null>
 
 /**
- * The actions of a screen: `act(scope, id, args, on)` runs one human-only command through `runAsHuman` and keeps what it came to as
- * the notice of `scope` (`null` = the caller shows it). It never throws — a failure is a `failed` outcome. With `on` it waits on that
- * lock group: `null` when the group already waits (nothing sent, no notice touched). Without `on` nothing is held and a lost answer
- * counts as a failure.
+ * The actions of a screen: `act(scope, op, id, args, on)` runs one human-only command as operation `op` ([`peerCall`]) through
+ * `runAsHuman` on the lock group of `on` and keeps what it came to as the notice of `scope` (`null` = the caller shows it). It never
+ * throws — a failure is a `failed` outcome; `null` when the group already waits (nothing sent, no notice touched).
  */
 export function useHumanAct<S extends string>() {
   const [notices, setNotices] = useState<Partial<Record<S, Notice>>>({})
   /** Sets the notice of `scope`, or derives it from the one shown now. */
   const setNotice = (scope: S, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) =>
     setNotices(n => ({ ...n, [scope]: typeof notice === 'function' ? notice(n[scope]) : notice }))
-  const act = async (scope: S | null, id: string, args?: Record<string, unknown>, on?: ActOn): Promise<Done | null> => {
-    // A `NOT_FOUND` is still a refusal to the waiting piece (a leave waiting on it must not read it as sent); only its line is the caller's.
-    let notFound = false
+  const act = async (scope: S | null, op: PeerOp, id: string, args: Record<string, unknown> | undefined, on: ActOn): Promise<Done | null> => {
     const send = async (): Promise<Done> => {
-      on?.admitted?.()
+      on.admitted?.()
       if (scope) setNotice(scope, undefined)
-      try {
-        const answer = await runAsHuman(id, args)
-        on?.ok?.()
-        return { outcome: 'ok', notice: noticeOf(id, answer) }
-      } catch (e) {
-        notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
-        throw e
-      }
+      const answer = await peerCall(op, () => runAsHuman(id, args))
+      on.ok?.()
+      return { outcome: 'ok', notice: noticeOf(id, answer) }
     }
     let done: Done
-    if (on === undefined) {
-      done = await send().catch((e: unknown): Done => ({ outcome: 'failed', notice: { kind: 'failed', message: e instanceof Error ? e.message : String(e) } }))
-    } else {
-      const result = await on.wait.run(send, on.tag, {
-        noAnswerLabel: t(on.noAnswer),
-        notFoundLabel: on.notFound === undefined ? undefined : t(on.notFound),
-      })
-      if ('busy' in result) return null
-      if ('ok' in result) done = result.ok
-      else if ('noAnswer' in result) done = { outcome: 'noAnswer', notice: { kind: 'line', key: on.noAnswer } }
-      else if (notFound && on.notFound !== undefined) done = { outcome: 'notFound', notice: { kind: 'line', key: on.notFound } }
-      else done = { outcome: 'failed', notice: result.failed }
-    }
+    const result = await on.wait.run(send, on.tag, { noAnswerLabel: on.noAnswer, notFoundLabel: on.notFound })
+    if ('busy' in result) return null
+    if ('ok' in result) done = result.ok
+    else if ('noAnswer' in result) done = { outcome: 'noAnswer', notice: { kind: 'line', key: on.noAnswer } }
+    // A `NOT_FOUND` is still a refusal to the waiting piece (a leave waiting on it must not read it as sent); only its line is the
+    //   caller's — ADR-0519: not when an approval was used up.
+    else if (on.notFound !== undefined && result.failed.refusal.code === 'NOT_FOUND' && !appliedFailed(result.failed.refusal)) {
+      done = { outcome: 'notFound', notice: { kind: 'line', key: on.notFound } }
+    } else done = { outcome: 'failed', notice: result.failed }
     if (scope) setNotice(scope, done.notice)
     return done
   }
@@ -603,7 +731,7 @@ export function RequestList({
     tag: AnswerTag,
   ) => {
     const height = card?.getBoundingClientRect().height ?? 0
-    const done = await run(command, args, {
+    const done = await run('answer', command, args, {
       wait,
       tag,
       noAnswer: 'pcLink.noAnswerAnswer',
@@ -612,7 +740,9 @@ export function RequestList({
     })
     if (done === null) return
     if (done.outcome !== 'ok') {
-      setNotice(done.notice, r.request)
+      // ADR-0519: a re-asked line is about the request it names, so it stays while that one is listed — the push that lists it can
+      //   come after the reply, and a line about the gone request would go at once (`useClearOnNew`).
+      setNotice(done.notice, reaskedAs(done.notice) ?? r.request)
       return
     }
     const ghost: Ghost = { id: r.request, index, height, verdict, heading: r.heading, kind: r.kind, summary: r.summary, notice: done.notice }

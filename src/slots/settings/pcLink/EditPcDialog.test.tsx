@@ -141,7 +141,7 @@ describe('saving', () => {
     await edit()
     type(screen.getByTestId('pc-edit-name'), 'home')
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'CONFLICT: the name "home" is already used' }))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRename')} the name "home" is already used`)
     expect(seam.closed).toBe(0)
     expect((screen.getByTestId('pc-edit-name') as HTMLInputElement).value).toBe('home')
   })
@@ -157,7 +157,7 @@ describe('saving', () => {
     await act(async () => {})
     expect(seam.closed).toBe(0)
     await act(async () => answer.resolve(Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'name used' }))))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'CONFLICT: name used' }))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRename')} name used`)
     await click(screen.getByTestId('pc-edit-close'))
     expect(seam.closed).toBe(1)
   })
@@ -208,6 +208,30 @@ describe('saving', () => {
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await act(async () => {})
     expect(seam.closed).toBe(1)
+  })
+
+  // ADR-0519: the line names the command that was refused — the Save sends two.
+  it('a rename refused with an address pending too says nothing was changed, and the address is not sent', async () => {
+    daemon.answers['peer.edit'] = () => {
+      throw new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'name: too long' })
+    }
+    await edit(direct({ pcs: [pc('online')] }))
+    type(screen.getByTestId('pc-edit-name'), 'home')
+    type(screen.getByTestId('pc-edit-address'), '10.0.0.9:47120')
+    await click(screen.getByTestId('pc-edit-save'))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRename')} ${t('pcLink.refusalCheckValue')} name: too long`)
+    expect(sent('peer.edit')).toEqual([{ id: PC_ID, new_name: 'home' }])
+  })
+
+  it('an address refused in a Save with no rename says only the address was not changed', async () => {
+    daemon.answers['peer.edit'] = () => {
+      throw new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'address: bad port' })
+    }
+    await edit(direct({ pcs: [pc('online')] }))
+    type(screen.getByTestId('pc-edit-address'), '10.0.0.9:99999')
+    await click(screen.getByTestId('pc-edit-save'))
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedSetAddress')} ${t('pcLink.refusalCheckValue')} address: bad port`)
+    expect(sent('peer.edit')).toEqual([{ id: PC_ID, address: '10.0.0.9:99999' }])
   })
 
   it('a PC removed elsewhere says so and offers only [Close]', async () => {
@@ -290,7 +314,9 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     type(screen.getByTestId('pc-edit-name'), 'home')
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:99999')
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(t('peers.failed', { message: 'INVALID_ARGUMENT: address: bad port' }))
+    expect(screen.getByRole('status').textContent).toBe(
+      `${t('pcLink.refusedSetAddressAfterRename')} ${t('pcLink.refusalCheckValue')} address: bad port`,
+    )
     expect(screen.queryByTestId('pc-edit-read-failed')).toBeNull()
     expect(reads).toBe(2)
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:47120')

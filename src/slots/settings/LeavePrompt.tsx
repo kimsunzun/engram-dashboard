@@ -23,7 +23,7 @@ import { tabSlotIds, useViewStore } from '../../store/viewStore'
 import { askedLeave, registrationOf, subscribeLeave, type AskedLeave, type CardPatch } from './leaveCheck'
 import { CARD_KEYS, cardFieldLabel, isMethod, type CardKey } from './pcLink/cardFields'
 import { PlainButton } from './pcLink/ConfirmDialog'
-import { Btn, MoveClockContext, muted, useGeometry, useHold, type MoveClock } from './pcLink/peerUi'
+import { Btn, MoveClockContext, muted, RunLine, useGeometry, useHold, type MoveClock } from './pcLink/peerUi'
 
 /**
  * Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. When the prompt closes the focus goes
@@ -52,12 +52,8 @@ type Phase =
   | { kind: 'waiting' }
   | { kind: 'ask' }
   | { kind: 'conflict'; fields: CardKey[] }
-  | { kind: 'stopped'; text: string; more: number }
-
-/** A failed run as the prompt shows it: the caller's line for its outcome, else the failure's text. */
-function failureText(result: RunResult): string {
-  return result.label ?? result.message ?? ''
-}
+  /** `result` = the first failure, kept as data and worded at render ([`RunLine`], ADR-0373). */
+  | { kind: 'stopped'; result: RunResult; more: number }
 
 /** The fields two of `patches` hold different values for, in card order. */
 function conflicts(patches: CardPatch[]): CardKey[] {
@@ -104,7 +100,7 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
   const held = useHold(`${phase.kind}|${geometry}|${onTop}`, moveClock)
 
   const stop = (failures: { slotId: string; result: RunResult }[]) => {
-    setPhase({ kind: 'stopped', text: failureText(failures[0].result), more: failures.length - 1 })
+    setPhase({ kind: 'stopped', result: failures[0].result, more: failures.length - 1 })
     showTabOf(label, failures[0].slotId)
   }
 
@@ -175,7 +171,9 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
   } else if (phase.kind === 'stopped') {
     body = (
       <div id={bodyId} role="alert" data-testid="leave-prompt-error" style={{ margin: '0 0 12px' }}>
-        <p style={{ margin: 0 }}>{phase.text}</p>
+        <p style={{ margin: 0 }}>
+          <RunLine result={phase.result} />
+        </p>
         {phase.more > 0 && <p style={{ ...muted, margin: '4px 0 0' }}>{t('pcLink.andMore', { count: String(phase.more) })}</p>}
       </div>
     )

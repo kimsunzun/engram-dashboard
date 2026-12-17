@@ -22,6 +22,7 @@ import type { WindowFrame, WindowFrameSource } from '../dock/windowFrame'
 import { __resetMinSizeReportForTest, minWindowSizeSettled } from './minSizeReport'
 import TitleRow from './TitleRow'
 import type { RunResult } from '../../ui/daemonWait'
+import { en } from '../../../i18n/en'
 import { askedLeave, register as registerPanel } from '../../../slots/settings/leaveCheck'
 import LeavePrompt from '../../../slots/settings/LeavePrompt'
 import { useViewStore, type CachedView } from '../../../store/viewStore'
@@ -458,7 +459,7 @@ describe('TitleRow — the window close and the leave seam', () => {
 
   it.each([
     ['succeeds closes the window', { outcome: 'ok' } as RunResult, true],
-    ['is refused keeps it, the prompt showing the refusal', { outcome: 'failed', message: 'relay: not a URL' } as RunResult, false],
+    ['is refused keeps it, the prompt showing the refusal', { outcome: 'failed', refusal: { code: 'INVALID_ARGUMENT', detail: 'relay: not a URL', tag: 'methods' } } as RunResult, false],
   ])('pop-out ✕ with a send in flight on a clean panel waits ("Saving changes…"); a send that %s', async (_n, outcome, closes) => {
     let settle: (r: RunResult) => void = () => {}
     const run = new Promise<RunResult>(r => (settle = r))
@@ -475,7 +476,7 @@ describe('TitleRow — the window close and the leave seam', () => {
           expect(controlCalls()).toEqual([['window_control', { window: 'wid-3', action: 'close', ifEmpty: false, origin: 'user' }]]),
         )
       } else {
-        expect(screen.getByTestId('leave-prompt-error').textContent).toBe('relay: not a URL')
+        expect(screen.getByTestId('leave-prompt-error').textContent).toBe(`${en.pcLink.refusedSetting} ${en.pcLink.refusalCheckValue} relay: not a URL`)
         expect(controlCalls()).toEqual([])
       }
     } finally {

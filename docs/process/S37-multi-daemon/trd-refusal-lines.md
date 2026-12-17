@@ -1,6 +1,6 @@
 # S37 TRD — Localized refusal lines on the PC connection surfaces (T-225)
 
-- Status: draft 4 · 2026-12-17 (review round 3 fixes: link_off from the saved settings, one log owner per path, `peerCall` keeps the rejection; draft 3: review round 2 fixes: the op tagged at the command call, network ops split, line keys instead of translated labels, a neutral failure in the shared wait, the link-down reasons from a typed source, a reply with no outcome as no answer, one logger; draft 2: round 1 fixes).
+- Status: Implemented · draft 4 · 2026-12-17 (review round 3 fixes: link_off from the saved settings, one log owner per path, `peerCall` keeps the rejection; draft 3: review round 2 fixes: the op tagged at the command call, network ops split, line keys instead of translated labels, a neutral failure in the shared wait, the link-down reasons from a typed source, a reply with no outcome as no answer, one logger; draft 2: round 1 fixes).
 - Research: `../../research/error-message-wording-2026-12-17.md` (wording conventions). Code facts: survey of 2026-12-17 (this file §2 keeps only what the design needs).
 - Tracking: T-225. Not in scope: T-204 / T-205 (own topic), the observed "Failed: INTERNAL: …" on the Remove confirm whose origin is unknown (§6 R1).
 

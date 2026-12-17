@@ -84,6 +84,9 @@ type ParamsFor<K extends StringKey> = { [P in Placeholders<ValueOf<K>>]: string 
  */
 type ParamsArg<K extends StringKey> = Placeholders<ValueOf<K>> extends never ? [] : [params: ParamsFor<K>]
 
+/** The keys whose text has no placeholders — a line kept by its key and worded at render with `t(key)` alone (ADR-0373). */
+export type PlainKey = { [K in StringKey]: ParamsArg<K> extends [] ? K : never }[StringKey]
+
 /**
  * Runtime placeholder grammar (FIX A): must match `Placeholders` / `IsWord` above, and `ATTACHED_PARTICLE` (`koParticle.ts`) starts with it.
  * Nested or unmatched `{` (FIX③): in `{a{b}c` this regex substitutes the inner `{b}` while `Placeholders` extracts nothing. A regex cannot track unmatched braces, so it is sealed by contract: table values hold only matched single `{\w+}` placeholders, enforced by the brace scan in index.test.ts.

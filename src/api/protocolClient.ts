@@ -754,7 +754,8 @@ export class ProtocolClient implements AgentClient {
 
   /**
    * Settles the `busCommand` waiting on one `CommandReply`: `Ok` resolves its value, `Err` rejects a [`BusCommandError`]. A reply whose shape does not read
-   * still rejects its waiter when the number reads, so it does not hang; one without a number wakes nothing and is logged — the shell never passes one
+   * still rejects its waiter when the number reads, so it does not hang — as an [`OutcomeUnknownError`]: no outcome does not say the command
+   * was not applied. One without a number wakes nothing and is logged — the shell never passes one
    * (its pairing gives such a reply no number, and that wait ends at the shell's reply limit).
    */
   private settleCommandReply(reply: unknown): void {
@@ -769,7 +770,8 @@ export class ProtocolClient implements AgentClient {
     } else if (isRecord(outcome.Err)) {
       this.rejectPending(r.request_id, new BusCommandError(outcome.Err))
     } else {
-      this.rejectPending(r.request_id, new Error('INTERNAL: a command reply with no outcome'))
+      // ADR-0519
+      this.rejectPending(r.request_id, new OutcomeUnknownError('INTERNAL: a command reply with no outcome'))
     }
   }
 

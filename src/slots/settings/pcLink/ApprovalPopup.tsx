@@ -131,7 +131,7 @@ function PopupDialog({
 
   const answer = (command: string, args: Record<string, unknown>, tag: AnswerTag) => {
     let token = 0
-    void act('popup', command, args, {
+    void act('popup', 'answer', command, args, {
       wait,
       tag,
       noAnswer: 'pcLink.noAnswerAnswer',
