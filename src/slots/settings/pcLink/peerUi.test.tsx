@@ -407,6 +407,7 @@ describe('a refusal line (ADR-0519)', () => {
     ['CONFLICT, a reason this build does not know', 'CONFLICT', { reason: 'later' }, undefined],
     ['CONFLICT, a re-ask outcome this build does not know', 'CONFLICT', { reason: 'reasked', reask: 'later' }, undefined],
     ['a link reason on a code it does not go with', 'INTERNAL', { reason: 'link_off' }, 'pcLink.refusalTryAgain'],
+    ['a re-ask reason on a code it does not go with', 'INTERNAL', { reason: 'reasked', reask: 'asked' }, 'pcLink.refusalTryAgain'],
     ['NOT_FOUND', 'NOT_FOUND', undefined, 'pcLink.refusalNotListed'],
     ['INTERNAL', 'INTERNAL', undefined, 'pcLink.refusalTryAgain'],
     ['any other code', 'PERMISSION_DENIED', undefined, undefined],
