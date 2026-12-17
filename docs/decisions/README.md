@@ -516,3 +516,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0511](0511-the-korean-particle-rule-runs-wherever-a-real-value-is.md) | The Korean particle rule runs wherever a real value is filled in: t() interpolation and the Sentence filler | Accepted |
 | [0512](0512-the-pc-connection-tab-saves-its-connection-methods-as-one.md) | The PC connection tab saves its connection methods as one card, applies the Name at once, asks before an in-page leave and keeps edits after a failed save | Accepted |
 | [0518](0518-a-press-on-a-modal-backdrop-does-nothing-one-dialog-at-a.md) | A press on a modal backdrop does nothing, one dialog at a time, and the backdrop dims 30% on trial | Accepted |
+| [0519](0519-pc-link-refusals-show-a-translated-head-and-action-from-code.md) | PC-link refusals show a translated head and action from code and a typed reason, with the daemon detail as the cause | Accepted |
