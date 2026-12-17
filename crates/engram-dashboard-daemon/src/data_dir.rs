@@ -4,6 +4,8 @@
 //!
 //! ★The root rule and the places of `daemon.json` · `logs\` are defined here★ — the shell does not depend on the daemon crate in production, so it keeps its own copy of those three, and tests tie that the two copies give the same paths (ADR-0271 decision 4 · ADR-0282 decision 3). Change the rule and the shell copy together, or the shell looks for `daemon.json` in a folder the daemon does not use.
 //!
+//! ★The release flag is read here only★ — [`RELEASE_BUILD`] (`ENGRAM_RELEASE_BUILD` at compile time): a release anchors every install resource on the exe folder (`install_root_of`, `install_plugins_dir_of`), a checkout build keeps the workspace anchors; the data folder stays on `debug_assertions` (ADR-0516 · ADR-0134).
+//!
 //! ★The OS split lives only in [`default_data_root`]★ — the layout is `Path::join` only (CLAUDE.md platform-neutrality rule).
 //!
 //! ★The names of the layout are a disk contract★ — renaming leaves existing folders' data unread, and no code moves it (ADR-0264 — old data is discarded).

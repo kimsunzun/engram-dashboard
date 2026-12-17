@@ -3,7 +3,9 @@
 //! ([`start_runtime`]), the background install after `daemon.json` is published ([`RuntimeHandle::prefetch`] — one GC, then
 //! `ensure`), the bounded stop ([`RuntimeHandle::stop`]), and the store as the manager reads it ([`DaemonRuntime`], the
 //! agent's runtime port). The store takes one change listener: the connections' push and the port's subscribers share it
-//! through the port's fan-out.
+//! through the port's fan-out. A release's boot also hands the store the install's bundle ([`BUNDLE_DIR`] beside the
+//! exe) as the only install source of the built-ins (never a download), and a data folder that overlaps it does not
+//! start the store (ADR-0516).
 //!
 //! The test seam lives here too, behind the `runtime-fixtures` feature only (`Cargo.toml`): `base_url_override` and
 //! `demands_override`, the environment variables [`PREFETCH_ENV`] and [`TEST_LOCK_ENV`] — read only by a daemon built with that

@@ -2,8 +2,8 @@
 # scripts/build-release.ps1 — ADR-0100 release packaging (portable-folder-only).
 #
 # ★ADR-0100 invariant (this script owns it) — co-location★
-#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The three exes, prompts/ and builtin/
-#   **must live together in the same directory (release/)** so that they can find each other at runtime:
+#   A release ships not as an installer/sidecar but as "only what is needed in one folder". The three exes, prompts/, builtin/,
+#   plugins/, the host lock and runtime/ **must live together in the same directory (release/)** so that they can find each other at runtime:
 #     - The running app (engram-dashboard.exe) spawns the sibling engram-dashboard-daemon.exe.
 #     - The daemon finds the sibling engram.exe (control-plane CLI) with locate_send_exe(current_exe().parent()) (ADR-0086 F1).
 #       ★The source of truth for that file name is the agent's CLI_EXE_NAME★ — the manifest below is a hand copy of that value.
@@ -40,6 +40,10 @@
 #       device that makes that failure happen before shipping, not in front of an agent after.
 #   So the manifest (EXPECTED_* in this script) is the single source of "what do we ship". When you change the manifest,
 #   always re-check that the co-location invariant above is not broken. tauri.conf.json is left untouched (formal bundling is deferred).
+#
+# Build outputs (ADR-0516 decision 3): the shell stays in target\release ($TargetRel, which only ever holds checkout builds); the
+#   daemon (built with ENGRAM_RELEASE_BUILD, set around its cargo call only), the CLI and the runtime-bundle builder go to
+#   <cargo target dir>\release-dist.
 #
 # Usage: `pwsh scripts/build-release.ps1` from anywhere in the project root. cwd does not matter (paths are relative to the script location).
 #   If -OutDir sets the assembly location, output can go outside the repo too (for test convenience — used by the local\ launcher).
