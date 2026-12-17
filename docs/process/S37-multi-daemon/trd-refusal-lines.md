@@ -1,6 +1,6 @@
 # S37 TRD — Localized refusal lines on the PC connection surfaces (T-225)
 
-- Status: draft 3 · 2026-12-17 (review round 2 fixes: the op tagged at the command call, network ops split, line keys instead of translated labels, a neutral failure in the shared wait, the link-down reasons from a typed source, a reply with no outcome as no answer, one logger; draft 2: round 1 fixes).
+- Status: draft 4 · 2026-12-17 (review round 3 fixes: link_off from the saved settings, one log owner per path, `peerCall` keeps the rejection; draft 3: review round 2 fixes: the op tagged at the command call, network ops split, line keys instead of translated labels, a neutral failure in the shared wait, the link-down reasons from a typed source, a reply with no outcome as no answer, one logger; draft 2: round 1 fixes).
 - Research: `../../research/error-message-wording-2026-12-17.md` (wording conventions). Code facts: survey of 2026-12-17 (this file §2 keeps only what the design needs).
 - Tracking: T-225. Not in scope: T-204 / T-205 (own topic), the observed "Failed: INTERNAL: …" on the Remove confirm whose origin is unknown (§6 R1).
 
@@ -28,11 +28,11 @@ Non-goals: translating daemon detail texts; other surfaces (agent rows, chat, ba
 - head = which action did not happen, per operation (§3-5), in the UI language.
 - action = by `code` + reason (§3-3); omitted when the code says nothing useful.
 - cause = the daemon's detail text without the `CODE: ` prefix, inside the existing `bdi data-outside` (English in both languages — S38 D1).
-- A refusal is `console.warn`ed once, when its run settles (`useDaemonWait.run` / `useHumanAct.act` — one place each): `[pcLink] <op> refused: <CODE>: <detail>`. The unmount logger (`logLate`) no longer repeats the refusal; it adds only that the outcome came late.
+- A refusal is `console.warn`ed once, by one owner per path: the shared wait logs when a run goes through it (`useDaemonWait.run` — every `act` with a wait does); `act` logs only on its direct path (no wait). Line: `[<tag or wait>] refused: <CODE>: <detail>` — the prefix comes from the tag, so the shared wait prints no pcLink word. The unmount logger (`logLate`) no longer repeats a refusal already logged, and keeps logging a late no-answer with its cause (timeout or transport text) as today.
 
 ### 3-2. Data shape (D2)
 - **Shared wait stays neutral.** `src/components/ui/daemonWait.tsx` is app-wide; its failed kind carries `Refusal = {code?: string, args?: Record<string, unknown>, detail: string, tag?: string}`, not a pcLink type. One converter builds it from a rejection: `BusCommandError` → `code`, `args`, `detail` = message without the prefix; a plain `Error` → `detail` = its text; `tag` = the tag the rejection carries (below).
-- **The op is tagged at the command call, not at run start.** PC-link code calls each peer command through one wrapper, `peerCall(op, () => …)`, which rethrows a rejection with `tag = op`. A run that sends two commands (Edit Save) therefore reports the one that failed; Edit tags its second call `setAddressAfterRename` when its first call (rename) succeeded.
+- **The op is tagged at the command call, not at run start.** PC-link code calls each peer command through one wrapper, `peerCall(op, () => …)`, which rethrows **the same rejection object** (same class and values — `BusCommandError`, `OutcomeUnknownError` and the `instanceof` / `code` branches keep working) with a `tag` property added; a non-object rejection is wrapped in an `Error` with the same text. `act` / `ActOn` take the op as an argument (one `peer.setNetwork` serves three ops). Call sites: 6 direct (Add ×3, Edit ×2, Remove confirm) and 7 through `act`. A run that sends two commands (Edit Save) therefore reports the one that failed; Edit tags its second call `setAddressAfterRename` when its first call (rename) succeeded.
 - **Labels are line keys.** `RunLabels`, `RunResult.label` and `SaveResult.label` hold i18n keys (e.g. `pcLink.noAnswerRemove`), not translated strings; `RunResult` / `SaveResult` failures hold the `Refusal`. The leave prompt's `phase` keeps the key or the `Refusal` and renders it.
 - **pcLink reads it.** A pcLink renderer turns `Refusal` into the line: `tag` as `PeerOp` (§3-5), `args.reason` / `args.reask` checked against the known vocabulary (§3-4); an unknown op, reason or pair renders as "no reason" with the generic head `Couldn't finish that.` and keeps the cause.
 - **A reply with no outcome is no answer.** `protocolClient.ts`'s reply that holds neither `Ok` nor `Err` rejects with `OutcomeUnknownError` (the existing no-answer path) instead of a plain `INTERNAL` error — the command may have been applied. `agentClient.ts`'s code-less `Err` stays `INTERNAL` (a refusal did arrive).
@@ -56,8 +56,8 @@ Operation-specific lines that exist today (`noLongerWaiting`, `ignoreGone`, `alr
 
 ### 3-4. Daemon reasons (D4)
 Peer refusals may carry `args: {reason: <word>, …}`, set from typed sources only (never from message text — error.rs). Vocabulary (one comment on `refused()` in the daemon peer commands; a TS union next to the pcLink renderer):
-- `link_off` — the link is not running because the switch is off or no connection method is on.
-- `link_down` — the link is not running for any other reason: never installed (`NOT_RUNNING` — starting or failed to start), endpoint in error, the actor gone or stopping. `LINK_NOT_RUNNING` today travels as `PeerError::Blocked(String)` shared with unrelated refusals; it becomes its own `PeerError` variant whose kind (off / down) is decided from the endpoint state where it is raised.
+- `link_off` — the link is not running and the **saved settings** have the switch off or every connection method off.
+- `link_down` — the link is not running for any other reason while the saved settings would run it: never installed (`NOT_RUNNING`, built directly as a `CommandError` in the peer commands — the args go on there), endpoint in error, stopped by the peer status, restarting after a settings change, the actor gone, or the link stopping (`refuse_if_stopped`). `LINK_NOT_RUNNING` and the stopping refusal today travel as `PeerError::Blocked(String)` shared with unrelated refusals; they become one `PeerError` variant whose kind (off / down) is decided from the saved settings where it is raised (not from `EndpointView`, whose `Off` also covers status stops and restarts). The English detail of the two kinds differs the same way — the down text does not tell the caller to turn the switch on.
 - `reasked` + `reask` (`asked` | `pending` | `not_asked`) + `request` (the request id when there is one) — the T-221 re-ask, one per `reasked_message` branch.
 - `applied_failed` — `peer.approve` whose apply failed after the request was consumed; on whatever code `refused()` gives.
 No other refusal gets a reason in this stage. Wire: `args` is already in the contract; no protocol version change. The bus caller (an LLM) receives the same args (rule e).
@@ -68,7 +68,7 @@ No other refusal gets a reason in this stage. Wire: `args` is already in the con
 | `add` | "Couldn't add the PC." | Add dialog |
 | `redial` | "Couldn't try again." | Add dialog |
 | `addCancel` | "Couldn't cancel adding the PC." | Add dialog |
-| `rename` | "Couldn't rename the PC." | Edit dialog |
+| `rename` | "Couldn't rename the PC. Nothing was changed." | Edit dialog |
 | `setAddress` | "Couldn't change the address." | Edit dialog |
 | `setAddressAfterRename` | "The name was saved, but the address couldn't be changed." | Edit dialog |
 | `remove` | "Couldn't remove the PC." | Remove confirm, Other PCs section line |
@@ -89,6 +89,8 @@ Build and tests green at the end of each unit.
 ## 5. Test plan
 - Full regression (qa binding) for each unit; GUI measurement for U2 (a refusal on the Remove confirm, the Edit dialog, a request card and the leave prompt, in en and ko, and a switch between them).
 - Mutation: drop `applied_failed` precedence → a test fails; drop the `reasked` outcome mapping → a test fails.
+- `protocolClient`: a reply with no outcome rejects with `OutcomeUnknownError` and keeps its message text; a valid `Err` still gives `BusCommandError` (shared decoder; `agentClient.ts`'s list of `OutcomeUnknownError` sources gains the case).
+- Daemon: link_off vs link_down by saved settings, including a restart and a status stop with the switch on (→ down).
 
 ## 6. Risks
 - R1: the observed Remove "INTERNAL" has no known source; candidates include the two frontend-made coded errors (§2; the no-outcome one becomes no answer). After U2 it shows "Couldn't remove the PC. Try again. <detail>" and the console line keeps code and detail; finding the source stays on T-225's tracking row.
