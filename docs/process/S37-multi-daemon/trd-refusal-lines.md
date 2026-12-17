@@ -1,6 +1,6 @@
 # S37 TRD — Localized refusal lines on the PC connection surfaces (T-225)
 
-- Status: draft 2 · 2026-12-17 (review round 1 fixes: operation carried with the refusal, the leave prompt on the same shape, `applied_failed` for every code, the two link-not-running refusals, the re-ask outcomes, input-only actions) · canonical ADRs: ADR-0373 (UI text in en + ko), ADR-0446 (failure reporting), S38 TRD D1 (English cause inside a translated head), command crate `CommandError` (`{code, args}` is the material wording is rebuilt from — `crates/engram-dashboard-command/src/error.rs`).
+- Status: draft 3 · 2026-12-17 (review round 2 fixes: the op tagged at the command call, network ops split, line keys instead of translated labels, a neutral failure in the shared wait, the link-down reasons from a typed source, a reply with no outcome as no answer, one logger; draft 2: round 1 fixes).
 - Research: `../../research/error-message-wording-2026-12-17.md` (wording conventions). Code facts: survey of 2026-12-17 (this file §2 keeps only what the design needs).
 - Tracking: T-225. Not in scope: T-204 / T-205 (own topic), the observed "Failed: INTERNAL: …" on the Remove confirm whose origin is unknown (§6 R1).
 
@@ -24,66 +24,66 @@ Non-goals: translating daemon detail texts; other surfaces (agent rows, chat, ba
 ## 3. Design
 
 ### 3-1. Line shape (D1)
-`<head> <action> <cause>` as one line, built **at render time** from structured data (ADR-0373 — a language switch re-renders it):
-- head = which action did not happen, per operation (§3-5 map), in the UI language.
-- action = by `code` + `args.reason` (§3-3); omitted when the code says nothing useful.
-- cause = the daemon's detail text without the `CODE: ` prefix, inside the existing `bdi data-outside` (English in both languages — S38 D1). A frontend-made coded error is built as a coded error at its source (§3-2), so no `INTERNAL: ` prefix reaches the screen.
-- The leave prompt renders the same line from the same data (today a raw string).
-- A refusal is `console.warn`ed once, where it is first stored (not on each render, not again when the leave prompt re-shows it): `[pcLink] <op> refused: <CODE>: <detail>`.
+`<head> <action> <cause>` as one line, built **at render time** from structured data (ADR-0373 — a language switch re-renders it, including in the leave prompt):
+- head = which action did not happen, per operation (§3-5), in the UI language.
+- action = by `code` + reason (§3-3); omitted when the code says nothing useful.
+- cause = the daemon's detail text without the `CODE: ` prefix, inside the existing `bdi data-outside` (English in both languages — S38 D1).
+- A refusal is `console.warn`ed once, when its run settles (`useDaemonWait.run` / `useHumanAct.act` — one place each): `[pcLink] <op> refused: <CODE>: <detail>`. The unmount logger (`logLate`) no longer repeats the refusal; it adds only that the outcome came late.
 
 ### 3-2. Data shape (D2)
-One type, `PeerRefusal = {op: PeerOp, code?: string, reason?: string, outcome?: string, detail: string}`, built once from the rejection by one converter used by both `useDaemonWait` and `useHumanAct`:
-- `op` = the operation the caller named when it started the run (`PeerOp` — the §3-5 rows).
-- `code` = `BusCommandError.code`; `reason` / `outcome` = `args.reason` / `args.outcome` when strings; `detail` = the message text after the `CODE: ` prefix.
-- A plain `Error` with no code: `code` absent, `detail` = its text. The two frontend-made coded texts (§2) throw `BusCommandError` instead.
-- `WaitFailure`'s failed kind, the peer `Notice`'s failed kind and `RunResult` / `SaveResult` carry `PeerRefusal` instead of a message string; the leave prompt's `phase` keeps the `PeerRefusal` (or the existing line key) and renders it. Callers that branched on message text branch on `code` / `reason`.
+- **Shared wait stays neutral.** `src/components/ui/daemonWait.tsx` is app-wide; its failed kind carries `Refusal = {code?: string, args?: Record<string, unknown>, detail: string, tag?: string}`, not a pcLink type. One converter builds it from a rejection: `BusCommandError` → `code`, `args`, `detail` = message without the prefix; a plain `Error` → `detail` = its text; `tag` = the tag the rejection carries (below).
+- **The op is tagged at the command call, not at run start.** PC-link code calls each peer command through one wrapper, `peerCall(op, () => …)`, which rethrows a rejection with `tag = op`. A run that sends two commands (Edit Save) therefore reports the one that failed; Edit tags its second call `setAddressAfterRename` when its first call (rename) succeeded.
+- **Labels are line keys.** `RunLabels`, `RunResult.label` and `SaveResult.label` hold i18n keys (e.g. `pcLink.noAnswerRemove`), not translated strings; `RunResult` / `SaveResult` failures hold the `Refusal`. The leave prompt's `phase` keeps the key or the `Refusal` and renders it.
+- **pcLink reads it.** A pcLink renderer turns `Refusal` into the line: `tag` as `PeerOp` (§3-5), `args.reason` / `args.reask` checked against the known vocabulary (§3-4); an unknown op, reason or pair renders as "no reason" with the generic head `Couldn't finish that.` and keeps the cause.
+- **A reply with no outcome is no answer.** `protocolClient.ts`'s reply that holds neither `Ok` nor `Err` rejects with `OutcomeUnknownError` (the existing no-answer path) instead of a plain `INTERNAL` error — the command may have been applied. `agentClient.ts`'s code-less `Err` stays `INTERNAL` (a refusal did arrive).
 
 ### 3-3. Action table (D3)
 | code (reason) | head / action (en) |
 |---|---|
 | any code (`applied_failed`) | head replaced: "Your approval was recorded, but the change couldn't be applied." No action. Wins over every row below, in both NOT_FOUND branches (`act`'s `notFound`, `runResult`'s label). |
-| `CONFLICT` (`reasked`, outcome `asked`) | head replaced: "Nothing was changed — this request would now do something else, so it was asked again." |
-| `CONFLICT` (`reasked`, outcome `pending`) | head replaced: "Nothing was changed — the same change is already waiting as another request." |
-| `CONFLICT` (`reasked`, outcome `not_asked`) | head replaced: "Nothing was changed — this request would now do something else, and it couldn't be asked again." |
-| `CONFLICT` (`link_starting`) | "PC connection is starting or couldn't start — see the state at the top of this page." |
+| `CONFLICT` (`reasked`, reask `asked`) | head replaced: "Nothing was changed — this request would now do something else, so it was asked again." |
+| `CONFLICT` (`reasked`, reask `pending`) | head replaced: "Nothing was changed — the same change is already waiting as another request." |
+| `CONFLICT` (`reasked`, reask `not_asked`) | head replaced: "Nothing was changed — this request would now do something else, and it couldn't be asked again." |
 | `CONFLICT` (`link_off`) | "Turn on Connect with other PCs and a connection method, then try again." |
+| `CONFLICT` (`link_down`) | "PC connection isn't running right now." |
 | `CONFLICT` (no reason) | none (the cause explains) |
-| `INVALID_ARGUMENT` on an input surface (Add, Edit, LAN name, methods card) | "Check the value and try again." Elsewhere none. |
-| `NOT_FOUND` where the operation has no own line | "It's no longer in the list." |
+| `INVALID_ARGUMENT` on an input op (`add`, `rename`, `setAddress`, `setAddressAfterRename`, `lanName`, `methods`) | "Check the value and try again." Other ops: none. |
+| `NOT_FOUND` where the op has no own line | "It's no longer in the list." |
 | `INTERNAL` | "Try again." |
-| `TIMEOUT` / `OUTCOME_UNKNOWN` | unchanged — the existing no-answer lines |
+| `TIMEOUT` / `OUTCOME_UNKNOWN` / no outcome | unchanged — the existing no-answer lines |
 | any other / no code | none |
 Operation-specific lines that exist today (`noLongerWaiting`, `ignoreGone`, `alreadyRemoved`, `staysListed`, `removeNotSaved`) stay, except where `applied_failed` wins.
 
 ### 3-4. Daemon reasons (D4)
-Peer refusals may carry `args: {reason: <word>, …}`. Vocabulary (documented in one comment on `refused()` in the daemon peer commands, mirrored as a TS union next to `PeerRefusal`):
-- `link_starting` — the `NOT_RUNNING` refusal.
-- `link_off` — `LINK_NOT_RUNNING`.
-- `reasked` + `outcome` (`asked` | `pending` | `not_asked`) + `request` (the request id when there is one) — the T-221 re-ask.
+Peer refusals may carry `args: {reason: <word>, …}`, set from typed sources only (never from message text — error.rs). Vocabulary (one comment on `refused()` in the daemon peer commands; a TS union next to the pcLink renderer):
+- `link_off` — the link is not running because the switch is off or no connection method is on.
+- `link_down` — the link is not running for any other reason: never installed (`NOT_RUNNING` — starting or failed to start), endpoint in error, the actor gone or stopping. `LINK_NOT_RUNNING` today travels as `PeerError::Blocked(String)` shared with unrelated refusals; it becomes its own `PeerError` variant whose kind (off / down) is decided from the endpoint state where it is raised.
+- `reasked` + `reask` (`asked` | `pending` | `not_asked`) + `request` (the request id when there is one) — the T-221 re-ask, one per `reasked_message` branch.
 - `applied_failed` — `peer.approve` whose apply failed after the request was consumed; on whatever code `refused()` gives.
 No other refusal gets a reason in this stage. Wire: `args` is already in the contract; no protocol version change. The bus caller (an LLM) receives the same args (rule e).
 
 ### 3-5. Operation → head map (D5)
-| `op` | head (en) | where shown |
+| `op` | head (en) | first shown at |
 |---|---|---|
 | `add` | "Couldn't add the PC." | Add dialog |
 | `redial` | "Couldn't try again." | Add dialog |
 | `addCancel` | "Couldn't cancel adding the PC." | Add dialog |
-| `rename` | "Couldn't rename the PC." | Edit dialog (first command) |
-| `setAddress` | "Couldn't change the address." (when a rename was sent first and succeeded: "The name was saved, but the address couldn't be changed.") | Edit dialog |
+| `rename` | "Couldn't rename the PC." | Edit dialog |
+| `setAddress` | "Couldn't change the address." | Edit dialog |
+| `setAddressAfterRename` | "The name was saved, but the address couldn't be changed." | Edit dialog |
 | `remove` | "Couldn't remove the PC." | Remove confirm, Other PCs section line |
-| `network` | "Couldn't change the setting." | the switch, LAN name, methods card, leave prompt |
+| `networkSwitch` / `lanName` / `methods` | "Couldn't change the setting." | the switch / LAN name / methods card |
 | `answer` | "Couldn't send your answer." | request cards, system questions, approval popup |
 | `ignore` | "Couldn't ignore the PC." | knock rows |
 | `newKey` | "Couldn't make a new ID key." | This PC |
-Korean under the same keys (ADR-0373).
+The leave prompt shows the line of whatever run it waited for, any op. Korean under the same keys (ADR-0373).
 
 ### 3-6. OS-dialog approver (D6)
-A question re-asked with outcome `asked` carries one leading sentence in its text: "Asked again — approving the earlier question would have done something else, so nothing was changed." (the daemon's question text, built like the other question texts). Outcomes `pending` / `not_asked` and an apply failure after an OS-dialog approval stay log-only in this stage (no question to carry it; hold H1).
+A question re-asked with reask `asked` carries one leading sentence in its text: "Asked again — approving the earlier question would have done something else, so nothing was changed." (the daemon's question text, built like the other question texts). `pending` / `not_asked` and an apply failure after an OS-dialog approval stay log-only in this stage (no question to carry it; hold H1).
 
 ## 4. Units
-- U1 (daemon): `args.reason` vocabulary (§3-4); the re-ask sentence (§3-6). Tests assert the args per refusal and the sentence.
-- U2 (frontend, after U1): `PeerRefusal` and its converter, the frontend-made coded errors (§3-2), the leave path, line rendering (§3-1), the tables (§3-3, §3-5), en + ko keys, the console line. Tests: the tests that assert raw "Failed:" text change to the new line; table tests per row; a language switch re-renders a stored refusal (incl. the leave prompt).
+- U1 (daemon): the `PeerError` variant for the link-not-running refusal and the `args` vocabulary (§3-4); the re-ask sentence (§3-6). Tests assert the args per refusal (incl. off vs down by endpoint state) and the sentence.
+- U2 (frontend, after U1): the neutral `Refusal` and its converter, `peerCall` tagging, line keys for labels, the no-outcome reply as no answer (§3-2), the leave path, line rendering (§3-1), the tables (§3-3, §3-5), en + ko keys, the console line. Tests: the tests that assert raw "Failed:" text change to the new line; table tests per row; a language switch re-renders a stored refusal (incl. the leave prompt).
 Build and tests green at the end of each unit.
 
 ## 5. Test plan
@@ -91,15 +91,15 @@ Build and tests green at the end of each unit.
 - Mutation: drop `applied_failed` precedence → a test fails; drop the `reasked` outcome mapping → a test fails.
 
 ## 6. Risks
-- R1: the observed Remove "INTERNAL" has no known source; candidates include the two frontend-made coded errors (§2). After U2 it shows "Couldn't remove the PC. Try again. <detail>" and the console line keeps code and detail; finding the source stays on T-225's tracking row.
+- R1: the observed Remove "INTERNAL" has no known source; candidates include the two frontend-made coded errors (§2; the no-outcome one becomes no answer). After U2 it shows "Couldn't remove the PC. Try again. <detail>" and the console line keeps code and detail; finding the source stays on T-225's tracking row.
 - R2: the Korean screen still shows English causes (accepted default, S38 D1); the causes are written for agents (they name bus commands) — hold H2.
 
 ## 7. Decisions
 - D1 line = translated head + action + English cause, built at render; code not shown (Win32 error-message guideline, Apple HIG Alerts; the app's own S38 D1 head + cause pattern). Rejected: hiding the cause behind a Details expander (no such control in the app) — the cause is the person's only diagnosis, since the frontend does not log to a file. This brings forward, for the PC-link surfaces only, what S38 D1 rejected as "not now" (per-code translation): here `code` + `args` already reach the frontend, so no new IPC seam is needed.
-- D2 one `PeerRefusal` shape carried to every place that shows or stores a refusal, including the leave path (error.rs: never branch on message).
+- D2 a neutral `Refusal` in the shared wait, the op tagged at each command call by pcLink, labels as line keys; carried to every place that shows or stores a refusal, including the leave path (error.rs: never branch on message). A reply with no outcome is no answer.
 - D3 action table per code + reason; operation lines that exist stay; `applied_failed` wins.
-- D4 four daemon reasons; others wait for a need.
-- D5 head per operation, the Edit dialog's two commands told apart.
+- D4 four daemon reasons from typed sources (a `PeerError` variant for link-not-running); others wait for a need.
+- D5 head per operation; the three network controls and the Edit dialog's two commands are separate ops.
 - D6 re-ask sentence only on a new question.
 - Out of scope, tracked: the requesting agent has no path to read an approval's outcome (exists today; a new bus surface).
 
