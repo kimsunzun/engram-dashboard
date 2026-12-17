@@ -56,6 +56,11 @@ impl Rig {
 }
 
 fn rig_with(clock: Arc<dyn Clock>) -> Rig {
+    rig_on(clock, &runtime())
+}
+
+/// [`rig_with`], with the app picker on `runtime`.
+fn rig_on(clock: Arc<dyn Clock>, runtime: &tokio::runtime::Handle) -> Rig {
     let (dialogs, shown) = FakeDialogs::new();
     let app = Arc::new(FakeApp::default());
     let language = Arc::new(FakeLanguage::default());
@@ -70,7 +75,7 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
         app.clone(),
         language.clone(),
         clock,
-        &runtime(),
+        runtime,
         Box::new(move |id, answer| {
             let _ = tx.lock().unwrap().send((id, answer));
         }),
@@ -539,6 +544,81 @@ fn the_app_pickers_timer_shows_the_next_question_while_a_dialog_blocks() {
         rig.ask.app_showing() == Some(3)
     });
     assert_eq!(rig.ask.showing(), Some(1), "the dialog thread still blocks");
+}
+
+/// A [`ManualClock`] that counts the timers made on it — tells a timer kept across a wake-up from one dropped and made again.
+#[derive(Default)]
+struct CountingClock {
+    inner: ManualClock,
+    sleeps: AtomicUsize,
+}
+
+impl CountingClock {
+    fn sleeps(&self) -> usize {
+        self.sleeps.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for CountingClock {
+    fn now(&self) -> Instant {
+        self.inner.now()
+    }
+
+    fn sleep(&self, d: Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        self.sleeps.fetch_add(1, Ordering::SeqCst);
+        self.inner.sleep(d)
+    }
+}
+
+/// Two changes that land before the woken app picker runs leave it a wake-up its next pass already covered: that pass's rate timer
+///   stays armed, so a test that saw the pass done may move the clock past the deadline. The picker runs on a runtime this test drives,
+///   so both changes land before it runs.
+#[test]
+fn a_wake_up_the_app_pickers_pass_already_covered_keeps_its_rate_timer() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime starts");
+    let settle = || runtime.block_on(engram_dashboard_transport::testing::settle());
+    let clock = Arc::new(CountingClock::default());
+    let rig = rig_on(clock.clone(), runtime.handle());
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    settle();
+    assert_eq!(rig.ask.app_showing(), Some(1));
+    rig.ask.withdraw(1);
+    rig.ask.ask(2, question("a", "q2"));
+    settle();
+    assert_eq!(
+        rig.ask.app_showing(),
+        None,
+        "its kind was shown under a minute ago"
+    );
+    let sleeps = clock.sleeps();
+
+    // Neither changes the pick; the first wakes the waiting picker, the second finds it woken and leaves a permit.
+    rig.ask.route_changed();
+    rig.ask.route_changed();
+    settle();
+    assert!(rig.ask.app_settled());
+    assert_eq!(
+        clock.sleeps(),
+        sleeps + 1,
+        "one pass covered both changes and its timer was kept, not dropped and made again"
+    );
+    assert_eq!(
+        clock.inner.sleepers(),
+        1,
+        "the picker's rate timer is armed"
+    );
+
+    clock.inner.advance(DIALOG_RATE);
+    settle();
+    assert_eq!(
+        rig.ask.app_showing(),
+        Some(2),
+        "the timer showed the next question"
+    );
 }
 
 /// Handoff: the app arrives while a dialog shows a question, and that dialog ends without an answer (no desktop, or an error) — the

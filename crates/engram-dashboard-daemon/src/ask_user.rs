@@ -536,8 +536,8 @@ impl Shared {
         self.app_wake.notify_one();
     }
 
-    /// The app picker (module head): a pass after every wake-up — a question asked or withdrawn, an answer, a route change, a release of
-    ///   the dialog slot — and at the next rate deadline of a question it holds back; until a stop begins.
+    /// The app picker (module head): a pass after every change (`signal`) — a question asked or withdrawn, an answer, a route change, a
+    ///   release of the dialog slot — and at the next rate deadline of a question it holds back; until a stop begins.
     // ADR-0468 d3: its own task and timer — not behind the dialog thread, which blocks in `Dialogs::ask` and stops trying after no desktop.
     async fn pick_for_app(self: Arc<Self>) {
         loop {
@@ -559,16 +559,23 @@ impl Shared {
                 (self.on_shown)();
             }
             // Armed before the pass counts as done, so a test that saw it done may move the clock past the deadline.
-            let timer = due.map(|wait| self.clock.sleep(wait));
+            let mut timer = due.map(|wait| self.clock.sleep(wait));
             lock(&self.state).app_seen = seen;
-            match timer {
-                Some(timer) => {
-                    tokio::select! {
-                        _ = self.app_wake.notified() => {}
-                        _ = timer => {}
+            loop {
+                match timer.as_mut() {
+                    Some(timer) => {
+                        tokio::select! {
+                            _ = self.app_wake.notified() => {}
+                            _ = timer => break,
+                        }
                     }
+                    None => self.app_wake.notified().await,
                 }
-                None => self.app_wake.notified().await,
+                // A wake-up with no change since this pass read the state (a permit left by a second signal, or passed on by a `Notified`
+                //   that `select!` dropped) keeps the pass done and its timer armed — a new pass would re-arm it from a later now.
+                if lock(&self.state).wakes != seen {
+                    break;
+                }
             }
         }
     }
