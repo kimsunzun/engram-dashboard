@@ -25,9 +25,10 @@ use engram_dashboard_transport::testing::{
     accepted_ends, ImmediateHandshake, ListeningHandshake, TestIn, TestOut,
 };
 use engram_dashboard_transport::{
-    Accepted, Address, Close, CloseCode, ConnectFailure, DialFailure, Dialer, DisconnectCause,
-    Frame, GaveUpReason, Handshake, HandshakeStep, LinkError, LinkRead, LinkRx, LinkTx, Listener,
-    PeerId, PeerState, Policy, ReconnectPolicy, RejectKind, SystemClock, TransportEvent,
+    Accepted, Address, Clock, Close, CloseCode, ConnectFailure, DialFailure, Dialer,
+    DisconnectCause, Frame, GaveUpReason, Handshake, HandshakeStep, LinkError, LinkRead, LinkRx,
+    LinkTx, Listener, PeerId, PeerState, Policy, ReconnectPolicy, RejectKind, SystemClock,
+    TransportEvent,
 };
 
 const ALPN: &[u8] = b"engram/peer/1";
@@ -290,10 +291,13 @@ async fn dialing_a_key_at_another_nodes_address_fails() {
     let _ = accept(&mut c_listener).await;
 }
 
-/// A transparent UDP relay on its own thread that counts the dialer's datagrams — the only way to know a dialer's first packet has left.
+/// A transparent UDP relay on its own thread that counts the datagrams each way — the only way to know a dialer's first packet, or the server's first
+/// answer, has left.
 struct CountingRelay {
     addr: std::net::SocketAddr,
     from_dialer: Arc<AtomicUsize>,
+    /// Server datagrams already sent on toward the dialer.
+    from_server: Arc<AtomicUsize>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -306,9 +310,11 @@ impl CountingRelay {
             .expect("relay timeout");
         let addr = socket.local_addr().expect("relay addr");
         let from_dialer = Arc::new(AtomicUsize::new(0));
+        let from_server = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread = {
-            let (from_dialer, stop) = (from_dialer.clone(), stop.clone());
+            let (from_dialer, from_server, stop) =
+                (from_dialer.clone(), from_server.clone(), stop.clone());
             std::thread::spawn(move || {
                 let mut dialer = None;
                 let mut buf = vec![0u8; 65536];
@@ -318,7 +324,9 @@ impl CountingRelay {
                     };
                     if from == server {
                         if let Some(to) = dialer {
-                            let _ = socket.send_to(&buf[..n], to);
+                            if socket.send_to(&buf[..n], to).is_ok() {
+                                from_server.fetch_add(1, Ordering::AcqRel);
+                            }
                         }
                     } else {
                         dialer = Some(from);
@@ -331,6 +339,7 @@ impl CountingRelay {
         Self {
             addr,
             from_dialer,
+            from_server,
             stop,
             thread: Some(thread),
         }
@@ -346,29 +355,122 @@ impl Drop for CountingRelay {
     }
 }
 
+/// A [`Clock`] whose handshake-deadline sleep (the one of exactly `timeout`) ends only when the test fires it — virtual time for that one timer; every
+/// other sleep is real. ★Keyed by duration★ — `timeout` must differ from the policy's `stream_accept_timeout`.
+#[derive(Clone)]
+struct HandshakeDeadline(Arc<DeadlineState>);
+
+struct DeadlineState {
+    timeout: Duration,
+    /// Handshake deadlines the server started (`with_deadline` asked for the sleep).
+    armed: AtomicUsize,
+    /// Handshake deadlines that won their race — the sleep finished, so `with_deadline` returned `Elapsed`.
+    fired: AtomicUsize,
+    fire: tokio::sync::watch::Sender<bool>,
+}
+
+impl HandshakeDeadline {
+    fn new(timeout: Duration) -> Self {
+        Self(Arc::new(DeadlineState {
+            timeout,
+            armed: AtomicUsize::new(0),
+            fired: AtomicUsize::new(0),
+            fire: tokio::sync::watch::channel(false).0,
+        }))
+    }
+
+    fn timeout(&self) -> Duration {
+        self.0.timeout
+    }
+
+    fn fired(&self) -> usize {
+        self.0.fired.load(Ordering::Acquire)
+    }
+
+    /// Returns once the server has armed the deadline and its first answer has left (`answered` > 0) — with `fire`, after firing it and seeing it win.
+    /// ★The answer first★ — a deadline fired before it leaves would make the dialer re-send its first flight, and a fresh handshake would arm again.
+    /// ★Blocking★ — it runs inside the frozen dialer's `block_on`, where awaiting would let the dialer's tasks run and end the freeze, so it re-checks
+    /// every millisecond. Panics: a step not within [`common::PATIENCE`].
+    fn hold(&self, fire: bool, answered: &AtomicUsize) {
+        let block_until = |what: &str, ready: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !ready() {
+                assert!(
+                    started.elapsed() < common::PATIENCE,
+                    "{what} did not happen within {:?}",
+                    common::PATIENCE
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        block_until(
+            "the server arming its handshake deadline and answering",
+            &|| self.0.armed.load(Ordering::Acquire) > 0 && answered.load(Ordering::Acquire) > 0,
+        );
+        if fire {
+            self.0.fire.send_replace(true);
+            block_until("the handshake deadline winning", &|| self.fired() > 0);
+        }
+    }
+}
+
+impl Clock for HandshakeDeadline {
+    fn now(&self) -> Instant {
+        SystemClock.now()
+    }
+
+    fn sleep(&self, d: Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        if d != self.0.timeout {
+            return SystemClock.sleep(d);
+        }
+        self.0.armed.fetch_add(1, Ordering::AcqRel);
+        let state = self.0.clone();
+        let mut fire = state.fire.subscribe();
+        Box::pin(async move {
+            fire.wait_for(|fire| *fire)
+                .await
+                .expect("the sender lives in `state`");
+            state.fired.fetch_add(1, Ordering::AcqRel);
+        })
+    }
+}
+
+/// After a fired deadline only: how long a thawed dialer that finished its side waits for the server to admit it before it counts as dropped. ★A
+/// negative check over real time★ — nothing signals that a server ignored the dialer's last flight. Under scheduling delay it can only pass falsely (an
+/// admission later than the window goes unseen), never fail falsely: it decides only the strict case, which passes on a drop. 2 s = over 10x the
+/// slowest admission after a thaw measured under 32 busy loops (179 ms, T-224). The control waits for its admission under the [`common::PATIENCE`]
+/// hang guard alone.
+const NOT_ADMITTED_WINDOW: Duration = Duration::from_secs(2);
+
 /// What became of a dialer that froze mid-handshake ([`after_a_frozen_handshake`]).
 #[derive(Debug, PartialEq, Eq)]
 enum FrozenHandshake {
     /// The server finished its side and called `accept_if`.
     Admitted,
-    /// The dialer's connect failed, or its connection was closed before the server admitted it.
+    /// Not admitted: the dialer's connect failed, its connection was closed, or — after a fired deadline — the gate stayed uncalled through
+    /// [`NOT_ADMITTED_WINDOW`] after the dialer finished its side.
     Dropped(String),
-    /// Neither within [`common::PATIENCE`] after the thaw.
+    /// None of those within [`common::PATIENCE`] after the thaw.
     Undecided,
 }
 
-/// A raw dialer that freezes right after its first packet left — for `freeze`, on its own runtime — then thaws. ★Judged by the server★ (`accept_if` calls):
-/// the dialer finishes its own side of the handshake before the server does, so its `connect` succeeding proves nothing.
+/// A raw dialer that freezes right after its first packet left — its runtime's only thread waits in [`HandshakeDeadline::hold`] — then thaws and
+/// finishes its side. ★Judged by the server★ (`accept_if` calls): the dialer finishes its own side before the server does, so its `connect` succeeding
+/// proves nothing. ★With `fire`, a drop is the window running out unless a close arrives first★ — the server's CONNECTION_CLOSE for an abandoned handshake is one
+/// best-effort datagram (RFC 9000 §10.2; noq-proto 1.5.0 repeats it only on a validated path, which a half-open handshake lacks), and under CPU load none
+/// was seen to leave at all (T-224), which left the dialer to its 30 s idle timeout.
 async fn after_a_frozen_handshake(
     server: &IrohEndpoint,
     server_calls: &Arc<AtomicUsize>,
+    deadline: &HandshakeDeadline,
     seed: u8,
-    freeze: Duration,
+    fire: bool,
 ) -> FrozenHandshake {
     let relay = CountingRelay::start(server.bound_addrs()[0]);
     let (target, relay_addr) = (server.id(), relay.addr);
-    let sent = relay.from_dialer.clone();
+    let (sent, answered) = (relay.from_dialer.clone(), relay.from_server.clone());
     let calls = server_calls.clone();
+    let deadline = deadline.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -391,20 +493,34 @@ async fn after_a_frozen_handshake(
                 tokio::task::yield_now().await;
             }
             // ★Blocks this runtime's only thread★ — the dialer neither reads the server's answer nor sends its next flight.
-            std::thread::sleep(freeze);
+            deadline.hold(fire, &answered);
             let decided = tokio::time::timeout(common::PATIENCE, async {
-                let (_raw, connected) = connecting.await.expect("connect task");
-                let conn = match connected {
-                    Ok(conn) => conn,
-                    Err(err) => return FrozenHandshake::Dropped(format!("connect: {err}")),
-                };
+                // ★Biased★ — when both arms are ready in one poll, the admission wins.
                 tokio::select! {
-                    lost = conn.closed() => FrozenHandshake::Dropped(format!("closed: {lost}")),
+                    biased;
                     () = async {
                         while calls.load(Ordering::Acquire) == 0 {
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
                     } => FrozenHandshake::Admitted,
+                    decided = async {
+                        let (_raw, connected) = connecting.await.expect("connect task");
+                        let conn = match connected {
+                            Ok(conn) => conn,
+                            Err(err) => return FrozenHandshake::Dropped(format!("connect: {err}")),
+                        };
+                        if !fire {
+                            return FrozenHandshake::Dropped(format!("closed: {}", conn.closed().await));
+                        }
+                        match tokio::time::timeout(NOT_ADMITTED_WINDOW, conn.closed()).await {
+                            Ok(lost) => FrozenHandshake::Dropped(format!("closed: {lost}")),
+                            // The other arm re-reads the gate only every 5 ms — read it once more before the window decides.
+                            Err(_) if calls.load(Ordering::Acquire) > 0 => FrozenHandshake::Admitted,
+                            Err(_) => FrozenHandshake::Dropped(format!(
+                                "not admitted within {NOT_ADMITTED_WINDOW:?}"
+                            )),
+                        }
+                    } => decided,
                 }
             })
             .await;
@@ -417,30 +533,48 @@ async fn after_a_frozen_handshake(
     outcome
 }
 
-/// ★A dialer that stops mid-handshake is dropped at the handshake deadline★ — QUIC itself would wait as long as packets keep coming. The same frozen dialer is
-/// admitted by a server whose deadline is longer than the freeze (the control), so the drop comes from the deadline.
+/// ★A dialer that stops mid-handshake is dropped at the handshake deadline★ — QUIC itself would wait as long as packets keep coming. Both servers run a
+/// virtual handshake deadline ([`HandshakeDeadline`]), and the dialer stays frozen until the server has armed it and answered. The control's
+/// deadline is never fired, and the thawed dialer is admitted. The strict one's is fired while the dialer is frozen, and the thawed dialer's handshake
+/// then goes unadmitted; `fired == 1` ties that to the deadline.
 #[tokio::test]
 async fn a_handshake_that_stalls_past_the_handshake_deadline_is_dropped() {
-    let freeze = Duration::from_secs(1);
+    // Never elapses in real time — a key that differs from `LONG`, the stream-accept window.
+    let key = Duration::from_millis(300);
+
     let patient_calls = Arc::new(AtomicUsize::new(0));
-    let (patient, _patient_listener) = node(58, gate(true, &patient_calls, LONG, 8)).await;
+    let patient_deadline = HandshakeDeadline::new(key);
+    let patient_gate = IrohAcceptPolicy {
+        handshake_timeout: patient_deadline.timeout(),
+        ..gate(true, &patient_calls, LONG, 8)
+    };
+    let (patient, _patient_listener) =
+        IrohEndpoint::bind(config(58), patient_gate, Arc::new(patient_deadline.clone()))
+            .await
+            .expect("bind");
     assert_eq!(
-        after_a_frozen_handshake(&patient, &patient_calls, 59, freeze).await,
+        after_a_frozen_handshake(&patient, &patient_calls, &patient_deadline, 59, false).await,
         FrozenHandshake::Admitted,
-        "the control: a handshake frozen within the deadline must complete"
+        "the control: a frozen handshake whose deadline does not fire must complete"
     );
 
     let strict_calls = Arc::new(AtomicUsize::new(0));
+    let strict_deadline = HandshakeDeadline::new(key);
     let strict_gate = IrohAcceptPolicy {
-        handshake_timeout: Duration::from_millis(300),
+        handshake_timeout: strict_deadline.timeout(),
         ..gate(true, &strict_calls, LONG, 8)
     };
-    let (strict, strict_listener) = node(60, strict_gate).await;
-    let outcome = after_a_frozen_handshake(&strict, &strict_calls, 61, freeze).await;
+    let (strict, strict_listener) =
+        IrohEndpoint::bind(config(60), strict_gate, Arc::new(strict_deadline.clone()))
+            .await
+            .expect("bind");
+    let outcome =
+        after_a_frozen_handshake(&strict, &strict_calls, &strict_deadline, 61, true).await;
     assert!(
         matches!(outcome, FrozenHandshake::Dropped(_)),
         "a handshake frozen past the deadline was not dropped: {outcome:?}"
     );
+    assert_eq!(strict_deadline.fired(), 1);
     assert_eq!(strict_calls.load(Ordering::Acquire), 0);
     assert_eq!(strict_listener.queued(), 0);
 }
