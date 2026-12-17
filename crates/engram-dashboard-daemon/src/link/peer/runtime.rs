@@ -85,7 +85,7 @@ use super::mail::{
     MAIL_DEADLINE, MAX_MAIL_BYTES, MAX_MAIL_ROWS, MAX_OVERDUE_RUNNING, MAX_OVERDUE_WAITING,
 };
 use super::nearby::{Nearby, NearbyPc};
-use super::store::{PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
+use super::store::{NotRunning, PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
 use super::trusted::{
     check_helpers, lan_name, Helper, ListRefusal, NetworkPatch, NetworkSettings, Permission,
     TrustedPeer,
@@ -135,10 +135,6 @@ const LAN_INBOX_CAP: usize = 64;
 
 /// The answer when the actor did not take a `peer.redial` within [`REDIAL_WAIT`] (it may be tearing an endpoint down) — nothing was done.
 pub(crate) const LINK_BUSY: &str = "the peer link is busy (it may be restarting after a network change) — nothing was done; retry in a few seconds";
-
-/// The refusal of an action that needs a running endpoint (`peer.redial`): the switch or every method is off, the endpoint failed, or it
-///   is restarting after a network change.
-pub(crate) const LINK_NOT_RUNNING: &str = "the peer link is not running — turn on \"Connect with other PCs\" and a connection method (peer.setNetwork --enabled true and a method); if you just changed a network setting, retry in a few seconds";
 
 /// The refusal of an ignore of a listed PC — nothing was changed.
 pub(crate) fn trusted_not_ignored(id: &PeerId) -> String {
@@ -340,6 +336,15 @@ impl Published {
             lan: network.lan,
         })
     }
+
+    /// Why the link is not running, from the saved settings — no saved settings count as down.
+    // ADR-0519
+    fn not_running(&self) -> NotRunning {
+        match &self.network {
+            Some(network) if !network.runs() => NotRunning::Off,
+            _ => NotRunning::Down,
+        }
+    }
 }
 
 /// What the running endpoint is built from — a change restarts it. ★Only what the endpoint uses★: a value kept while its method is off
@@ -389,7 +394,7 @@ enum Msg {
     /// Dial `node` now ([`PeerLink::redial`]).
     Redial {
         node: PeerId,
-        ask: Arc<RedialAsk>,
+        ask: RedialReply,
     },
     /// Tests: an address change of the running endpoint, whatever its epoch.
     #[cfg(test)]
@@ -1100,8 +1105,9 @@ impl PeerLink {
 
     /// Asks a listed PC's dialing to try now: a handle that gave up (a refusal) is re-armed; one waiting out a backoff dials at once (the
     ///   transport checks the state again — `Peer::reconnect_if_waiting`); a live link or an attempt in progress is left alone
-    ///   ([`Redialed::NotNeeded`]). `NotFound` for a PC not listed; `Blocked` ([`LINK_NOT_RUNNING`]) while the endpoint is not up.
-    ///   Blocking: waits for the actor at most [`REDIAL_WAIT`] — then `Blocked` ([`LINK_BUSY`]) and the redial does not run.
+    ///   ([`Redialed::NotNeeded`]). `NotFound` for a PC not listed; `NotRunning` while the endpoint is not up.
+    ///   Blocking: waits for the actor at most [`REDIAL_WAIT`] — then `Blocked` ([`LINK_BUSY`]) and the redial does not run; if the actor ends
+    ///   before taking it, `NotRunning(Down)` comes back at once ([`RedialReply`]).
     pub(crate) fn redial(&self, node: &PeerId) -> Result<Redialed, PeerError> {
         self.refuse_if_stopped()?;
         if !self
@@ -1113,8 +1119,12 @@ impl PeerLink {
         {
             return Err(PeerError::NotFound(*node));
         }
+        // ADR-0519: the actor gone is down whatever the settings say — checked before the view, which it no longer updates.
+        if self.core.tx.is_closed() {
+            return Err(PeerError::NotRunning(NotRunning::Down));
+        }
         if !matches!(*lock(&self.core.endpoint), EndpointView::Up { .. }) {
-            return Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()));
+            return Err(PeerError::NotRunning(self.core.published().not_running()));
         }
         let ask = Arc::new(RedialAsk::default());
         if self
@@ -1122,11 +1132,12 @@ impl PeerLink {
             .tx
             .send(Msg::Redial {
                 node: *node,
-                ask: ask.clone(),
+                ask: RedialReply(ask.clone()),
             })
             .is_err()
         {
-            return Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()));
+            // ADR-0519: the actor went after the check above.
+            return Err(PeerError::NotRunning(NotRunning::Down));
         }
         ask.wait(REDIAL_WAIT)
     }
@@ -1456,10 +1467,7 @@ impl PeerLink {
 
     fn refuse_if_stopped(&self) -> Result<(), PeerError> {
         if self.core.stopped.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(PeerError::Blocked(
-                "the peer link has stopped (the daemon is shutting down) — nothing was changed"
-                    .to_string(),
-            ));
+            return Err(PeerError::NotRunning(NotRunning::Stopping));
         }
         Ok(())
     }
@@ -2000,7 +2008,7 @@ impl Actor {
     /// One PC's dialing, asked to try now ([`PeerLink::redial`]).
     fn redial_one(&mut self, node: PeerId) -> Result<Redialed, PeerError> {
         if self.running.is_none() {
-            return Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()));
+            return Err(PeerError::NotRunning(self.core.published().not_running()));
         }
         if !self.core.is_trusted(&node) {
             return Err(PeerError::NotFound(node));
@@ -2711,6 +2719,29 @@ enum RedialSlot {
     Waiting,
     Answered(Result<Redialed, PeerError>),
     Abandoned,
+}
+
+/// A [`RedialAsk`] as the actor's message carries it. Dropped unanswered — the actor ended before it took the message (a stop queued
+///   ahead of it, an abort) — it answers `NotRunning(Down)` at once, so the caller does not wait out its patience for a busy answer.
+// ADR-0519
+pub(crate) struct RedialReply(pub(crate) Arc<RedialAsk>);
+
+impl std::ops::Deref for RedialReply {
+    type Target = RedialAsk;
+
+    fn deref(&self) -> &RedialAsk {
+        &self.0
+    }
+}
+
+impl Drop for RedialReply {
+    fn drop(&mut self) {
+        let mut slot = lock(&self.0.slot);
+        if matches!(*slot, RedialSlot::Waiting) {
+            *slot = RedialSlot::Answered(Err(PeerError::NotRunning(NotRunning::Down)));
+            self.0.ready.notify_all();
+        }
+    }
 }
 
 impl RedialAsk {

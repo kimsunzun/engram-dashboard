@@ -736,6 +736,21 @@ pub(crate) fn change_question(
     }
 }
 
+/// [`change_question`] for a request asked again because approving the earlier one would now do another operation — its body leads
+///   with why, in every language.
+// ADR-0519
+pub(crate) fn asked_again(mut question: Question) -> Question {
+    for (lang, text) in [(Lang::En, &mut question.en), (Lang::Ko, &mut question.ko)] {
+        let why = pick(
+            lang,
+            "Asked again — approving the earlier question would have done something else, so nothing was changed.",
+            "다시 묻습니다 — 앞의 질문을 승인했다면 다른 작업이 실행되었을 것이므로 아무것도 바꾸지 않았습니다.",
+        );
+        text.body = format!("{why}\n\n{}", text.body);
+    }
+    question
+}
+
 /// The accept-list question: the list was changed outside Engram (`corrupt` = the file is damaged and accepting starts an empty list).
 pub(crate) fn accept_list_question(
     corrupt: bool,

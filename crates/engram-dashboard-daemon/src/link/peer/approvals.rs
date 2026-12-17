@@ -582,8 +582,15 @@ impl Approvals {
             inner.see(snapshot);
         }
         let origin = inner.origins.get(&agent.id).cloned();
-        let requested =
-            self.record_locked(&mut inner, change, agent, origin, snapshot.as_ref(), now);
+        let requested = self.record_locked(
+            &mut inner,
+            change,
+            agent,
+            origin,
+            snapshot.as_ref(),
+            now,
+            false,
+        );
         drop(inner);
         drop(stopped);
         if matches!(
@@ -599,7 +606,9 @@ impl Approvals {
     }
 
     /// Records an agent's change and asks the user, the question written from `snapshot` — under this module's lock. Refused while that
-    ///   agent is stopped or [`MAX_PENDING`] requests wait; an identical pending request stands instead.
+    ///   agent is stopped or [`MAX_PENDING`] requests wait; an identical pending request stands instead. `again` = asked again by
+    ///   [`Approvals::ask_again`] (the question says so).
+    #[allow(clippy::too_many_arguments)]
     fn record_locked(
         &self,
         inner: &mut Inner,
@@ -608,6 +617,7 @@ impl Approvals {
         origin: Option<String>,
         snapshot: Option<&PeerSnapshot>,
         now: Instant,
+        again: bool,
     ) -> Result<Requested, Refusal> {
         if inner.stopped.contains(&agent.id) {
             return Err(Refusal::Stopped);
@@ -632,7 +642,7 @@ impl Approvals {
         }
         let id = request_id(inner);
         let question = next_question(inner);
-        let text = change_question(
+        let mut text = change_question(
             &change,
             snapshot,
             &inner.seen_names,
@@ -640,6 +650,9 @@ impl Approvals {
             origin.as_deref(),
             &id,
         );
+        if again {
+            text = text::asked_again(text);
+        }
         let summary = change_summary(&change);
         tracing::info!(request = %id, kind = change.kind().word(), agent = %agent.id, "an agent asked for a trust change — waiting for the user's approval");
         let key_then = matches!(change, Change::RegenerateKey).then(|| key_shown(snapshot));
@@ -683,7 +696,8 @@ impl Approvals {
         let mut inner = lock(&self.inner);
         self.expire_locked(&mut inner, now);
         inner.see(snapshot);
-        let requested = self.record_locked(&mut inner, change, agent, origin, Some(snapshot), now);
+        let requested =
+            self.record_locked(&mut inner, change, agent, origin, Some(snapshot), now, true);
         drop(inner);
         if matches!(
             requested,

@@ -585,7 +585,94 @@ fn approving_a_new_key_request_whose_operation_changed_asks_it_again() {
         message.contains(&format!("asked again as request {again}")),
         "{message}"
     );
+    assert_eq!(
+        args_of(&refused),
+        json!({ "reason": "reasked", "reask": "asked", "request": again })
+    );
     assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
+/// The refusal's arguments as one value — `null` when it carries none.
+fn args_of(e: &CommandError) -> Value {
+    e.args().cloned().map_or(Value::Null, Value::Object)
+}
+
+/// ADR-0519: each re-ask outcome is a reason a reader can word — the request asked again, the same change already waiting, or not
+///   asked again (no request id then).
+#[test]
+fn a_re_ask_refusal_names_its_outcome_and_the_request() {
+    let asked = |existing| {
+        Ok(Requested {
+            id: "r7".to_string(),
+            existing,
+        })
+    };
+    assert_eq!(
+        args_of(&reasked(KeyChange::NewKey, asked(false))),
+        json!({ "reason": "reasked", "reask": "asked", "request": "r7" })
+    );
+    assert_eq!(
+        args_of(&reasked(KeyChange::Fresh, asked(true))),
+        json!({ "reason": "reasked", "reask": "pending", "request": "r7" })
+    );
+    let not_asked = reasked(KeyChange::NewKey, Err(Refusal::Full));
+    assert_eq!(not_asked.code(), ErrorCode::Conflict);
+    assert_eq!(
+        args_of(&not_asked),
+        json!({ "reason": "reasked", "reask": "not_asked" })
+    );
+}
+
+/// ADR-0519: an apply failure's own reason gives way — a used-up approval is what a reader words, not the link it found down.
+#[test]
+fn applied_failed_replaces_the_failures_own_reason() {
+    for kind in [NotRunning::Off, NotRunning::Down, NotRunning::Stopping] {
+        let e = applied_failed(PeerError::NotRunning(kind));
+        assert_eq!(e.code(), ErrorCode::Conflict, "{kind:?}");
+        assert_eq!(
+            args_of(&e),
+            json!({ "reason": "applied_failed" }),
+            "{kind:?}"
+        );
+    }
+}
+
+/// ADR-0519: an approval used up whose apply failed says so in its reason, on whatever code the failure has — here a PC removed
+///   meanwhile (NOT_FOUND) and a turn-on whose methods moved since it was asked (CONFLICT).
+#[test]
+fn an_approval_whose_apply_failed_carries_that_reason_on_its_own_code() {
+    let rig = rig();
+    office(&rig);
+    let rename = run(
+        &rig,
+        EDIT,
+        json!({ "name": "office", "new_name": "work" }),
+        &agent(),
+    )
+    .unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&rig, REMOVE, json!({ "name": "office" }), &human()).unwrap();
+    let failed = run(&rig, APPROVE, json!({ "request": rename }), &human()).unwrap_err();
+    assert_eq!(failed.code(), ErrorCode::NotFound);
+    assert_eq!(args_of(&failed), json!({ "reason": "applied_failed" }));
+
+    let turn_on = run(&rig, SET_NETWORK, json!({ "enabled": true }), &agent()).unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.ops.with(|state| state.network.lookup_on = true);
+    let failed = run(&rig, APPROVE, json!({ "request": turn_on }), &human()).unwrap_err();
+    assert_eq!(failed.code(), ErrorCode::Conflict);
+    assert!(
+        failed
+            .message()
+            .starts_with("the request was approved and is used up"),
+        "{}",
+        failed.message()
+    );
+    assert_eq!(args_of(&failed), json!({ "reason": "applied_failed" }));
 }
 
 /// T18: one query for the area; the filter narrows it to one PC.
@@ -771,8 +858,31 @@ fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
             assert!(refused
                 .message()
                 .starts_with("the peer link is not running"));
+            assert_eq!(
+                args_of(&refused),
+                json!({ "reason": "link_down" }),
+                "{name}"
+            );
         }
     }
+    // A request recorded before the link landed cannot be approved yet — the same refusal, and it stays.
+    let waiting = rig
+        .commands
+        .approvals
+        .request(
+            Change::RegenerateKey,
+            Requester {
+                id: "a1".to_string(),
+                name: None,
+            },
+        )
+        .unwrap();
+    let refused = run(&rig, APPROVE, json!({ "request": waiting.id }), &human()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(refused
+        .message()
+        .starts_with("the peer link is not running"));
+    assert_eq!(args_of(&refused), json!({ "reason": "link_down" }));
 }
 
 /// ADR-0394 d1 (B1): every declared name has an agent rule — a name without one would be refused for agents, and this pins that none
@@ -1399,22 +1509,35 @@ fn redial_is_open_to_agents_and_says_whether_it_was_needed() {
     );
 }
 
+/// ADR-0519: a link not running is a conflict whose reason says whether the saved settings keep it off; only then do the words tell
+///   the caller to turn the switch on.
 #[test]
-fn redial_with_the_peer_link_not_running_is_a_conflict_that_says_how_to_start_it() {
+fn redial_with_the_peer_link_not_running_says_off_or_down() {
     let rig = rig();
     office(&rig);
-    rig.ops.with(|state| {
-        state.redial = Err(PeerError::Blocked(
-            super::super::runtime::LINK_NOT_RUNNING.to_string(),
-        ))
-    });
-    let refused = run(&rig, REDIAL, json!({ "name": "office" }), &agent()).unwrap_err();
-    assert_eq!(refused.code(), ErrorCode::Conflict);
+    let refusal = |kind| {
+        rig.ops
+            .with(|state| state.redial = Err(PeerError::NotRunning(kind)));
+        let refused = run(&rig, REDIAL, json!({ "name": "office" }), &agent()).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Conflict, "{kind:?}");
+        refused
+    };
+    let off = refusal(NotRunning::Off);
+    assert_eq!(args_of(&off), json!({ "reason": "link_off" }));
     assert!(
-        refused.message().contains("Connect with other PCs"),
+        off.message().contains("Turn on the switch"),
         "{}",
-        refused.message()
+        off.message()
     );
+    for kind in [NotRunning::Down, NotRunning::Stopping] {
+        let down = refusal(kind);
+        assert_eq!(args_of(&down), json!({ "reason": "link_down" }), "{kind:?}");
+        assert!(
+            !down.message().to_lowercase().contains("turn on"),
+            "{kind:?}: {}",
+            down.message()
+        );
+    }
 }
 
 // ── the add dialog's entry token ──

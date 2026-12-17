@@ -1145,6 +1145,126 @@ fn a_changed_new_key_request_approved_in_the_dialog_is_asked_again() {
         pending.len() == 1 && pending[0].id != first.id
     });
     assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+    // ADR-0519: the dialog that asks again shows why first (once the dialog rate lets it open).
+    rig.clock.advance(DIALOG_RATE);
+    rig.approvals.route_changed();
+    let again = next_dialog(&rig.shown);
+    assert!(
+        again.body.starts_with(&format!("{ASKED_AGAIN}\n\n")),
+        "{}",
+        again.body
+    );
+}
+
+/// A pending request's question body, in English and in Korean.
+fn bodies(rig: &Rig, id: &str) -> (String, String) {
+    let inner = lock(&rig.approvals.inner);
+    let text = &inner
+        .pending
+        .iter()
+        .find(|r| r.id == id)
+        .expect("pending")
+        .text;
+    (text.en.body.clone(), text.ko.body.clone())
+}
+
+const ASKED_AGAIN: &str =
+    "Asked again — approving the earlier question would have done something else, so nothing was changed.";
+// hangul-ok-begin — the Korean copy of the re-ask sentence (ADR-0519)
+const ASKED_AGAIN_KO: &str =
+    "다시 묻습니다 — 앞의 질문을 승인했다면 다른 작업이 실행되었을 것이므로 아무것도 바꾸지 않았습니다.";
+// hangul-ok-end
+
+/// ADR-0519: a question asked again as a new request leads with why, in both languages; the first asking does not, a re-ask that
+///   found the same change already waiting leaves that question as it was, and a re-ask refused asks nothing.
+#[test]
+fn only_a_question_asked_again_as_a_new_request_leads_with_why() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let (en, ko) = bodies(&rig, &first.id);
+    assert!(
+        !en.contains(ASKED_AGAIN) && !ko.contains(ASKED_AGAIN_KO),
+        "{en}"
+    );
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let Ok(Answered::Reasked {
+        again: Ok(again), ..
+    }) = rig.approvals.answer(&first.id, Decision::Approve)
+    else {
+        panic!("asked again");
+    };
+    assert!(!again.existing);
+    let (en, ko) = bodies(&rig, &again.id);
+    assert!(en.starts_with(&format!("{ASKED_AGAIN}\n\n")), "{en}");
+    assert!(ko.starts_with(&format!("{ASKED_AGAIN_KO}\n\n")), "{ko}");
+    assert_eq!(en.matches(ASKED_AGAIN).count(), 1, "one sentence: {en}");
+
+    // The same change already waits: that question stays as it was asked.
+    let rig = self::rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let taken = {
+        let mut inner = lock(&rig.approvals.inner);
+        let at = inner.pending.iter().position(|r| r.id == first.id).unwrap();
+        rig.approvals
+            .consume(&mut inner, at, Decision::Approve, rig.clock.now())
+    };
+    let waiting = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let before = bodies(&rig, &waiting.id);
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    assert_eq!(
+        rig.approvals.carry_out(&taken, Decision::Approve),
+        Answered::Reasked {
+            now: KeyChange::NewKey,
+            again: Ok(Requested {
+                id: waiting.id.clone(),
+                existing: true,
+            }),
+        }
+    );
+    assert_eq!(bodies(&rig, &waiting.id), before);
+    assert!(!before.0.contains(ASKED_AGAIN), "{}", before.0);
+
+    // Not asked again: no question carries it.
+    let rig = self::rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let other = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let taken = {
+        let mut inner = lock(&rig.approvals.inner);
+        let at = inner.pending.iter().position(|r| r.id == first.id).unwrap();
+        rig.approvals
+            .consume(&mut inner, at, Decision::Approve, rig.clock.now())
+    };
+    rig.approvals
+        .answer(&other.id, Decision::DenyAndStop)
+        .unwrap();
+    assert!(matches!(
+        rig.approvals.carry_out(&taken, Decision::Approve),
+        Answered::Reasked {
+            again: Err(Refusal::Stopped),
+            ..
+        }
+    ));
+    assert!(lock(&rig.approvals.inner).pending.iter().all(|r| !r
+        .text
+        .en
+        .body
+        .contains(ASKED_AGAIN)));
 }
 
 /// ADR-0372: every question is written in Korean too, and the Korean text is not the English one.

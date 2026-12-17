@@ -47,7 +47,7 @@ use super::book::{Online, Warning};
 use super::id::PeerId;
 use super::interfaces::{cached_interface_ips, my_addresses};
 use super::runtime::{EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, Redialed};
-use super::store::{PeerEdit, PeerError, PeerStatus};
+use super::store::{NotRunning, PeerEdit, PeerError, PeerStatus};
 use super::trusted::{check_name, Helper, Permission, TrustedPeer};
 use super::wire::{AgentState, DuplicateKind};
 
@@ -580,22 +580,11 @@ impl PeerCommands {
                             id_change: id_change(&applied),
                             moved: moved_fields(&applied),
                         }),
-                        Ok(Answered::Reasked { now, again }) => Err(CommandError::of(
-                            ErrorCode::Conflict,
-                            reasked_message(now, again),
-                        )),
-                        Ok(Answered::Failed(e)) => {
-                            let mut error = refused(e);
-                            let message = format!(
-                                "the request was approved and is used up, but applying it failed: {}",
-                                error.message()
-                            );
-                            error.set_message(message);
-                            Err(error)
+                        Ok(Answered::Reasked { now, again }) => Err(reasked(now, again)),
+                        Ok(Answered::Failed(e)) => Err(applied_failed(e)),
+                        Ok(Answered::Denied) => {
+                            Err(CommandError::internal("an approval was recorded as a deny"))
                         }
-                        Ok(Answered::Denied) => Err(CommandError::internal(
-                            "an approval was recorded as a deny",
-                        )),
                         Err(missing) => Err(no_request(&args.request, missing)),
                     }
                 }),
@@ -797,16 +786,40 @@ fn log_ignore_outcome(caller: &str, pc: &str, refused: Option<&CommandError>) {
 
 /// The trust operations, or the refusal while the peer link has not started.
 fn running(approvals: &Approvals) -> Result<&dyn TrustOps, CommandError> {
-    approvals
-        .ops()
-        .ok_or_else(|| CommandError::of(ErrorCode::Conflict, NOT_RUNNING))
+    approvals.ops().ok_or_else(not_installed)
+}
+
+/// The refusal while the peer link was never installed (still starting, or it failed to start).
+fn not_installed() -> CommandError {
+    CommandError::of(ErrorCode::Conflict, NOT_RUNNING).with_args(reason(LINK_DOWN))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: &serde_json::Value) -> Result<T, CommandError> {
     serde_json::from_value(args.clone()).map_err(|e| CommandError::invalid_argument(e.to_string()))
 }
 
+const LINK_OFF: &str = "link_off";
+const LINK_DOWN: &str = "link_down";
+const REASKED: &str = "reasked";
+const APPLIED_FAILED: &str = "applied_failed";
+
+/// `args` carrying one `reason` word.
+fn reason(word: &str) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([("reason".to_string(), word.into())])
+}
+
 /// A refusal of the peer state → the command error vocabulary.
+///
+/// `args.reason` names the refusals a reader words by cause, set from typed values only, never from the message:
+/// - `link_off` — the link is not running and the saved settings have the switch or every connection method off;
+/// - `link_down` — it is not running for any other reason: never installed, endpoint failed, a status stop, a restart, its task gone,
+///   or the daemon stopping;
+/// - `reasked` with `reask` (`asked` | `pending` | `not_asked`) and `request` (the request id, when there is one) — an approved
+///   new-key request whose operation changed ([`reasked`]);
+/// - `applied_failed` — an approved request used up whose apply failed, on whatever code this gives.
+///
+/// Any other refusal carries no reason. A new word goes here and in the app's list together.
+// ADR-0519
 fn refused(e: PeerError) -> CommandError {
     match e {
         PeerError::Invalid(why) => CommandError::invalid_argument(why),
@@ -817,7 +830,26 @@ fn refused(e: PeerError) -> CommandError {
             CommandError::of(ErrorCode::Conflict, why)
         }
         PeerError::Io(why) => CommandError::internal(why),
+        PeerError::NotRunning(kind) => {
+            let word = match kind {
+                NotRunning::Off => LINK_OFF,
+                NotRunning::Down | NotRunning::Stopping => LINK_DOWN,
+            };
+            CommandError::of(ErrorCode::Conflict, kind.to_string()).with_args(reason(word))
+        }
     }
+}
+
+/// The refusal of an approved request used up whose apply failed — on the code the failure has; its reason replaces any the failure
+///   carried.
+fn applied_failed(e: PeerError) -> CommandError {
+    let mut error = refused(e);
+    let message = format!(
+        "the request was approved and is used up, but applying it failed: {}",
+        error.message()
+    );
+    error.set_message(message);
+    error.with_args(reason(APPLIED_FAILED))
 }
 
 fn request_refused(refusal: Refusal) -> CommandError {
@@ -838,7 +870,7 @@ fn no_request(request: &str, missing: NoRequest) -> CommandError {
             "no request {} is waiting — it was answered already, expired, or never made (peer.list lists the waiting ones)",
             quote(request.trim())
         )),
-        NoRequest::NotRunning => CommandError::of(ErrorCode::Conflict, NOT_RUNNING),
+        NoRequest::NotRunning => not_installed(),
         NoRequest::NotAdopt => CommandError::invalid_argument(
             "start_fresh answers only the adopt request — approve or deny this one; the request still waits",
         ),
@@ -941,7 +973,7 @@ fn id_change(applied: &Applied) -> Option<String> {
 }
 
 /// The refusal of an approved new-key request whose operation changed since it was asked ([`Answered::Reasked`]).
-fn reasked_message(now: KeyChange, again: Result<Requested, Refusal>) -> String {
+fn reasked(now: KeyChange, again: Result<Requested, Refusal>) -> CommandError {
     let (asked, would) = match now {
         KeyChange::Fresh => (
             "make a new key that replaces this PC's key",
@@ -952,21 +984,38 @@ fn reasked_message(now: KeyChange, again: Result<Requested, Refusal>) -> String 
             "make a new key that replaces this PC's key instead, because the adopt question was answered",
         ),
     };
-    let next = match again {
-        Ok(requested) if requested.existing => format!(
-            "the same change already waits as request {} (peer.list shows it)",
-            requested.id
-        ),
-        Ok(requested) => format!(
-            "it is asked again as request {} (peer.list shows it)",
-            requested.id
-        ),
-        Err(refusal) => format!(
-            "it was not asked again: {}",
-            request_refused(refusal).message()
+    let mut args = reason(REASKED);
+    let (reask, next) = match again {
+        Ok(requested) if requested.existing => {
+            let next = format!(
+                "the same change already waits as request {} (peer.list shows it)",
+                requested.id
+            );
+            args.insert("request".to_string(), requested.id.into());
+            ("pending", next)
+        }
+        Ok(requested) => {
+            let next = format!(
+                "it is asked again as request {} (peer.list shows it)",
+                requested.id
+            );
+            args.insert("request".to_string(), requested.id.into());
+            ("asked", next)
+        }
+        Err(refusal) => (
+            "not_asked",
+            format!(
+                "it was not asked again: {}",
+                request_refused(refusal).message()
+            ),
         ),
     };
-    format!("nothing was changed — the request was asked as \"{asked}\", but approving it now would {would}; {next}")
+    args.insert("reask".to_string(), reask.into());
+    CommandError::of(
+        ErrorCode::Conflict,
+        format!("nothing was changed — the request was asked as \"{asked}\", but approving it now would {would}; {next}"),
+    )
+    .with_args(args)
 }
 
 fn parse_id(text: &str) -> Result<PeerId, CommandError> {

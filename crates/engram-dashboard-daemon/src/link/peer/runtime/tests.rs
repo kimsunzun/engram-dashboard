@@ -468,11 +468,295 @@ async fn redial_leaves_a_live_link_alone_and_re_arms_a_refused_one() {
     .await;
     assert_eq!(
         blocking(&c, a_id).await.unwrap(),
-        Err(PeerError::Blocked(LINK_NOT_RUNNING.to_string()))
+        Err(PeerError::NotRunning(NotRunning::Off))
     );
     a.stop().await;
     b.stop().await;
     c.stop().await;
+}
+
+/// ADR-0519: a link not running is off only when the saved settings keep it off — the switch or every method off — and down
+///   otherwise: settings that would run it (whatever the endpoint or the peer state does meanwhile: an endpoint error, a restart, a
+///   status stop) or no saved settings at all.
+#[test]
+fn a_link_not_running_is_off_only_by_the_saved_settings() {
+    let published = |status: PeerStatus, network: Option<NetworkSettings>| Published {
+        status,
+        id: Some(PeerId::from_bytes([1; 32])),
+        peers: Vec::new(),
+        network,
+        key: None,
+        lock_note: None,
+    };
+    let runs = NetworkSettings {
+        enabled: true,
+        direct: true,
+        ..NetworkSettings::default()
+    };
+    let switch_off = NetworkSettings {
+        enabled: false,
+        ..runs.clone()
+    };
+    let no_method = NetworkSettings {
+        enabled: true,
+        ..NetworkSettings::default()
+    };
+    for (status, network, kind) in [
+        (PeerStatus::Ready, Some(switch_off.clone()), NotRunning::Off),
+        (PeerStatus::Ready, Some(no_method), NotRunning::Off),
+        (
+            PeerStatus::Ready,
+            Some(NetworkSettings::default()),
+            NotRunning::Off,
+        ),
+        (
+            PeerStatus::ListChangedOutside,
+            Some(switch_off),
+            NotRunning::Off,
+        ),
+        (PeerStatus::Ready, Some(runs.clone()), NotRunning::Down),
+        (PeerStatus::ListChangedOutside, Some(runs), NotRunning::Down),
+        (PeerStatus::Ready, None, NotRunning::Down),
+    ] {
+        assert_eq!(
+            published(status.clone(), network.clone()).not_running(),
+            kind,
+            "{status:?} {network:?}"
+        );
+    }
+}
+
+/// ADR-0519: `peer.redial` on a PC whose link is not running — off while the saved settings keep it off (everything off, then the
+///   switch on with every method off), down while they would run it but the endpoint failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redial_is_refused_off_by_the_saved_settings_and_down_on_an_endpoint_error() {
+    let redial = |link: &PeerLink, id: PeerId| {
+        let link = link.clone();
+        tokio::task::spawn_blocking(move || link.redial(&id))
+    };
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    a.ensure_identity().unwrap();
+    let listed = bystander(7);
+    a.add(listed.clone()).unwrap();
+    settled(&a).await;
+    assert_eq!(
+        redial(&a, listed.id).await.unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Off)),
+        "everything off"
+    );
+    a.set_network(NetworkSettings {
+        enabled: true,
+        port: Some(free_port()),
+        ..NetworkSettings::default()
+    })
+    .unwrap();
+    settled(&a).await;
+    assert_eq!(
+        redial(&a, listed.id).await.unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Off)),
+        "the switch on with every method off"
+    );
+    assert_eq!(
+        actor_redial(&a, listed.id),
+        Err(PeerError::NotRunning(NotRunning::Off)),
+        "the actor's own refusal"
+    );
+    a.stop().await;
+    drop(a);
+
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    a.add(bystander(97)).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    a.stop().await;
+    drop(a);
+    store_refused_relay(&dir, true);
+    let a = start(dir.path()).await;
+    wait_until(&a, "endpoint error", PATIENCE, |s| {
+        matches!(s.endpoint, EndpointView::Error(_))
+    })
+    .await;
+    assert_eq!(
+        redial(&a, PeerId::from_bytes([97; 32])).await.unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Down))
+    );
+    a.stop().await;
+}
+
+/// A redial asked of the actor itself, past [`PeerLink::redial`]'s own checks — the actor's answer.
+fn actor_redial(link: &PeerLink, node: PeerId) -> Result<Redialed, PeerError> {
+    let ask = Arc::new(RedialAsk::default());
+    link.core
+        .tx
+        .send(Msg::Redial {
+            node,
+            ask: RedialReply(ask.clone()),
+        })
+        .unwrap();
+    tokio::task::block_in_place(|| ask.wait(PATIENCE))
+}
+
+/// ADR-0519: a redial queued behind the stop — it passed the stop check before the stop began — is answered down as soon as the actor
+///   ends without taking it, not left to wait out its patience as busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_redial_queued_behind_the_stop_is_answered_down_when_the_actor_ends() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let listed = bystander(94);
+    a.add(listed.clone()).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    // The actor is held, so the stop and then the redial queue up in that order.
+    let (release, stall) = oneshot::channel();
+    a.core.tx.send(Msg::Stall(stall)).unwrap();
+    let (done, stopped) = oneshot::channel();
+    a.core.tx.send(Msg::Stop(done)).unwrap();
+    let ask = Arc::new(RedialAsk::default());
+    a.core
+        .tx
+        .send(Msg::Redial {
+            node: listed.id,
+            ask: RedialReply(ask.clone()),
+        })
+        .unwrap();
+    release.send(()).unwrap();
+    stopped.await.unwrap();
+    // PATIENCE only guards a hang: a wait that ran out would answer busy, so down is the actor's end answering.
+    let waited = tokio::task::block_in_place(|| ask.wait(PATIENCE));
+    assert_eq!(waited, Err(PeerError::NotRunning(NotRunning::Down)));
+    a.stop().await;
+}
+
+/// ADR-0519: a link restarting after a settings change, with the switch and a method on, is down — refused without waiting for the
+///   actor busy starting the new endpoint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redial_during_a_restart_is_down() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let listed = bystander(93);
+    a.add(listed.clone()).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    settled(&a).await;
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    *lock(&a.core.bind_hold) = Some((reached_tx, release_rx));
+    a.patch_network(&NetworkPatch {
+        port: Some(Some(free_port())),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    tokio::time::timeout(PATIENCE, reached)
+        .await
+        .expect("the restart reached its bind")
+        .unwrap();
+    let restarting = a.snapshot();
+    assert!(!is_up(&restarting), "{restarting:?}");
+    assert!(restarting
+        .network
+        .as_ref()
+        .is_some_and(NetworkSettings::runs));
+    let link = a.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || link.redial(&listed.id))
+            .await
+            .unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Down))
+    );
+    release.send(()).unwrap();
+    wait_until(&a, "endpoint up again", PATIENCE, is_up).await;
+    a.stop().await;
+}
+
+/// ADR-0519: a peer status that keeps the feature off (the list changed outside Engram) with the switch and a method on is down — at
+///   the caller's check and in the actor's own answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redial_while_the_status_keeps_the_link_off_is_down() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    a.add(bystander(95)).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    a.stop().await;
+    drop(a);
+    let text = std::fs::read_to_string(dir.list_file()).unwrap();
+    std::fs::write(dir.list_file(), text.replace("bystander95", "bystander96")).unwrap();
+    let a = start(dir.path()).await;
+    reconciled(&a).await;
+    let snapshot = a.snapshot();
+    assert_eq!(snapshot.status, PeerStatus::ListChangedOutside);
+    assert_eq!(snapshot.endpoint, EndpointView::Off);
+    assert!(
+        snapshot.network.as_ref().is_some_and(NetworkSettings::runs),
+        "{:?}",
+        snapshot.network
+    );
+    let listed = PeerId::from_bytes([95; 32]);
+    let link = a.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || link.redial(&listed))
+            .await
+            .unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Down))
+    );
+    assert_eq!(
+        actor_redial(&a, listed),
+        Err(PeerError::NotRunning(NotRunning::Down))
+    );
+    a.stop().await;
+}
+
+/// ADR-0519: with the actor gone the link is down whatever the settings say — also when the view it left reads off and the saved
+///   settings keep the link off, and when that view still reads up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redial_with_the_actor_gone_is_down() {
+    let gone = |link: &PeerLink| lock(&link.core.actor).take().expect("the actor runs");
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    a.ensure_identity().unwrap();
+    let listed = bystander(8);
+    a.add(listed.clone()).unwrap();
+    settled(&a).await;
+    let actor = gone(&a);
+    actor.abort();
+    let _ = actor.await;
+    let snapshot = a.snapshot();
+    assert_eq!(snapshot.endpoint, EndpointView::Off);
+    assert!(
+        snapshot.network.as_ref().is_some_and(|n| !n.runs()),
+        "{snapshot:?}"
+    );
+    let link = a.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || link.redial(&listed.id))
+            .await
+            .unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Down))
+    );
+    a.stop().await;
+    drop(a);
+
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let listed = bystander(92);
+    a.add(listed.clone()).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    let actor = gone(&a);
+    actor.abort();
+    let _ = actor.await;
+    // Saved settings that keep the link off do not make it "off" here: the actor that would read them is gone.
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    assert!(is_up(&a.snapshot()), "the view the actor left");
+    let link = a.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || link.redial(&listed.id))
+            .await
+            .unwrap(),
+        Err(PeerError::NotRunning(NotRunning::Down))
+    );
+    a.stop().await;
 }
 
 /// ADR-0464 decision 4: a link-up notes its time and the other PC's direct addresses in the addresses file, kept across a restart.
@@ -547,16 +831,18 @@ async fn trust_operations_are_refused_after_stop() {
     let (a, _, _) = pc(&dir).await;
     a.stop().await;
     let list_before = std::fs::read(dir.list_file()).unwrap();
-    assert!(matches!(a.add(bystander(7)), Err(PeerError::Blocked(_))));
-    assert!(matches!(
-        a.remove(&PeerId::from_bytes([7; 32])),
-        Err(PeerError::Blocked(_))
-    ));
-    assert!(matches!(a.regenerate(), Err(PeerError::Blocked(_))));
-    assert!(matches!(
-        a.set_network(quiet(free_port())),
-        Err(PeerError::Blocked(_))
-    ));
+    let stopping = Err(PeerError::NotRunning(NotRunning::Stopping));
+    assert_eq!(a.add(bystander(7)).map(|_| ()), stopping);
+    assert_eq!(a.remove(&PeerId::from_bytes([7; 32])).map(|_| ()), stopping);
+    assert_eq!(a.regenerate().map(|_| ()), stopping);
+    assert_eq!(a.set_network(quiet(free_port())), stopping);
+    let link = a.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || link.redial(&PeerId::from_bytes([7; 32])).map(|_| ()))
+            .await
+            .unwrap(),
+        stopping
+    );
     assert_eq!(
         std::fs::read(dir.list_file()).unwrap(),
         list_before,
@@ -1614,7 +1900,7 @@ async fn a_redial_the_actor_did_not_take_in_time_is_busy_and_never_runs() {
         .tx
         .send(Msg::Redial {
             node: listed.id,
-            ask: ask.clone(),
+            ask: RedialReply(ask.clone()),
         })
         .unwrap();
     let waited = tokio::task::block_in_place(|| ask.wait(Duration::from_millis(10)));
