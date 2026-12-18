@@ -61,3 +61,49 @@ Context: ADR-0522 (docs/decisions/0522-one-shared-draft-per-preset-every-library
 4. Whether the shell can emit to windows by preset key: library_view.rs finds windows by library number, and ADR-0522 needs windows by preset path. Needs the layout's selection data (LibraryViewState.selection holds virtual paths), not checked end to end.
 5. Draft-file keying across daemons (daemon_id) and what happens on `library-changed` or a root generation change (the draft holds `generation`).
 6. Whether LLM visibility of drafts (TRD M93 known gap) should move the owner to the daemon later.
+
+## Follow-up: when edits propagate
+
+Question: at what moment does a shared unsaved draft reach the other views/windows. The proposal "every change; text input after a 0.3 s pause" had no source for 0.3 s. Result: **no source found for 0.3 s as a view-sync delay**; the closest 300 ms constant found is a persistence debounce (Excalidraw local save), not a view sync. Sources are source code with the actual constant where I could read it; closed apps (Figma, Notion, Google Docs, Obsidian, Postman) have no first-hand source here and are unverified.
+
+### Conclusion (follow-up)
+
+1. **Between views of one document in one app, propagation is immediate per change, with no delay.** In VS Code floating windows "changes to an editor in one window apply immediately to all other windows" (https://code.visualstudio.com/updates/v1_85) because they share one model. y-websocket sends each Yjs update as it happens: `_updateHandler` fires on every document update whose origin is not the provider (https://raw.githubusercontent.com/yjs/y-websocket/master/src/y-websocket.js, lines ~476). Confidence: high (code/doc).
+2. **Where a delay exists on the wire, it is a frame-rate throttle, not a typing pause.** tldraw's sync client sends unsent changes through an FPS throttle: `COLLABORATIVE_MODE_FPS = 30` (about 33 ms) with collaborators and `SOLO_MODE_FPS = 1` alone (https://raw.githubusercontent.com/tldraw/tldraw/main/packages/sync-core/src/lib/TLSyncClient.ts, lines 46-50, 559). Excalidraw syncs between browser tabs with a 50 ms debounce (`SYNC_BROWSER_TABS_TIMEOUT = 50`, https://raw.githubusercontent.com/excalidraw/excalidraw/master/excalidraw-app/app_constants.ts, used in App.tsx `syncData = debounce(...)`). Confidence: high for the constants; medium for what Excalidraw's debounce wraps (I read only its start).
+3. **No text-field-specific 300 ms exists in the view-sync paths read.** Text CRDT bindings send per transaction (y-websocket above); VS Code shares the model per keystroke. A 0.3 s pause for text is therefore not a convention for view sync; the nearest conventions are 33-50 ms (tldraw, Excalidraw tabs). Confidence: medium-high (absence in code read; closed apps unverified).
+4. **Persistence is on a separate, slower cadence than view sync.** VS Code `files.autoSaveDelay` default 1000 ms (https://raw.githubusercontent.com/microsoft/vscode/main/src/vs/workbench/contrib/files/browser/files.contribution.ts, line ~299). Jupyter real-time collaboration `document_save_delay` default 1 s, "the delay in seconds to wait after a change is made to a document before saving it" (https://raw.githubusercontent.com/jupyterlab/jupyter-collaboration/main/projects/jupyter-server-ydoc/jupyter_server_ydoc/app.py, line ~82). Excalidraw local save `SAVE_TO_LOCAL_STORAGE_TIMEOUT = 300` ms and a full-scene resync every `SYNC_FULL_SCENE_INTERVAL_MS = 20000` (app_constants.ts). Confidence: high (constants); I did not read the Excalidraw usage of the 300 ms constant, so it is medium that it is the local-save debounce.
+5. **Updates go to the subscribers of that document, not to everyone.** Jupyter uses one room per document and Excalidraw one room per scene (join-room events); y-websocket syncs per doc/channel. Tauri offers both `emit` and `emit_to`/`emit_filter` (see above). Confidence: high (rooms in code/docs), medium for "convention" (interpretation).
+6. **The sender usually does not get its own change echoed back; it is excluded by an origin tag.** y-websocket skips updates where `origin === this`; y-codemirror.next marks its own transactions with an annotation and treats remote ones separately (https://raw.githubusercontent.com/yjs/y-codemirror.next/main/src/y-sync.js, lines ~246-256). tldraw keeps local `speculativeChanges` and rebases against the server's answer instead of overwriting the editor (TLSyncClient.ts, "git-like push/pull/rebase"). Confidence: high (code), medium for how each treats IME: none of these files mention IME composition; that part is unverified.
+7. **Own-field protection is by applying remote changes as targeted edits, not by replacing the whole value.** The CRDT/rebase designs above merge remote changes into the editor's model rather than reset the text; a whole-value reset of a focused field is the pattern that breaks cursor and IME. This is interpretation. Confidence: low-medium.
+
+### Findings per source
+
+| Source | When the update is sent | Value | Recipients | Echo / own change | Persistence cadence |
+|---|---|---|---|---|---|
+| VS Code floating windows | immediately; one shared model | none | all windows showing that editor | same model, no echo issue | `files.autoSaveDelay` 1000 ms (only with `afterDelay`); sources above |
+| y-websocket (Yjs) | per Yjs update | none (no delay) | provider's room (+ BroadcastChannel to same-browser tabs) | skips `origin === this` | server side is separate (not read) |
+| Jupyter RTC | live via Yjs; autosave from the server doc | `document_save_delay` 1 s; `document_cleanup_delay` 60 s | the document's room | n/a (Yjs) | autosave debounce 1 s, flag `dirty` (rooms.py, previous section) |
+| tldraw sync | throttled push | 30 fps collaborative (~33 ms), 1 fps solo | the room | speculative changes rebased | server-owned (not read) |
+| Excalidraw | tab sync debounced 50 ms; collab scene updates throttled (`throttleCollabUpdate`, constant not read); full scene every 20 s | 50 ms · 20 000 ms | the room (collab); other tabs of the same browser | reconcile by element version (reconcileElements) | local save 300 ms constant (usage not read) |
+| Joplin | autosave on each change, debounced inside `scheduleSaveNote` (delay constant not found in the file) | unknown | per window by note id | n/a | same path |
+| electron-store | on file write; `onDidChange` across processes needs `watch` | file-system dependent | processes watching the file | writes from two processes unsupported | n/a |
+| Obsidian, Notion, Figma, Google Docs, Postman/Bruno duplicate tabs (timing), zubridge, electron-redux, redux-state-sync, tauri-plugin-store (events), JetBrains, Theia | not found | not found | not found | not found | unverified |
+
+(Electron-redux and the other state-sync libraries: README fetches returned 404 or nothing; their cadence is unverified.)
+
+### Mapping to Engram (interpretation)
+
+Facts above, my reading; the specific numbers are recommendations, not citations of a convention for our exact case.
+- **(a) Discrete edits (add, remove, reorder, toggle, folder pick):** propagate on each edit, no delay, as one whole-draft snapshot with revision. Convention: VS Code shared model and y-websocket per-update sends; the shell broadcast pattern of library_view.rs already works per change. If a drag-reorder produces many intermediate steps, send only the committed result. Targeted to the windows showing that preset (Tauri `emit_to`/`emit_filter`), not a global `emit`, since every other window would just drop it. Confidence: medium.
+- **(b) Text input:** propagate per change, coalesced to one send per frame, about 33 ms (tldraw's 30 fps) to 50 ms (Excalidraw tab sync) is the evidenced range. A 300 ms pause has no view-sync precedent; it exists only as a persistence debounce. The receiving side must not replace the value of the field the local person is typing in (exclude the sender from the echo, and skip applying to a focused/composing field until it ends, or apply as an edit). The IME point is interpretation: no source above handles it explicitly. Confidence: low-medium.
+- **(c) Persisted draft file:** separate, slower, debounced from the latest shell-held state: 1 s is the evidenced default (VS Code `files.autoSaveDelay` 1000; Jupyter `document_save_delay` 1), with flush on window close or app quit. Excalidraw's 300 ms shows 0.3 s is plausible for a local file but is not the dominant value. Written by the shell from its single copy, so it does not depend on which window sent the edit. Confidence: medium-high for 1 s.
+- **Targeted vs broadcast:** targeted. Convention is per-document rooms/subscribers; our existing `library-view:updated` is targeted per number, and ADR-0522 needs "windows showing preset path". Broadcast is only conventional for global facts (settings, agent list).
+- **Echo:** tag each edit with its sender (window label plus a sequence/revision), do not echo to the sender, and let the sender reconcile only if the revision it gets back differs from its own.
+
+### Open points (follow-up)
+
+1. The 0.3 s figure remains unsourced as a view-sync value; if kept, record it as an Engram choice, not a convention.
+2. Excalidraw's collab broadcast throttle (`throttleCollabUpdate`) and its use of the 300 ms constant were not read to the end.
+3. Joplin's save debounce constant, Obsidian, Notion, Figma and Google Docs send cadence have no first-hand source here.
+4. IME/composition handling in CRDT editors (y-codemirror, ProseMirror) is not documented in the files read; a manual test in the real webview (Korean IME in a shared field) is the only way to settle it for us.
+5. Whether to send snapshots (our default) or edit operations for the text fields if the draft grows; no source needed at current size.
