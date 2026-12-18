@@ -1,5 +1,7 @@
 # TRD — One place app-wide (single-instance open)
 
+> **Withdrawn 2026-12-18 (ADR-0521)** — the user's restriction meant the library slot only (Library{n} opens once, already built — ADR-0428); presets are not restricted: each library number edits on its own and the last save wins. Kept for history; do not implement.
+
 | Field | Value |
 |---|---|
 | **Status** | **Draft r6 — 2026-12-17 · written against `5b8aa3e0` · review rounds 1–5 and main's re-brief A–E applied; r6 = round-5 rules: a non-explicit write onto a held path keeps its real kinds and gets a `detail_only` mark instead; a claim never sticks (any failed kind read drops it, a repeated explicit open re-reads); the claim / holder check applies only to preset candidates · canonical ADR: none yet — the decisions of §3 and §10 that later work relies on (the table, the derived editor, step vs explicit, `detail_only`, the claim, the selection revision) go into one new ADR after the PRD+TRD review and before coding (implement binding); builds on ADR-0428 · ADR-0493 · ADR-0299 · ADR-0447** |

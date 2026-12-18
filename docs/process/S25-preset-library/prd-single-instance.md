@@ -1,5 +1,7 @@
 # PRD — One place app-wide (single-instance open) for presets and library numbers
 
+> **Withdrawn 2026-12-18 (ADR-0521)** — the user's restriction meant the library slot only (Library{n} opens once, already built — ADR-0428); presets are not restricted: each library number edits on its own and the last save wins. Kept for history; do not implement.
+
 | Field | Value |
 |---|---|
 | Topic | S25 preset library — piece "single instance" (marker SINGLE) |
