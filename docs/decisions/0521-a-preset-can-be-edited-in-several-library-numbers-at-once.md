@@ -1,6 +1,6 @@
 # ADR-0521: A preset can be edited in several library numbers at once and the last save wins
 
-- Status: **Superseded by ADR-0522** — TODO reason. ~~Accepted (2026-12-18, basis: user decision 「아 라이브러리였음 프리셋은 건들지마. 그냥 각각 수정하면되고 각각 정보 보여주면? 그건 편할대로 하고 저장하면 그쪽기준으로 덮고 그냥 루즈하게 하면 될것같음.」)~~
+- Status: **Superseded by ADR-0522** — convention research found no precedent for independent per-view drafts; the user chose one shared draft per preset. ~~Accepted (2026-12-18, basis: user decision 「아 라이브러리였음 프리셋은 건들지마. 그냥 각각 수정하면되고 각각 정보 보여주면? 그건 편할대로 하고 저장하면 그쪽기준으로 덮고 그냥 루즈하게 하면 될것같음.」)~~
 - Related: ADR-0428 (Library{n} uniqueness, `slot.openUnique` — unchanged) · docs/process/S25-preset-library/trd.md §2-4 holds 19, 21 and 23 (closed by this ADR) · docs/process/S25-preset-library/prd-single-instance.md and trd-single-instance.md (withdrawn by this ADR)
 
 ## Context
