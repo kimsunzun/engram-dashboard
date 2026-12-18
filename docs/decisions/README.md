@@ -526,3 +526,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0515](0515-built-in-content-keeps-the-shipped-originals-in-defaults-and.md) | Built-in content keeps the shipped originals in defaults and one editable copy in data built-in with a digest record | Accepted |
 | [0517](0517-library-slot-pane-drag-saves-the-drawn-widths-and-one-owner.md) | Library slot pane drag saves the drawn widths and one owner holds a pending New until its name settles | Accepted |
 | [0520](0520-the-built-in-mount-works-like-any-user-mount-for-edit-new.md) | The built-in mount works like any user mount for edit, new, rename, move and delete, with its own trash | Accepted |
+| [0521](0521-a-preset-can-be-edited-in-several-library-numbers-at-once.md) | A preset can be edited in several library numbers at once and the last save wins | Accepted |
