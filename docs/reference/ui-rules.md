@@ -1,6 +1,6 @@
 # UI rules — Engram decisions (engram-dashboard)
 
-**Status:** living document, started 2026-12-19. The UI behaviour Engram settled, one row per rule, with its decision record and how it relates to the researched conventions in `ui-conventions.md` (same, or departs — and why). Add a row whenever a UI rule is settled; a rule that departs from a convention must say why.
+**Status:** living document, started 2026-12-19. The UI behaviour Engram settled, one row per rule, with its decision record and how it relates to the researched conventions in `ui-conventions.md` (same, or departs — and why). Add a row whenever a UI rule is settled; a rule that departs from a convention must say why. This file is an index: the decision record named in each row is canonical — if they differ, the record wins and this row is fixed.
 
 | # | Rule | Decided by | Convention | Same / departs |
 |---|---|---|---|---|
