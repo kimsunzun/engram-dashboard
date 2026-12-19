@@ -1,65 +1,81 @@
-# S52.5 code complete (U5b-2, U6, U7 landed, CI green); S52.6 stage TRD written and reviewed to the cap — waiting for user decisions before coding
+# S52.6 implemented and pushed (U0–U3 + GUI QA in a debug build); only the user's checks and approvals remain before the master merge
 
 ## Read first
-- User-facing replies: Korean, first line = the answer; never coin names. The user wants work to continue without stopping (「내가 원하는건 멈추지 말라는거지」); ask only at real decision points, batched.
-- Codex usage rule this session (user): if codex is quota-blocked, continue with Claude-only review and the single-family label (「쭉 진행하고 만약에 codex 막히면 클로드 리뷰만 진행해」). Codex live test runs are costly (shared ChatGPT account with another worktree, wt1): run codex live lanes only in QA, once; coders and investigators do not launch real codex.
-- PC: CARGO_BUILD_JOBS=8, one cargo at a time. Disk: I: was at 100% (11 GB); `cargo clean -p` of our four crates freed 112 GB (≈117 GB free after). target/debug grows fast — check before release builds.
-- Project rule: new feature = TRD → user decision → implementation (CLAUDE.md). S52.6 is at that gate.
+- User-facing replies: Korean, first line = the answer; never coin names; the user wants work to continue without stopping and decisions batched.
+- Engram is a personal open-source project: never raise company legal/HR referrals here (user: 「이건 개인 오픈소스인데」; feedback row committed).
+- Conventions: compare with apps of the same kind (multi-agent desktop managers: emdash, Superset, Orca, Nimbalyst), not editors/IDEs (user: 「갑자기 jetBrain 이나 zed 같이 관계없는 것하고 비교해」).
+- Master merge: the user does it after checking everything (「마스터 머지는 내가 다확인하고 할거임.」). Do not merge.
+- PC: QA runs peg the CPU (16 threads) together with the user's game client (SevenDeadlySins DebugGame/Shipping, 2–3.4 cores), the antivirus SentinelAgent scanning build output (1–1.5 cores) and other worktrees' cargo builds; WezTerm freezes at 100%. Measured 2026-12-17/20 (.review/s526-gui/cpu-*.txt). Prefer running QA when the PC is idle.
 
 ## One-line state · next first action
-- State: S52.5 implementation units U1–U7 are all committed and pushed; CI green on d11ea028. S52.5 TRD is NOT marked Implemented because U7's ADR supersessions/amendments (TRD §14.2) are held for the user. S52.6 stage TRD docs/process/S52-agent-harness-plugins/trd-packaging.md v5 committed; review hit the 5-round cap (Claude lead PASS at v4; Codex FIX held — release/checkout identification class).
-- Next first action (proposal): ask the user the S52.6 forks A1–A5 (below) and the held items (T-172 items 16–20), then run S52.6 U0 (ADRs first) → U1–U4 per the TRD.
+- State: S52.6 is Implemented (trd-packaging.md marked, parent item reduced to a status line, README updated). Code, docs, CI all green. The release run from an unpacked zip and a live run-release.bat start are left to the user (T-228).
+- Next first action (proposal): wait for the user's release check and answers; then apply chosen fixes (T-226 items 4–5 are small UI wording fixes) and the approved S52 cleanups (below).
 
-## Repo state (measured 20261213-124355)
-- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD d11ea028, ahead/behind origin 0/0 before this handoff commit (1 ahead after it, unpushed). Working tree: 0 changed entries before this commit (expected 0).
-- This session's commits (all pushed): 03b6c8e2 U5b-2 (+ ADR-0501); 67dc4aed U6 (+ ADR-0504); d4a7b228 U7 (+ ADR-0510); c7cd1418 test fix [review pending]; d11ea028 S52.6 TRD. Engram repo: feedback rows in engram-qa and engram-review.
-- Review/QA material (untracked, .git/info/exclude): .review/u5b2, .review/u6, .review/u7, .review/s526.
+## Repo state (measured 20261220-032838)
+- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD a8992e7e, ahead/behind origin 0/0 before this handoff commit (1 ahead after it, unpushed). Working tree clean.
+- Session commits (pushed): 0e9306da / 010ec8ef TRD v6–v6.3; d310ed5b + dada16bc + 8 link commits ADR-0516; 69c6d2ab U1; b3513f42 U2; fecb8611 U3; a8992e7e hardening.
+- Engram repo commits (feedback, not pushed by me): 67f103d, 986c426, 6633030, 7ea9408, d5b0245.
+- .review/ (git-excluded) holds review/QA material: s526v6, s526-u1, s526-u2, s526-u3, s526-gui (screenshots, CPU snapshots), c7cd.
 
 ## Verification state
 Run:
-- U5b-2: deep review + fix rounds (Codex 4 rounds), QA incl. release GUI (claude/codex OUT, cancel, restart-resume, mail), CI green.
-- U6: deep review (Claude lead + risk-axis PASS, Codex PASS after 4/3 rounds), QA: full regression, lanes, acp_chat_live, GUI on fresh data folders (preparing→open, stop while preparing, failure panel + retry, agent.list/runtime.status), CI green.
-- U7: deep review (all PASS; Codex 4 rounds), QA: regression at both thread settings, lanes, migration scenes (load + token), GUI chat AND terminal for claude and codex + restart-resume; CI first red (builtin.rs needed a CLI on the runner) → fixed in c7cd1418 → CI green on d11ea028.
-- Known failure every QA: ws_e2e real_process::ignored_daemon_kill_cleans_pty_child (binding known-failure list).
-- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; live: `node scripts/build-plugins.mjs && cargo test -p engram-dashboard-daemon --test acp_chat_live -- --ignored --test-threads=1 --nocapture claude_` (or codex_).
-NOT verified / pending:
-- c7cd1418 is a test-only fix marked [review pending] — batch-review it with the next unit.
-- Rehosted daemon bins saturation-pilot and roundtrip-smoke were not run live.
-- The cancel sweep's tree-replacement path has never run live (only deterministic harness tests).
-- LongPathsEnabled-off behaviour (S52.6 item) unverified.
+- TRD v6.3: full review (Claude lead + Codex) PASS at round 3.
+- U1: deep review (Claude lead + risk-axis + Codex) 4 rounds PASS; QA full regression PASS (7103), gates 41/41, real-host runtime lane PASS, mutation 2/2.
+- U2: deep review 3 rounds; Claude lead + risk-axis PASS; Codex repeat patterns moved to hold (T-226 1–2). QA: full regression PASS (7115), gates 45/45 (bundle build + check), claude lane PASS, mutation 2/2; daemon-level release scenes PASS (zip 67.5 MB, first start copies from bundle in ~18.5 s with a dead proxy, damaged/missing bundle → reinstall reason and no download, second start copies nothing, checkout build still downloads).
+- U3: doc review light PASS. c7cd1418 (old test fix): light review PASS.
+- GUI QA (debug build, 2026-12-20): claude + codex chat turn on the download path; usage slot 5h/weekly + hidden claude kept after restart; debug daemon compiled with ENGRAM_RELEASE_BUILD: bundle copy, Preparing during copy then claude turn, damaged-archive failure panel with reinstall text, second start copies nothing — all PASS.
+- CI green on fecb8611 (run 49939235274); a8992e7e is docs only.
+- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; live: `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture`; packaging: `pwsh -NoProfile -File scripts/build-release.ps1 -OutDir <temp>`.
+NOT verified:
+- Chat from an unpacked release zip and a live run-release.bat start (user's release run, T-228).
+- codex lane partly: qa.md names deleted targets backend_contract / codex_launch_live (T-172 item 20; feedback row 6633030).
+- Preparing during a download not captured in the debug run (it was captured in S52.5 U6 QA and on the bundle path here).
+- LongPathsEnabled off (T-171 (2); ADR-0516 d10: no guard by user decision).
+- The per-message token chip is intentionally not rendered since S33 (StructuredTextView.tsx); AC5 "as before" holds.
+Leftovers from live lanes (not deleted, user's call): codex threads 01a28133-f140-77e0-9f53-c40f5153b780, 01a28134-190a-7c70-bca5-265911fbc2b6, 01a28f7c-0e71-7ae3-a465-0fda902f297c; claude session records under ~/.claude/projects/ from launch_kits_live and the GUI QA.
 
 ## Failed approaches (do not repeat)
-- Re-running a timing failure to get a pass (the codex cancel AC4 "3/3 pass" was luck; cause was the test harness).
-- Lowering thread counts for flaky tests (roundtrip-smoke: real cause was a shared plugin registry hitting the plugin's 4-call busy limit).
-- Spawning QA before telling coders not to run live codex — burns the shared codex quota.
-- Asserting a fixed value in a test that needs a real CLI (CI has no claude/codex) — use the test file's fake_programs folder.
+- Judging conventions against editors (Zed/JetBrains) for an agent-manager question — gave the wrong default (download vs bundle).
+- Re-briefing a coder with "fix this case" only: one defect kind ate 3 review rounds (U2 overlap guard: relative path → \\?\ spelling → >260 chars). Re-brief by defect kind; ask reviewers to list every instance (feedback rows 7ea9408, d5b0245).
+- Treating LogonUI in another session as "screen locked" (U2 QA misread; check the current session id first).
+- Running 8 parallel $ calls in one script: the rm-guard PreToolUse hook times out and blocks the calls.
 
 ## Resume command
-`git log --oneline -6 && git status --short && gh run list --branch v0.5.0/feat/agent-harness-plugins --limit 2 && sed -n '/## 13. Decisions and forks/,/## 14/p' docs/process/S52-agent-harness-plugins/trd-packaging.md`
+`git log --oneline -8 && git status --short && gh run list --branch v0.5.0/feat/agent-harness-plugins --limit 2 && grep -n -E "T-22[3-9]|T-172" docs/tracking.md | head`
 
 ## Decisions
 User decided (this session):
-- (지적) 「음? 뭔소리야 코덱스 취소 됐으면 지금 되는지 확인해보고 되면 진행하면 되잖아.」 → re-ran the failing codex test instead of investigating first, then proceeded.
-- (묻지 않음) 자리 비움 저장 기준 · 상황: 자리 비움 진입, 기본 60% · 선택지 없음 · 고른 것 「60이 아니라 70으로해」 · — 
-- (묻지 않음) 진행 방식 · 상황: 전체 진행률 브리핑 후 · 선택지 없음 · 고른 것 「쭉 진행하면 되는거야? 모두 다 끝나고 테스트 및 교육모드로 하면 될것같음.」 · —
-- codex 리뷰 한도 막힘 대응 · 상황: codex 한도로 U6 리뷰 2건 보류, 대체는 승인 필요 · 선택지 새벽 2:05까지 대기 ★ / Claude 리뷰어로 대체 · 고른 것 「쭉 진행하고 만약에 codex 막히면 클로드 리뷰만 진행해. 테스트는 나중에 하고」 · 갈림 · 조건: 「아니 codex 채웠으니깐 QA는 진행하고. 내가 원하는건 멈추지 말라는거지.」
-- effort 낮추기 · 상황: codex 한도가 잦음, 원인은 호출량(테스트 실행 + wt1 병행) · 선택지 high 유지·테스트 실행 줄이기 ★ / medium · 고른 것 미상 (질문 「결국 미디움으로 한단계 내려야되나?」에 권고만 함, 사용자 확정 없음) · 미상
+- 물은 것 claude 어댑터 동봉 여부 · 상황: claude-agent-sdk는 Anthropic 상용 약관, 동종 앱 emdash·Superset은 어댑터 동봉, Orca·Nimbalyst는 SDK 동봉 · 선택지 전부 동봉 ★ / claude만 다운로드 · 고른 것 「그럼 다른곳도 했으니깐 동봉이 맞잖아. 너 조사를 왜그렇게 했어.」 · 같음 · 근거: 「다른곳도 했으니깐 동봉이 맞잖아」
+- (지적) 「너 지금 잘못하고 있는게 다른곳은 어덯게 하고 있나 보고 제안을해야지」 → 관례 조사를 돌려 권장안을 다시 냄
+- (지적) 「지금 acp가 쓰이는게 에;이전트 시스템들인데 갑자기 jetBrain 이나 zed 같이 관계없는 것하고 비교해」 → 동종 앱 기준으로 재조사, 권장안이 다운로드에서 동봉으로 바뀜
+- 물은 것 릴리스 zip 크기 증가(8.5→약 59 MB) · 상황: 동봉하면 따라오는 결과 · 선택지 받아들임 ★ / 안 함 · 고른 것 「ㅇㅇ zip 크기 받아들임.」 · 같음
+- 물은 것 사용량 목록(하네스 id 목록) 저장 형식 · 상황: PRD R11·AC5가 S52 안에서 요구, 지금 사용량 보고 하네스는 claude·codex 둘뿐 · 선택지 보이는 목록 ★ / 숨긴 목록 · 고른 것 「일단 1. 은 기존 시스템은 되게 하면 되는데 사용량은 일단 이 작업끝나고 나중에 api 제미나이 연결될때 한번 봐야될것같고」 · 갈림 · 근거: 「나중에 API 요금이나 제미나이 같은거 추가될때 그때 개선해야될것같은데」 → S52.6에서 빼고 T-223, PRD R11 개정
+- 물은 것 경로 길이 미리 검사 · 상황: 동종 앱(Orca·emdash·Nimbalyst)은 검사 안 함 · 선택지 검사 안 함 ★ / 검사 · 고른 것 「그리고 미리 검사? 같은건 하지 말고.」 · 같음
+- (지적) 「다른 오픈소스도 넣는데 자꾸 왜 법무팀 얘기를 하고 있어. 이건 개인 오픈소스인데.」 → 법무 확인 조건을 뺌, 피드백 행 커밋(986c426)
+- 물은 것 S52.6 구현 시작 · 상황: 결정 반영 후 · 선택지 시작 ★ / 안 함 · 고른 것 「구현 시작하고.」 · 같음
+- 물은 것 master 머지 순서 · 상황: 이 브랜치 616파일, wt(인터넷 연결) 25파일 겹침, wt1(라이브러리) 94파일 겹침 · 선택지 wt → wt3 → wt1 ★ / 다른 순서 · 고른 것 「그 순서대로 준비를 하면 되는데 어쨋든 너는 지금 하면 안된다는거잖아. 내가 사인하면 해주면 되는거고. 일단 네트워크 테스트부터 끝낼게 너는 너꺼 다 수정하고 나중에 피드백수정 피드백수정 해서 다듬어지면 그때 마스터로 올리자.」 · 같음 · 조건: 「마스터 머지는 내가 다확인하고 할거임.」
+- (지적) 「음? 야 codex가 지적을 다 펼쳐야되는거 아냐? 하나만 하고 만게 문제 아님?」 → 리뷰어가 같은 종류 사례를 전부 꼽게 하는 피드백(7ea9408)
+- (묻지 않음) 재리뷰 반복 방지 흐름 · 상황: codex 호출 9번 중 6번이 재리뷰·되묻기 · 선택지 없음 · 고른 것 「결국 목적을 명확히 해야되는게 재리뷰가 계속 나오는걸 방지하기 위해서임. 해당 에이전트도 이 목적을 알고있어야」 · — · 조건: 「피드백으로 올려봐 저쪽에서 수정하게」 → d5b0245
+- (묻지 않음) GUI 확인 빌드 · 상황: 사용자가 릴리스를 직접 띄울 예정 · 선택지 없음 · 고른 것 「디버그로 테스트해 저쪽에서 릴리즈로 띄울려고함.」 · —
+- (묻지 않음) 진행 방식 · 상황: 사용자 확인 전 단계 · 선택지 없음 · 고른 것 「쭉쭉 알아서 진행해. 다 끝나면 핸드오프하ㅗㄱ.」 · —
 Claude decided:
-- U6 split U6a backend / U6b frontend; opener tickets, stop-before-delete-mark, RuntimeFailed clear rule, socket_epoch marker (ADR-0504).
-- U7: rehost 165 vehicle tests on a test-only stand-in harness instead of rewriting them; remove producer-less code but keep wire variants; rehost the two daemon bins (ADR-0510).
-- Codex findings repeating one class two rounds → held (T-172 items 16, 19; S52.6 checkout identification).
-- S52.6 checkout rule (main): release identified by engram-release.toml marker; checkout = cargo output without marker; unmarked outside cargo output = damaged release.
+- Release identified at compile time (ENGRAM_RELEASE_BUILD → data_dir::RELEASE_BUILD), replacing v5's marker file + "exe inside cargo output" path rule; resolves Codex round-5 cases. Daemon + CLI + builder built into release-dist; RELEASE_MARKER tripwire on build output and copy; StoreConfig.bundle as the switch; release anchors every install resource on the exe folder (ADR-0516, amends 0472, 0469, 0501, 0368, 0441, 0448, 0459, 0285).
+- Codex repeat patterns in U2 moved to hold (review rule: same pattern two rounds) — T-226 (1)(2); concurrent build-release runs declared unsupported — T-226 (3).
+- Licence: @openai/codex NOTICE omitted (credits the Rust binary not installed); standardwebhooks@1.3.0 uses the MIT text of its declared licence (libraries/LICENSE at gitHead).
+- GUI QA in a debug build with a flag-built debug daemon for the bundle scenes; TRD hardened with the release run left as a user check.
 Open (ask the user):
-- S52.6 forks: A1 licensing — may the release carry @anthropic-ai/claude-agent-sdk (Anthropic Commercial Terms)? (user to decide/check; no legal conclusion from us); A2 release zip 8.5 → ~59 MB (★ accept); A3 usage slot saves hidden ids (★) vs shown ids; A4 usage offered for harnesses whose manifest declares usage (★); A5 path-length guard (★). B1–B4 at close-out. Held Codex TRD finding: incomplete extraction inside cargo output / redirected cargo target dir.
-- T-172 item 20: TRD §14.2 ADR supersessions/amendments (needs approval); qa binding lane rows (deleted targets; no ACP lane row); plugin 4-call busy limit can fail launch checks under load; claude chat OUT shows ```console fences; daemon bins not run live.
-- T-172 items 16 (cancel harness holds), 19 (U6 holds), earlier items 1–15; master merge timing (master far ahead; needs approval).
+- T-226 decisions (default = current code): (1) overlap guard with one path >260 chars; (2) two installs of one name@version in one npm tree; (3) concurrent build-release runs; (4) "Waiting to download" label during a bundle copy; (5) damaged-install panel offers a retry that only re-checks the hash.
+- Unfixed recommendations: U1 — bundle path check-to-open window; same-read test also accepts hash-after-copy; builder zero-call guard untested; StageError::Unreadable untested; failed build leaves an empty parent. U2 — three folder-comparison helpers (plugin-host same_folder, asset-library, daemon spelled) could merge.
+- User-checklist location: the implement binding names no file; rows below.
+- S52-wide (need approval): S52.5 TRD §14.2 ADR supersessions/amendments (TRD not yet Implemented), T-172 holds (incl. claude chat OUT shows ```console fences), qa.md fixes (codex lane targets, GITHUB_OUTPUT in the gates loop, usageSlot.toggle* needs content), CLAUDE.md 「백엔드 확장」/「모듈」 updates, T-229 ADR-0516 d12 amendment record.
+- User checklist rows (S52.6, from the current build): (1) unpack a release zip into a new folder, start it with no internet → claude and codex chat agents open and answer (QA ran this in a debug equivalent, not from a zip); (2) run-release.bat after rebuild-run-release.bat → app starts with a checkout daemon (not run by QA); (3) in a release, open the usage slot → claude/codex 5h/weekly as before; hide claude, restart → stays hidden (QA ran in debug).
 
 ## Stop conditions
-- Do not start S52.6 coding before the user answers A1–A5 (CLAUDE.md order).
-- Do not supersede/amend ADRs (TRD §14.2) or edit .claude/skill-bindings/qa*.md without approval.
-- Do not merge master or push tags without approval.
+- Do not merge master or push tags.
+- Do not edit .claude/skill-bindings/*, CLAUDE.md or ADR bodies without approval.
+- Do not apply the S52.5 §14.2 ADR changes without approval.
 
 ## References
-- docs/process/S52-agent-harness-plugins/trd-packaging.md (S52.6 stage TRD v5, §13 forks, §15 review record).
-- docs/decisions/0501, 0504, 0510; docs/tracking.md T-172 (items 16–20).
-- docs/process/S52-agent-harness-plugins/trd-acp-bridge.md §14.2 (ADR list held).
+- docs/process/S52-agent-harness-plugins/trd-packaging.md (v6.3, Implemented) · docs/decisions/0516-*.md
+- docs/tracking.md T-223, T-226, T-227, T-228, T-229, T-172 item 20, T-171
+- .review/s526-gui/ (GUI QA screenshots, CPU snapshots)
