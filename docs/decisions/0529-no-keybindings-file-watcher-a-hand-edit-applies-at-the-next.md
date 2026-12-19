@@ -1,7 +1,7 @@
 # ADR-0529: No keybindings file watcher, a hand edit applies at the next app start or when the next app write finds it by its byte check
 
 - Status: Accepted (2026-12-20, basis: user decision in conversation, recorded as S68 TRD §12 A4; write path TRD §6)
-- Related: ADR-0505 (decision 11, narrowed here) · ADR-0528 (the shell stores the file) · `docs/process/S68-keybindings/trd.md` §6, §12 A4 · `docs/research/keybinding-system-conventions-2026-12-13.md` D12
+- Related: ADR-0505 (decision 11, narrowed here) · ADR-0528 (the shell stores the file) · `docs/process/S68-keybindings/trd.md` §6, §12 A4 · `docs/research/keybinding-system-conventions-2026-12-13.md` D12 · Amends ADR-0505 (decision 11 tells every window when it changes)
 
 ## Context
 ADR-0505 decision 11 has the shell tell every window when the keybindings file changes. The research and TRD v5 recommended watching the file so a hand edit applies at once, as VS Code, Claude Code and t3code do. The user rejected watching: 「아니 음.. 외부에서 바꾼건 어쩔 수 없지. 이걸 왜 감시해? LLM이 바꾸거나 사람이 옵션에서 바꾸거나하는것만 갱신을 시켜야지.」
