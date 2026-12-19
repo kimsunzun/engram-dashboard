@@ -36,7 +36,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 - **R8 Reset.** Reset one binding or command to its default, or reset all. Resetting removes the user's row, so the shadowed default applies again. Conv D5.
 - **R9 User changes live in a dedicated keybindings file**, separate from the settings file, holding only what the user changed (layered over the defaults). The shell owns reading and writing it; the daemon does not know about keys. User decision 2026-12-13, conv D11 · D12.
 - **R10 LLM control.** Three commands on the existing bus: list (filter by area, key or command), set (bind or unbind), reset (one or all). Each follows `docs/reference/llm-command-conventions.md`: one call per request, words the LLM already knows (command id, key text, area name), the state after the change in the response, errors with candidates. CLAUDE.md "LLM-first control".
-- **R11 Live update.** A change made through the app (the LLM commands; later the options screen) applies to every open window (main and pop-outs) immediately, the same way a settings change does today. A hand edit of the file applies at the next app start, or when the next write the app makes picks it up (TRD A4).
+- **R11 Live update.** A change made through the app (the LLM commands; later the options screen) applies to every open window (main and pop-outs) immediately, the same way a settings change does today. A hand edit of the file applies at the next app start, or when the next set or reset request picks it up and publishes it — even one that ends as a confirmation or a conflict and writes nothing (TRD A4, §6).
 - **R12 Display.** A bound key is shown next to its command in right-click menus and tooltips; the shown key is the one that would actually run that command in that place. Conv D7.
 - **R13 Today's keys keep working** after they move into the keymap (scope list above), including: chat Esc does not interrupt while a popup is open; a modal dialog (the shared `Modal`) still blocks shortcuts while it is up.
 
@@ -57,7 +57,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 None waiting for the user. Main's calls taken under the user's "follow the recommendation where it is easy to change" (2026-12-13), each with its convention:
 - Area is resolved from keyboard focus in the webview, not the shell's focused slot (conv D15).
 - Keys are caught once per window plus the terminal's pre-key hook (conv D14).
-- Popups and menus take keyboard focus when opened (conv D16).
+- Popups and menus take keyboard focus when opened (conv D16). The usage popup takes it once it is positioned; until then focus stays on its summary button, which opened it (`UsageSlot.tsx`).
 - The keybindings file sits next to the settings file in the app data folder (TRD fixes the path).
 
 ## 6. Risks
