@@ -1,7 +1,7 @@
 # ADR-0531: The agent monitoring picker renders through the shared Modal, keeps its own keys under the keymap pause and drops the overlay marker
 
 - Status: Accepted (2026-12-20, basis: `docs/reference/architecture.md` modal rule (ADR-0484), recorded as S68 TRD §12 A5 and C27 at c5889b39; focus after a selection pending the user)
-- Related: ADR-0484 (every modal renders through `Modal`) · ADR-0067 (the picker as the search popup of path 1) · ADR-0237 (overlay marker read by the chat interrupt) · ADR-0505 (keymap pause under a modal) · ADR-0530 (non-modal popups) · `docs/process/S68-keybindings/trd.md` §9, §12 A5, C27 · `docs/research/popup-escape-conventions-2026-12-20.md`
+- Related: ADR-0484 (every modal renders through `Modal`) · ADR-0067 (the picker as the search popup of path 1) · ADR-0237 (overlay marker read by the chat interrupt) · ADR-0505 (keymap pause under a modal) · ADR-0530 (non-modal popups) · `docs/process/S68-keybindings/trd.md` §9, §12 A5, C27 · `docs/research/popup-escape-conventions-2026-12-20.md` · Amends ADR-0237 (data-engram-overlay on the AgentMonitoringPicker backdrop)
 
 ## Context
 The agent monitoring picker (`AgentMonitoringPicker`) has a backdrop of its own and a document Esc listener, with no Tab trap. That makes it a modal that predates the rule "Modals render through `src/components/ui/Modal.tsx` (portal, modal stack, backdrop, Tab trap, shortcut pause) — no modal of its own" (ADR-0484). In TRD v5 its keys were `popup` rows reached by a redirect, which review kept finding defects in (ADR-0530). Main settled the picker by that rule, under the user's criterion 「관례를 좀 제발 봐봐 이런건 단축키 우리가 창의적으로 새로 창조하는거야? 관례가 있는데」.
