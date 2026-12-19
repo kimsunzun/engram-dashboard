@@ -1,7 +1,7 @@
 # ADR-0522: One shared draft per preset; every library number showing it edits that draft and edits mirror live
 
-- Status: Accepted (2026-12-18, basis: user decision 「일단 수정본 공유?가 일반적인거잖아. 나도 B라고 생각되는데 동기화 구현 관련되서 간단하게 햇을거라는거지 기존 시스템에는」)
-- Related: Supersedes ADR-0521 · ADR-0428 (Library{n} uniqueness — unchanged) · docs/research/multi-browser-same-asset-editing-2026-12-18.md · docs/process/S25-preset-library/trd.md §2-4 holds 19, 21 and 23 · §1-9 「Edit draft file」 · TRD main decision M96 (base `rev` hint)
+- Status: Accepted (2026-12-18, basis: user decision 「일단 수정본 공유?가 일반적인거잖아. 나도 B라고 생각되는데 동기화 구현 관련되서 간단하게 햇을거라는거지 기존 시스템에는」) · partly replaced by ADR-0525 (The mechanism is the TRD)
+- Related: Supersedes ADR-0521 · ADR-0428 (Library{n} uniqueness — unchanged) · docs/research/multi-browser-same-asset-editing-2026-12-18.md · docs/process/S25-preset-library/trd.md §2-4 holds 19, 21 and 23 · §1-9 「Edit draft file」 · TRD main decision M96 (base `rev` hint) · Amended by ADR-0525 (The mechanism is the TRD)
 
 ## Context
 A preset can be selected in several library numbers (Library 1–4, possibly in different windows); each library slot is a master-detail view whose right pane is the preset's editor. ADR-0521 gave each number its own draft with last-save-wins; it was recorded before convention research. The research (docs/research/multi-browser-same-asset-editing-2026-12-18.md) found no app that gives two views of one item separate unsaved buffers and keeps both silently: browser/editor apps keep one editor (Unreal `OpenEditorForAsset`, Godot) or one shared model (VS Code `TextFileEditorModelManager`, JetBrains); master-detail apps keep one draft per item (Bruno `item.draft`, Postman duplicate tab, Joplin). Shown the options, the user chose the shared draft: 「일단 수정본 공유?가 일반적인거잖아. 나도 B라고 생각되는데 동기화 구현 관련되서 간단하게 햇을거라는거지 기존 시스템에는」
