@@ -499,6 +499,11 @@ impl LaunchKitSource for LibraryService {
         release_dir(&self.values.launch_root, id, epoch);
     }
 
+    // ADR-0520 decision 6
+    fn default_preset_present(&self) -> bool {
+        LibraryService::default_preset_present(self)
+    }
+
     fn begin_launch(&self) -> LaunchScope {
         LaunchScope::new(Arc::new(self.new_launch()))
     }
@@ -2257,6 +2262,7 @@ mod tests {
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
                 builtin_dir: setup.priming.map(|_| base.join("builtin")),
+                shipped_dir: None,
                 launch_root: base.join("launch"),
                 home: Some(base.join("home")),
                 env: Arc::new(|_| None),

@@ -560,9 +560,11 @@ async fn run() -> i32 {
     let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
         profile_dir.clone(),
     ))));
+    // The harness mounts the built-in folder itself — no copy, so no shipped originals apart from it.
     let library = Arc::new(build_library_service(
         profiles.clone(),
         Some(builtin_dir.clone()),
+        None,
         data_dir.join("launch"),
         LibraryHost::process(),
         library_start(&data_dir),
@@ -1521,6 +1523,7 @@ mod tests {
         build_library_service(
             profiles,
             Some(builtin_dir.to_path_buf()),
+            None,
             root.join("launch"),
             LibraryHost {
                 home: Some(root.join("home")),
@@ -1545,6 +1548,24 @@ mod tests {
         let shipped = std::fs::read_to_string(priming_file(&repo_builtin()))
             .expect("read the shipped priming");
         assert!(!shipped.trim().is_empty());
+        let alice = agent_profile(NAME_A, "sonnet", &root.0.join("ws"));
+        let plan = library.check(&alice).expect("checked");
+        let kit = library.prepare(plan, alice.id, 1).expect("prepared");
+        let merged = kit
+            .instructions_file
+            .as_deref()
+            .map(std::fs::read_to_string)
+            .transpose()
+            .expect("read the merged instructions");
+        library.release(alice.id, 1);
+        assert_eq!(
+            merged,
+            Some(engram_dashboard_asset_library::launch::merge_instructions(
+                Some(&shipped),
+                &[]
+            )),
+            "the launch carries the shipped priming text"
+        );
     }
 
     #[test]

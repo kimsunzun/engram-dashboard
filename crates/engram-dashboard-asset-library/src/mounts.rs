@@ -12,9 +12,12 @@
 //!   platform path keys are equal. A name need not equal anything on disk.
 //! - **The built-in mount** is in the table like any mount, after the registered ones ([`Mounts::push`] keeps it last),
 //!   under the reserved name only [`Mount::builtin`] gives; it is never stored in `library.json` (ADR-0520 decision 1).
+//!   At load it is a fixed place of [`overlapping`], judged before the saved mounts and never itself found.
 //! - **Overlap** ([`overlap`]): judged on canonical final paths (links and junctions resolved) by path key, component
 //!   by component, and on the file identities of the folders and their ancestors where the volume gives one, every ask
-//!   bounded and batched. Only mounts are compared — a mount may lie anywhere else, the daemon's own folders included.
+//!   bounded and batched. Only the folders the caller gives are compared — mounts, and for the library service the
+//!   shipped originals the built-in is copied from (ADR-0515) — a mount may lie anywhere else, the daemon's own folders
+//!   included.
 //!   A folder being added or relocated fails closed: when its own canonical path fails (no answer or an OS error — one
 //!   a `create` will make is judged by its nearest ancestor that has one), or an ask about it or about a mount it is
 //!   compared with gives no answer, it is refused, never taken as free. A mount whose canonical path the OS refuses (an
@@ -87,6 +90,12 @@ impl MountName {
         Ok(Self(text.to_owned()))
     }
 
+    /// The built-in mount's reserved name ([`BUILTIN_MOUNT`]) — only [`Mount::builtin`] and the refusals naming the
+    /// built-in take it.
+    pub(crate) fn builtin() -> Self {
+        Self(BUILTIN_MOUNT.to_owned())
+    }
+
     /// The name the first start registers ([`FIRST_MOUNT`]).
     pub fn first() -> Self {
         Self(FIRST_MOUNT.to_owned())
@@ -136,7 +145,7 @@ impl Mount {
     // ADR-0520 decision 1
     pub(crate) fn builtin(folder: PathBuf) -> Self {
         Mount {
-            name: MountName(BUILTIN_MOUNT.to_owned()),
+            name: MountName::builtin(),
             folder,
         }
     }
@@ -514,14 +523,33 @@ fn candidate<I: PartialEq>(
     }))
 }
 
-/// The saved mounts that overlap an earlier one in the list — each such mount with the first earlier mount it
-/// overlaps, in list order (ADR-0400 decision 10: once per run). Unlike [`overlap`] nothing fails closed here: a folder
-/// whose canonical path cannot be had (an OS error or no answer) is judged on its spelling, and an identity that gives
-/// no answer is unknown while its canonical path still judges — each logged `warn`; a mount that does not answer is not
-/// walked anyway (its bounded stat).
+/// What a saved mount was found overlapping by [`overlapping`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Overlapped {
+    /// The fixed place at this index of the list given.
+    Fixed(usize),
+    /// An earlier saved mount.
+    Mount(MountName),
+}
+
+/// The saved mounts `mounts` that overlap a fixed place or an earlier one in the list — each such mount with the first
+/// fixed place, else the first earlier mount, it overlaps, in list order (ADR-0400 decision 10: once per run). A fixed
+/// place (the built-in mount's folder, the shipped originals) is judged first and is never itself found. Unlike
+/// [`overlap`] nothing fails closed here: a folder whose canonical path cannot be had (an OS error or no answer) is
+/// judged on its spelling, and an identity that gives no answer is unknown while its canonical path still judges — each
+/// logged `warn`; a mount that does not answer is not walked anyway (its bounded stat).
 // ADR-0400 decision 10
-pub fn overlapping<P: FolderProbe>(mounts: &Mounts, probe: &P) -> Vec<(MountName, MountName)> {
-    let folders: Vec<PathBuf> = mounts.iter().map(|mount| mount.folder.clone()).collect();
+// ADR-0520 decision 4
+pub fn overlapping<P: FolderProbe>(
+    fixed: &[PathBuf],
+    mounts: &[Mount],
+    probe: &P,
+) -> Vec<(MountName, Overlapped)> {
+    let folders: Vec<PathBuf> = fixed
+        .iter()
+        .cloned()
+        .chain(mounts.iter().map(|mount| mount.folder.clone()))
+        .collect();
     let placed: Vec<Place<P::Id>> = places(&folders, probe)
         .into_iter()
         .zip(&folders)
@@ -541,12 +569,18 @@ pub fn overlapping<P: FolderProbe>(mounts: &Mounts, probe: &P) -> Vec<(MountName
             }
         })
         .collect();
-    let list: Vec<&Mount> = mounts.iter().collect();
     let mut found = Vec::new();
-    for (at, place) in placed.iter().enumerate() {
-        if let Some(earlier) = (0..at).find(|&earlier| place.overlaps(&placed[earlier])) {
-            found.push((list[at].name.clone(), list[earlier].name.clone()));
-        }
+    for (at, mount) in mounts.iter().enumerate() {
+        let place = &placed[fixed.len() + at];
+        let Some(earlier) = (0..fixed.len() + at).find(|&earlier| place.overlaps(&placed[earlier]))
+        else {
+            continue;
+        };
+        let with = match earlier.checked_sub(fixed.len()) {
+            None => Overlapped::Fixed(earlier),
+            Some(at) => Overlapped::Mount(mounts[at].name.clone()),
+        };
+        found.push((mount.name.clone(), with));
     }
     found
 }
@@ -1286,16 +1320,42 @@ mod tests {
             silent: vec![PathBuf::from("/m/b")],
             ..Fake::default()
         };
+        let list: Vec<Mount> = mounts.iter().cloned().collect();
         assert_eq!(
-            overlapping(&mounts, &fake),
+            overlapping(&[], &list, &fake),
             vec![
-                (name("inner"), name("a")),
-                (name("outer"), name("a")),
-                (name("under-gone"), name("gone")),
+                (name("inner"), Overlapped::Mount(name("a"))),
+                (name("outer"), Overlapped::Mount(name("a"))),
+                (name("under-gone"), Overlapped::Mount(name("gone"))),
             ],
             "the first earlier mount; an unanswered side is judged on its spelling"
         );
-        assert!(overlapping(&Mounts::default(), &fake).is_empty());
+        assert!(overlapping(&[], &[], &fake).is_empty());
+    }
+
+    // ADR-0520 decision 4: a fixed place (the built-in's folder, the shipped originals) is judged before every saved
+    //   mount and is never itself found — a saved mount holding it, inside it or at it is the one found, whatever its
+    //   place in the list; a fixed place wins over an earlier mount.
+    #[test]
+    fn a_saved_mount_overlapping_a_fixed_place_is_found_with_it_and_the_fixed_place_never_is() {
+        let list = [
+            mount("holder", "/data"),
+            mount("inside", "/data/built-in/sub"),
+            mount("apart", "/m"),
+            mount("at-shipped", "/install/defaults"),
+        ];
+        let fixed = [
+            PathBuf::from("/data/built-in"),
+            PathBuf::from("/install/defaults"),
+        ];
+        assert_eq!(
+            overlapping(&fixed, &list, &Fake::default()),
+            vec![
+                (name("holder"), Overlapped::Fixed(0)),
+                (name("inside"), Overlapped::Fixed(0)),
+                (name("at-shipped"), Overlapped::Fixed(1)),
+            ]
+        );
     }
 
     // ADR-0400 decision 10: at load an identity that gives no answer is unknown, not a reason to drop the canonical
@@ -1308,9 +1368,10 @@ mod tests {
             silent: vec![PathBuf::from("/m")],
             ..Fake::default()
         };
+        let list: Vec<Mount> = mounts.iter().cloned().collect();
         assert_eq!(
-            overlapping(&mounts, &fake),
-            vec![(name("alias"), name("a"))],
+            overlapping(&[], &list, &fake),
+            vec![(name("alias"), Overlapped::Mount(name("a")))],
             "both canonical paths are `/m/a`; the silent ancestor `/m` only leaves its identity unknown"
         );
     }

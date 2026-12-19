@@ -1362,7 +1362,8 @@ declare_commands! {
     /// `name` and now resolve into the folder. The same name already at the same folder only saves again.
     /// INVALID_ARGUMENT `mount-name-invalid` (one name: no `/ \ :`, no leading `.`, at most 64 characters, not
     /// `built-in`) · `item-path-invalid` (a relative path); CONFLICT `mount-name-taken` · `mount-overlaps` (`with` =
-    /// `mount` + `mount` — another mount's folder, inside or holding it; only mounts are judged) ·
+    /// `mount` + `mount` — another mount's folder, the built-in's included, inside or holding it; the shipped originals
+    /// the built-in is copied from count as the built-in's) ·
     /// `library-config-read-only` (nothing done) · `library-root-unusable` (the folder cannot be used, or whether it
     /// overlaps could not be told — nothing published) · `library-unavailable` (the run's first overlap check of the
     /// saved mounts has not finished — nothing done; repeat the call) · `library-config-write-failed`.
@@ -2359,6 +2360,11 @@ pub trait AgentCommandHost: Send + Sync {
     /// "Preset attached to new agents" as the roster holds it.
     // ADR-0490
     fn new_agent_preset(&self) -> NewAgentPreset;
+    /// Whether the default preset is there for a new agent's Default slot
+    /// ([`crate::launch::LaunchKitSource::default_preset_present`]) — what a creation applying the setting hands
+    /// [`NewAgentPreset::apply_to`].
+    // ADR-0520 decision 6
+    fn default_preset_present(&self) -> bool;
     /// Sets "Preset attached to new agents" while `still`, asked inside the registry lock just before the write, answers
     /// `true` — `Ok(None)` = it answered `false` and nothing changed; `Ok(Some(changed))` = it held, and whether the value
     /// changed ([`AgentManager::try_set_new_agent_preset_if`]). A change with a caller: a store refusal leaves it as it
@@ -2531,6 +2537,10 @@ impl AgentCommandHost for AgentManager {
 
     fn new_agent_preset(&self) -> NewAgentPreset {
         AgentManager::new_agent_preset(self)
+    }
+
+    fn default_preset_present(&self) -> bool {
+        AgentManager::default_preset_present(self)
     }
 
     fn set_new_agent_preset(
@@ -3309,7 +3319,7 @@ pub fn create_and_start(
         ) = match &req.attach {
             NewAgentAttach::Setting => {
                 let setting = host.new_agent_preset();
-                setting.apply_to(&mut profile);
+                setting.apply_to(&mut profile, host.default_preset_present());
                 (None, Box::new(move |now| *now == setting))
             }
             NewAgentAttach::Listed { presets, library } => {
@@ -3487,7 +3497,7 @@ fn verb_new(
         let Some(presets) = &args.presets else {
             let setting = host.new_agent_preset();
             let mut attached = profile.clone();
-            setting.apply_to(&mut attached);
+            setting.apply_to(&mut attached, host.default_preset_present());
             match register_if(host, attached, &|now| *now == setting)? {
                 Some(stored) => break (stored, Vec::new()),
                 None => {
@@ -4350,6 +4360,8 @@ mod tests {
         creates: Mutex<Vec<(AgentProfile, NoticeDelivery, LaunchOrigin)>>,
         /// "Preset attached to new agents" as this roster holds it.
         new_agent_preset: Mutex<NewAgentPreset>,
+        /// The default preset is missing — `default_preset_present` answers `false` (default: there).
+        default_preset_missing: Mutex<bool>,
         /// A change of the setting landing between a create's read and its insert — taken once per guarded insert,
         /// before the guard is asked (as a rename's rewrite landing there would).
         setting_moves: Mutex<std::collections::VecDeque<NewAgentPreset>>,
@@ -4568,6 +4580,10 @@ mod tests {
 
         fn new_agent_preset(&self) -> NewAgentPreset {
             self.new_agent_preset.lock().unwrap().clone()
+        }
+
+        fn default_preset_present(&self) -> bool {
+            !*self.default_preset_missing.lock().unwrap()
         }
 
         fn set_new_agent_preset(
@@ -6008,6 +6024,9 @@ mod tests {
             fn new_agent_preset(&self) -> NewAgentPreset {
                 self.0.new_agent_preset()
             }
+            fn default_preset_present(&self) -> bool {
+                self.0.default_preset_present()
+            }
             fn set_new_agent_preset(
                 &self,
                 next: NewAgentPreset,
@@ -6335,6 +6354,34 @@ mod tests {
             let created = host.profiles.lock().unwrap()[&id].clone();
             assert_eq!(attachments_of(&created), expected, "{setting:?}");
             assert!(library.calls().is_empty(), "{setting:?}: nothing judged");
+        }
+    }
+
+    /// FIX 5 · ADR-0520 decision 6: `agent.new` and `agent.spawn --cwd` without `presets`, the setting unset, create
+    /// the agent with no Default slot while the host says the default preset is missing.
+    #[test]
+    fn new_and_spawn_cwd_give_no_default_slot_while_the_default_preset_is_missing() {
+        for verb in ["agent.new", "agent.spawn"] {
+            let host = FakeHost::new();
+            *host.default_preset_missing.lock().unwrap() = true;
+            let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({})));
+            let (table, _) =
+                wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
+
+            let args = match verb {
+                "agent.new" => json!({ "cwd": "C:/work/delta", "backend": "Claude" }),
+                _ => json!({ "cwd": "C:/work/delta" }),
+            };
+            let out = call(&table, verb, args).expect("created");
+
+            let created = match verb {
+                "agent.new" => {
+                    let id = AgentId::parse_str(out["agent_id"].as_str().unwrap()).unwrap();
+                    host.profiles.lock().unwrap()[&id].clone()
+                }
+                _ => host.creates.lock().unwrap()[0].0.clone(),
+            };
+            assert_eq!(attachments_of(&created), (false, vec![]), "{verb}");
         }
     }
 
@@ -7323,6 +7370,9 @@ mod tests {
             }
             fn new_agent_preset(&self) -> NewAgentPreset {
                 self.0.new_agent_preset()
+            }
+            fn default_preset_present(&self) -> bool {
+                self.0.default_preset_present()
             }
             fn set_new_agent_preset(
                 &self,

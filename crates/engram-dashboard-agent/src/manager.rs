@@ -964,6 +964,13 @@ impl AgentManager {
         self.profiles.new_agent_preset()
     }
 
+    /// Whether the default preset is there for a new agent's Default slot — the launch-material source's judgement
+    /// ([`crate::launch::LaunchKitSource::default_preset_present`]).
+    // ADR-0520 decision 6
+    pub fn default_preset_present(&self) -> bool {
+        self.launch.kits.default_preset_present()
+    }
+
     /// Sets "Preset attached to new agents" — a change with a caller (committed only if the save succeeds).
     // ADR-0490
     pub fn try_set_new_agent_preset(

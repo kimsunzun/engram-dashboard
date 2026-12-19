@@ -2854,6 +2854,9 @@ mod tests {
         fn new_agent_preset(&self) -> NewAgentPreset {
             unreachable!("not a library call")
         }
+        fn default_preset_present(&self) -> bool {
+            unreachable!("not a library call")
+        }
         fn set_new_agent_preset(
             &self,
             _: NewAgentPreset,

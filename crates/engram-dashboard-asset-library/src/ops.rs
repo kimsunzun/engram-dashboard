@@ -5952,6 +5952,7 @@ mod tests {
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
                 builtin_dir: builtin.map(Path::to_path_buf),
+                shipped_dir: None,
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),

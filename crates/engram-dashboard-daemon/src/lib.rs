@@ -264,11 +264,8 @@ fn build_daemon_wiring(
     // ADR-0515: the built-in copy is synced before the service is made, which reads the copy as this sync left it. The
     //   sync never blocks the start (ADR-0361 decision 2).
     let builtin_copy = layout.builtin_copy_dir();
-    engram_dashboard_asset_library::defaults::sync(
-        data_dir::find_builtin_dir().as_deref(),
-        &builtin_copy,
-        &state_dir,
-    );
+    let shipped = data_dir::find_builtin_dir();
+    engram_dashboard_asset_library::defaults::sync(shipped.as_deref(), &builtin_copy, &state_dir);
     let start = LibraryStart {
         config: engram_dashboard_asset_library::config::load(&state_dir),
         default_root: layout.default_library_root(),
@@ -286,6 +283,7 @@ fn build_daemon_wiring(
         Some(LaunchInputs {
             launch_root,
             builtin_dir: Some(builtin_copy),
+            shipped_dir: shipped,
             start,
         }),
         control,
@@ -315,6 +313,8 @@ struct LaunchInputs {
     launch_root: PathBuf,
     /// The built-in copy folder (`DataLayout::builtin_copy_dir`); `None` = there is none.
     builtin_dir: Option<PathBuf>,
+    /// The shipped originals (`data_dir::find_builtin_dir`); `None` = none known.
+    shipped_dir: Option<PathBuf>,
     start: LibraryStart,
 }
 
@@ -350,7 +350,8 @@ impl LibraryHost {
 }
 
 /// The library service the daemon launches through, over the production folder waits. `builtin_dir` = the built-in
-/// mount's folder (`None` = there is none), `launch_root` = the volatile launch folder, `start` = the root setting read
+/// mount's folder (`None` = there is none), `shipped_dir` = the shipped originals it is copied from, never a mount
+/// (`None` = none known), `launch_root` = the volatile launch folder, `start` = the root setting read
 /// from `library.json` and the daemon identity. Building it does no disk work; the first-start
 /// step is the caller's ([`build_daemon_wiring`]). The one builder for production wiring and the harness bin
 /// `roundtrip-smoke`, so the two cannot drift.
@@ -362,6 +363,7 @@ impl LibraryHost {
 pub fn build_library_service(
     registry: Arc<ProfileRegistry>,
     builtin_dir: Option<PathBuf>,
+    shipped_dir: Option<PathBuf>,
     launch_root: PathBuf,
     host: LibraryHost,
     start: LibraryStart,
@@ -375,6 +377,7 @@ pub fn build_library_service(
             daemon_id: start.daemon_id,
             root_generation_base: start.root_generation_base,
             builtin_dir,
+            shipped_dir,
             launch_root,
             home: host.home,
             env: host.env,
@@ -461,6 +464,7 @@ fn build_daemon_wiring_with_store(
             let library = Arc::new(build_library_service(
                 profiles,
                 inputs.builtin_dir,
+                inputs.shipped_dir,
                 inputs.launch_root,
                 LibraryHost::process(),
                 inputs.start,
@@ -1614,9 +1618,10 @@ mod tests {
 
     /// ★The production assembly plugs the real kits★ (WS tests run the Noop kits, so nothing else sees this): built
     /// over a temp data folder, it sweeps what an earlier daemon left in the launch folder, and the plugged service
-    /// syncs the built-in copy from the repo `defaults\` into the data folder and launches a plain claude agent with the
-    /// default preset (`built-in/presets/default.yaml`) from it — a real plan whose merged instructions file,
-    /// in this launch's volatile folder, is the shipped priming. No process is spawned.
+    /// syncs the built-in copy from the repo `defaults\` into the data folder — every shipped file copied, the digest record
+    /// written with an entry each — and launches a plain claude agent with the default preset
+    /// (`built-in/presets/default.yaml`) from it — a real plan whose merged instructions file, in this launch's volatile
+    /// folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
         use engram_dashboard_agent::launch::LaunchKitSource;
@@ -1637,6 +1642,38 @@ mod tests {
             .clone()
             .expect("production plugs the library");
         wait_boot_scan(&library);
+        let shipped_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+        let mut shipped = Vec::new();
+        let mut folders = vec![std::path::PathBuf::new()];
+        while let Some(rel) = folders.pop() {
+            for entry in std::fs::read_dir(shipped_dir.join(&rel)).unwrap() {
+                let entry = entry.unwrap();
+                let rel = rel.join(entry.file_name());
+                match entry.file_type().unwrap().is_dir() {
+                    true => folders.push(rel),
+                    false => shipped.push(rel),
+                }
+            }
+        }
+        let copied: Vec<(std::path::PathBuf, bool)> = shipped
+            .iter()
+            .map(|rel| {
+                let copy = std::fs::read(layout.builtin_copy_dir().join(rel)).ok();
+                (
+                    rel.clone(),
+                    copy == Some(std::fs::read(shipped_dir.join(rel)).unwrap()),
+                )
+            })
+            .collect();
+        let record: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                layout
+                    .daemon_state_dir()
+                    .join(engram_dashboard_asset_library::defaults::DIGEST_RECORD_FILE),
+            )
+            .expect("the digest record is written"),
+        )
+        .unwrap();
 
         let profile = AgentProfile::new(
             "wired".into(),
@@ -1667,6 +1704,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
 
         assert!(leftover_gone, "the boot sweep did not run");
+        assert!(!shipped.is_empty());
+        assert!(copied.iter().all(|(_, same)| *same), "{copied:?}");
+        assert_eq!(
+            record["files"].as_object().map(|files| files.len()),
+            Some(shipped.len()),
+            "{record}"
+        );
         assert!(kit.plan.real && kit.plan.include_priming, "{:?}", kit.plan);
         assert_eq!(
             volatile,

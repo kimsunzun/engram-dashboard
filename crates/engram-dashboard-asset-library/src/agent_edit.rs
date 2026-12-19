@@ -23,7 +23,9 @@
 //!   attachments are resolved again under one read lock, so the view still equals `agent.presets` (ADR-0384).
 //! - **`agent.new {presets}` is judged, not edited.** The judgement is `attach`'s over the profile to be created
 //!   (outside the registry), under one read lock that also compares the root generation; it writes nothing and needs
-//!   no port — the caller creates the profile with the accepted list in one registry write (ADR-0386 decision 5).
+//!   no port — the caller creates the profile with the accepted list in one registry write (ADR-0386 decision 5). The
+//!   default preset listed while it is not there ([`LibraryService::default_preset_present`]) is skipped `not-found`:
+//!   a new agent gets no Default slot then (ADR-0520 decision 6); an existing agent's attach takes it as before.
 //!
 //! ## Refusals every edit can answer
 //!
@@ -45,7 +47,7 @@ use engram_dashboard_agent::profile_edit::{
 use engram_dashboard_agent::types::AgentId;
 use serde_json::json;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, ItemContent};
 use crate::config::ConfigHealth;
 use crate::edit::{
     list_of, parse_ref, skip, Skipped, ALREADY_PRESENT, REORDER_ORDER_MISMATCH, REV_MISMATCH,
@@ -292,7 +294,7 @@ impl LibraryService {
             root_generation,
             library,
             presets,
-            |profile, lookup| Ok(attach(profile, lookup, presets, after)),
+            |profile, lookup| Ok(attach(profile, lookup, presets, after, true)),
         )?;
         Ok(AgentAttach {
             applied,
@@ -394,6 +396,34 @@ impl LibraryService {
         Ok(view)
     }
 
+    /// Whether the default preset is there for a new agent's Default slot — the creation-time judgement every creation
+    /// path shares (ADR-0520 decision 6): applying the setting through `LaunchKitSource::default_preset_present`, and
+    /// [`LibraryService::judge_new_presets`] for a list naming it. Waits for no scan.
+    pub fn default_preset_present(&self) -> bool {
+        self.gate.with_read(|state| {
+            self.default_preset_present_in(&CatalogLookup {
+                catalog: &state.catalog,
+                mounts: &state.mounts,
+            })
+        })
+    }
+
+    /// [`LibraryService::default_preset_present`] over `lookup`: a readable preset at [`WellKnown::DefaultPreset`].
+    /// Before the first scan is raised the catalog does not know, and the answer is `true` — the agent keeps the slot,
+    /// and its launch tells `builtin-unavailable` should the preset be missing then.
+    fn default_preset_present_in(&self, lookup: &dyn Lookup) -> bool {
+        if !self.gate.first_scan_raised() {
+            return true;
+        }
+        let target = AssetRef::Library(WellKnown::DefaultPreset.path());
+        matches!(
+            lookup.item(&target),
+            Looked::Present(view)
+                if *view.kind == WellKnown::DefaultPreset.kind()
+                    && !matches!(view.content, ItemContent::Broken { .. })
+        )
+    }
+
     /// The `agent.new {presets}` judgement: `presets` judged over `profile` — the profile to be created, not in the
     /// registry — exactly as [`LibraryService::attach_preset`] judges them (no anchor: in call order at the end), under
     /// one read lock. Nothing is written and no port is needed. Naming a library preset with no first scan applied, or
@@ -407,7 +437,8 @@ impl LibraryService {
         presets: &[String],
         root_generation: Option<u64>,
     ) -> Result<NewPresets, LibraryRefusal> {
-        // Only a library preset is looked up in the catalog, so only then is the first scan waited for.
+        // Only a library preset is waited for in the catalog; the default preset is judged without waiting
+        //   (`LibraryService::default_preset_present`).
         if names_library(presets) {
             self.refuse_unknown_mounts()?;
             self.first_scan_join()
@@ -424,7 +455,9 @@ impl LibraryService {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
             };
-            let (attachments, (_, skipped)) = attach(profile, &lookup, presets, None);
+            let default_present = self.default_preset_present_in(&lookup);
+            let (attachments, (_, skipped)) =
+                attach(profile, &lookup, presets, None, default_present);
             // ADR-0400 decision 18: read in the lock that judged, so a change landing after it moves the number.
             let change = names_library(presets).then(|| self.gate.numbers().change);
             Ok(NewPresets {
@@ -710,7 +743,9 @@ pub fn judge_new_presets_without_library(
     if names_library(presets) {
         return Err(LibraryRefusal::unavailable(why.to_owned()));
     }
-    let (attachments, (_, skipped)) = attach(profile, &NoCatalog, presets, None);
+    // No library service runs, so nothing judges the default preset: it is taken as asked, as the setting is with the
+    //   Noop kits (`LaunchKitSource::default_preset_present`).
+    let (attachments, (_, skipped)) = attach(profile, &NoCatalog, presets, None, true);
     Ok(NewPresets {
         attachments,
         skipped,
@@ -765,12 +800,14 @@ fn refuse_unreadable_named_now(
 }
 
 /// The attachments `presets` make over `profile`, and what was applied and skipped (see
-/// [`LibraryService::attach_preset`]).
+/// [`LibraryService::attach_preset`]). `default_present` false = the default preset is not there for a new agent:
+/// listed, it is skipped `not-found` (ADR-0520 decision 6).
 fn attach(
     profile: &AgentProfile,
     lookup: &dyn Lookup,
     presets: &[String],
     after: Option<&str>,
+    default_present: bool,
 ) -> (Attachments, (Vec<String>, Vec<Skipped>)) {
     let mut next = Attachments {
         default_preset: profile.default_preset,
@@ -798,6 +835,8 @@ fn attach(
         if is_default(&target) {
             if next.default_preset {
                 skipped.push(skip(preset, ALREADY_PRESENT, None));
+            } else if !default_present {
+                skipped.push(skip(preset, NOT_FOUND, None));
             } else {
                 next.default_preset = true;
                 applied.push(preset.clone());
@@ -1160,6 +1199,21 @@ mod tests {
             )
         }
 
+        /// [`World::new`] with a built-in mount (`<temp>/builtin`) holding the shipped files' shape — the default preset
+        /// among them.
+        fn with_builtin(profiles: Vec<AgentProfile>) -> World {
+            World::make_full(
+                profiles,
+                |base, state| LibraryConfig::usable(state, MountPlace::Explicit(base.join("lib"))),
+                true,
+                true,
+                Arc::new(StdFolderOps),
+                IO_LIMIT,
+                Arc::new(ThreadSpawn),
+                true,
+            )
+        }
+
         /// [`World::make`] with the config built from the temp folder and the state folder, the folder ops, the read
         /// budget and the worker spawner given.
         fn make_with(
@@ -1171,9 +1225,31 @@ mod tests {
             limit: Duration,
             spawn: Arc<dyn Spawn>,
         ) -> World {
+            World::make_full(profiles, config, plugged, applies, ops, limit, spawn, false)
+        }
+
+        /// [`World::make_with`], with a built-in mount when `builtin` ([`World::with_builtin`]).
+        #[allow(clippy::too_many_arguments)]
+        fn make_full(
+            profiles: Vec<AgentProfile>,
+            config: impl FnOnce(&Path, &Path) -> LibraryConfig,
+            plugged: bool,
+            applies: bool,
+            ops: Arc<dyn FolderOps>,
+            limit: Duration,
+            spawn: Arc<dyn Spawn>,
+            builtin: bool,
+        ) -> World {
             let temp = tempfile::tempdir().unwrap();
             let base = dunce::canonicalize(temp.path()).unwrap();
             fs::create_dir_all(base.join("lib")).unwrap();
+            if builtin {
+                for (rel, text) in crate::defaults::fixtures::FILES {
+                    let path = base.join("builtin").join(rel);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, text).unwrap();
+                }
+            }
             let state = base.join("state");
             fs::create_dir_all(&state).unwrap();
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Saves(profiles))));
@@ -1185,7 +1261,8 @@ mod tests {
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
-                builtin_dir: None,
+                builtin_dir: builtin.then(|| base.join("builtin")),
+                shipped_dir: None,
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -2747,7 +2824,7 @@ mod tests {
     //   Default slot only when `built-in/presets/default.yaml` is listed.
     #[test]
     fn a_populated_creation_list_gives_the_default_slot_only_when_it_lists_it() {
-        let w = World::new(Vec::new());
+        let w = World::with_builtin(Vec::new());
         w.library();
         let bare = claude(&[], false);
 
@@ -2766,6 +2843,65 @@ mod tests {
 
         assert_eq!(without.attachments, attached(false, &["library/R.yaml"]));
         assert_eq!(with.attachments, attached(true, &["library/R.yaml"]));
+    }
+
+    // FIX 5 · ADR-0520 decision 6: a creation list naming the default preset while it is missing gives no Default slot —
+    //   the entry is skipped `not-found`; an existing agent's attach still takes it.
+    #[test]
+    fn a_creation_list_naming_the_default_preset_while_it_is_missing_gives_no_default_slot() {
+        let existing = claude(&[], false);
+        let agent = existing.id;
+        let w = World::new(vec![existing]);
+        w.library();
+        let listed = strings(&["built-in/presets/default.yaml", "library/R.yaml"]);
+
+        let judged = w
+            .svc
+            .judge_new_presets(&claude(&[], false), &listed, None)
+            .unwrap();
+
+        assert_eq!(judged.attachments, attached(false, &["library/R.yaml"]));
+        let codes: Vec<(&str, &str)> = judged
+            .skipped
+            .iter()
+            .map(|skipped| (skipped.item.as_str(), skipped.reason.code.as_str()))
+            .collect();
+        assert_eq!(codes, [("built-in/presets/default.yaml", NOT_FOUND)]);
+        let attach = w.svc.attach_preset(agent, &listed, None, None).unwrap();
+        assert!(attach.skipped.is_empty(), "{:?}", attach.skipped);
+        assert_eq!(w.attachments(agent), attached(true, &["library/R.yaml"]));
+    }
+
+    // FIX 5 · ADR-0520 decision 6: the creation-time judgement — the default preset in the catalog as a readable
+    //   preset; before the first scan is raised the catalog does not know and the slot is kept.
+    #[test]
+    fn the_default_preset_is_present_when_the_catalog_holds_it_and_taken_as_present_before_the_first_scan(
+    ) {
+        let missing = World::new(Vec::new());
+        assert!(
+            missing.svc.default_preset_present(),
+            "before the first scan"
+        );
+        missing.svc.first_scan_join().unwrap();
+        assert!(!missing.svc.default_preset_present());
+
+        let present = World::with_builtin(Vec::new());
+        present.svc.first_scan_join().unwrap();
+        assert!(present.svc.default_preset_present());
+        fs::write(
+            present
+                .base
+                .join("builtin")
+                .join("presets")
+                .join("default.yaml"),
+            "kind: preset\nversion: [\n",
+        )
+        .unwrap();
+        present.svc.refresh(None);
+        assert!(
+            !present.svc.default_preset_present(),
+            "a broken one serves no slot"
+        );
     }
 
     // ADR-0386 decision 5 (user O3): a missing library.json whose first start has not published the default mount —

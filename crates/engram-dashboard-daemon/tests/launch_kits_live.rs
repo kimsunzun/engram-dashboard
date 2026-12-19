@@ -306,6 +306,7 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
             daemon_id: Uuid::new_v4().to_string(),
             root_generation_base: 1,
             builtin_dir: Some(repo_builtin()),
+            shipped_dir: None,
             launch_root: root.join("launch"),
             home: Some(root.join("home")),
             env: Arc::new(|name| std::env::var(name).ok()),

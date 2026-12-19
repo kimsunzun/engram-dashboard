@@ -160,14 +160,17 @@ impl NewAgentPreset {
         }
     }
 
-    /// Sets a new agent's attachments to this setting: [`DEFAULT_PRESET_PATH`] = the Default slot only, a library path =
-    /// that one preset with the Default slot off, none = nothing.
+    /// Sets a new agent's attachments to this setting: [`DEFAULT_PRESET_PATH`] = the Default slot only — and nothing
+    /// while the default preset is not there (`default_present` false — the creation-time judgement,
+    /// [`crate::launch::LaunchKitSource::default_preset_present`]), a library path = that one preset with the Default slot
+    /// off, none = nothing.
     // ADR-0490 decision 7: a user preset is an ordinary attached row and the Default flag stays false.
-    pub fn apply_to(&self, profile: &mut AgentProfile) {
+    // ADR-0520 decision 6: a new agent created while the default preset is missing gets no Default slot.
+    pub fn apply_to(&self, profile: &mut AgentProfile, default_present: bool) {
         profile.presets.clear();
         profile.default_preset = false;
         match self.effective() {
-            Some(DEFAULT_PRESET_PATH) => profile.default_preset = true,
+            Some(DEFAULT_PRESET_PATH) => profile.default_preset = default_present,
             Some(path) => profile.presets.push(AttachedPreset {
                 path: path.to_owned(),
             }),
@@ -3499,6 +3502,43 @@ mod tests {
             Some(false),
             "the value it already held is no change"
         );
+    }
+
+    /// FIX 5 · ADR-0520 decision 6: the setting naming the default preset gives the Default slot only while the default
+    /// preset is there; a library preset and none are applied alike either way.
+    #[test]
+    fn applying_the_setting_gives_the_default_slot_only_while_the_default_preset_is_there() {
+        let applied = |setting: NewAgentPreset, present: bool| {
+            let mut profile = sample();
+            profile.presets.push(AttachedPreset {
+                path: "old/x.yaml".into(),
+            });
+            setting.apply_to(&mut profile, present);
+            let paths: Vec<String> = profile.presets.iter().map(|p| p.path.clone()).collect();
+            (profile.default_preset, paths)
+        };
+        for setting in [
+            NewAgentPreset::Unset,
+            NewAgentPreset::Path(DEFAULT_PRESET_PATH.into()),
+        ] {
+            assert_eq!(
+                applied(setting.clone(), true),
+                (true, vec![]),
+                "{setting:?}"
+            );
+            assert_eq!(
+                applied(setting.clone(), false),
+                (false, vec![]),
+                "{setting:?}"
+            );
+        }
+        for present in [true, false] {
+            assert_eq!(
+                applied(NewAgentPreset::Path("team/P.yaml".into()), present),
+                (false, vec!["team/P.yaml".to_owned()])
+            );
+            assert_eq!(applied(NewAgentPreset::None, present), (false, vec![]));
+        }
     }
 
     /// ADR-0490 decision 6: a delete's reset applies only while the setting still names the deleted preset.

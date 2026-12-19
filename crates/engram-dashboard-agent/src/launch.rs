@@ -677,7 +677,7 @@ fn own_wording(notice: &Notice) -> Option<String> {
             let path = escape_controls(args.get("path")?.as_str()?);
             let why = escape_controls(args.get("why")?.as_str()?);
             Some(format!(
-                "Notice: could not read the built-in item {path}; applied it with empty content. Reason: {why}"
+                "Notice: could not read the built-in item {path}; went on without it. Reason: {why}"
             ))
         }
         MISSING_ITEM_SKIPPED => {
@@ -850,7 +850,8 @@ impl std::error::Error for PrepareError {}
 /// The four scope methods ([`LaunchKitSource::begin_launch`] · [`LaunchKitSource::check_in`] ·
 /// [`LaunchKitSource::prepare_in`] · [`LaunchKitSource::working_folder`]) are overridden all together or not at all,
 /// and a wrapper forwards all four. [`LaunchKitSource::stat_folder`] is outside a launch — the manager's working-folder
-/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too.
+/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too, as it does
+/// [`LaunchKitSource::default_preset_present`].
 // ADR-0334
 // ADR-0324
 // ADR-0386
@@ -943,6 +944,15 @@ pub trait LaunchKitSource: Send + Sync + 'static {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err("missing".to_owned()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Whether the default preset ([`crate::profile::DEFAULT_PRESET_PATH`]) is there for a new agent's Default slot —
+    /// the creation-time judgement every creation path shares: without it the new agent gets no Default slot, while an
+    /// existing agent keeps its slot and is told at launch. Asked outside any launch, waiting for no scan. The default
+    /// answers `true`: a source with no library (the Noop kits — tests and harnesses) has nothing to judge it by.
+    // ADR-0520 decision 6
+    fn default_preset_present(&self) -> bool {
+        true
     }
 }
 
@@ -2634,11 +2644,11 @@ mod tests {
         for (args, text) in [
             (
                 json!({ "path": "built-in/presets/default.yaml", "why": "yaml-syntax: bad" }),
-                "Notice: could not read the built-in item built-in/presets/default.yaml; applied it with empty content. Reason: yaml-syntax: bad",
+                "Notice: could not read the built-in item built-in/presets/default.yaml; went on without it. Reason: yaml-syntax: bad",
             ),
             (
                 json!({ "path": "built-in/instructions/priming.md", "why": "a\nb\u{1b}" }),
-                "Notice: could not read the built-in item built-in/instructions/priming.md; applied it with empty content. Reason: a\\nb\\u{1b}",
+                "Notice: could not read the built-in item built-in/instructions/priming.md; went on without it. Reason: a\\nb\\u{1b}",
             ),
         ] {
             let rendered = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));

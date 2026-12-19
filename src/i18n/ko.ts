@@ -452,7 +452,7 @@ export const ko = {
     hooksUnchecked: '이번 실행에서 codex가 신뢰하는 훅을 확인하지 못했습니다({error}). 이 훅은 실행되지 않을 수 있습니다: {hooks}',
     folderListingPartial: '폴더 {folder}의 항목이 {cap}개를 넘어 일부만 확인했습니다.',
     folderListingSkipped: '폴더 {folder}: 읽을 수 없는 항목을 건너뜀: {paths}',
-    builtinUnavailable: '기본 제공 항목 {path}을(를) 읽지 못해 빈 내용으로 적용했습니다. 이유: {why}',
+    builtinUnavailable: '기본 제공 항목 {path}을(를) 읽지 못해 그 항목 없이 진행했습니다. 이유: {why}',
     placeAttached: '이 에이전트에 붙음',
     placeListed: '{preset}에 있음',
     placeListedLine: '{preset}의 {line}번째 줄에 있음',

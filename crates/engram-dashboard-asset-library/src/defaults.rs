@@ -10,11 +10,21 @@
 //!   entry, so a later release that ships it again does not bring a deleted file back.
 //! - **Never blocks** (ADR-0361 decision 2): no shipped folder, one that cannot be read, a file that cannot be read or
 //!   written, or a record that cannot be read logs one line each and the sync goes on with what it can; the next start
-//!   runs it again. Each file is written whole (an atomic write) and the record once, after the files.
+//!   runs it again. Each file is written whole (an atomic write) and the record once, after the files — but for a reset
+//!   (no copy folder), whose fresh record is saved before the first copy too, so a reset stopped part-way is still one
+//!   at the next start.
+//! - **The record's read**: corrupt content (malformed, a digest that is not 64 lowercase hex digits, past the cap) is
+//!   copied aside and the sync runs as with none; a newer record, or one whose read itself fails (a lock held past the
+//!   data-file budget, a permission), is left in place — the sync runs as with none and saves nothing (ADR-0291 R16: a
+//!   healthy file briefly locked is neither set aside nor overwritten). A record the read cap would refuse is not
+//!   written.
+//! - **The copy is a mount**: a copy file is read with the library's read cap ([`LIBRARY_READ_CAP`]), and nothing below
+//!   the copy folder is followed — a path through a link is left as it is (ADR-0365).
 //! - **Known limits** (T-222): a sync stopped part-way is not repaired as one step — each file is whole and one equal to
 //!   the shipped bytes is recorded at the next start (rule 1); a record that cannot be read brings deleted shipped files
 //!   back; a user edit whose bytes equal a later release's shipped file is recorded as untouched (rule 1 cannot tell them
-//!   apart).
+//!   apart); an edit saved, or a link made, between a file's read and its replacement (rule 5) is overwritten or written
+//!   through — the sync runs once, before the daemon serves anything.
 // ADR-0361
 // ADR-0515
 // ADR-0520
@@ -24,15 +34,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use engram_dashboard_agent::launch::escape_controls;
-use engram_dashboard_agent::persistence::LOAD_HOOKS;
 use engram_dashboard_base::file::{
-    self, copy_aside, write_atomic, Claim, Loaded, Parsed, Spec, WritePolicy,
+    self, check_cap, copy_aside, write_atomic, Claim, Loaded, Parsed, Spec, WritePolicy,
 };
 use serde_json::{json, Map, Value};
 
 use crate::launch::sha256_hex;
 use crate::mounts::MountPath;
-use crate::store::OS_HOOKS;
+use crate::store::{FsStore, LibraryStore, OS_HOOKS};
+use crate::LIBRARY_READ_CAP;
 
 /// The digest record's file name, joined onto the daemon state folder (ADR-0264 decision 4: a file name one store uses
 /// belongs to that store).
@@ -52,7 +62,7 @@ fn shape(_version: u64, doc: &Map<String, Value>) -> Result<(), String> {
     entries_of(doc).map(drop)
 }
 
-/// The entries of a record document; anything but an object of path → hex string or `null` is corrupt.
+/// The entries of a record document; anything but an object of path → digest ([`is_digest`]) or `null` is corrupt.
 fn entries_of(doc: &Map<String, Value>) -> Result<Entries, String> {
     let Some(Value::Object(files)) = doc.get("files") else {
         return Err("`files` is not an object".to_owned());
@@ -63,11 +73,16 @@ fn entries_of(doc: &Map<String, Value>) -> Result<Entries, String> {
             MountPath::parse(path).map_err(|why| format!("entry {path:?}: {why}"))?;
             match digest {
                 Value::Null => Ok((path.clone(), None)),
-                Value::String(hex) => Ok((path.clone(), Some(hex.clone()))),
+                Value::String(hex) if is_digest(hex) => Ok((path.clone(), Some(hex.clone()))),
                 _ => Err(format!("entry {path:?} is neither a digest nor null")),
             }
         })
         .collect()
+}
+
+/// Whether `text` is a digest as [`sha256_hex`] writes it — 64 lowercase hex digits.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// One shipped file: its path inside the shipped folder (`/`-separated), its bytes and their digest.
@@ -91,6 +106,17 @@ struct Shipped {
 // ADR-0515 decision 3
 // ADR-0520 decision 5
 pub fn sync(shipped: Option<&Path>, copy: &Path, state_dir: &Path) {
+    sync_until(shipped, copy, state_dir, &mut || true);
+}
+
+/// [`sync`], asking `go_on` after each shipped file: `false` stops it there, before the record is saved — the tests'
+/// stand-in for a start stopped part-way.
+fn sync_until(
+    shipped: Option<&Path>,
+    copy: &Path,
+    state_dir: &Path,
+    go_on: &mut dyn FnMut() -> bool,
+) {
     let Some(shipped) = shipped else {
         tracing::warn!("no shipped defaults folder; built-in copy not synced");
         return;
@@ -107,8 +133,10 @@ pub fn sync(shipped: Option<&Path>, copy: &Path, state_dir: &Path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
         _ => false,
     };
-    let loaded = file::load(&record, &SPEC, LOAD_HOOKS);
-    let (mut entries, claim) = match (&loaded, fresh) {
+    // ADR-0291 R14: the data-file lock budget, not the boot-load one — the boot loads before the connection record is
+    //   published are budgeted at three files (agent `persistence::LOAD_HOOKS`).
+    let loaded = file::load(&record, &SPEC, OS_HOOKS);
+    let (mut entries, mut claim) = match (&loaded, fresh) {
         (Loaded::Parsed(Parsed::Usable { doc, .. }), false) => (
             entries_of(doc).expect("the shape check read these entries"),
             Claim::Adopted,
@@ -128,47 +156,66 @@ pub fn sync(shipped: Option<&Path>, copy: &Path, state_dir: &Path) {
             (Entries::new(), Claim::NotYet)
         }
     };
+    // A lost copy folder is a reset: its fresh record replaces the old one before the first copy, so the old tombstones
+    //   neither keep this start from copying nor — should it stop part-way — turn the files not copied yet into deleted
+    //   ones at the next start, which copies them as missing and not recorded (rule 3).
+    if fresh && save(&record, &entries, claim) {
+        claim = Claim::Adopted;
+    }
     let before = entries.clone();
     for file in &files {
         sync_one(file, copy, &mut entries);
+        if !go_on() {
+            return;
+        }
     }
-    // A lost copy folder is a reset: the fresh record replaces the old one even when nothing could be copied, so its
-    //   tombstones do not keep the next start from copying.
-    if entries != before || fresh {
+    if entries != before {
         save(&record, &entries, claim);
     }
 }
 
 /// Applies the first matching rule of [`sync`] to `file`, updating its entry.
 fn sync_one(file: &Shipped, copy: &Path, entries: &mut Entries) {
-    let target = MountPath::parse(&file.path)
-        .expect("shipped paths are checked when listed")
-        .to_path(copy);
-    let recorded = entries.get(&file.path).cloned();
-    let replace = match std::fs::read(&target) {
-        Ok(bytes) => {
-            let digest = sha256_hex(&bytes);
-            if digest == file.digest {
-                entries.insert(file.path.clone(), Some(digest));
-                return;
-            }
-            match recorded {
-                None => {
-                    entries.insert(file.path.clone(), None);
-                    return;
-                }
-                Some(Some(last)) if last == digest => true,
-                Some(_) => return,
-            }
+    let rel = MountPath::parse(&file.path).expect("shipped paths are checked when listed");
+    let target = rel.to_path(copy);
+    // ADR-0365: the copy is a mount — nothing below its folder is followed, so a linked folder cannot lead a read or a
+    //   replacement out of it.
+    match FsStore.first_link(copy, &rel) {
+        Ok(None) => {}
+        Ok(Some(link)) => {
+            tracing::warn!(path = %file.path, link = %link.as_str(), "built-in copy file below a link; left as it is");
+            return;
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match recorded {
-            Some(_) => return,
-            None => false,
-        },
+        Err(e) => {
+            tracing::warn!(path = ?target, "built-in copy file path unreadable; left as it is: {e}");
+            return;
+        }
+    }
+    let recorded = entries.get(&file.path).cloned();
+    // `Some(None)` = present but longer than the read cap: no shipped file is (`shipped_files` reads them with the same
+    //   cap), so it is neither the shipped bytes nor the ones last copied.
+    let present = match FsStore.read(&target, LIBRARY_READ_CAP) {
+        Ok(bytes) => Some(Some(sha256_hex(&bytes))),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Some(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => {
             tracing::warn!(path = ?target, "built-in copy file unreadable; left as it is: {e}");
             return;
         }
+    };
+    let replace = match (present, recorded) {
+        (Some(Some(digest)), _) if digest == file.digest => {
+            entries.insert(file.path.clone(), Some(digest));
+            return;
+        }
+        (None, Some(_)) => return,
+        (None, None) => false,
+        (Some(_), None) => {
+            entries.insert(file.path.clone(), None);
+            return;
+        }
+        (Some(Some(digest)), Some(Some(last))) if digest == last => true,
+        (Some(_), Some(_)) => return,
     };
     let written = target
         .parent()
@@ -186,8 +233,8 @@ fn sync_one(file: &Shipped, copy: &Path, entries: &mut Entries) {
 }
 
 /// Writes the record by the base data-file rules: a corrupt or foreign file is copied aside first; a newer or
-/// unreadable one is left alone.
-fn save(record: &Path, entries: &Entries, claim: Claim) {
+/// unreadable one is left alone, as is a record past the read cap (ADR-0291 R6: read cap = write cap). `true` = written.
+fn save(record: &Path, entries: &Entries, claim: Claim) -> bool {
     let files: Map<String, Value> = entries
         .iter()
         .map(|(path, digest)| {
@@ -200,28 +247,36 @@ fn save(record: &Path, entries: &Entries, claim: Claim) {
     let bytes =
         serde_json::to_vec_pretty(&json!({ "schema_version": SPEC.current, "files": files }))
             .expect("a JSON object serializes");
+    if let Err(e) = check_cap(bytes.len(), &SPEC) {
+        tracing::warn!(path = ?record, "built-in digest record not saved: {e}");
+        return false;
+    }
     match file::load(record, &SPEC, OS_HOOKS).write_policy(claim) {
         WritePolicy::Write => {}
         WritePolicy::CopyAsideFirst => match copy_aside(record, OS_HOOKS) {
             Ok(to) => tracing::warn!(to = ?to, "built-in digest record copied aside"),
             Err(e) => {
                 tracing::warn!(path = ?record, "built-in digest record not saved; copy aside failed: {e}");
-                return;
+                return false;
             }
         },
         WritePolicy::Refuse(why) => {
             tracing::warn!(path = ?record, ?why, "built-in digest record not saved");
-            return;
+            return false;
         }
     }
-    if let Err(e) = write_atomic(record, &bytes, OS_HOOKS) {
-        tracing::warn!(path = ?record, "built-in digest record write failed: {e}");
+    match write_atomic(record, &bytes, OS_HOOKS) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(path = ?record, "built-in digest record write failed: {e}");
+            false
+        }
     }
 }
 
 /// Every file below `dir`, by path inside it, in path order. A name the library cannot hold (not UTF-8, or refused by
-/// the path rules) and a file that cannot be read are logged and left out; a folder that cannot be listed fails the
-/// whole listing.
+/// the path rules) and a file that cannot be read with the library's read cap are logged and left out; a folder that
+/// cannot be listed fails the whole listing.
 fn shipped_files(dir: &Path) -> io::Result<Vec<Shipped>> {
     let mut files = Vec::new();
     let mut folders: Vec<(PathBuf, Vec<String>)> = vec![(dir.to_path_buf(), Vec::new())];
@@ -247,7 +302,7 @@ fn shipped_files(dir: &Path) -> io::Result<Vec<Shipped>> {
                 tracing::warn!(path = %escape_controls(&path), "shipped defaults name refused; skipped: {why}");
                 continue;
             }
-            match std::fs::read(entry.path()) {
+            match FsStore.read(&entry.path(), LIBRARY_READ_CAP) {
                 Ok(bytes) => {
                     let digest = sha256_hex(&bytes);
                     files.push(Shipped {
@@ -408,13 +463,26 @@ mod tests {
     }
 
     #[test]
-    fn rule_1_a_copy_equal_to_the_shipped_bytes_is_recorded_as_untouched() {
+    fn rule_1_a_copy_equal_to_the_shipped_bytes_is_recorded_as_untouched_and_not_written_again() {
         let setup = Setup::new(&[PRESET]);
         setup.edit(PRESET.0, PRESET.1);
+        let file = MountPath::parse(PRESET.0).unwrap().to_path(&setup.copy);
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         setup.sync();
         assert_eq!(
             setup.record(),
             Entries::from([(PRESET.0.to_owned(), digest(PRESET.1))])
+        );
+        assert_eq!(
+            fs::metadata(&file).unwrap().modified().unwrap(),
+            old,
+            "identical bytes are not written again"
         );
         // Untouched, a new release replaces it (rule 5).
         setup.ship(&[(PRESET.0, "kind: preset\nversion: 1\ndescription: v2\n")]);
@@ -677,12 +745,152 @@ mod tests {
     }
 
     #[test]
-    fn no_shipped_folder_or_an_unreadable_one_changes_nothing() {
+    fn no_shipped_folder_a_missing_one_or_one_that_cannot_be_listed_changes_nothing() {
         let setup = Setup::new(&[PRESET]);
         sync(None, &setup.copy, &setup.state);
         fs::remove_dir_all(&setup.shipped).unwrap();
         setup.sync();
         assert!(!setup.copy.exists());
         assert!(!setup.record_path().exists());
+        fs::write(&setup.shipped, "a file, not a folder").unwrap();
+        setup.sync();
+        assert!(!setup.copy.exists());
+        assert!(!setup.record_path().exists());
+    }
+
+    // FIX 3: a reset stopped after its first copy and before its record — the next start still copies every missing
+    //   file; the old record's tombstones do not come back.
+    #[test]
+    fn a_reset_stopped_after_its_first_copy_is_still_a_reset_at_the_next_start() {
+        let setup = Setup::new(&[PRESET, PRIMING]);
+        setup.sync();
+        setup.delete(PRIMING.0);
+        setup.sync();
+        assert_eq!(
+            setup.record()[PRIMING.0],
+            digest(PRIMING.1),
+            "premise: a tombstone"
+        );
+        fs::remove_dir_all(&setup.copy).unwrap();
+        let mut copied = 0;
+        sync_until(Some(&setup.shipped), &setup.copy, &setup.state, &mut || {
+            copied += 1;
+            false
+        });
+        assert_eq!(copied, 1);
+        assert_eq!(
+            setup.record(),
+            Entries::new(),
+            "the reset is on disk before the copies"
+        );
+        setup.sync();
+        assert_eq!(setup.copy_text(PRESET.0).as_deref(), Some(PRESET.1));
+        assert_eq!(setup.copy_text(PRIMING.0).as_deref(), Some(PRIMING.1));
+        assert_eq!(
+            setup.record(),
+            Entries::from([
+                (PRIMING.0.to_owned(), digest(PRIMING.1)),
+                (PRESET.0.to_owned(), digest(PRESET.1)),
+            ])
+        );
+    }
+
+    // FIX 4 · ADR-0365: a folder of the copy that is a link is not followed — the untouched file behind it is neither
+    //   read nor replaced by a new release.
+    #[test]
+    fn a_copy_file_below_a_linked_folder_is_left_as_it_is() {
+        use engram_dashboard_platform::fs::{link_dir, unlink_dir};
+
+        let setup = Setup::new(&[PRESET]);
+        setup.sync();
+        let outside = setup._temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("default.yaml"), PRESET.1).unwrap();
+        let presets = setup.copy.join("presets");
+        fs::remove_dir_all(&presets).unwrap();
+        link_dir(&outside, &presets).unwrap();
+        setup.ship(&[(PRESET.0, "v2\n")]);
+        setup.sync();
+        let behind = fs::read_to_string(outside.join("default.yaml")).unwrap();
+        unlink_dir(&presets).unwrap();
+        assert_eq!(behind, PRESET.1, "not replaced through the link");
+        assert_eq!(
+            setup.record()[PRESET.0],
+            digest(PRESET.1),
+            "its entry left as it was"
+        );
+    }
+
+    // FIX 4: a copy file longer than the read cap is read only up to it, so it is never taken for the bytes last copied
+    //   (here a record naming its whole digest) — kept, not replaced; not recorded, it is the user's.
+    #[test]
+    fn a_copy_file_past_the_read_cap_is_kept_and_never_replaced() {
+        let setup = Setup::new(&[PRESET]);
+        let file = MountPath::parse(PRESET.0).unwrap().to_path(&setup.copy);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let long = vec![b'x'; usize::try_from(LIBRARY_READ_CAP).unwrap() + 1];
+        fs::write(&file, &long).unwrap();
+        setup.sync();
+        assert_eq!(setup.record()[PRESET.0], None, "not recorded: the user's");
+
+        let text = format!(
+            r#"{{"schema_version":1,"files":{{"{}":"{}"}}}}"#,
+            PRESET.0,
+            sha256_hex(&long)
+        );
+        fs::write(setup.record_path(), text).unwrap();
+        setup.ship(&[(PRESET.0, "v2\n")]);
+        setup.sync();
+        assert_eq!(
+            fs::metadata(&file).unwrap().len(),
+            LIBRARY_READ_CAP + 1,
+            "not replaced"
+        );
+    }
+
+    // FIX 4: a shipped file longer than the read cap is one the library cannot read — left out, never copied.
+    #[test]
+    fn a_shipped_file_past_the_read_cap_is_not_copied() {
+        let setup = Setup::new(&[PRESET]);
+        let long = "x".repeat(usize::try_from(LIBRARY_READ_CAP).unwrap() + 1);
+        write(&setup.shipped, PRIMING.0, &long);
+        setup.sync();
+        assert_eq!(setup.copy_text(PRESET.0).as_deref(), Some(PRESET.1));
+        assert_eq!(setup.copy_text(PRIMING.0), None);
+        assert!(!setup.record().contains_key(PRIMING.0));
+    }
+
+    // FIX 7 · ADR-0291 R16: a record whose read itself fails is neither copied aside nor overwritten; the sync runs as
+    //   with none.
+    #[test]
+    fn a_record_whose_read_fails_is_left_in_place_and_the_sync_runs_as_with_none() {
+        let setup = Setup::new(&[PRESET]);
+        fs::create_dir_all(setup.record_path()).unwrap();
+        setup.sync();
+        assert_eq!(setup.copy_text(PRESET.0).as_deref(), Some(PRESET.1));
+        assert!(setup.record_path().is_dir(), "left in place");
+        assert!(!setup
+            .state
+            .join(format!("{DIGEST_RECORD_FILE}.corrupt"))
+            .exists());
+    }
+
+    // FIX 7: an entry that is neither null nor a digest makes the record corrupt — copied aside, synced as with none.
+    #[test]
+    fn a_record_entry_that_is_not_a_digest_makes_the_record_corrupt() {
+        let setup = Setup::new(&[PRESET]);
+        setup.sync();
+        let text = format!(
+            r#"{{"schema_version":1,"files":{{"{}":"not-a-digest"}}}}"#,
+            PRESET.0
+        );
+        fs::write(setup.record_path(), &text).unwrap();
+        setup.sync();
+        assert_eq!(
+            fs::read_to_string(setup.state.join(format!("{DIGEST_RECORD_FILE}.corrupt"))).unwrap(),
+            text
+        );
+        assert_eq!(setup.record()[PRESET.0], digest(PRESET.1));
+        assert!(!is_digest(&"A".repeat(64)) && is_digest(&"a".repeat(64)) && !is_digest("ab"));
     }
 }

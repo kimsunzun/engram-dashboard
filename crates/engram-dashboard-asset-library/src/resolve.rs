@@ -413,6 +413,7 @@ pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) ->
         unusable: HashSet::new(),
         seen: HashSet::new(),
         seen_folders: HashSet::new(),
+        told: HashSet::new(),
         loaded: Vec::new(),
         omitted_instructions: Vec::new(),
         omitted_skills: Vec::new(),
@@ -578,6 +579,8 @@ struct Walk<'l> {
     /// Per list: an item listed again in the same list stays at its first place; in another list it is judged there.
     seen: HashSet<(ListName, RefKey)>,
     seen_folders: HashSet<PathKey>,
+    /// The well-known paths told `builtin-unavailable` — once each, however spelled or reached.
+    told: HashSet<WellKnown>,
     loaded: Vec<LoadedSkill>,
     /// Library instructions this mode does not load, as spelled.
     omitted_instructions: Vec<String>,
@@ -682,7 +685,7 @@ impl<'l> Walk<'l> {
             return match self.well_known(known, path, lookup.item(at)) {
                 Ok(view) => Some((spelling, view)),
                 Err(why) => {
-                    self.builtin_unavailable(spelling, why);
+                    self.builtin_unavailable(known, spelling, why);
                     None
                 }
             };
@@ -740,12 +743,10 @@ impl<'l> Walk<'l> {
         }
     }
 
-    /// The `builtin-unavailable` notice of the well-known path `spelling` (`args` = `{path, why}`), once per path.
-    fn builtin_unavailable(&mut self, spelling: String, why: String) {
-        let told = |notice: &Notice| {
-            notice.code == BUILTIN_UNAVAILABLE && notice.args["path"] == spelling.as_str()
-        };
-        if !self.out.notices.iter().any(told) {
+    /// The `builtin-unavailable` notice of the well-known path `known`, spelled `spelling` where first reached (`args` =
+    /// `{path, why}`), once per well-known path.
+    fn builtin_unavailable(&mut self, known: WellKnown, spelling: String, why: String) {
+        if self.told.insert(known) {
             let args = json!({ "path": spelling, "why": why });
             self.out
                 .notices
@@ -1686,6 +1687,27 @@ mod tests {
             1,
             "the default settings still apply"
         );
+    }
+
+    /// FIX 6: one well-known path reached from two lists under two spellings of one catalog key is told once.
+    // ADR-0520 decision 6
+    #[cfg(windows)]
+    #[test]
+    fn a_well_known_path_spelled_two_ways_is_told_once() {
+        let lib = library(&[(
+            "P.yaml",
+            &preset("instructions:\n  - built-in/instructions/priming.md\nsettings:\n  - Built-In/Instructions/Priming.md\n"),
+        )]);
+        let lib = with_builtin(lib, &[]);
+        let target = agent("claude", J, &["library/P.yaml"]);
+        let resolution = run(&lib, &target);
+        let told: Vec<&Notice> = resolution
+            .notices
+            .iter()
+            .filter(|notice| notice.code == BUILTIN_UNAVAILABLE)
+            .collect();
+        assert_eq!(told.len(), 1, "{:?}", resolution.notices);
+        assert_eq!(told[0].args["path"], "built-in/instructions/priming.md");
     }
 
     #[test]

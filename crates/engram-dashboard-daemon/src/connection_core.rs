@@ -1734,7 +1734,7 @@ impl ConnectionCore {
                 let created = loop {
                     let setting = manager.new_agent_preset();
                     let mut attached = profile.clone();
-                    setting.apply_to(&mut attached);
+                    setting.apply_to(&mut attached, manager.default_preset_present());
                     match manager.try_create_agent_if(attached, |now| *now == setting) {
                         Ok(Some(stored)) => break Ok(stored),
                         Ok(None) => tracing::debug!(
@@ -5816,6 +5816,60 @@ mod tests {
         assert!(!created[0].default_preset);
         let attached: Vec<&str> = created[0].presets.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(attached, ["library/P.yaml"]);
+    }
+
+    // FIX 5 · ADR-0520 decision 6: the tree's create menu asks the launch-material source too — the setting unset, a new
+    //   agent gets no Default slot while the default preset is missing.
+    #[tokio::test]
+    async fn create_profile_gives_no_default_slot_while_the_default_preset_is_missing() {
+        use engram_dashboard_agent::launch::{
+            LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, NoopLaunchKits, PrepareError,
+        };
+
+        /// The Noop kits, but the default preset is missing.
+        struct NoDefaultPreset;
+
+        impl LaunchKitSource for NoDefaultPreset {
+            fn check(&self, profile: &CoreProfile) -> Result<LaunchPlan, LaunchBlocked> {
+                NoopLaunchKits.check(profile)
+            }
+            fn prepare(
+                &self,
+                plan: LaunchPlan,
+                id: AgentId,
+                epoch: u32,
+            ) -> Result<LaunchKit, PrepareError> {
+                NoopLaunchKits.prepare(plan, id, epoch)
+            }
+            fn release(&self, _id: AgentId, _epoch: u32) {}
+            fn default_preset_present(&self) -> bool {
+                false
+            }
+        }
+
+        let (core, _fanout) = test_core_with_kits(Arc::new(NoDefaultPreset));
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::CreateProfile {
+                name: "p".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                extra_args: vec![],
+                env: vec![],
+                auto_restore: false,
+                output_format: WireAgentOutputFormat::Terminal,
+                backend: Some(WireBackendKind::Claude),
+                request_id: rid(),
+            },
+            &session,
+            &mock,
+        )
+        .await;
+        let created = core.manager.agent_snapshots();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].default_preset);
+        assert!(created[0].presets.is_empty());
     }
 
     // ── ADR-0044 M2: CreateProfile(output_format=StreamJson) ─────────────────────

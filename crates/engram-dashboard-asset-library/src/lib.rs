@@ -63,7 +63,8 @@
 //! mount commands ([`LibraryService::add_mount`] · [`LibraryService::remove_mount`] ·
 //! [`LibraryService::relocate_mount`] · [`LibraryService::rename_mount`]) and [`LibraryService::first_start`] are the
 //! only writers of the setting. Add and
-//! relocate judge the folder's overlap with the other mounts — only mounts — and stat it on one read budget
+//! relocate judge the folder's overlap with the other mounts (the built-in's included) and with the shipped originals
+//! the built-in is copied from (ADR-0515 — they stay outside the library) and stat it on one read budget
 //! (`mounts::overlap` — fail closed; a folder `create` makes is made only after the judgement passed), then walk it and
 //! publish it under a `Root` ticket (`gate.rs` `Gate::change_mount`); remove drops the mount and its range, touching no
 //! file; rename re-points every reference to the mount in the preset files and the agents, re-keys its range and
@@ -88,7 +89,9 @@
 //! Once per run, before any mount is stat'ed or changed — by that job, a reader, a launch, `status` or a mount command,
 //! whichever comes first, the others waiting for it — the mounts are judged against each other: a mount overlapping an
 //! earlier one is held — registered, never walked, read as unreadable naming the other — until it is relocated or
-//! removed (ADR-0400 decision 10). Catalog readers wait for the scan at the first-scan entrance; launch checks skip the
+//! removed, or the mount it overlaps is, after which it is judged again (ADR-0400 decision 10). The built-in mount and
+//! the shipped originals are judged first and never held: a saved mount overlapping either is (ADR-0520 decision 4).
+//! Catalog readers wait for the scan at the first-scan entrance; launch checks skip the
 //! entrance and do not wait.
 //! Every scan stats the mounts it would walk in one bounded batch before it draws its ticket; a mount that does not stat
 //! `Ok`, or whose walk fails, is not walked and is kept as that mount's last known state ([`State::seen`]) — the scan
@@ -245,7 +248,7 @@ pub use crate::gate::{
 use crate::gate::{Gate, MountChange, Tags};
 use crate::mounts::{
     is_builtin, overlap, overlapping, virtual_path, DiskProbe, Mount, MountName, MountNameError,
-    MountPath, Mounts, BUILTIN_MOUNT,
+    MountPath, Mounts, Overlapped, BUILTIN_MOUNT,
 };
 use crate::path::{AssetRef, LibPath, PathError, WellKnown};
 use crate::refs::{closure_by, reference_count, referrers_of};
@@ -431,6 +434,11 @@ pub struct LibraryValues {
     // ADR-0515
     // ADR-0520 decision 1
     pub builtin_dir: Option<PathBuf>,
+    /// The shipped originals the built-in copy is synced from (`<install root>\defaults`); `None` = none known. Never a
+    /// mount: a mount at, inside or holding it is refused, and one saved there is held (ADR-0515 — the originals stay
+    /// outside the library).
+    // ADR-0515
+    pub shipped_dir: Option<PathBuf>,
     /// The volatile launch folder — written by the launch materials (step-7 P9).
     pub launch_root: PathBuf,
     /// The home folder handed to the backend's native skill roots (step-7 P9).
@@ -457,9 +465,10 @@ pub struct LibraryService {
     config: ConfigFile,
     /// Serializes the mount commands and the first start, each across its change and its save (module header).
     mount_change: Mutex<()>,
-    /// The mounts held as overlapping an earlier one at load, each with the `why` it is read as unreadable by — never
-    /// walked until relocated or removed (ADR-0400 decision 10). A leaf lock: nothing else is taken while it is held.
-    overlapping: Mutex<Vec<(Mount, String)>>,
+    /// The mounts held as overlapping another place at load — never walked until relocated or removed, or judged free
+    /// again once the mount they overlap is ([`LibraryService::rejudge_held_by`]) (ADR-0400 decision 10). A leaf lock:
+    /// nothing else is taken while it is held.
+    overlapping: Mutex<Vec<Held>>,
     /// How far the load-time overlap judgement is ([`LibraryService::judge_at_load`]); `load_judged` wakes its waiters.
     /// A leaf held for no IO: the judgement runs outside it, never under a library lock or a ticket, and is run only
     /// before the mount-change mutex — under it (a mount command's final status) the judgement is already done.
@@ -479,6 +488,43 @@ pub struct LibraryService {
     /// How many callers found the load judgement running and waited for it — tests observe the waiters.
     #[cfg(test)]
     load_judge_blocked: std::sync::atomic::AtomicUsize,
+}
+
+/// A mount held as overlapping another place ([`LibraryService::hold_overlapping`]).
+struct Held {
+    mount: Mount,
+    with: OverlapWith,
+}
+
+/// What a mount's folder overlaps.
+#[derive(Clone, Debug)]
+enum OverlapWith {
+    /// The folder of this mount — the built-in's included.
+    Mount(MountName),
+    /// The shipped originals ([`LibraryValues::shipped_dir`]).
+    Shipped,
+}
+
+impl OverlapWith {
+    /// The mount a refusal names — the built-in for the shipped originals it is copied from.
+    fn mount(&self) -> MountName {
+        match self {
+            OverlapWith::Mount(name) => name.clone(),
+            OverlapWith::Shipped => MountName::builtin(),
+        }
+    }
+
+    /// The `why` a held mount reads as unreadable by.
+    fn why(&self) -> String {
+        match self {
+            OverlapWith::Mount(name) => {
+                format!("overlaps the library mount {}; relocate or remove it", name.as_str())
+            }
+            OverlapWith::Shipped => format!(
+                "overlaps the shipped originals of the library mount {BUILTIN_MOUNT}; relocate or remove it"
+            ),
+        }
+    }
 }
 
 /// How far the load-time overlap judgement of one run is ([`LibraryService::judge_at_load`]).
@@ -1611,7 +1657,8 @@ impl LibraryService {
     /// touched, ever; references to it read absent from then on. Answers the status after the change, what now points
     /// at the name, and whether it was removed now or only saved — a name not registered while `library.json` is
     /// `unsaved` and its last saved list still names it repeats a removal whose save failed (ADR-0400 decision 14). The
-    /// mount-change mutex is held across the change and the save that follows it.
+    /// mount-change mutex is held across the change and the save that follows it. A mount held as overlapping the removed
+    /// one is judged again after the change ([`LibraryService::rejudge_held_by`]).
     ///
     /// Refusals: the built-in `built-in` `Conflict` · [`MOUNT_READ_ONLY`]; another name the rules refuse `InvalidArgument`
     /// · [`MOUNT_NAME_INVALID`]; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`]; a name not
@@ -1622,7 +1669,8 @@ impl LibraryService {
     // ADR-0400 decisions 11, 14 and 15
     pub fn remove_mount(&self, mount: &str) -> Result<RemoveAnswer, LibraryRefusal> {
         let name = self.named_mount(mount)?;
-        let _serial = self.take_mount_change(&self.io.begin_read())?;
+        let read = self.io.begin_read();
+        let _serial = self.take_mount_change(&read)?;
         self.refuse_read_only_config()?;
         let live = self
             .gate
@@ -1640,6 +1688,7 @@ impl LibraryService {
                     path = %escape_controls(&live.folder.to_string_lossy()),
                     "library mount removed"
                 );
+                self.rejudge_held_by(&read, &live.name);
                 self.save_mounts_or_refuse(&format!(
                     "the library mount {} is removed but not saved",
                     live.name.as_str()
@@ -1671,7 +1720,8 @@ impl LibraryService {
     /// that the mount must be registered (`NotFound` · [`MOUNT_NOT_FOUND`]), the built-in `built-in` refuses `Conflict` ·
     /// [`MOUNT_READ_ONLY`], the overlap is judged against every other mount, and the mount
     /// already at that folder is a repeat (nothing changes but the save) unless it is held as overlapping another one
-    /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range.
+    /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range; a mount held as
+    /// overlapping it is judged again after ([`LibraryService::rejudge_held_by`]).
     // ADR-0381
     // ADR-0400 decisions 10, 13, 14 and 15
     pub fn relocate_mount(
@@ -1717,6 +1767,7 @@ impl LibraryService {
             path = %escape_controls(&folder.to_string_lossy()),
             "library mount relocated"
         );
+        self.rejudge_held_by(&read, &live.name);
         self.save_after(&live.name, &folder, "relocated")?;
         Ok(self.status())
     }
@@ -1745,11 +1796,12 @@ impl LibraryService {
 
     /// The checks a folder passes before it is published as a mount, on the command's read budget `read` (the load-time
     /// judgement charged it first; the stat and every ask of the overlap judgement share the rest), and its `create`:
-    /// [`mounts::overlap`] against every mount but `except` (the mount a relocate moves), then the folder created when
+    /// [`LibraryService::overlaps_now`] (every mount but `except` — the mount a relocate moves — and the shipped
+    /// originals), then the folder created when
     /// `create`, then its stat. Without `create` the stat comes first (a missing folder answers its stat's words). With
     /// it the judgement comes first, on the folder as it will be (its nearest ancestor with a canonical path), and the
     /// folder is created only once it passed, so a refused judgement leaves nothing on disk. `Conflict` · [`MOUNT_OVERLAPS`]
-    /// when it overlaps; `Unavailable` · [`LIBRARY_ROOT_UNUSABLE`] when the judgement cannot be made (fail closed —
+    /// when it overlaps (the shipped originals named as the built-in, whose originals they are); `Unavailable` · [`LIBRARY_ROOT_UNUSABLE`] when the judgement cannot be made (fail closed —
     /// never taken as free), it cannot be created, or it does not stat as a folder. Holds no library lock.
     // ADR-0400 decision 10
     fn judge_new_folder(
@@ -1763,18 +1815,9 @@ impl LibraryService {
             self.stat_new_mount(read, folder)
                 .map_err(|why| root_unusable(folder, why))?;
         }
-        let others: Vec<Mount> = self.gate.with_read(|state| {
-            state
-                .mounts
-                .iter()
-                .filter(|mount| except.is_none_or(|except| mount.name.key() != except.key()))
-                .cloned()
-                .collect()
-        });
-        let probe = DiskProbe { io: &self.io, read };
-        match overlap(folder, create, &others, &probe) {
+        match self.overlaps_now(read, folder, except, create) {
             Ok(None) => {}
-            Ok(Some(mount)) => return Err(mount_overlaps(folder, &mount)),
+            Ok(Some(with)) => return Err(mount_overlaps(folder, &with.mount())),
             Err(why) => return Err(root_unusable(folder, why)),
         }
         if create {
@@ -1783,6 +1826,35 @@ impl LibraryService {
                 .map_err(|why| root_unusable(folder, why))?;
         }
         Ok(())
+    }
+
+    /// What `folder` overlaps, by [`mounts::overlap`] on `read` (`create` = it may not exist yet): the shipped originals
+    /// first, then every mount but `except`. `Err(why)` = it could not be judged (fail closed).
+    // ADR-0400 decision 10
+    // ADR-0515: the shipped originals stay outside the library — judged as a mount's folder is.
+    fn overlaps_now(
+        &self,
+        read: &LaunchIo,
+        folder: &Path,
+        except: Option<&MountName>,
+        create: bool,
+    ) -> Result<Option<OverlapWith>, String> {
+        let probe = DiskProbe { io: &self.io, read };
+        if let Some(shipped) = &self.values.shipped_dir {
+            let shipped = [Mount::builtin(shipped.clone())];
+            if overlap(folder, create, &shipped, &probe)?.is_some() {
+                return Ok(Some(OverlapWith::Shipped));
+            }
+        }
+        let others: Vec<Mount> = self.gate.with_read(|state| {
+            state
+                .mounts
+                .iter()
+                .filter(|mount| except.is_none_or(|except| mount.name.key() != except.key()))
+                .cloned()
+                .collect()
+        });
+        Ok(overlap(folder, create, &others, &probe)?.map(OverlapWith::Mount))
     }
 
     /// Saves every mount after a mount change of `name` to `folder` (`did` says which), or refuses `Unavailable` ·
@@ -1861,7 +1933,9 @@ impl LibraryService {
     // ADR-0400
     pub fn first_start(&self) -> FirstStart {
         // ADR-0382 decision 1: not `take_mount_change` — the load-time judgement must not run before the daemon
-        //   answers; the first start publishes into an empty list, where nothing overlaps.
+        //   answers. The first start publishes beside the built-in alone (no `library.json`, so no saved mount); the
+        //   daemon lays out the default place apart from the built-in copy and the shipped originals, and a default
+        //   place overlapping either would be held by the load-time judgement like any saved mount.
         let _serial = self.lock_mount_change();
         if !self.config.first_start_due() {
             return FirstStart::NotDue;
@@ -2052,44 +2126,113 @@ impl LibraryService {
 
     /// The body of [`LibraryService::judge_at_load`], its asks on `read`. No mount is walked before it: nothing to
     /// record in the gate.
+    // ADR-0520 decision 4: the built-in and the shipped originals are fixed places, judged first and never held — a
+    //   saved mount overlapping either is the one held, whatever its place in the list.
     fn hold_overlapping(&self, read: &LaunchIo) {
         let mounts = self.gate.with_read(|state| state.mounts.clone());
-        if mounts.iter().nth(1).is_none() {
+        let mut fixed: Vec<(PathBuf, OverlapWith)> = mounts
+            .iter()
+            .filter(|mount| mount.is_builtin())
+            .map(|mount| (mount.folder.clone(), OverlapWith::Mount(mount.name.clone())))
+            .collect();
+        if let Some(shipped) = &self.values.shipped_dir {
+            fixed.push((shipped.clone(), OverlapWith::Shipped));
+        }
+        let registered: Vec<Mount> = mounts.registered().cloned().collect();
+        if registered.is_empty() || fixed.len() + registered.len() < 2 {
             return;
         }
-        let found = overlapping(&mounts, &DiskProbe { io: &self.io, read });
+        let places: Vec<PathBuf> = fixed.iter().map(|(folder, _)| folder.clone()).collect();
+        let found = overlapping(&places, &registered, &DiskProbe { io: &self.io, read });
         let mut overlapping = lock(&self.overlapping);
         for (name, other) in found {
             let Some(mount) = mounts.get(name.as_str()) else {
                 continue;
             };
-            let why = format!(
-                "overlaps the library mount {}; relocate or remove it",
-                other.as_str()
-            );
+            let with = match other {
+                Overlapped::Fixed(at) => fixed[at].1.clone(),
+                Overlapped::Mount(other) => OverlapWith::Mount(other),
+            };
             tracing::warn!(
                 mount = name.as_str(),
-                with = other.as_str(),
-                "library mount overlaps an earlier one; not walked"
+                "library mount held; not walked: {}",
+                with.why()
             );
-            overlapping.push((mount.clone(), why));
+            overlapping.push(Held {
+                mount: mount.clone(),
+                with,
+            });
         }
     }
 
-    /// Why `mount` is held as overlapping another mount at load, if it is (the same name at the same folder).
+    /// Why `mount` is held as overlapping another place at load, if it is (the same name at the same folder).
     fn held_overlap(&self, mount: &Mount) -> Option<String> {
         lock(&self.overlapping)
             .iter()
-            .find(|(held, _)| {
-                held.name.key() == mount.name.key() && same_path(&held.folder, &mount.folder)
+            .find(|held| {
+                held.mount.name.key() == mount.name.key()
+                    && same_path(&held.mount.folder, &mount.folder)
             })
-            .map(|(_, why)| why.clone())
+            .map(|held| held.with.why())
     }
 
-    /// Ends the hold of the mount `name` — it was removed or relocated. (An add never needs it: a hold is set only on
-    /// a registered mount, before any mount command, and a removal ends it.)
+    /// Ends the hold of the mount `name` — it was removed or relocated, or judged free again. (An add never needs it: a
+    /// hold is set only on a registered mount, before any mount command, and a removal ends it.)
     fn release_overlap(&self, name: &MountName) {
-        lock(&self.overlapping).retain(|(held, _)| held.name.key() != name.key());
+        lock(&self.overlapping).retain(|held| held.mount.name.key() != name.key());
+    }
+
+    /// Judges again, on `read`, each mount held as overlapping the mount `changed` — just removed or relocated, so what
+    /// held it may be gone ([`LibraryService::overlaps_now`] against every other mount and the shipped originals). One
+    /// now free is released and walked in place, as a relocate to its own folder is (a walk that fails leaves it
+    /// registered there, judged free — logged); one still overlapping stays held, naming what it overlaps now; one whose
+    /// judgement gave no answer stays held as it was (logged). Called by the mount command under the mount-change mutex,
+    /// after its change.
+    // ADR-0400 decision 10
+    fn rejudge_held_by(&self, read: &LaunchIo, changed: &MountName) {
+        let due: Vec<Mount> = lock(&self.overlapping)
+            .iter()
+            .filter(|held| matches!(&held.with, OverlapWith::Mount(with) if with.key() == changed.key()))
+            .map(|held| held.mount.clone())
+            .collect();
+        for mount in due {
+            match self.overlaps_now(read, &mount.folder, Some(&mount.name), false) {
+                Ok(None) => {
+                    self.release_overlap(&mount.name);
+                    let change = MountChange::Relocate {
+                        name: mount.name.clone(),
+                        folder: mount.folder.clone(),
+                    };
+                    match self
+                        .gate
+                        .change_mount(change, |mount| self.build_scan(mount, None, &Tags::new()))
+                    {
+                        Ok(_) => tracing::info!(
+                            mount = mount.name.as_str(),
+                            with = changed.as_str(),
+                            "library mount no longer overlaps; walked"
+                        ),
+                        Err(why) => tracing::warn!(
+                            mount = mount.name.as_str(),
+                            with = changed.as_str(),
+                            "library mount no longer overlaps; walk failed: {why}"
+                        ),
+                    }
+                }
+                Ok(Some(with)) => {
+                    for held in lock(&self.overlapping).iter_mut() {
+                        if held.mount.name.key() == mount.name.key() {
+                            held.with = with.clone();
+                        }
+                    }
+                }
+                Err(why) => tracing::warn!(
+                    mount = mount.name.as_str(),
+                    "library mount still held; its overlap could not be judged again: {}",
+                    escape_controls(&why)
+                ),
+            }
+        }
     }
 
     /// The mount-change mutex of a mount command, taken after the load-time judgement
@@ -3450,6 +3593,7 @@ mod tests {
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
             builtin_dir: builtin_dir.map(Path::to_path_buf),
+            shipped_dir: None,
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -3528,6 +3672,7 @@ mod tests {
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
             builtin_dir: None,
+            shipped_dir: None,
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -6301,6 +6446,10 @@ mod tests {
         default_root: PathBuf,
         /// The services' bounded IO workers are settled ([`SettledSpawn`]); else threads.
         settled: bool,
+        /// The built-in mount's folder the services get (`LibraryValues::builtin_dir`).
+        builtin: Option<PathBuf>,
+        /// The shipped originals the services get (`LibraryValues::shipped_dir`).
+        shipped: Option<PathBuf>,
     }
 
     impl OnDisk {
@@ -6321,6 +6470,8 @@ mod tests {
                 ops: Arc::new(StatOps::default()),
                 temp,
                 settled: false,
+                builtin: None,
+                shipped: None,
             };
             if let Some(text) = config {
                 std::fs::write(disk.config_path(), text).unwrap();
@@ -6332,6 +6483,18 @@ mod tests {
         /// between two asks of it.
         fn settled(mut self) -> OnDisk {
             self.settled = true;
+            self
+        }
+
+        /// The same disk whose services mount the folder `name` as the built-in.
+        fn with_builtin(mut self, name: &str) -> OnDisk {
+            self.builtin = Some(self.at(name));
+            self
+        }
+
+        /// The same disk whose services take the folder `name` for the shipped originals.
+        fn with_shipped(mut self, name: &str) -> OnDisk {
+            self.shipped = Some(self.at(name));
             self
         }
 
@@ -6435,7 +6598,8 @@ mod tests {
                 default_root: self.default_root.clone(),
                 daemon_id: "daemon-1".to_owned(),
                 root_generation_base: base,
-                builtin_dir: None,
+                builtin_dir: self.builtin.clone(),
+                shipped_dir: self.shipped.clone(),
                 launch_root: PathBuf::from("/launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -6490,7 +6654,16 @@ mod tests {
     // ADR-0400 decision 7
     #[test]
     fn a_status_answers_every_mount_in_order_then_the_builtin_with_its_place_and_a_fresh_state() {
-        let disk = OnDisk::new(&["library", "lib"], "library", None).settled();
+        let disk = OnDisk::new(&["library", "lib", "copy"], "library", None)
+            .settled()
+            .with_builtin("copy");
+        let builtin = MountRow {
+            name: BUILTIN_MOUNT.to_owned(),
+            folder: disk.at("copy"),
+            default: false,
+            builtin: true,
+            state: MountState::Ok,
+        };
         let svc = disk.start();
         let base = svc.numbers().root;
         assert_eq!(base, ROOT_BASE, "the run starts at the base it was given");
@@ -6498,7 +6671,7 @@ mod tests {
             svc.status(),
             LibraryStatus {
                 daemon_id: "daemon-1".to_owned(),
-                mounts: Vec::new(),
+                mounts: vec![builtin.clone()],
                 config: ConfigHealth::Ok,
                 suggested_new: disk.default_root.clone(),
                 root_generation: base,
@@ -6532,8 +6705,9 @@ mod tests {
                     builtin: false,
                     state: MountState::Ok,
                 },
+                builtin,
             ],
-            "list order, the default place told, each folder stat'ed now"
+            "list order, the default place told, each folder stat'ed now, the built-in last"
         );
         lock(&disk.ops.0).insert(
             disk.at("lib"),
@@ -6660,7 +6834,8 @@ mod tests {
         assert_eq!(svc.numbers().root, ROOT_BASE, "no mount change ran");
     }
 
-    // ADR-0400 decision 10 (as amended): only mounts are judged; a refused `create` leaves nothing on disk.
+    // ADR-0400 decision 10 (as amended): only mounts are judged (no shipped originals given here); a refused `create`
+    //   leaves nothing on disk.
     #[test]
     fn add_and_relocate_refuse_a_folder_overlapping_a_mount_only_create_nothing_when_refused_and_relocate_skips_itself(
     ) {
@@ -7288,6 +7463,146 @@ mod tests {
         matches!(state, MountState::Unreadable { why } if why.contains("overlaps the library mount library"))
     }
 
+    /// Whether `state` is a hold whose `why` contains `with`.
+    fn held_by(state: &MountState, with: &str) -> bool {
+        matches!(state, MountState::Unreadable { why } if why.contains(with))
+    }
+
+    // FIX 1 · ADR-0520 decision 4: a saved mount holding the built-in's folder is the one held, though the built-in comes
+    //   last in the list — the built-in stays walked, and the saved mount is not walked, so none of the copy's files is
+    //   reached through it.
+    #[test]
+    fn a_saved_mount_holding_the_builtin_folder_is_held_and_the_builtin_stays_walked() {
+        let disk =
+            OnDisk::new(&["data", "data/built-in"], "library", None).with_builtin("data/built-in");
+        std::fs::write(disk.config_path(), disk.mounts_doc(&[("data", "data")])).unwrap();
+        disk.mem("data/built-in")
+            .file("presets/default.yaml", "kind: preset\nversion: 1\n");
+        let svc = disk.start();
+        svc.first_scan_join().unwrap();
+
+        let status = svc.status();
+        let held = &mount_row(&status, "data").state;
+        assert!(
+            held_by(held, "overlaps the library mount built-in"),
+            "{held:?}"
+        );
+        assert_eq!(mount_row(&status, BUILTIN_MOUNT).state, MountState::Ok);
+        assert!(has(&svc, "built-in/presets/default.yaml"));
+        assert_eq!(
+            disk.store.scans(),
+            [scan(disk.at("data/built-in").to_str().unwrap(), None)],
+            "the saved mount is not walked"
+        );
+    }
+
+    // FIX 1 · ADR-0400 decision 10: removing or relocating the mount a held one overlaps judges the held one again —
+    //   free now, it is released and walked in the same run.
+    #[test]
+    fn a_held_mount_is_judged_again_and_walked_once_the_mount_it_overlaps_is_removed_or_relocated()
+    {
+        for relocate in [false, true] {
+            let disk = overlapping_disk();
+            let svc = disk.start();
+            assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+            if relocate {
+                svc.relocate_mount("library", &disk.at("lib2"), false)
+                    .unwrap();
+            } else {
+                svc.remove_mount("library").unwrap();
+            }
+            assert_eq!(
+                mount_row(&svc.status(), "inner").state,
+                MountState::Ok,
+                "relocate={relocate}"
+            );
+            assert!(has(&svc, "inner/P.yaml"), "relocate={relocate}");
+        }
+    }
+
+    // FIX 1 · ADR-0400 decision 10: a held mount judged again that still overlaps another mount stays held, naming it.
+    #[test]
+    fn a_held_mount_judged_again_that_still_overlaps_stays_held_naming_what_it_overlaps_now() {
+        let disk = OnDisk::new(&["lib", "lib/sub", "lib/sub/x"], "library", None);
+        std::fs::write(
+            disk.config_path(),
+            disk.mounts_doc(&[
+                ("library", "lib"),
+                ("inner", "lib/sub"),
+                ("deep", "lib/sub/x"),
+            ]),
+        )
+        .unwrap();
+        let svc = disk.start();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        svc.remove_mount("library").unwrap();
+        let status = svc.status();
+        let inner = &mount_row(&status, "inner").state;
+        assert!(
+            held_by(inner, "overlaps the library mount deep"),
+            "{inner:?}"
+        );
+        let deep = &mount_row(&status, "deep").state;
+        assert!(
+            held_by(deep, "overlaps the library mount inner"),
+            "{deep:?}"
+        );
+        assert!(
+            disk.store.scans().is_empty(),
+            "neither is walked: {:?}",
+            disk.store.scans()
+        );
+    }
+
+    // FIX 2 · ADR-0515: the shipped originals stay outside the library — add and relocate refuse a folder at, inside or
+    //   holding them, naming the built-in whose originals they are; a saved mount there is held.
+    #[test]
+    fn a_mount_at_inside_or_holding_the_shipped_originals_is_refused_and_a_saved_one_is_held() {
+        let disk = OnDisk::new(
+            &[
+                "install",
+                "install/defaults",
+                "install/defaults/presets",
+                "lib",
+            ],
+            "library",
+            None,
+        )
+        .with_shipped("install/defaults");
+        std::fs::write(
+            disk.config_path(),
+            disk.mounts_doc(&[("library", "lib"), ("ship", "install/defaults")]),
+        )
+        .unwrap();
+        let svc = disk.start();
+        let status = svc.status();
+        let held = &mount_row(&status, "ship").state;
+        assert!(held_by(held, "overlaps the shipped originals"), "{held:?}");
+        let overlaps_builtin = |refusal: LibraryRefusal, what: &str| {
+            let (class, reason) = refused(refusal);
+            assert_eq!(
+                (class, reason.code.as_str(), &reason.args["mount"]),
+                (
+                    RefusalClass::Conflict,
+                    MOUNT_OVERLAPS,
+                    &json!(BUILTIN_MOUNT)
+                ),
+                "{what}"
+            );
+        };
+        for folder in ["install/defaults", "install/defaults/presets", "install"] {
+            overlaps_builtin(
+                svc.add_mount("fresh", &disk.at(folder), false).unwrap_err(),
+                folder,
+            );
+        }
+        overlaps_builtin(
+            svc.relocate_mount("library", &disk.at("install/defaults/presets"), false)
+                .unwrap_err(),
+            "relocate",
+        );
+    }
+
     // ADR-0400 decision 10: the load-time judgement runs before the first stat of a mount, whoever takes it —
     //   a launch or a reader before the boot scan's job (here: no job at all) neither walks nor reads the held mount.
     #[test]
@@ -7715,14 +8030,18 @@ mod tests {
 
     // ADR-0400 decision 10: a held mount relocated to its own folder and judged free is no longer held during its
     //   walk — a scan whose stat falls in that walk is not told the stale hold, so its newer stamp does not record the
-    //   hold over the walk: the mount is usable right after, with no read walking it again.
+    //   hold over the walk: the mount is usable right after, with no read walking it again. (It stays held through the
+    //   removal of the mount it overlapped: its folder's canonical path fails there, so it is not judged free then.)
     #[test]
     fn a_scan_during_a_held_mounts_relocation_in_place_does_not_record_the_hold_over_the_walk() {
         let disk = overlapping_disk();
         let svc = disk.start();
         assert!(is_held(&mount_row(&svc.status(), "inner").state));
-        svc.remove_mount("library").unwrap();
         let sub = disk.at("lib/sub");
+        lock(&disk.ops.1).push(sub.clone());
+        svc.remove_mount("library").unwrap();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        lock(&disk.ops.1).clear();
         disk.store.hold_at(At::Start, sub.to_str().unwrap());
         let relocate = {
             let sub = sub.clone();
@@ -7775,7 +8094,11 @@ mod tests {
             (RefusalClass::Conflict, MOUNT_OVERLAPS, &json!("library")),
             "judged again, not saved as a repeat"
         );
+        // Its folder's canonical path fails at the removal, so it is not judged free then and stays held.
+        lock(&disk.ops.1).push(disk.at("lib/sub"));
         svc.remove_mount("library").unwrap();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        lock(&disk.ops.1).clear();
         let root = svc.numbers().root;
         let status = svc
             .relocate_mount("inner", &disk.at("lib/sub"), false)
@@ -7864,6 +8187,26 @@ mod tests {
             "{}",
             held.args
         );
+    }
+
+    // ADR-0520 decision 1: the built-in's trash is not shown while its writes are refused — the view lists the
+    //   registered mounts only, whatever the built-in's `.trash` holds.
+    #[test]
+    fn the_trash_view_lists_the_registered_mounts_only() {
+        let disk = OnDisk::new(&["lib", "copy"], "library", None).with_builtin("copy");
+        std::fs::write(disk.config_path(), disk.mounts_doc(&[("library", "lib")])).unwrap();
+        disk.mem("copy")
+            .file(".trash/20261123T081500Z-a1b2c3/a.md", "a");
+        let svc = disk.start();
+
+        let view = svc.trash_view();
+
+        let names: Vec<&str> = view
+            .mounts
+            .iter()
+            .map(|mount| mount.mount.as_str())
+            .collect();
+        assert_eq!(names, ["library"]);
     }
 
     // ── emptying (ADR-0408 · ADR-0409 decisions 11 and 15) ──────────────────────────────────────────────────
@@ -11381,6 +11724,7 @@ mod tests {
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
             builtin_dir: Some(PathBuf::from("/builtin")),
+            shipped_dir: None,
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),

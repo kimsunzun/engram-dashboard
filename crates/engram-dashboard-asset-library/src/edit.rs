@@ -2547,6 +2547,7 @@ mod tests {
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: 7,
             builtin_dir: builtin.then(|| base.join("builtin")),
+            shipped_dir: None,
             launch_root: base.join("launch"),
             home: None,
             env: Arc::new(|_| None),

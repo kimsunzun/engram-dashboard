@@ -498,7 +498,7 @@ export const en = {
     hooksUnchecked: 'Could not ask codex which hooks it trusts for this run ({error}); these hooks may not run: {hooks}',
     folderListingPartial: 'Folder {folder} has more than {cap} entries; only some were checked.',
     folderListingSkipped: 'Folder {folder}: skipped unreadable entries: {paths}',
-    builtinUnavailable: 'Could not read the built-in item {path}; applied it with empty content. Reason: {why}',
+    builtinUnavailable: 'Could not read the built-in item {path}; went on without it. Reason: {why}',
     placeAttached: 'attached to this agent',
     placeListed: 'listed in {preset}',
     placeListedLine: 'listed in {preset}, line {line}',
