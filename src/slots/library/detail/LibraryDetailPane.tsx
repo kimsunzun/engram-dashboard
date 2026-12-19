@@ -406,6 +406,7 @@ function FileLines({
   onOpen: (row: SkillMemberRow) => void
 }) {
   const [active, setActive] = useState(() => Math.max(0, rows.findIndex(row => row.path === chosen)))
+  const [listFocused, setListFocused] = useState(false)
   const activeIndex = Math.min(active, rows.length - 1)
   const optionRefs = useRef<(HTMLLIElement | null)[]>([])
   const focusAt = (i: number) => {
@@ -426,7 +427,14 @@ function FileLines({
   }
   return (
     <>
-      <ul role="listbox" aria-label={t('libraryDetail.filesPending')}>
+      <ul
+        role="listbox"
+        aria-label={t('libraryDetail.filesPending')}
+        onFocus={() => setListFocused(true)}
+        onBlur={e => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setListFocused(false)
+        }}
+      >
         {rows.map((row, i) => (
           <li
             key={row.path}
@@ -440,7 +448,13 @@ function FileLines({
             style={{
               height: TOGGLE_ROW_PX,
               lineHeight: `${TOGGLE_ROW_PX}px`,
-              ...(row.path === chosen ? { background: 'var(--row-selected-bg)' } : {}),
+              // C11 · R10: the file shown stays marked when the focus leaves the list, with the inactive fill.
+              ...(row.path === chosen
+                ? {
+                    background: listFocused ? 'var(--row-selected-bg)' : 'var(--row-selected-inactive-bg)',
+                    fontWeight: 'var(--row-selected-font-weight)',
+                  }
+                : {}),
             }}
             onClick={() => {
               setActive(i)

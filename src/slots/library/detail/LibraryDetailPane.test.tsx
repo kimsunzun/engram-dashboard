@@ -606,6 +606,22 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
     expect(os.openPath).toHaveBeenCalledWith({ path: 'team/review/refs/a.md', skill_folder: 'team/review' })
   })
 
+  it('the file shown keeps the inactive fill while the focus is outside the file list, the active fill while the list holds it (C11 · R10)', async () => {
+    skillDaemon()
+    renderPane(view(['team/review'], ['skill']))
+    await openToggles(['detail.files'])
+    await advance(READ_SETTLE_MS)
+    const fileA = () => screen.getByRole('option', { name: 'refs/a.md' })
+    fireEvent.click(fileA())
+    await advance(0)
+    expect(fileA().style.background).toBe('var(--row-selected-inactive-bg)')
+    act(() => screen.getByRole('option', { name: 'z.txt' }).focus())
+    expect(fileA().style.background).toBe('var(--row-selected-bg)')
+    act(() => screen.getByRole('button', { name: 'Files 3' }).focus())
+    expect(fileA().style.background).toBe('var(--row-selected-inactive-bg)')
+    expect(screen.getByRole('option', { name: 'z.txt' }).style.background).toBe('')
+  })
+
   it('by keyboard: one tab stop, ↑ / ↓ move, Enter shows the file, Enter again or Ctrl+Enter opens it', async () => {
     skillDaemon()
     renderPane(view(['team/review'], ['skill']))

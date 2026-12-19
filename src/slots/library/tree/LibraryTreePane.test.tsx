@@ -154,6 +154,20 @@ describe('LibraryTreePane — mounts and their states (PRD R8 · R43)', () => {
   })
 })
 
+describe('LibraryTreePane — the shown folder while the focus is elsewhere (C11 · R10)', () => {
+  it('draws the shown folder with the active fill while the tree holds the focus, and the inactive fill otherwise', async () => {
+    daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]
+    await shown(viewOf({ expanded: ['team'], folder: 'team/rules' }), [mount('team')], 'team/rules')
+    const look = () => ({ background: row('team/rules').style.background, weight: row('team/rules').style.fontWeight })
+    expect(look()).toEqual({ background: 'var(--row-selected-inactive-bg)', weight: 'var(--row-selected-font-weight)' })
+    act(() => (document.querySelector('[role="tree"]') as HTMLElement).focus())
+    expect(look()).toEqual({ background: 'var(--row-selected-bg)', weight: 'var(--row-selected-font-weight)' })
+    act(() => (document.activeElement as HTMLElement).blur())
+    expect(look()).toEqual({ background: 'var(--row-selected-inactive-bg)', weight: 'var(--row-selected-font-weight)' })
+    expect(row('team').style.background).toBe('')
+  })
+})
+
 describe('LibraryTreePane — folders, navigation and expansion', () => {
   it('pressing a row shows that folder — the shell is told, the highlight waits for its notice', async () => {
     daemon.folders = [{ path: 'team/rules', name: 'rules', skill: false, hook: false }]

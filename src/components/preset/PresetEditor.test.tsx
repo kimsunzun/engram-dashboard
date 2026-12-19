@@ -14,6 +14,7 @@ import type { PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, CommandFailure, register } from '../../commands/registry'
 import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import editorRowCss from './editorRow.css?raw'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, ROW_FLASH_MS, validSelection, type PresetEditorProps } from './PresetEditor'
 
 const ROOT = 'team/p.yaml'
@@ -422,6 +423,27 @@ describe('PresetEditor — rows: nested presets, selection and the card slot', (
     await mount({ cardSlot, noCard: true })
     fireEvent.click(row('rules.md'))
     expect(screen.queryByTestId('card')).toBeNull()
+  })
+
+  it('the selected row keeps the inactive fill (editorRow.css) until a row of its editor, or a control on one, holds the focus (C11 · R10)', async () => {
+    const rules = [...editorRowCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    const selectorsFilling = (fill: string) => rules.filter(m => m[2].includes(fill)).flatMap(m => m[1].split(',').map(s => s.trim()))
+    const active = selectorsFilling('var(--row-selected-bg)')
+    const inactive = selectorsFilling('var(--row-selected-inactive-bg)')
+    expect([active.length, inactive.length]).toEqual([1, 1])
+    await mount()
+    fireEvent.click(row('rules.md'))
+    const look = () => ({ active: row('rules.md').matches(active[0]), inactive: row('rules.md').matches(inactive[0]) })
+    expect(look()).toEqual({ active: false, inactive: true })
+    act(() => row('rules.md').focus())
+    expect(look()).toEqual({ active: true, inactive: true })
+    act(() => row('alpha').focus())
+    expect(look().active).toBe(true)
+    act(() => screen.getByRole('button', { name: 'Remove alpha' }).focus())
+    expect(look().active).toBe(true)
+    act(() => screen.getByRole('button', { name: 'Add to Skills' }).focus())
+    expect(look()).toEqual({ active: false, inactive: true })
+    expect(row('alpha').matches(inactive[0])).toBe(false)
   })
 })
 

@@ -492,7 +492,10 @@ function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
       style={{
         ...style,
         paddingLeft: node.level * INDENT,
-        ...(selected ? { background: 'var(--row-selected-bg)', fontWeight: 'var(--row-selected-font-weight)' } : {}),
+        // C11 · R10: the selection stays when the focus leaves the tree, drawn with the inactive fill.
+        ...(selected
+          ? { background: tree.hasFocus ? 'var(--row-selected-bg)' : 'var(--row-selected-inactive-bg)', fontWeight: 'var(--row-selected-font-weight)' }
+          : {}),
         ...(node.isFocused && tree.hasFocus ? { outline: 'var(--row-focus-outline)', outlineOffset: -1 } : {}),
         ...(cue ? { color: 'var(--cue-warning)' } : {}),
         cursor: 'pointer',

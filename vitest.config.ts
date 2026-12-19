@@ -18,10 +18,11 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    // The stub is turned off only for the files whose raw text a test reads (?raw): index.css (the regression gate index.css.test.ts)
-    // and libraryList.css (its focus-look selectors, LibraryListPane.test.tsx) — the default (css: false) replaces CSS imports with an
-    // empty string and such a test passes silently (measured). The rest of the CSS (chat.css etc.) is stubbed as is.
-    css: { include: [/index\.css/, /libraryList\.css/] },
+    // The stub is turned off only for the files whose raw text a test reads (?raw): index.css (the regression gate index.css.test.ts),
+    // libraryList.css (its focus-look selectors, LibraryListPane.test.tsx) and editorRow.css (its selection fills, PresetEditor.test.tsx ·
+    // AgentTargetEditor.test.tsx) — the default (css: false) replaces CSS imports with an empty string and such a test passes silently
+    // (measured). The rest of the CSS (chat.css etc.) is stubbed as is.
+    css: { include: [/index\.css/, /libraryList\.css/, /editorRow\.css/] },
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     // ADR-0432: every test file starts in English (the source language); a test that needs Korean sets it.
     setupFiles: ['./src/i18n/vitest.setup.ts'],

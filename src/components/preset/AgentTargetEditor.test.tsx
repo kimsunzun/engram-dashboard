@@ -19,6 +19,7 @@ import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { resetAgentPresetsCollapseForTest } from '../../slots/agent-presets/agentPresetsCollapse'
 import type { AgentTargetEdits } from './AgentTargetEditor'
+import editorRowCss from './editorRow.css?raw'
 import PresetEditor from './PresetEditor'
 
 const AGENT = 'a-1'
@@ -129,6 +130,19 @@ describe('AgentTargetEditor — the edits a host turns on', () => {
     await mount({ attach: true, detach: true, reorder: true, relink: true })
     expect(screen.queryByRole('button', { name: 'Add to Presets' })).toBeNull()
     expect(screen.queryByRole('button', { name: /library slot first|Add selected preset/ })).toBeNull()
+  })
+
+  it('the selected row is drawn active only while a row of this editor holds the focus (editorRow.css · C11 · R10)', async () => {
+    const activeRule = [...editorRowCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)].find(m =>
+      m[2].includes('var(--row-selected-bg)'),
+    )!
+    await mount({ detach: true })
+    fireEvent.click(row('b.yaml'))
+    expect(row('b.yaml').matches(activeRule[1].trim())).toBe(false)
+    act(() => row('a.yaml').focus())
+    expect(row('b.yaml').matches(activeRule[1].trim())).toBe(true)
+    act(() => screen.getByRole('button', { name: /Graph/ }).focus())
+    expect(row('b.yaml').matches(activeRule[1].trim())).toBe(false)
   })
 
   it('with no edits turned on: no ×, no ⋮⋮ and no head buttons', async () => {

@@ -14,6 +14,7 @@ import type { ContextMenuPlace } from '../ui/ContextMenu'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
 import { problemLine, ProblemMark } from './ProblemList'
+import './editorRow.css'
 import { worst, type Severity } from './presetProblems'
 
 export interface EditorRowProps {
@@ -110,7 +111,6 @@ export default function EditorRow(props: EditorRowProps) {
       style={{
         paddingLeft: 4 + props.depth * INDENT_PX,
         border: props.flashing ? '1px solid var(--accent)' : missing ? '1px dotted var(--border)' : '1px solid transparent',
-        ...(props.selected ? { background: 'var(--row-selected-bg)' } : {}),
         ...(dimmed !== null ? { opacity: 'var(--row-dimmed-opacity)', fontStyle: 'var(--row-dimmed-font-style)' } : {}),
       }}
       onMouseEnter={e => {
