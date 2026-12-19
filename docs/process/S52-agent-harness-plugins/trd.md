@@ -170,12 +170,7 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Done when: AC1–AC6, AC10 in the claude and codex live lanes rewritten for ACP; the slot shows runtime progress on a clean data folder (D1).
 
 ### S52.6 — packaging, docs
-- The usage list is deferred to tracking T-223 (user decision 2026-12-17); the existing usage slot stays and AC5 is re-checked from a release zip.
-- `scripts/build-release.ps1`: build the plugin, add `plugins/` and the root `runtime.lock.toml` to the copy list, the manifest and the tripwire; third-party notices include wasmtime and the adapters.
-- `architecture.md`, crate heads; report to the user: CLAUDE.md 「백엔드 확장」 now points at ADR-0436.
-- Re-review needed
-- Handed over from S52.4 (ADR-0472): build the built-in bundle (pinned Node + the built-in adapters installed by the store's offline install at build time), check the bundled tree in CI (file count and hashes), copy it into the versioned store on first need and never run it from the install folder, and decide how a checkout run gets the built-ins. `build-release.ps1` copies the root and plugin `runtime.lock.toml` and the nested `runtime/<key>/package{,-lock}.json`; the plugin tripwire learns that folder; the assembled release runs from a folder outside the checkout against a clean data root. Not verified: Node and npm near the 260-character limit with `LongPathsEnabled` off (the real-host lane ran with it on).
-- Done when: a release zip runs a claude and a codex chat agent from a clean data folder.
+- Implemented (2026-12-20) — stage TRD `trd-packaging.md` (ADR-0516); the usage list is deferred to tracking T-223.
 
 ## 6. Test plan
 

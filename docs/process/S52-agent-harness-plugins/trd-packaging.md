@@ -1,6 +1,7 @@
 # S52.6 TRD — the built-in runtime bundle, notices and docs
 
 - Status: v6.3 · 2026-12-17 · user decisions applied; review passed · canon ADR-0472 (built-in Node and adapters ship in the installer), ADR-0469 · ADR-0473 (runtime store), ADR-0501 decision 2 (release runtime files), ADR-0436 · parent `trd.md` §5 S52.6 (this file replaces the item's body; the item keeps a status line and a link) · PRD `prd.md` (approved: AC5, D1 as amended by ADR-0472; R11 amended 2026-12-17 — the usage list is deferred to tracking T-223) · branch `v0.5.0/feat/agent-harness-plugins` at d4a7b228 (S52.5 U7)
+- Implemented (2026-12-20)
 
 ## 1. Scope and relation to the PRD
 
