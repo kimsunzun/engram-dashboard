@@ -10,6 +10,8 @@
 //! - **Names** ([`MountName`]): one `LibPath` name, no leading `.`, at most [`NAME_MAX_CHARS`] characters, not the
 //!   built-in's [`BUILTIN_MOUNT`] (matched ASCII case-insensitively on every OS); two names are the same mount when their
 //!   platform path keys are equal. A name need not equal anything on disk.
+//! - **The built-in mount** is in the table like any mount, after the registered ones ([`Mounts::push`] keeps it last),
+//!   under the reserved name only [`Mount::builtin`] gives; it is never stored in `library.json` (ADR-0520 decision 1).
 //! - **Overlap** ([`overlap`]): judged on canonical final paths (links and junctions resolved) by path key, component
 //!   by component, and on the file identities of the folders and their ancestors where the volume gives one, every ask
 //!   bounded and batched. Only mounts are compared — a mount may lie anywhere else, the daemon's own folders included.
@@ -35,8 +37,10 @@ use crate::folder::{gave_no_answer, BoundedIo, LaunchIo, Need};
 use crate::path::{LibPath, PathError};
 use crate::store::admits;
 
-/// The reserved name of the built-in mount — never registered, never stored.
+/// The reserved name of the built-in mount — its folder is the editable copy of the shipped originals (ADR-0515); never
+/// registered, never stored.
 // ADR-0400
+// ADR-0515
 pub const BUILTIN_MOUNT: &str = "built-in";
 
 /// The name of the mount the first start registers at the default place.
@@ -110,31 +114,37 @@ pub fn is_builtin(name: &str) -> bool {
     name.eq_ignore_ascii_case(BUILTIN_MOUNT)
 }
 
-/// Whether `path` lies in the built-in mount — its first name is [`BUILTIN_MOUNT`] (its top included).
+/// Whether `path` lies in the built-in mount — its first name is [`BUILTIN_MOUNT`] by [`is_builtin`] (its top included).
 // ADR-0400 decision 20
 pub fn in_builtin(path: &LibPath) -> bool {
-    builtin_rest(path).is_some()
-}
-
-/// `path`'s path inside the built-in mount — what follows its first name when that name is the built-in's
-/// ([`is_builtin`]: ASCII case-insensitive on every OS), `""` for the mount's top; `None` = not in the built-in mount.
-/// The one place the mount segment is matched: what follows it (an id, the folder `settings`) is matched exactly by
-/// every reader, `list` and `read` alike.
-// ADR-0400 decision 20
-pub fn builtin_rest(path: &LibPath) -> Option<&str> {
-    let (first, rest) = path.as_str().split_once('/').unwrap_or((path.as_str(), ""));
-    is_builtin(first).then_some(rest)
+    is_builtin(path.as_str().split('/').next().unwrap_or_default())
 }
 
 fn name_key(name: &str) -> PathKey {
     path_key(Path::new(name))
 }
 
-/// A registered mount: its name and the folder it maps to.
+/// A mount: its name and the folder it maps to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
     pub name: MountName,
     pub folder: PathBuf,
+}
+
+impl Mount {
+    /// The built-in mount at `folder` — the one mount named [`BUILTIN_MOUNT`].
+    // ADR-0520 decision 1
+    pub(crate) fn builtin(folder: PathBuf) -> Self {
+        Mount {
+            name: MountName(BUILTIN_MOUNT.to_owned()),
+            folder,
+        }
+    }
+
+    /// Whether this is the built-in mount.
+    pub fn is_builtin(&self) -> bool {
+        is_builtin(self.name.as_str())
+    }
 }
 
 /// Two mounts in one list whose names are the same by path key (`MountName::key`).
@@ -142,7 +152,8 @@ pub struct Mount {
 #[error("the mount name {0:?} is taken")]
 pub struct NameTaken(pub String);
 
-/// The registered mounts in the order shown; names unique by [`MountName::key`].
+/// The mounts in the order shown — the registered ones, then the built-in when there is one; names unique by
+/// [`MountName::key`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mounts(Vec<Mount>);
 
@@ -163,6 +174,11 @@ impl Mounts {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The registered mounts, in order — every mount but the built-in.
+    pub fn registered(&self) -> impl Iterator<Item = &Mount> {
+        self.0.iter().filter(|mount| !mount.is_builtin())
     }
 
     /// The mount named `name` by path key; `None` = not registered.
@@ -199,12 +215,14 @@ impl Mounts {
         })
     }
 
-    /// Registers `mount` at the end of the list (ADR-0400 decision 9). `Err` = its name is taken, nothing changed.
+    /// Registers `mount` at the end of the registered mounts, before the built-in (ADR-0400 decision 9). `Err` = its name
+    /// is taken, nothing changed.
     pub(crate) fn push(&mut self, mount: Mount) -> Result<(), NameTaken> {
         if self.get(mount.name.as_str()).is_some() {
             return Err(NameTaken(mount.name.as_str().to_owned()));
         }
-        self.0.push(mount);
+        let at = self.registered().count();
+        self.0.insert(at, mount);
         Ok(())
     }
 

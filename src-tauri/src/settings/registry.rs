@@ -102,7 +102,7 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         key: "confirm.hidden",
         kind: Kind::IdSet(&["app.quit", "detach-default", "mount-remove"]),
         default: "",
-        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/default from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
+        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
     },
     spacing(
         "chat.style.railRowPt",

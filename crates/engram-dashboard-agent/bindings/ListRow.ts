@@ -7,7 +7,7 @@ import type { ReasonRow } from "./ReasonRow";
  */
 export type ListRow = { 
 /**
- * Library path, starting with its mount's name (a skill or a hook: its folder; a built-in: `built-in/…`).
+ * Library path, starting with its mount's name (a skill or a hook: its folder).
  */
 path: string, 
 /**
@@ -16,17 +16,16 @@ path: string,
  */
 kind?: LibraryKind | null, 
 /**
- * A skill's name; a hook's folder name; a built-in's id; every other item's file name.
+ * A skill's name; a hook's folder name; every other item's file name.
  */
 name: string, 
 /**
- * Why it does not read — a broken file, a settings field refusal, a path through a link, a built-in whose
- * files are missing (`builtin-unavailable`). `null` = it reads.
+ * Why it does not read — a broken file, a settings field refusal, a path through a link. `null` = it reads.
  */
 state?: ReasonRow | null, 
 /**
- * Presets that reach it plus agents that attach it. A built-in counts only the Default slot: the agents whose
- * Default slot is on for `built-in/default`, 0 for every other built-in.
+ * Presets that reach it plus agents that attach it — for the default preset (`built-in/presets/default.yaml`)
+ * the agents whose Default slot is on too.
  */
 references: number, 
 /**

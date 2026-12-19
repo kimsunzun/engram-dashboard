@@ -313,18 +313,17 @@ declare_commands! {
 
     /// One library item.
     struct ListRow {
-        /// Library path, starting with its mount's name (a skill or a hook: its folder; a built-in: `built-in/…`).
+        /// Library path, starting with its mount's name (a skill or a hook: its folder).
         path: String,
         /// `null` = a broken file that claims no preset or settings kind (its reason is in `state`), or the one row of
         /// a folder behind a link.
         kind: Option<LibraryKind>,
-        /// A skill's name; a hook's folder name; a built-in's id; every other item's file name.
+        /// A skill's name; a hook's folder name; every other item's file name.
         name: String,
-        /// Why it does not read — a broken file, a settings field refusal, a path through a link, a built-in whose
-        /// files are missing (`builtin-unavailable`). `null` = it reads.
+        /// Why it does not read — a broken file, a settings field refusal, a path through a link. `null` = it reads.
         state: Option<ReasonRow>,
-        /// Presets that reach it plus agents that attach it. A built-in counts only the Default slot: the agents whose
-        /// Default slot is on for `built-in/default`, 0 for every other built-in.
+        /// Presets that reach it plus agents that attach it — for the default preset (`built-in/presets/default.yaml`)
+        /// the agents whose Default slot is on too.
         references: u32,
         /// An instruction's excerpt, a skill's description, the `description` of a hook's `hooks.json` or of a preset
         /// or settings file; else empty.
@@ -386,8 +385,7 @@ declare_commands! {
         path: String,
         name: String,
         /// A mount (a row of the library's top): `ok` | `missing` | `unreadable`, as last seen (no fresh check);
-        /// `null` = a folder inside a mount. The built-in mount `built-in` is `unreadable` when its folder cannot be
-        /// read, yet its rows stay as stand-ins and a launch goes on with `builtin-unavailable`.
+        /// `null` = a folder inside a mount. The built-in mount `built-in` is judged by its folder as any mount is.
         state: Option<String>,
         /// Why a mount's `state` is not `ok`.
         state_why: Option<String>,
@@ -403,15 +401,13 @@ declare_commands! {
         // ADR-0420
         hook: bool,
         /// A mount (a top folder): `ok` | `missing` | `unreadable`, as last seen (no fresh check); `null` = a folder
-        /// inside a mount. The built-in mount `built-in` is `unreadable` when its folder cannot be read, yet its rows
-        /// stay as stand-ins and a launch goes on with `builtin-unavailable`.
+        /// inside a mount. The built-in mount `built-in` is judged by its folder as any mount is.
         state: Option<String>,
         /// Why a mount's `state` is not `ok`.
         state_why: Option<String>,
     }
 
-    /// A mount a whole-library answer left out because it cannot be read. The built-in mount `built-in` is named when its
-    /// folder cannot be read, yet its rows stay as stand-ins and a launch goes on with `builtin-unavailable`.
+    /// A mount a whole-library answer left out because it cannot be read — the built-in mount `built-in` as any mount.
     struct UnavailableMountRow {
         mount: String,
         /// `missing` | `unreadable`.
@@ -460,19 +456,19 @@ declare_commands! {
     /// One node of `library.referenceGraph`. A field at its default is left out of the reply.
     // ADR-0427
     struct GraphNodeRow {
-        /// A library path (a skill or a hook: its folder; a built-in: `built-in/…`); `agent:<id>` for an agent; an
+        /// A library path (a skill or a hook: its folder); `agent:<id>` for an agent; an
         /// absolute folder for a folder entry (one that is not absolute: `<preset path>#folder:<index>:<text>`);
         /// `agent:<id>#preset:<index>:<raw>` for an attached path that is no library path;
         /// `<preset path>#<list>:<index>:<raw>` (`list` one of `preset` · `instruction` · `skill` · `hook` ·
         /// `settings` · `folder`) for a preset entry that cannot be read, `raw` its path when it has one.
         id: String,
         kind: GraphNodeKind,
-        /// The file or folder name — the last part of its path, also for a built-in (`built-in/settings/default` →
-        /// `default`); an agent's name.
+        /// The file or folder name — the last part of its path (`built-in/settings/default.yaml` → `default.yaml`); an
+        /// agent's name.
         name: String,
         /// The mount it lies in; left out for an agent, a folder entry and a spelling that is no library path.
         mount: Option<String>,
-        /// `true` = a built-in (`built-in/…`).
+        /// `true` = a path in the built-in mount (`built-in/…`).
         builtin: Option<bool>,
         /// The content revision of its file (a skill or a hook: of the files in its folder) — it changes when the
         /// file does.
@@ -723,7 +719,7 @@ declare_commands! {
 
     /// One entry of a preset list as `preset.save` / `preset.check` take it.
     struct PresetEntryArg {
-        /// A library path or a built-in (`built-in/…`).
+        /// A library path.
         path: String,
         /// The backend word the entry is for (instructions, skills and hooks only); `null` = every backend.
         backend: Option<String>,
@@ -808,10 +804,10 @@ declare_commands! {
         conflicts: Vec<ProblemRow>,
         /// Every other problem, inner presets' included.
         problems: Vec<ProblemRow>,
-        /// What resolving it on its own tells — a built-in it reaches (itself included) that could not be read and
-        /// stands in empty (`builtin-unavailable`).
+        /// What resolving it on its own tells — a well-known built-in path it reaches that cannot be used
+        /// (`builtin-unavailable`).
         notices: Vec<LaunchNoticeRow>,
-        /// How many agents attach it (`built-in/default`: the agents whose default slot is on).
+        /// How many agents attach it (the default preset: also the agents whose Default slot is on).
         agents: u32,
     }
 
@@ -828,7 +824,7 @@ declare_commands! {
     /// One mount of `library.status`.
     struct MountStatusRow {
         name: String,
-        /// The folder it maps to (the built-in `built-in`: the install's built-in folder, empty when there is none).
+        /// The folder it maps to (the built-in `built-in`: its editable copy in the data folder).
         path: String,
         /// Its folder is the default place (saved as `default`).
         default: bool,
@@ -838,8 +834,7 @@ declare_commands! {
         /// refused — by its state or by the disk).
         writable: bool,
         /// `ok` | `missing` (not there or not a folder — its items read as absent) | `unreadable` (there but cannot be
-        /// read, did not answer, or overlaps an earlier mount — a launch reaching it is refused); a user mount's is
-        /// checked now, the built-in's is the one read at start.
+        /// read, did not answer, or overlaps an earlier mount — a launch reaching it is refused), checked now.
         state: String,
         /// Why `state` is not `ok`.
         state_why: Option<String>,
@@ -948,7 +943,7 @@ declare_commands! {
     struct AgentPresetsView {
         agent_id: String,
         name: String,
-        /// The Default slot (`built-in/default`) is on.
+        /// The Default slot (`built-in/presets/default.yaml`) is on.
         default_preset: bool,
         /// The attached library presets as the agent stores them, in attach order.
         presets: Vec<String>,
@@ -974,7 +969,7 @@ declare_commands! {
 
     /// "Preset attached to new agents" as `agent.newAgentPreset` answers it — `preset` = the preset new agents get
     /// (`null` = nothing), `set` = false while it is not set — never set, or reset to the default by a delete (then
-    /// `built-in/default`).
+    /// `built-in/presets/default.yaml`).
     struct NewAgentPresetRow {
         preset: Option<String>,
         set: bool,
@@ -1058,7 +1053,7 @@ declare_commands! {
         /// Used only when creating anew — does not apply to waking.
         name: Option<String>,
         /// With `cwd` only (INVALID_ARGUMENT with `target`): exactly the presets to attach, judged as
-        /// `agent.attachPreset` judges them — `built-in/default` turns the Default slot on; `[]` = nothing.
+        /// `agent.attachPreset` judges them — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing.
         /// Unspecified = "Preset attached to new agents".
         presets: Option<Vec<String>>,
     } -> ok AgentSpawnOk {
@@ -1069,7 +1064,7 @@ declare_commands! {
         /// Launch notices, each set shown once per agent — empty when nothing was launched or this agent was
         /// already shown the same set.
         notices: Vec<LaunchNoticeRow>,
-        /// With `presets`: what was attached, in order (`built-in/default` first when the Default slot is on);
+        /// With `presets`: what was attached, in order (`built-in/presets/default.yaml` first when the Default slot is on);
         /// else `null`.
         attached: Option<Vec<String>>,
         /// The `presets` not attached, and why; empty without `presets`.
@@ -1095,7 +1090,7 @@ declare_commands! {
         /// (the `AgentBackendKind` doc of `protocol` · the daemon's `MISSING_BACKEND`), and leaving only this door
         /// would split that decision per entry.
         backend: AgentBackend,
-        /// Exactly the presets to attach — `built-in/default` turns the Default slot on; `[]` = nothing. Unspecified =
+        /// Exactly the presets to attach — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing. Unspecified =
         /// "Preset attached to new agents" (`agent.newAgentPreset`).
         // ADR-0490 decision 5
         presets: Option<Vec<String>>,
@@ -1112,8 +1107,8 @@ declare_commands! {
 
     /// "Preset attached to new agents" — what every new agent gets unless its creation names `presets` (`agent.new`,
     /// `agent.spawn --cwd`, `agent.spawnInto`, the screen's create menus). `preset` = the preset path
-    /// (`built-in/default` = the Default slot), `null` = nothing; `set` = false while it is not set — never set, or reset
-    /// to the default by a delete (then `built-in/default`).
+    /// (`built-in/presets/default.yaml` = the Default slot), `null` = nothing; `set` = false while it is not set — never set, or reset
+    /// to the default by a delete (then `built-in/presets/default.yaml`).
     // ADR-0490
     #[effect(Read)]
     #[since(10)]
@@ -1123,7 +1118,7 @@ declare_commands! {
             set: bool,
         } errors [];
 
-    /// Sets "Preset attached to new agents". `preset` = `built-in/default` or a library preset, judged as
+    /// Sets "Preset attached to new agents". `preset` = `built-in/presets/default.yaml` or a library preset, judged as
     /// `agent.attachPreset` judges it — one it would skip refuses (NOT_FOUND `not-found` · INVALID_ARGUMENT
     /// `wrong-kind` · `item-path-invalid`); `null` = new agents get nothing. Existing agents do not change. Answers the
     /// setting as stored. CONFLICT `library-unavailable` (a library preset named while its mount cannot be read) or the
@@ -1341,8 +1336,7 @@ declare_commands! {
     //   repeating the same call saves again — ADR-0381 · ADR-0400 decision 14).
 
     /// The library's mounts now, in order — each with its `name`, its folder `path`, `default` (at the default place),
-    /// `builtin` (the read-only mount `built-in`, always last) and `state` (+ `state_why`; checked now, the built-in's
-    /// read at start); `config`
+    /// `builtin` (the read-only mount `built-in`, always last) and `state` (+ `state_why`; checked now); `config`
     /// (library.json) = `ok` | `read_only` | `corrupt` | `unsaved` (+ `config_why`; `unsaved` = a mount change is live
     /// but not saved), `suggested_new` = the default place. `root_generation` = pass it to an edit, which then refuses
     /// if a mount changed since (CONFLICT `root-generation-stale`). CONFLICT `library-unavailable` only from a daemon
@@ -1498,8 +1492,7 @@ declare_commands! {
 
     /// Every folder of the library, flat, by path; a skill folder is marked `skill`, a hook folder `hook`; each mount (a
     /// top folder) carries its `state`. The folders of a mount that cannot be read are left out and the mount is named in `unavailable`
-    /// (the built-in mount `built-in` too when its folder cannot be read, though its rows stay as stand-ins and a launch
-    /// goes on with `builtin-unavailable`). CONFLICT `library-unavailable` when no scan of the library could be applied.
+    /// (the built-in mount `built-in` as any mount). CONFLICT `library-unavailable` when no scan of the library could be applied.
     #[effect(Read)]
     #[since(9)]
     "library.folders" => args LibraryFoldersArgs {} -> ok LibraryFoldersOk {
@@ -1511,7 +1504,7 @@ declare_commands! {
     /// files re-read, `no_kind` (yaml files with no `kind` — not listed), `skipped_links` (links not entered) and
     /// `errors` (where reading failed — those items are kept as they were; a mount that could not be read, or one
     /// registered or moved during the scan and so not walked by it, is a row with its name as `path`; a row with no
-    /// `path` = the folder asked for could not be read — or is in the built-in mount `built-in`, which is never scanned).
+    /// `path` = the folder asked for could not be read).
     /// Use it after changing
     /// library files outside Engram. It never refuses except for a `folder` that is
     /// not a library path (INVALID_ARGUMENT `item-path-invalid`).
@@ -1534,10 +1527,8 @@ declare_commands! {
     /// claims; a skill's `SKILL.md` matches only `SkillFile`, a hook's `hooks.json` only `HookFile`). A `folder` at or
     /// below a link answers one `path-through-link` row, which the filters do not apply to. Unspecified `folder` lists
     /// the mounts, each with
-    /// its `state` — the built-in read-only mount `built-in` among them (`built-in/default`, `built-in/priming`, folder
-    /// `built-in/settings`); a `query` without `folder` searches the mounts that can be read and names the others in
-    /// `unavailable` (the built-in mount `built-in` too when its folder cannot be read, though its rows stay as
-    /// stand-ins and a launch goes on with `builtin-unavailable`). CONFLICT `library-unavailable` (with `mount`) when
+    /// its `state` — the built-in read-only mount `built-in` among them; a `query` without `folder` searches the mounts
+    /// that can be read and names the others in `unavailable`. CONFLICT `library-unavailable` (with `mount`) when
     /// `folder` is in a
     /// mount that cannot be read.
     #[effect(Read)]
@@ -1557,9 +1548,8 @@ declare_commands! {
     /// it through nested presets (`presets_indirect`), the agents that attach it (`agents_direct` — a preset only) or a
     /// preset reaching it (`agents_indirect`), whether "Preset attached to new agents" names it (`new_agent_preset`),
     /// an instruction's `excerpt` and a settings file's field names (`settings_fields`); `row.references` counts the
-    /// presets (`presets_direct` and `presets_indirect`), `agents_direct` and the setting — not `agents_indirect`. A built-in (`built-in/…`) counts only the Default slot: `agents_direct` = the agents whose
-    /// Default slot is on for `built-in/default`, the preset and indirect lists are empty and `new_agent_preset` is
-    /// false (every other built-in: all empty). With `text` it also reads the item's file — a skill or hook folder: its `SKILL.md` or `hooks.json` —
+    /// presets (`presets_direct` and `presets_indirect`), `agents_direct` and the setting — not `agents_indirect`. For the default preset (`built-in/presets/default.yaml`)
+    /// `agents_direct` also holds the agents whose Default slot is on. With `text` it also reads the item's file — a skill or hook folder: its `SKILL.md` or `hooks.json` —
     /// and answers its `text` and `open`. NOT_FOUND `not-found` = no such item (a mount's name is not an item) or its
     /// file is gone; CONFLICT `library-unavailable` (with `mount` when the item's mount cannot be read), and with
     /// `text` `outside-mount` · `library-read-failed`; INVALID_ARGUMENT with `text`: `path-through-link` (a link
@@ -1809,8 +1799,7 @@ declare_commands! {
         new_agent_preset: Option<NewAgentPresetRow>,
     } errors [CONFLICT];
 
-    /// Copies `paths` into the folder `to_folder` — each keeps its name (a built-in item from `built-in` takes its file's
-    /// name); copied into its own folder it takes the copy name (`a - Copy.md`, then `a - Copy (2).md` …, whatever
+    /// Copies `paths` into the folder `to_folder` — each keeps its name; copied into its own folder it takes the copy name (`a - Copy.md`, then `a - Copy (2).md` …, whatever
     /// `on_conflict` says). A taken name follows `on_conflict` (unspecified: that item's `conflict` `name-exists`); a
     /// same-name folder is never merged (`copy-merge-refused`). Each copy is made aside under a temp name and then put
     /// in place; nothing refers to a copy, so no reference changes. Answers one row per path in the order given; a copy
@@ -1823,7 +1812,7 @@ declare_commands! {
     #[since(9)]
     #[deadline(Launch)]
     "library.copy" => args LibraryCopyArgs {
-        /// Library paths of the items to copy, or built-in items (`built-in/…`).
+        /// Library paths of the items to copy (the built-in mount's included).
         paths: Vec<String>,
         /// The library path of the folder the copies go into (it must exist).
         to_folder: String,
@@ -1937,7 +1926,7 @@ declare_commands! {
     //   `built-in`, CONFLICT `mount-read-only` with `mount` and `path` (ADR-0400 decision 20).
 
     /// A preset's entries with their state (a settings entry also with its file's backend fields, `fields`), its folder
-    /// entries, the conflicts and problems a launch of it alone would meet, its edition `rev` and how many agents attach it. `path` = a library path or `built-in/default`. NOT_FOUND
+    /// entries, the conflicts and problems a launch of it alone would meet, its edition `rev` and how many agents attach it. `path` = a library path or `built-in/presets/default.yaml`. NOT_FOUND
     /// `not-found`; INVALID_ARGUMENT `wrong-kind` (not a preset); CONFLICT `library-unavailable` (with `mount` when the
     /// preset's mount cannot be read).
     #[effect(Read)]
@@ -2228,7 +2217,7 @@ declare_commands! {
         reasons: Vec<ProblemRow>,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Attaches `presets` (library presets; `built-in/default` turns the Default slot on) after the `after` preset in
+    /// Attaches `presets` (library presets; `built-in/presets/default.yaml` turns the Default slot on) after the `after` preset in
     /// call order (else at the end). Applies what it can: each one it cannot attach is in `skipped` with why
     /// (`not-found`, `wrong-kind`, `already-present`, `item-path-invalid`). CONFLICT `library-unavailable` (a library
     /// preset named while the library cannot be read — with `mount` when that preset's mount cannot be read) ·
@@ -2247,7 +2236,7 @@ declare_commands! {
         view: AgentPresetsView,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Detaches `presets` (every attached entry of each; `built-in/default` turns the Default slot off — CONFLICT
+    /// Detaches `presets` (every attached entry of each; `built-in/presets/default.yaml` turns the Default slot off — CONFLICT
     /// `default-preset-detach` unless `yes`). Detaching what is not attached changes nothing; an entry that is not a
     /// library path is matched by its exact text, and one that matches nothing refuses, INVALID_ARGUMENT
     /// `item-path-invalid`. CONFLICT `root-generation-stale`.
@@ -6388,7 +6377,7 @@ mod tests {
         let out = call(
             &table,
             "agent.spawn",
-            json!({ "cwd": "C:/work/gamma", "presets": ["built-in/default", "team/P.yaml", "M.yaml"] }),
+            json!({ "cwd": "C:/work/gamma", "presets": ["built-in/presets/default.yaml", "team/P.yaml", "M.yaml"] }),
         )
         .expect("starts");
 
@@ -6398,7 +6387,7 @@ mod tests {
                 "judge_new_presets",
                 json!({
                     "profile": { "default_preset": false, "presets": [] },
-                    "presets": ["built-in/default", "team/P.yaml", "M.yaml"], "root_generation": null,
+                    "presets": ["built-in/presets/default.yaml", "team/P.yaml", "M.yaml"], "root_generation": null,
                 })
             )]
         );
@@ -6407,7 +6396,10 @@ mod tests {
             attachments_of(&created),
             (true, vec!["team/P.yaml".to_owned()])
         );
-        assert_eq!(out["attached"], json!(["built-in/default", "team/P.yaml"]));
+        assert_eq!(
+            out["attached"],
+            json!(["built-in/presets/default.yaml", "team/P.yaml"])
+        );
         assert_eq!(out["skipped"], skipped);
         assert_eq!(out["created"], json!(true));
     }
@@ -6623,7 +6615,7 @@ mod tests {
         let cases = [
             (
                 NewAgentPreset::Unset,
-                json!({ "preset": "built-in/default", "set": false }),
+                json!({ "preset": "built-in/presets/default.yaml", "set": false }),
             ),
             (NewAgentPreset::None, json!({ "preset": null, "set": true })),
             (
@@ -6643,7 +6635,7 @@ mod tests {
     }
 
     /// `agent.setNewAgentPreset`: `null` stores none without asking the library; a path is judged over an agent with
-    /// nothing attached and stored as accepted; `built-in/default` (judged as the Default slot) is stored as that path.
+    /// nothing attached and stored as accepted; `built-in/presets/default.yaml` (judged as the Default slot) is stored as that path.
     #[test]
     fn set_new_agent_preset_stores_what_the_judgement_accepts() {
         let host = FakeHost::new();
@@ -6681,12 +6673,12 @@ mod tests {
         call(
             &table,
             "agent.setNewAgentPreset",
-            json!({ "preset": "built-in/default" }),
+            json!({ "preset": "built-in/presets/default.yaml" }),
         )
         .expect("sets");
         assert_eq!(
             *host.new_agent_preset.lock().unwrap(),
-            NewAgentPreset::Path("built-in/default".into())
+            NewAgentPreset::Path("built-in/presets/default.yaml".into())
         );
 
         let out = call(&table, "agent.setNewAgentPreset", json!({ "preset": null })).expect("sets");

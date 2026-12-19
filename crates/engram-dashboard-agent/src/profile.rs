@@ -122,7 +122,7 @@ pub enum RestoreOutcome {
 
 // ── Persistent profiles ────────────────────────────────────────────────────────────────
 
-/// One preset attached to an agent — a library reference (a `/` path from the root, or a built-in `built-in/…`).
+/// One preset attached to an agent — a library reference (a `/` path from the root, the built-in mount's included).
 /// The 「Default」 preset is not in here — the [`AgentProfile::default_preset`] field carries it separately.
 // ADR-0315
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,8 +130,10 @@ pub struct AttachedPreset {
     pub path: String,
 }
 
-/// The built-in preset a new agent gets by default — the Default slot ([`AgentProfile::default_preset`]).
-pub const DEFAULT_PRESET_PATH: &str = "built-in/default";
+/// The default preset — the Default slot's spelling ([`AgentProfile::default_preset`]): the shipped file's path in the
+/// built-in mount, the one identity it has everywhere (the asset library's well-known path).
+// ADR-0520 decision 2
+pub const DEFAULT_PRESET_PATH: &str = "built-in/presets/default.yaml";
 
 /// "Preset attached to new agents" — the one registry-level setting every creation path applies before registration
 /// ([`NewAgentPreset::apply_to`]), stored beside the profiles in the profile file.
@@ -304,7 +306,7 @@ pub struct AgentProfile {
 
     /// The working-folder and command-line rows ([`crate::launch::LaunchBlocked::launch_only`]) the last launch a person
     /// asked for from the screen was refused with — the roster summary shows them beside the rows it resolves itself,
-    /// so a refusal of an agent whose block window does not open (only `built-in/default` attached) stays visible at
+    /// so a refusal of an agent whose block window does not open (only the Default slot on) stays visible at
     /// its row. Empty = none.
     /// ★Its own rule, not [`Self::last_failure`]'s★: a screen launch refused by a block writes it; a launch of any
     ///   caller that starts a process clears it — the checks it holds passed — on the codex ready branches too, where
@@ -3963,7 +3965,7 @@ mod tests {
     #[test]
     fn attachment_reads_mirror_the_profile_fields() {
         let (reg, _store, id) = scripted();
-        let other = seed_with(&reg, &["/a.md", "built-in/default"]);
+        let other = seed_with(&reg, &["/a.md", "built-in/presets/default.yaml"]);
 
         assert_eq!(
             reg.attachments_of(id),
@@ -3973,7 +3975,10 @@ mod tests {
             }),
             "just created = 「Default」 only"
         );
-        assert_eq!(paths_of(&reg, other), ["/a.md", "built-in/default"]);
+        assert_eq!(
+            paths_of(&reg, other),
+            ["/a.md", "built-in/presets/default.yaml"]
+        );
         assert_eq!(reg.attachments_of(Uuid::new_v4()), None);
 
         let mut all = reg.attachments();

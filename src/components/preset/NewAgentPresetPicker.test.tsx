@@ -119,7 +119,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
   })
 
   it('the popup: None and Default (built-in) above a separator and a search; user presets only as results, built-ins left out', async () => {
-    rows = [preset('team/starter.yaml', 'For new agents'), preset('built-in/default')]
+    rows = [preset('team/starter.yaml', 'For new agents'), preset('built-in/presets/default.yaml')]
     await mount()
     await openAndSearch('a')
     expect(calls('library.list').slice(-1)[0]).toEqual({ folder: null, query: 'a', kinds: ['Preset'] })

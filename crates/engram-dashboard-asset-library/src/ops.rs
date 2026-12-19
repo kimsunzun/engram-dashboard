@@ -112,11 +112,8 @@
 //!   [`TARGET_MOUNT_CHANGED`].
 //! - **Copy** (ADR-0409 decisions 3, 12 and 14, M3, M14 · ADR-0416): every copy — one inside a mount too — goes the way
 //!   of a move across volumes, without a volume probe, a source compare or a reference fix. Before the ticket, per
-//!   item: the entrance rules above for the destination; the item a library path below a mount's top (a mount's top and
-//!   `built-in` itself `virtual-root-read-only`) or, from the built-in mount, one of its items (`builtin::file_of` — the
-//!   copy takes that file's name) or its virtual folder `built-in/settings` (copied as a folder holding its item's file),
-//!   each file reached from the built-in folder down without following (a link `path-through-link`), anything else
-//!   there `not-found` and a built-in mount that cannot be read `library-unavailable`; the destination folder a real
+//!   item: the entrance rules above for the destination; the item a library path below a mount's top (a mount's top
+//!   `virtual-root-read-only`), the built-in mount's items included, with no dot or temp name; the destination folder a real
 //!   folder (missing or a file `not-found` naming the folder, a link `path-through-link`); a destination inside the
 //!   item [`INTO_ITSELF`] (as a move judges it); the destination mount's `.trash` usable (`trash-unusable` — a staging
 //!   that does not take its place goes there); a taken destination name answered as a move across volumes answers it,
@@ -183,7 +180,6 @@ use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use serde_json::{json, Value};
 
 use crate::agent_edit::port_refused;
-use crate::builtin::file_of;
 use crate::catalog::{
     folder_marker, hook_file_name, is_racy, key, list_marker_folders, preset_refs, skill_file_name,
     within, Catalog, ItemContent, ItemKind, ScanItem, ScanResult,
@@ -194,17 +190,17 @@ use crate::format::read::ITEM_PATH_INVALID;
 use crate::gate::NOT_FOUND;
 use crate::launch::LIBRARY_READ_FAILED;
 use crate::mounts::{
-    admits_inside, builtin_rest, in_builtin, is_builtin, lies_within, virtual_path, DiskProbe,
-    FolderProbe, Mount, MountName, MountPath, BUILTIN_MOUNT,
+    admits_inside, in_builtin, is_builtin, lies_within, virtual_path, DiskProbe, FolderProbe,
+    Mount, MountName, MountPath,
 };
-use crate::path::{AssetRef, BuiltinId, LibPath};
+use crate::path::{AssetRef, LibPath};
 use crate::refs::rewrite_sources;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::rename::{lines_digest, GitTree};
 use crate::resolve::ref_key;
 use crate::store::{
-    tree_path, CopiedEntry, CopyFailure, EntryKind, LibraryStore, NameWalk, ScanEntry, ScanListing,
-    TreeCopy, TreeEntry, NO_REPLACE_UNSUPPORTED,
+    CopyFailure, EntryKind, LibraryStore, NameWalk, ScanEntry, ScanListing, TreeCopy,
+    NO_REPLACE_UNSUPPORTED,
 };
 use crate::trash::{
     below, check_trash_folder, ensure_trash_folder, fallback_rows, make_bundle, prune_shell,
@@ -376,7 +372,8 @@ pub struct DeletePlan {
     pub presets: Vec<String>,
     /// The agents attaching a deleted preset, `(id, name)` in id order.
     pub agents: Vec<(AgentId, String)>,
-    /// "Preset attached to new agents" when it names a deleted preset — a detach resets it to `built-in/default`.
+    /// "Preset attached to new agents" when it names a deleted preset — a detach resets it to its default
+    /// (`DEFAULT_PRESET_PATH`).
     // ADR-0490 decision 6
     pub new_agent_preset: Option<String>,
     /// What `yes` + `detach_refs` must carry.
@@ -921,16 +918,11 @@ impl Staged {
     }
 }
 
-/// Where a staging copy reads its item ([`LibraryService::copy_source`]).
-enum Source {
-    /// The tree at `disk` below `root` — the item's mount folder, or the built-in folder for a built-in item.
-    Tree { root: PathBuf, disk: PathBuf },
-    /// A built-in virtual folder (`built-in/settings`): copied as a folder holding the files of its built-ins (below the
-    /// built-in folder `root`), each `(disk path, file name, the built-in's last name)`.
-    Folder {
-        root: PathBuf,
-        files: Vec<(PathBuf, String, String)>,
-    },
+/// Where a staging copy reads its item ([`LibraryService::copy_source`]): the tree at `disk` below `root`, the item's
+/// mount folder.
+struct Source {
+    root: PathBuf,
+    disk: PathBuf,
 }
 
 /// What placing one entry came to.
@@ -2445,8 +2437,7 @@ impl LibraryService {
         )
     }
 
-    /// Copies `paths` into the folder `to` (module header): each keeps its name — a built-in item takes its file's —
-    /// or, copied into its own folder, takes the copy name (` - Copy` …); a name taken there follows `on_conflict` (none =
+    /// Copies `paths` into the folder `to` (module header): each keeps its name or, copied into its own folder, takes the copy name (` - Copy` …); a name taken there follows `on_conflict` (none =
     /// that item's conflict; a same-name folder is never merged). Answers per item.
     ///
     /// Refusals of the whole call, nothing applied: `to` no library path, or a dot or temp name in it `InvalidArgument` ·
@@ -2478,9 +2469,8 @@ impl LibraryService {
         for (at, given) in paths.iter().enumerate() {
             match copyable(given) {
                 Ok((path, name)) => {
-                    let dest = LibPath::parse(&format!("{}/{name}", to.as_str())).expect(
-                        "an item's name or a built-in's file name is a valid name in a folder",
-                    );
+                    let dest = LibPath::parse(&format!("{}/{name}", to.as_str()))
+                        .expect("an item's name is a valid name in a folder");
                     requests.push(Request {
                         at,
                         path,
@@ -2610,11 +2600,8 @@ impl LibraryService {
         if key(&request.dest) == key(&request.path) {
             return true;
         }
-        if in_builtin(&request.path) {
-            return false;
-        }
         let (Ok(item), Ok(dest)) = (
-            self.admit(mounts, &request.path),
+            self.admit_read(mounts, &request.path),
             self.admit(mounts, &request.dest),
         ) else {
             return true;
@@ -2674,12 +2661,9 @@ impl LibraryService {
                 if self.into_own_folder(&mounts, request) {
                     return Ok(true);
                 }
-                let kind = match source {
-                    Source::Folder { .. } => EntryKind::Folder,
-                    Source::Tree { disk, .. } => match self.store.stat(&disk) {
-                        Ok(kind) => kind,
-                        Err(_) => return Ok(false),
-                    },
+                let kind = match self.store.stat(&source.disk) {
+                    Ok(kind) => kind,
+                    Err(_) => return Ok(false),
                 };
                 let there = self
                     .admit(&mounts, &request.dest)
@@ -3495,7 +3479,7 @@ impl LibraryService {
                 };
                 for _ in 0..TEMP_DRAWS {
                     let disk = temp_path(&to.with_file_name(STAGING_BASE)).map_err(|e| failed(&e))?;
-                    let copy = match self.copy_from(&source, &disk) {
+                    let copy = match self.store.copy_tree(&source.root, &source.disk, &disk) {
                         Ok(copy) => Ok(copy),
                         Err(CopyFailure::Links(links)) => {
                             let links: Vec<String> = links
@@ -3577,136 +3561,20 @@ impl LibraryService {
     }
 
     /// Where a staging copy of `path` reads it (module header): a library item admitted (ADR-0365) below its mount's
-    /// folder; a built-in item, its file in the built-in folder (`builtin::file_of`); the built-in virtual folder
-    /// (`built-in/settings`), the files of the built-ins directly in it — each built-in file reached without following
-    /// ([`LibraryService::admit_builtin`]). Another path in the built-in mount `not-found`;
-    /// a built-in mount that cannot be read `library-unavailable`.
-    // ADR-0400 decision 20
+    /// folder.
     fn copy_source(
         &self,
         mounts: &crate::mounts::Mounts,
         path: &LibPath,
     ) -> Result<Source, Reason> {
-        let Some(inside) = builtin_rest(path) else {
-            let disk = self.admit(mounts, path).map_err(reason_of)?;
-            let (mount, _) = mounts
-                .locate(path)
-                .expect("an admitted path lies in a registered mount");
-            return Ok(Source::Tree {
-                root: mount.folder.clone(),
-                disk,
-            });
-        };
-        let root = self.builtin_folder().map_err(reason_of)?.clone();
-        if let Ok(AssetRef::BuiltIn(id)) = AssetRef::parse(path.as_str()) {
-            let disk = self.admit_builtin(&root, id, path)?;
-            return Ok(Source::Tree { root, disk });
-        }
-        let mut files: Vec<(PathBuf, String, String)> = Vec::new();
-        for id in builtins_in(inside) {
-            let last = id.path().file_name().to_owned();
-            let disk = self.admit_builtin(&root, id, path)?;
-            files.push((disk, builtin_file_name(id).to_owned(), last));
-        }
-        match files.is_empty() {
-            true => Err(not_found_reason(path.as_str())),
-            false => Ok(Source::Folder { root, files }),
-        }
-    }
-
-    /// The file of the built-in `id` below the built-in folder `root`, reached without following (ADR-0365, as
-    /// [`LibraryService::admit`] reaches a library path — `LibraryStore::first_link` from `root` down, its own name
-    /// included): a link on the way or at it `path-through-link` (`path` = the item), a probe that fails
-    /// `library-read-failed`; a name missing passes (the copy answers it).
-    fn admit_builtin(&self, root: &Path, id: BuiltinId, path: &LibPath) -> Result<PathBuf, Reason> {
-        let rel =
-            MountPath::parse(file_of(id)).expect("a built-in's file is a path below its folder");
-        match self.store.first_link(root, &rel) {
-            Ok(None) => Ok(rel.to_path(root)),
-            Ok(Some(_)) => Err(reason(PATH_THROUGH_LINK, json!({ "path": path.as_str() }))),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(rel.to_path(root))
-            }
-            Err(e) => Err(reason(
-                LIBRARY_READ_FAILED,
-                json!({ "path": path.as_str(), "why": e.to_string() }),
-            )),
-        }
-    }
-
-    /// Copies `source` to the staging `to` ([`LibraryStore::copy_tree`]). A built-in virtual folder: `to` made
-    /// create-new, then each of its files copied into it under its file name — the copy's entries spelled from `to`, a
-    /// link or a failure named below the folder by the built-in's last name. A file whose copy made nothing (links, or a
-    /// failure before its file was made) removes the folder again, empty-only: removed, nothing was made (a folder that
-    /// held earlier files, or cannot be removed, stays — carried to the hold as made, or after links named by
-    /// [`LibraryService::stage`]'s refusal).
-    fn copy_from(&self, source: &Source, to: &Path) -> Result<TreeCopy, CopyFailure> {
-        let (root, files) = match source {
-            Source::Tree { root, disk } => return self.store.copy_tree(root, disk, to),
-            Source::Folder { root, files } => (root, files),
-        };
-        let read_at = SystemTime::now();
-        self.store
-            .create_dir(to)
-            .map_err(|error| CopyFailure::Failed {
-                error,
-                made: false,
-                at: PathBuf::new(),
-            })?;
-        let top = TreeEntry {
-            rel: PathBuf::new(),
-            kind: EntryKind::Folder,
-            tag: None,
-        };
-        let mut entries = vec![CopiedEntry {
-            entry: top,
-            hash: None,
-        }];
-        for (disk, file_name, last) in files {
-            let failure = match self.store.copy_tree(root, disk, &to.join(file_name)) {
-                Ok(copy) => {
-                    entries.extend(copy.entries.into_iter().map(|mut copied| {
-                        copied.entry.rel = tree_path(Path::new(file_name), &copied.entry.rel);
-                        copied
-                    }));
-                    continue;
-                }
-                Err(failure) => failure,
-            };
-            // ADR-0409: only what Engram made — the staging folder is this call's; emptied, nothing was made.
-            let empty = match &failure {
-                CopyFailure::Links(_) | CopyFailure::Failed { made: false, .. } => {
-                    match self.store.remove_dir(to) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            tracing::warn!(
-                                path = %escape_controls(&to.to_string_lossy()),
-                                "library copy: staging folder not removed: {e}"
-                            );
-                            false
-                        }
-                    }
-                }
-                CopyFailure::Failed { made: true, .. } => false,
-            };
-            let below = |rel: &Path| tree_path(Path::new(last), rel);
-            return Err(match failure {
-                CopyFailure::Links(links) => {
-                    CopyFailure::Links(links.iter().map(|rel| below(rel)).collect())
-                }
-                CopyFailure::Failed { error, at, .. } => CopyFailure::Failed {
-                    error,
-                    made: !empty,
-                    at: below(&at),
-                },
-            });
-        }
-        Ok(TreeCopy { read_at, entries })
+        let disk = self.admit_read(mounts, path).map_err(reason_of)?;
+        let (mount, _) = mounts
+            .locate(path)
+            .expect("an admitted path lies in a registered mount");
+        Ok(Source {
+            root: mount.folder.clone(),
+            disk,
+        })
     }
 
     /// The body of a move's hold (module header): the lone-marker judgement again, each item's checks, the disk step
@@ -5018,26 +4886,13 @@ fn deletable(given: &str) -> Result<LibPath, Reason> {
 }
 
 /// The path a copy may take and the name its copy takes (module header): a library path below a mount's top with no dot
-/// or temp name — its own name —, or in the built-in mount one of its items — its file's name (`builtin::file_of`) — or
-/// a virtual folder of it — its name; another path in the built-in mount `not-found` — or why not.
+/// or temp name — its own name — or why not.
 fn copyable(given: &str) -> Result<(LibPath, String), Reason> {
-    // A copy reads its item: a built-in's spelling is one.
+    // A copy reads its item: a path in the built-in mount is one.
     let path = read_path(given).map_err(reason_of)?;
     // ADR-0400 decision 5: a mount's top, the built-in's included.
     if path.parent().is_none() {
         return Err(reason_of(virtual_root_read_only(Some(&path))));
-    }
-    // ADR-0400 decision 20: a copy takes items of the built-in mount, never a path it does not hold. The mount's name
-    //   is matched in any case on every OS: re-spelled `built-in`, so items given together nest alike everywhere.
-    if let Some(inside) = builtin_rest(&path) {
-        let path = LibPath::parse(&format!("{BUILTIN_MOUNT}/{inside}"))
-            .expect("the built-in mount's name and a path inside it are a library path");
-        let name = match AssetRef::parse(path.as_str()) {
-            Ok(AssetRef::BuiltIn(id)) => builtin_file_name(id).to_owned(),
-            _ if !builtins_in(inside).is_empty() => path.file_name().to_owned(),
-            _ => return Err(not_found_reason(path.as_str())),
-        };
-        return Ok((path, name));
     }
     // ADR-0320: a path under `.trash` is a dot name.
     if !admits_inside(&path) {
@@ -5048,22 +4903,6 @@ fn copyable(given: &str) -> Result<(LibPath, String), Reason> {
     }
     let name = path.file_name().to_owned();
     Ok((path, name))
-}
-
-/// The built-ins directly in the built-in mount's virtual folder `inside` (its path inside the mount, matched exactly);
-/// none = no such folder.
-// ADR-0400 decision 20
-fn builtins_in(inside: &str) -> Vec<BuiltinId> {
-    BuiltinId::ALL
-        .into_iter()
-        .filter(|id| id.id().rsplit_once('/').map(|(folder, _)| folder) == Some(inside))
-        .collect()
-}
-
-/// The name of the built-in `id`'s file (`builtin::file_of`'s last name) — what its copy is named.
-fn builtin_file_name(id: BuiltinId) -> &'static str {
-    let file = file_of(id);
-    file.rsplit_once('/').map_or(file, |(_, name)| name)
 }
 
 /// Sets each target's lone-marker folder from `catalog` (ADR-0339: a file the scan took as a skill's `SKILL.md`, never
@@ -5255,16 +5094,14 @@ fn moved_lists(
     for list in ITEM_LISTS {
         let entries = list_mut(&mut lists, list);
         let before = entries.len();
-        entries.retain(|entry| match &entry.target {
-            AssetRef::Library(path) => !drop.iter().any(|target| target.takes(path)),
-            AssetRef::BuiltIn(_) => true,
+        entries.retain(|entry| {
+            let AssetRef::Library(path) = &entry.target;
+            !drop.iter().any(|target| target.takes(path))
         });
         let mut changed = entries.len() != before;
         for entry in entries.iter_mut() {
-            let new = match &entry.target {
-                AssetRef::Library(path) => mapped(pairs, path),
-                AssetRef::BuiltIn(_) => None,
-            };
+            let AssetRef::Library(path) = &entry.target;
+            let new = mapped(pairs, path);
             if let Some(new) = new {
                 entry.target = AssetRef::Library(new);
                 changed = true;
@@ -5446,9 +5283,9 @@ fn marker_unconfirmed(referrers: &Referrers, plan: &DeletePlan) -> LibraryRefusa
 fn dropped(doc: &crate::format::PresetDoc, targets: &[Target]) -> crate::format::PresetLists {
     let mut lists = as_read(doc);
     for list in ITEM_LISTS {
-        list_mut(&mut lists, list).retain(|entry| match &entry.target {
-            AssetRef::Library(path) => !targets.iter().any(|target| target.takes(path)),
-            AssetRef::BuiltIn(_) => true,
+        list_mut(&mut lists, list).retain(|entry| {
+            let AssetRef::Library(path) = &entry.target;
+            !targets.iter().any(|target| target.takes(path))
         });
     }
     lists
@@ -6472,7 +6309,7 @@ mod tests {
 
         let answer = world.delete(&[
             "library",
-            "built-in/default",
+            "built-in/presets/default.yaml",
             "library/.trash/20261123T081500Z-a1b2c3/old.md",
             "library/d/x.md",
             "library/d",
@@ -6777,7 +6614,7 @@ mod tests {
         assert_eq!(code, DELETE_UNCONFIRMED);
         assert_eq!(
             args["plan"]["new_agent_preset"],
-            json!({ "path": "library/S.yaml", "detach_resets_to": "built-in/default" })
+            json!({ "path": "library/S.yaml", "detach_resets_to": "built-in/presets/default.yaml" })
         );
 
         let answer = world
@@ -11504,56 +11341,34 @@ mod tests {
         assert!(lock(&world.disk.hashes).is_empty(), "no source compare");
     }
 
-    // ADR-0400 decision 20: from the built-in mount a copy takes its items — each its file's name — and `built-in/settings`
-    //   as a folder holding its item's file (the mount's name in any case); `built-in` itself is a mount's top, another
-    //   path there is not found, nothing is copied into it, and a built-in mount that cannot be read refuses.
+    // ADR-0520 decision 1: a copy from the built-in mount is an ordinary copy — each item keeps its own name, a folder is
+    //   copied as a folder; `built-in` itself is a mount's top, another path there is not found, and nothing is copied
+    //   into it.
     #[test]
-    fn a_copy_from_the_builtin_takes_its_items_files_and_the_settings_folder() {
-        let builtin = crate::builtin::tests::full();
+    fn a_copy_from_the_builtin_mount_is_an_ordinary_copy() {
+        let builtin = crate::defaults::fixtures::full();
         let world = World::with_builtin(builtin.path());
         world.scan();
 
         let answer = world.cp(
-            &[
-                "built-in/default",
-                "built-in/priming",
-                "built-in/settings",
-                "Built-In/settings/default",
-            ],
+            &["built-in/presets/default.yaml", "built-in/settings"],
             "library",
             None,
         );
 
-        let to: Vec<String> = answer.items[..3]
+        let to: Vec<String> = answer
+            .items
             .iter()
             .map(|item| done(&item.outcome).to)
             .collect();
-        assert_eq!(
-            to,
-            [
-                "library/default.yaml",
-                "library/priming.md",
-                "library/settings"
-            ]
-        );
-        assert_eq!(
-            answer.items[3].outcome,
-            Outcome::Skipped(Skip::Inside("built-in/settings".to_owned()))
-        );
+        assert_eq!(to, ["library/default.yaml", "library/settings"]);
         assert_eq!(
             world.text("lib/default.yaml"),
-            crate::builtin::tests::DEFAULT_PRESET
+            crate::defaults::fixtures::DEFAULT_PRESET
         );
-        assert_eq!(world.text("lib/priming.md"), crate::builtin::tests::PRIMING);
         assert_eq!(
             world.text("lib/settings/default.yaml"),
-            crate::builtin::tests::DEFAULT_SETTINGS
-        );
-        let answer = world.cp(&["Built-In/settings/default"], "team", None);
-        assert_eq!(done(&answer.items[0].outcome).to, "team/default.yaml");
-        assert_eq!(
-            world.text("lib2/default.yaml"),
-            crate::builtin::tests::DEFAULT_SETTINGS
+            crate::defaults::fixtures::DEFAULT_SETTINGS
         );
         assert_eq!(world.kind("library/default.yaml"), Some(ItemKind::Preset));
         assert_eq!(
@@ -11562,32 +11377,22 @@ mod tests {
         );
         assert!(world.temps("lib").is_empty() && world.temps("lib/settings").is_empty());
 
-        let answer = world.cp(
-            &["built-in", "built-in/nope", "built-in/settings/nope"],
-            "team",
-            None,
-        );
-
+        let answer = world.cp(&["built-in", "built-in/nope"], "team", None);
         let codes: Vec<String> = answer
             .items
             .iter()
             .map(|item| failed_code(&item.outcome))
             .collect();
-        assert_eq!(codes, [VIRTUAL_ROOT_READ_ONLY, NOT_FOUND, NOT_FOUND]);
+        assert_eq!(codes, [VIRTUAL_ROOT_READ_ONLY, NOT_FOUND]);
         for to in ["built-in", "built-in/settings"] {
-            let (code, _) = refused(
-                world
-                    .svc
-                    .copy_items(&["library/priming.md"], to, None, None),
-            );
+            let (code, _) = refused(world.svc.copy_items(
+                &["library/default.yaml"],
+                to,
+                None,
+                None,
+            ));
             assert_eq!(code, MOUNT_READ_ONLY);
         }
-
-        let without = World::new();
-        without.scan();
-        let answer = without.cp(&["built-in/default"], "library", None);
-        assert_eq!(failed_code(&answer.items[0].outcome), LIBRARY_UNAVAILABLE);
-        assert!(!without.there("lib/default.yaml"));
     }
 
     // ADR-0409 decision 14: every copy — on one volume and across volumes — raises the trash waiting count after its copy,
@@ -11780,35 +11585,6 @@ mod tests {
         assert!(world.temps("lib2").is_empty());
     }
 
-    // ADR-0365: a built-in's file is reached from the built-in folder down without following — a folder on the way that
-    //   is a link refuses the item `path-through-link` before anything is stat'ed or copied through it.
-    #[test]
-    fn a_builtin_reached_through_a_link_is_refused_and_nothing_is_copied_through_it() {
-        let builtin = crate::builtin::tests::full();
-        let world = World::with_builtin(builtin.path());
-        world.put("keep/settings/default.yaml", "kind: settings\nversion: 1\n");
-        let settings = builtin.path().join("settings");
-        fs::remove_dir_all(&settings).unwrap();
-        link_dir(&world.at("keep/settings"), &settings).unwrap();
-        lock(&world.links).push(settings);
-        world.scan();
-
-        let item = world.cp(&["built-in/settings/default"], "team", None);
-        let folder = world.cp(&["built-in/settings"], "team", None);
-        let other = world.cp(&["built-in/default"], "team", None);
-
-        assert_eq!(failed_code(&item.items[0].outcome), PATH_THROUGH_LINK);
-        assert_eq!(failed_code(&folder.items[0].outcome), PATH_THROUGH_LINK);
-        assert_eq!(
-            world.disk.copies.load(Ordering::SeqCst),
-            1,
-            "only built-in/default copied"
-        );
-        assert_eq!(done(&other.items[0].outcome).to, "team/default.yaml");
-        assert!(!world.there("lib2/settings"));
-        assert!(world.temps("lib2").is_empty());
-    }
-
     // ADR-0335 decision 7: a destination folder that is missing, a file or a link is answered before anything is copied,
     //   naming the folder — never as the item.
     #[test]
@@ -11838,35 +11614,6 @@ mod tests {
         assert_eq!(world.disk.copies.load(Ordering::SeqCst), 0);
         assert!(!world.there("keep/a.md"));
         assert!(world.temps("lib").is_empty());
-    }
-
-    // ADR-0409: a staging a built-in folder's copy made and could not remove after meeting a link stays, named by its
-    //   virtual and its disk path; one it removed is not named.
-    #[test]
-    fn a_builtin_folder_staging_left_after_links_is_named() {
-        let builtin = crate::builtin::tests::full();
-        let world = World::with_builtin(builtin.path());
-        world.scan();
-        world.disk.links_copy.store(true, Ordering::SeqCst);
-
-        let removed = world.cp(&["built-in/settings"], "library", None);
-
-        let why = failure(&removed.items[0].outcome);
-        assert_eq!(why.code, LINKS_INSIDE);
-        assert_eq!(why.args["links"], json!(["built-in/settings/default"]));
-        assert!(why.args.get("staging").is_none(), "{}", why.args);
-        assert!(world.temps("lib").is_empty());
-
-        world.disk.fail_remove_made.store(true, Ordering::SeqCst);
-        let left = world.cp(&["built-in/settings"], "library", None);
-
-        let why = failure(&left.items[0].outcome);
-        assert_eq!(why.code, LINKS_INSIDE);
-        let disk = PathBuf::from(why.args["staging_disk"].as_str().expect("named"));
-        assert!(disk.is_dir(), "{}", why.args);
-        let name = disk.file_name().unwrap().to_str().unwrap().to_owned();
-        assert_eq!(why.args["staging"], json!(format!("library/{name}")));
-        assert_eq!(world.temps("lib"), [name]);
     }
 
     // ADR-0409 decision 3: a copy into its own folder spelled another way — an alias of the folder that is the same

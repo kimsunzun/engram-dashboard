@@ -452,8 +452,9 @@ pub const FOLDER_LISTING_SKIPPED: &str = "folder-listing-skipped";
 /// How many of [`FOLDER_LISTING_SKIPPED`]'s paths its sentence names; the rest are counted.
 const FOLDER_LISTING_SKIPPED_NAMED: usize = 3;
 
-/// Notice code: a built-in asset could not be read, so the resolution applied an empty stand-in for it. `args` =
-/// `{path, why}` — `path` = the built-in's spelling (`built-in/default`), `why` = why it could not be read.
+/// Notice code: a well-known built-in path (the default preset, the priming, the default settings) could not be used —
+/// missing, unreadable, broken or of another kind — so the resolution went on with nothing from it. `args` =
+/// `{path, why}` — `path` = its spelling (`built-in/presets/default.yaml`), `why` = why it could not be used.
 // ADR-0361
 // ADR-0364
 pub const BUILTIN_UNAVAILABLE: &str = "builtin-unavailable";
@@ -2632,12 +2633,12 @@ mod tests {
     fn the_builtin_unavailable_notice_gives_its_own_wording_and_falls_back_on_another_shape() {
         for (args, text) in [
             (
-                json!({ "path": "built-in/default", "why": "yaml-syntax: bad" }),
-                "Notice: could not read the built-in item built-in/default; applied it with empty content. Reason: yaml-syntax: bad",
+                json!({ "path": "built-in/presets/default.yaml", "why": "yaml-syntax: bad" }),
+                "Notice: could not read the built-in item built-in/presets/default.yaml; applied it with empty content. Reason: yaml-syntax: bad",
             ),
             (
-                json!({ "path": "built-in/priming", "why": "a\nb\u{1b}" }),
-                "Notice: could not read the built-in item built-in/priming; applied it with empty content. Reason: a\\nb\\u{1b}",
+                json!({ "path": "built-in/instructions/priming.md", "why": "a\nb\u{1b}" }),
+                "Notice: could not read the built-in item built-in/instructions/priming.md; applied it with empty content. Reason: a\\nb\\u{1b}",
             ),
         ] {
             let rendered = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
@@ -2645,11 +2646,11 @@ mod tests {
             assert_eq!(rendered, text, "{args}");
         }
         for args in [
-            json!({ "path": "built-in/default" }),
+            json!({ "path": "built-in/presets/default.yaml" }),
             json!({ "why": "no `kind`" }),
-            json!({ "path": "built-in/default", "why": 1 }),
-            json!({ "path": ["built-in/default"], "why": "x" }),
-            json!("built-in/default"),
+            json!({ "path": "built-in/presets/default.yaml", "why": 1 }),
+            json!({ "path": ["built-in/presets/default.yaml"], "why": "x" }),
+            json!("built-in/presets/default.yaml"),
         ] {
             let text = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
             assert!(

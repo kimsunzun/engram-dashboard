@@ -1,5 +1,5 @@
 // An agent target's edits of its Presets area (PRD R31 · R32 · SD21 · SD22 · E3): "+" and "⇐" attach presets (`agent.attachPreset`,
-//   after the selected attached row, else at the end), × detaches (`agent.detachPreset`; `built-in/default` is asked first —
+//   after the selected attached row, else at the end), × detaches (`agent.detachPreset`; `built-in/presets/default.yaml` is asked first —
 //   ADR-0498 d2), ⋮⋮ and Alt+↑ / Alt+↓ reorder (`agent.reorderPresets` with the `base_rev` of the view at the move's turn), and a
 //   not-found row's [Relink] re-points it (`library.relink`). Each is one bus command applied at once — the LLM's command too.
 // Each but the relink answers the agent's new view: it goes into the shared cache (`putAgentPresetsView`) — every view of that agent
@@ -83,7 +83,7 @@ type Step<T> = (now: AgentPresetsOk) => Promise<{ view: AgentPresetsOk; refocus:
 
 type Sent<T> = { ok: true; value: T } | { ok: false; line: string | null }
 
-/** The paths of the Presets area in order — `built-in/default` first while the Default slot is on. */
+/** The paths of the Presets area in order — `built-in/presets/default.yaml` first while the Default slot is on. */
 function topPaths(view: AgentPresetsOk): string[] {
   return [...(view.default_preset ? [BUILT_IN_DEFAULT] : []), ...view.presets]
 }
@@ -378,7 +378,7 @@ export function useAgentPresetEdits({
     )
   }
 
-  // What "+" dims as already there (`built-in/default` while the Default slot is on), and the insertion point: the selected row when
+  // What "+" dims as already there (`built-in/presets/default.yaml` while the Default slot is on), and the insertion point: the selected row when
   //   it is an attached preset still there.
   const view = read
   const presets = view ? [...(view.default_preset ? [BUILT_IN_DEFAULT] : []), ...view.presets] : null

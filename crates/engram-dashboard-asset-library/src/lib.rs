@@ -42,8 +42,8 @@
 //! folder, a mount's folder itself and its ancestors (`mounts::overlap`, and the detail reads' containment check, which
 //! canonicalizes the mount's folder before it resolves anything below it — `detail.rs`, ADR-0492) — goes through
 //! [`folder::BoundedIo`], never under the library lock — except a rename's one bounded stat of a mount folder whose file
-//! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-ins
-//! (`Builtins::new`), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
+//! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-in copy's
+//! sync (`defaults.rs`, run by the daemon), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
 //! folder a mount command's `create` or the first start creates, and the `.git/info/exclude` line of a mount's `.trash`
 //! ([`LibraryService::exclude_trash`] — a job of the service's spawner, holding no library lock) use std `fs`.
 //!
@@ -52,13 +52,14 @@
 //! The library is one virtual root whose top holds named mounts, each mapped to a folder (`mounts.rs` — ADR-0396 ·
 //! ADR-0400). Every path the service takes, keeps or answers is virtual (`<mount>/…`); it is joined to a mount's folder
 //! only at the disk boundary, through `mounts.rs`, and a path whose first name names no registered mount reads as
-//! absent. The built-in mount `built-in` is always present and read-only: `list`, `folders` and `read` answer it from the
-//! built-ins (`builtin.rs`), never from the catalog or a walk — only `read`'s optional file text reads the built-in's
-//! file in the built-in folder (`detail.rs`) — and a write into it refuses [`MOUNT_READ_ONLY`]
-//! (ADR-0400 decision 20). A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
+//! absent. The built-in mount `built-in` maps to the editable copy of the shipped originals, which the daemon syncs
+//! before [`LibraryService::new`] (`defaults.rs` — ADR-0515); it is in the mount table after the registered mounts,
+//! scanned into the catalog and read like any of them, never stored in `library.json`, and keeps its reserved name
+//! (ADR-0520 decision 1); a write into it refuses [`MOUNT_READ_ONLY`] (ADR-0400 decision 20). The paths other features
+//! look up there are [`path::WellKnown`]. A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
 //! `read_states` — ADR-0400 decision 19); what it stats or reads ahead of resolving follows references by the
 //! resolution's own tag rule (`resolve::TagRule`). The mount list is persisted in `library.json` (`config.rs` — ADR-0375 ·
-//! ADR-0376), read by the daemon before [`LibraryService::new`]; `new` does no disk work beyond the built-ins. The
+//! ADR-0376), read by the daemon before [`LibraryService::new`]; `new` does no disk work. The
 //! mount commands ([`LibraryService::add_mount`] · [`LibraryService::remove_mount`] ·
 //! [`LibraryService::relocate_mount`] · [`LibraryService::rename_mount`]) and [`LibraryService::first_start`] are the
 //! only writers of the setting. Add and
@@ -145,13 +146,13 @@
 //! a plan confirmation; across volumes — found by a volume probe — a staged copy made before the ticket and checked
 //! again in the hold, the original then into its own mount's trash), and copy (every copy, one inside a mount too, staged
 //! before the ticket the same way and placed in the hold by the no-replace rename — into its own folder as ` - Copy` —,
-//! a staging that does not take its place into the trash, the copy walked into the catalog after the hold; from the
-//! built-in mount its items) — each one `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
+//! a staging that does not take its place into the trash, the copy walked into the catalog after the hold) — each one
+//! `change_held_at` hold, with the trash lock when it may touch `.trash`. The rules
 //! are in its header.
 //!
 //! ## Detail reads
 //!
-//! `read` answers an item's row, references, excerpt and settings fields from the catalog (or the built-ins) with no
+//! `read` answers an item's row, references, excerpt and settings fields from the catalog with no
 //! disk read. Asked for `text`, it also reads the item's file after the library lock is released, and
 //! [`LibraryService::skill_members`] · [`LibraryService::skill_member`] list and preview a skill folder's files — all
 //! in `detail.rs`, through the store's containment check, which the app's re-check before an OS open shares, against
@@ -187,10 +188,10 @@
 
 pub mod agent_edit;
 pub mod backends;
-pub mod builtin;
 pub mod catalog;
 pub mod config;
 pub mod create;
+pub mod defaults;
 pub mod detail;
 pub mod edit;
 pub mod excerpt;
@@ -217,9 +218,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::SystemTime;
 
-use engram_dashboard_agent::launch::{
-    backend_word, escape_controls, BlockReason, Reason, BUILTIN_UNAVAILABLE,
-};
+use engram_dashboard_agent::launch::{backend_word, escape_controls, BlockReason, Reason};
 use engram_dashboard_agent::profile::{
     AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
 };
@@ -230,8 +229,6 @@ use engram_dashboard_platform::fs::{normalize_folder, path_key, same_path, PathK
 use serde_json::json;
 
 use crate::backends::Backends;
-use crate::builtin::file_of;
-use crate::builtin::Builtins;
 use crate::catalog::{
     key, list_marker_folders, preset_refs, within, Catalog, Item, ItemContent, ItemKind, ScanItem,
     ScanResult,
@@ -247,11 +244,11 @@ pub use crate::gate::{
 };
 use crate::gate::{Gate, MountChange, Tags};
 use crate::mounts::{
-    builtin_rest, in_builtin, is_builtin, overlap, overlapping, virtual_path, DiskProbe, Mount,
-    MountName, MountNameError, MountPath, Mounts, BUILTIN_MOUNT,
+    is_builtin, overlap, overlapping, virtual_path, DiskProbe, Mount, MountName, MountNameError,
+    MountPath, Mounts, BUILTIN_MOUNT,
 };
-use crate::path::{AssetRef, BuiltinId, LibPath, PathError};
-use crate::refs::{closure_by, default_slot_count, reference_count, referrers_of};
+use crate::path::{AssetRef, LibPath, PathError, WellKnown};
+use crate::refs::{closure_by, reference_count, referrers_of};
 use crate::resolve::{
     resolve, CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target,
 };
@@ -429,7 +426,10 @@ pub struct LibraryValues {
     /// The root generation this run starts at — drawn by the daemon at random below 2^52, so a generation kept from an
     /// earlier run does not match; compared only for equality (ADR-0381).
     pub root_generation_base: u64,
-    /// The built-in assets folder (`builtin::Builtins`) — read once by `new`; `None` = there is none.
+    /// The built-in mount's folder — the editable copy the daemon syncs before `new` (`defaults::sync`); `None` = the
+    /// service has no built-in mount.
+    // ADR-0515
+    // ADR-0520 decision 1
     pub builtin_dir: Option<PathBuf>,
     /// The volatile launch folder — written by the launch materials (step-7 P9).
     pub launch_root: PathBuf,
@@ -454,7 +454,6 @@ pub struct LibraryService {
     store: Arc<dyn LibraryStore>,
     io: BoundedIo,
     gate: Arc<Gate>,
-    builtins: Builtins,
     config: ConfigFile,
     /// Serializes the mount commands and the first start, each across its change and its save (module header).
     mount_change: Mutex<()>,
@@ -531,14 +530,13 @@ pub struct LibraryStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountRow {
     pub name: String,
-    /// The folder it maps to — the built-in's: the install's built-in folder, empty when there is none.
+    /// The folder it maps to — the built-in's: its editable copy.
     pub folder: PathBuf,
     /// Its folder is the default place — stored as `"default"`.
     pub default: bool,
     /// The built-in mount `built-in`.
     pub builtin: bool,
-    /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it); the built-in's as read at
-    /// start.
+    /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it).
     pub state: MountState,
 }
 
@@ -600,11 +598,10 @@ pub enum FirstStart {
 /// The answer of [`LibraryService::folders`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldersAnswer {
-    /// Every mount's top (the built-in `built-in` included), then every folder of the mounts that can be read and the
-    /// built-in's virtual folders, by path; a skill folder and a hook folder are marked.
+    /// Every mount's top (the built-in `built-in` included), then every folder of the mounts that can be read, by path;
+    /// a skill folder and a hook folder are marked.
     pub folders: Vec<FolderNode>,
-    /// The mounts that cannot be read: a library mount's folders were left out; the built-in mount keeps its virtual
-    /// folders.
+    /// The mounts that cannot be read — their folders were left out.
     // ADR-0400 decision 6
     pub unavailable: Vec<UnavailableMount>,
 }
@@ -621,11 +618,11 @@ pub struct FolderNode {
     pub mount_state: Option<MountState>,
 }
 
-/// A mount a whole-tree answer names because its items cannot be read, with the state it was last seen in — a library
-/// mount (its items left out) or the built-in mount `built-in` with no built-in folder (its rows stay, as stand-ins).
+/// A mount a whole-tree answer names because its items cannot be read, with the state it was last seen in (its items
+/// left out).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnavailableMount {
-    /// The mount's name — [`BUILTIN_MOUNT`] for the built-in, which no [`MountName`] can hold.
+    /// The mount's name — [`BUILTIN_MOUNT`] for the built-in.
     pub mount: String,
     pub state: MountState,
 }
@@ -635,7 +632,7 @@ pub struct UnavailableMount {
 pub struct ReadAnswer {
     /// Kind, name, state, description and reference count as `list` shows it.
     pub row: ListRow,
-    /// The item on disk in its mount's folder; a built-in's file in the built-in folder.
+    /// The item on disk in its mount's folder.
     pub absolute: PathBuf,
     /// Presets that list it.
     pub presets_direct: Vec<String>,
@@ -673,13 +670,12 @@ struct Want {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListAnswer {
     pub folder: Option<LibPath>,
-    /// The items directly in the folder, by path — a skill folder is an item (kind = skill), a built-in is an item of
-    /// the mount `built-in`; with a query, every matching item below it.
+    /// The items directly in the folder, by path — a skill folder is an item (kind = skill); with a query, every
+    /// matching item below it.
     pub rows: Vec<ListRow>,
     /// The plain folders directly in the folder (not skill folders), by path; none with a query.
     pub folders: Vec<FolderRow>,
-    /// With a query and no folder: the mounts that cannot be read — a library mount's items were left out; the
-    /// built-in mount's rows stay, as stand-ins.
+    /// With a query and no folder: the mounts that cannot be read — their items were left out.
     // ADR-0400 decision 6
     pub unavailable: Vec<UnavailableMount>,
 }
@@ -731,7 +727,7 @@ pub struct ListRow {
     /// `None` = it reads.
     pub state: Option<Reason>,
     /// Presets that reach it, agents that attach it and "Preset attached to new agents" naming it
-    /// (`refs::reference_count`); a built-in's: the agents with the Default slot on for `built-in/default`.
+    /// (`refs::reference_count`) — the default preset's also the agents whose Default slot is on.
     pub references: usize,
     /// An instruction's excerpt, a skill's description, a preset's or settings asset's `description`; else empty.
     pub description: String,
@@ -767,19 +763,22 @@ enum Observed {
 }
 
 impl LibraryService {
-    /// `io` bounds every folder operation outside the library and spawns the service's jobs (short merge jobs and the boot scan). The built-ins
-    /// are read here, once.
+    /// `io` bounds every folder operation outside the library and spawns the service's jobs (short merge jobs and the boot scan).
     pub fn new(values: LibraryValues, store: Arc<dyn LibraryStore>, io: BoundedIo) -> Self {
-        let mounts = ConfigFile::initial_mounts(&values.config, &values.default_root);
+        let mut mounts = ConfigFile::initial_mounts(&values.config, &values.default_root);
+        // ADR-0520 decision 1: the built-in mount is a mount like the registered ones, after them.
+        if let Some(folder) = &values.builtin_dir {
+            mounts
+                .push(Mount::builtin(folder.clone()))
+                .expect("no registered mount takes the built-in's reserved name");
+        }
         let gate = Arc::new(Gate::new(mounts, values.root_generation_base));
-        let builtins = Builtins::new(values.builtin_dir.as_deref(), &*values.backends);
         let config = ConfigFile::new(&values.config);
         LibraryService {
             values,
             store,
             io,
             gate,
-            builtins,
             config,
             mount_change: Mutex::new(()),
             overlapping: Mutex::new(Vec::new()),
@@ -809,13 +808,6 @@ impl LibraryService {
         if self.profile_edit.set(port).is_err() {
             tracing::warn!("profile-edit port already plugged; second plug ignored");
         }
-    }
-
-    /// The built-in priming text read when the service was made — what a launch whose plan includes the priming merges
-    /// in first. Empty for its stand-in; then no plan includes it, and the launch check tells `builtin-unavailable` when
-    /// the preset reaches `built-in/priming` (a preset that does not list it includes no priming and tells nothing).
-    pub fn builtin_priming_text(&self) -> &str {
-        self.builtins.priming_text()
     }
 
     /// One library preset on its own (the edit area — no agent: everything is shown, no format verdict), after the
@@ -869,7 +861,7 @@ impl LibraryService {
     /// [`LibraryService::resolve_wants`] with `draft` standing in for the catalog item at its path (`preset.check`)
     /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that resolves.
     /// `library` = the computation reads library items; `false` skips the first-scan entrance and the mount stats and
-    /// takes every mount as usable (only built-ins and `draft` are looked up).
+    /// takes every mount as usable (only `draft` is looked up).
     pub(crate) fn resolve_over<R>(
         &self,
         wants: &[&Want],
@@ -883,11 +875,17 @@ impl LibraryService {
             Ok(())
         };
         let backends = &*self.values.backends;
+        // The Default slot's preset is reached like an attached one: its mount and those it reaches are stat'ed too.
+        let default = AssetRef::Library(WellKnown::DefaultPreset.path());
         let attached: Vec<(TagRule, &AssetRef)> = wants
             .iter()
             .flat_map(|want| {
                 let rule = TagRule::of(backends, want.backend.as_deref(), want.mode);
-                want.presets.iter().map(move |preset| (rule, preset))
+                want.default_preset
+                    .then_some(&default)
+                    .into_iter()
+                    .chain(&want.presets)
+                    .map(move |preset| (rule, preset))
             })
             .collect();
         let reached = match library {
@@ -908,7 +906,6 @@ impl LibraryService {
             let catalog = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
             let overlaid = draft.map(|draft| draft.over(&catalog));
             let lookup: &dyn Lookup = match &overlaid {
@@ -1220,18 +1217,13 @@ impl LibraryService {
 
     /// [`LibraryService::list`] through `filter`: with a query, the matching items below `folder` and no folder
     /// lines; rows outside `filter.kinds` dropped. A folder at or below a link still answers its one
-    /// [`PATH_THROUGH_LINK`] row, unfiltered — it describes the folder asked for, not an item. A folder in the built-in
-    /// mount answers from the built-ins, with no first-scan entrance ([`LibraryService::builtin_answer`]).
+    /// [`PATH_THROUGH_LINK`] row, unfiltered — it describes the folder asked for, not an item.
     // ADR-0386
-    // ADR-0400 decision 20
     pub fn list_with(
         &self,
         folder: Option<&LibPath>,
         filter: &ListFilter,
     ) -> Result<ListAnswer, Reason> {
-        if let Some(folder) = folder.filter(|folder| in_builtin(folder)) {
-            return Ok(self.builtin_answer(folder, filter));
-        }
         self.first_scan_join().map_err(|why| Reason {
             code: LIBRARY_UNAVAILABLE.to_owned(),
             args: json!({ "message": why }),
@@ -1278,14 +1270,8 @@ impl LibraryService {
     /// walking (ADR-0324 decision 7). Before the first scan is raised a folder refresh passes through a full scan
     /// (decision 6): it joins a queued one or runs its own and takes its share; if a full scan is already walking, it
     /// waits for it and then scans its folder like any refresh — or, when what it waited for failed, goes through a full
-    /// scan once more. A folder in the built-in mount is not scanned — its files
-    /// are read once at start — and answers that as its one error, with nothing walked (ADR-0400 decision 20).
+    /// scan once more.
     pub fn refresh(&self, folder: Option<&LibPath>) -> RefreshReport {
-        if folder.is_some_and(in_builtin) {
-            return failed(
-                "the built-in mount is not scanned: its files are read once at start".to_owned(),
-            );
-        }
         match self.gate.refresh(
             folder,
             &|mounts| self.scan_stats(mounts),
@@ -1524,7 +1510,7 @@ impl LibraryService {
     }
 
     /// Every mount now — the registered ones in list order, then the built-in `built-in` — with `library.json`'s state
-    /// and the root generation. The registered mounts' folders are stat'ed in one batch on one read budget outside every
+    /// and the root generation. Their folders are stat'ed in one batch on one read budget outside every
     /// lock (a mount held as overlapping answers that); they and the root generation are read in one read lock.
     // ADR-0400 decision 7
     pub fn status(&self) -> LibraryStatus {
@@ -1533,24 +1519,17 @@ impl LibraryService {
             (mounts, self.gate.numbers().root)
         });
         let statuses = self.stat_mount_list(&self.io.begin_read(), &mounts);
-        let mut rows: Vec<MountRow> = mounts
+        let rows: Vec<MountRow> = mounts
             .into_iter()
             .zip(statuses)
             .map(|(mount, status)| MountRow {
                 name: mount.name.as_str().to_owned(),
-                default: self.is_default_place(&mount.folder),
+                default: !mount.is_builtin() && self.is_default_place(&mount.folder),
+                builtin: mount.is_builtin(),
                 folder: mount.folder,
-                builtin: false,
                 state: MountState::of(&status),
             })
             .collect();
-        rows.push(MountRow {
-            name: BUILTIN_MOUNT.to_owned(),
-            folder: self.values.builtin_dir.clone().unwrap_or_default(),
-            default: false,
-            builtin: true,
-            state: self.builtin_mount_state(),
-        });
         let (_, config) = self.config.view();
         LibraryStatus {
             daemon_id: self.values.daemon_id.clone(),
@@ -1947,7 +1926,7 @@ impl LibraryService {
         let settings: Vec<MountSetting> = self.gate.with_read(|state| {
             state
                 .mounts
-                .iter()
+                .registered()
                 .map(|mount| MountSetting {
                     name: mount.name.clone(),
                     place: match self.is_default_place(&mount.folder) {
@@ -2137,12 +2116,12 @@ impl LibraryService {
         lock(&self.mount_change)
     }
 
-    /// The whole folder tree, by path: each registered mount's top with its last known state (no fresh stat) and the
-    /// built-in mount `built-in` (always `Ok`), every folder the catalog holds plus every skill and hook folder of the mounts
-    /// that can be read, and the built-in's virtual folders; a skill folder and a hook folder are marked.
+    /// The whole folder tree, by path: each mount's top with its last known state (no fresh stat), the built-in mount
+    /// `built-in` included, and every folder the catalog holds plus every skill and hook folder of the mounts that can be
+    /// read; a skill folder and a hook folder are marked.
     /// The mounts that cannot be read are named in `unavailable` and their folders left out — the answer is partial,
     /// never a refusal for them (ADR-0400 decision 6). After the first-scan entrance (its failure `Unavailable` ·
-    /// [`LIBRARY_UNAVAILABLE`]), under one read lock; with no mount registered the tree is empty.
+    /// [`LIBRARY_UNAVAILABLE`]), under one read lock; with no mount the tree is empty.
     pub fn folders(&self) -> Result<FoldersAnswer, LibraryRefusal> {
         self.first_scan_join()
             .map_err(LibraryRefusal::unavailable)?;
@@ -2187,25 +2166,10 @@ impl LibraryService {
                         mount_state: None,
                     }),
             );
-            // ADR-0400 decision 20: the built-in mount is always present, with its virtual folders.
-            folders.push(FolderNode {
-                path: BUILTIN_MOUNT.to_owned(),
-                name: BUILTIN_MOUNT.to_owned(),
-                skill: false,
-                hook: false,
-                mount_state: Some(self.builtin_mount_state()),
-            });
-            folders.extend(builtin_folders().into_iter().map(|folder| FolderNode {
-                path: folder.as_str().to_owned(),
-                name: folder.file_name().to_owned(),
-                skill: false,
-                hook: false,
-                mount_state: None,
-            }));
             folders.sort_by(|a, b| a.path.cmp(&b.path));
             FoldersAnswer {
                 folders,
-                unavailable: self.whole_tree_unavailable(state),
+                unavailable: unavailable_mounts(state),
             }
         }))
     }
@@ -2214,8 +2178,7 @@ impl LibraryService {
     /// directly and indirectly, an instruction's excerpt and a settings asset's raw-field names — no disk read unless
     /// `text` asks for the file's text and open resolution (`detail.rs`), read after the library lock is released. After
     /// the first-scan entrance (its failure `Unavailable` · [`LIBRARY_UNAVAILABLE`]); a path the catalog does not hold,
-    /// or whose mount is not registered, `NotFound` · `not-found`; the text read's own refusals (`detail.rs`). A
-    /// built-in answers from the built-ins with no entrance ([`LibraryService::read_builtin`]).
+    /// or whose mount is not registered, `NotFound` · `not-found`; the text read's own refusals (`detail.rs`).
     pub fn read(&self, path: &LibPath, text: bool) -> Result<ReadAnswer, LibraryRefusal> {
         let not_found = || {
             LibraryRefusal::new(
@@ -2227,12 +2190,6 @@ impl LibraryService {
         // ADR-0400 decision 4: a mount's top is not an item, whatever its mount's state.
         if path.parent().is_none() {
             return Err(not_found());
-        }
-        if in_builtin(path) {
-            return match AssetRef::parse(path.as_str()) {
-                Ok(AssetRef::BuiltIn(id)) => self.read_builtin(id, text),
-                _ => Err(not_found()),
-            };
         }
         self.first_scan_join()
             .map_err(LibraryRefusal::unavailable)?;
@@ -2492,7 +2449,7 @@ impl LibraryService {
             }
         };
         // The references are counted only for the rows kept — each count reads the registry.
-        let mut rows: Vec<ListRow> = items
+        let rows: Vec<ListRow> = items
             .into_iter()
             .map(|item| (item, row(item, 0)))
             .filter(|(_, row)| filter.keeps(row, query.as_deref()))
@@ -2501,11 +2458,6 @@ impl LibraryService {
                 row
             })
             .collect();
-        // ADR-0400 decision 20: a search of the whole tree searches the built-in mount too.
-        if let (Some(_), None) = (&query, folder) {
-            rows.extend(self.builtin_rows(None, filter));
-            rows.sort_by(|a, b| a.path.cmp(&b.path));
-        }
         let folders = match (&query, folder) {
             (Some(_), _) => Vec::new(),
             (None, None) => {
@@ -2516,12 +2468,6 @@ impl LibraryService {
                         mount_state: Some(seen.shown()),
                     })
                     .collect();
-                // ADR-0400 decision 20: the built-in mount is always present.
-                tops.push(FolderRow {
-                    path: BUILTIN_MOUNT.to_owned(),
-                    name: BUILTIN_MOUNT.to_owned(),
-                    mount_state: Some(self.builtin_mount_state()),
-                });
                 tops.sort_by(|a, b| a.path.cmp(&b.path));
                 tops
             }
@@ -2545,7 +2491,7 @@ impl LibraryService {
             }
         };
         let unavailable = match (&query, folder) {
-            (Some(_), None) => self.whole_tree_unavailable(state),
+            (Some(_), None) => unavailable_mounts(state),
             _ => Vec::new(),
         };
         ListAnswer {
@@ -2555,220 +2501,6 @@ impl LibraryService {
             unavailable,
         }
     }
-
-    /// The built-in mount's state, judged from the built-ins read once at start ([`Builtins::folder_unreadable`]):
-    /// unreadable when the run has no built-in folder or not one built-in file in it could be read — `read` of a
-    /// built-in then refuses — else `Ok`. Its `list` / `folders` row and a whole-tree read's `unavailable` carry it;
-    /// its item rows stay, as stand-ins with their `builtin-unavailable` state.
-    // ADR-0400 decision 20
-    fn builtin_mount_state(&self) -> MountState {
-        match self.builtins.folder_unreadable() {
-            None => MountState::Ok,
-            Some(why) => MountState::Unreadable {
-                why: why.to_owned(),
-            },
-        }
-    }
-
-    /// A whole-tree read's `unavailable`: the library mounts that cannot be read ([`unavailable_mounts`]) and the
-    /// built-in mount when it cannot be ([`LibraryService::builtin_mount_state`]), by name.
-    fn whole_tree_unavailable(&self, state: &State) -> Vec<UnavailableMount> {
-        let mut unavailable = unavailable_mounts(state);
-        if let state @ MountState::Unreadable { .. } = self.builtin_mount_state() {
-            unavailable.push(UnavailableMount {
-                mount: BUILTIN_MOUNT.to_owned(),
-                state,
-            });
-            unavailable.sort_by(|a, b| a.mount.cmp(&b.mount));
-        }
-        unavailable
-    }
-
-    /// The list answer of `folder` in the built-in mount (ADR-0400 decision 20): the built-ins directly in it — with a
-    /// query, every matching one below it — kept by `filter`, and its virtual folders directly in it (none with a
-    /// query). Its mount segment is matched as [`builtin_rest`] matches it, what follows exactly — the rule `read`
-    /// uses. A folder that holds no built-in answers nothing.
-    fn builtin_answer(&self, folder: &LibPath, filter: &ListFilter) -> ListAnswer {
-        let inside = builtin_rest(folder).unwrap_or_default();
-        let folders = match filter.query {
-            Some(_) => Vec::new(),
-            None => builtin_folders()
-                .into_iter()
-                .filter(|sub| builtin_rest(sub).map(parent_of) == Some(inside))
-                .map(|sub| FolderRow {
-                    path: sub.as_str().to_owned(),
-                    name: sub.file_name().to_owned(),
-                    mount_state: None,
-                })
-                .collect(),
-        };
-        ListAnswer {
-            folder: Some(folder.clone()),
-            rows: self.builtin_rows(Some(inside), filter),
-            folders,
-            unavailable: Vec::new(),
-        }
-    }
-
-    /// The rows of the built-ins directly in the built-in mount's folder `inside` (its path inside the mount, `""` =
-    /// its top; `None` = the virtual root: none) — with a query, of every built-in strictly below it that matches, as a
-    /// library folder answers — kept by `filter`, by path. `inside` is matched exactly, as `read` matches an id.
-    fn builtin_rows(&self, inside: Option<&str>, filter: &ListFilter) -> Vec<ListRow> {
-        let query = filter.query.as_deref().map(str::to_lowercase);
-        BuiltinId::ALL
-            .into_iter()
-            .filter(|id| {
-                let id = id.id();
-                match (&query, inside) {
-                    (None, None) => false,
-                    (None, Some(inside)) => parent_of(id) == inside,
-                    (Some(_), None) => true,
-                    (Some(_), Some(inside)) => {
-                        inside.is_empty()
-                            || id
-                                .strip_prefix(inside)
-                                .is_some_and(|tail| tail.starts_with('/'))
-                    }
-                }
-            })
-            .map(|id| self.builtin_row(id))
-            .filter(|row| filter.keeps(row, query.as_deref()))
-            .collect()
-    }
-
-    /// The row of the built-in `id`: named by the last name of its path, its `description` (the priming: its
-    /// excerpt), a stand-in's `builtin-unavailable` reason as its state, and as references the agents whose Default
-    /// slot is on for the built-in preset ([`default_slot_count`]); a library preset that lists a built-in is not
-    /// counted — the catalog indexes library references only.
-    // ADR-0386
-    // ADR-0400 decision 20
-    fn builtin_row(&self, id: BuiltinId) -> ListRow {
-        let view = self.builtins.view(id);
-        let path = id.path();
-        let description = match view.content {
-            ItemContent::Preset { doc, .. } => doc.description.clone().unwrap_or_default(),
-            ItemContent::Settings { doc, .. } => doc.description.clone().unwrap_or_default(),
-            ItemContent::Instruction { excerpt } => excerpt.clone(),
-            _ => String::new(),
-        };
-        let state = view.stand_in.map(|why| Reason {
-            code: BUILTIN_UNAVAILABLE.to_owned(),
-            args: json!({ "path": path.as_str(), "why": why }),
-            line: None,
-        });
-        let references = match id {
-            BuiltinId::DefaultPreset => default_slot_count(&self.values.registry),
-            BuiltinId::Priming | BuiltinId::DefaultSettings => 0,
-        };
-        ListRow {
-            path: path.as_str().to_owned(),
-            kind: view.kind.clone(),
-            name: path.file_name().to_owned(),
-            state,
-            references,
-            description,
-        }
-    }
-
-    /// The built-in folder when the built-in mount can be read ([`LibraryService::builtin_mount_state`]) — what a read
-    /// or a copy of a built-in reads; else `Unavailable` · [`LIBRARY_UNAVAILABLE`] `{mount, message}`.
-    // ADR-0400 decision 20
-    pub(crate) fn builtin_folder(&self) -> Result<&PathBuf, LibraryRefusal> {
-        let state = self.builtin_mount_state();
-        match (&state, &self.values.builtin_dir) {
-            (MountState::Ok, Some(dir)) => Ok(dir),
-            _ => {
-                let why = state.why();
-                Err(LibraryRefusal::new(
-                    RefusalClass::Unavailable,
-                    LIBRARY_UNAVAILABLE,
-                    json!({
-                        "mount": BUILTIN_MOUNT,
-                        "message": format!("the library mount {BUILTIN_MOUNT} cannot be read: {why}"),
-                    }),
-                ))
-            }
-        }
-    }
-
-    /// `library.read` of the built-in `id`: its row, its file in the built-in folder (`<builtin>\presets\default.yaml`
-    /// — where it was read from, or would have been for a stand-in), the agents whose Default slot is on for the
-    /// built-in preset, the priming's excerpt and the settings' raw-field names; asked for, its file's text and open
-    /// resolution in the built-in folder (`detail.rs`). A built-in mount that cannot be read
-    /// ([`LibraryService::builtin_mount_state`]) refuses `Unavailable` · [`LIBRARY_UNAVAILABLE`] `{mount, message}`.
-    // ADR-0400 decision 20
-    fn read_builtin(&self, id: BuiltinId, text: bool) -> Result<ReadAnswer, LibraryRefusal> {
-        let dir = self.builtin_folder()?;
-        let view = self.builtins.view(id);
-        let mut agents_direct: Vec<AgentId> = match id {
-            BuiltinId::DefaultPreset => self
-                .values
-                .registry
-                .attachments()
-                .into_iter()
-                .filter(|(_, attached)| attached.default_preset)
-                .map(|(agent, _)| agent)
-                .collect(),
-            BuiltinId::Priming | BuiltinId::DefaultSettings => Vec::new(),
-        };
-        agents_direct.sort_unstable();
-        let (excerpt, settings_fields) = match view.content {
-            ItemContent::Instruction { excerpt } => (Some(excerpt.clone()), Vec::new()),
-            ItemContent::Settings { doc, .. } => (
-                None,
-                doc.raw.iter().map(|field| field.name.clone()).collect(),
-            ),
-            _ => (None, Vec::new()),
-        };
-        let mut answer = ReadAnswer {
-            row: self.builtin_row(id),
-            absolute: file_of(id)
-                .split('/')
-                .fold(dir.clone(), |at, name| at.join(name)),
-            presets_direct: Vec::new(),
-            presets_indirect: Vec::new(),
-            agents_direct,
-            agents_indirect: Vec::new(),
-            new_agent_preset: false,
-            excerpt,
-            settings_fields,
-            text: None,
-            open: None,
-        };
-        if text {
-            let target = FileTarget {
-                path: id.path(),
-                mount: BUILTIN_MOUNT.to_owned(),
-                root: dir.clone(),
-                rel: MountPath::parse(file_of(id))
-                    .expect("a built-in's file is a path in its folder"),
-                parse: Parse::of(view.kind, &id.path()),
-            };
-            let (text, open) = self.read_target(&target)?;
-            answer.text = Some(text);
-            answer.open = Some(open);
-        }
-        Ok(answer)
-    }
-}
-
-/// The parent of a path inside the built-in mount (`""` = the mount's top).
-fn parent_of(inside: &str) -> &str {
-    inside.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-/// The built-in mount's virtual folders below its top (`built-in/settings`), each once, by path — the folders the
-/// built-ins' paths lie in.
-// ADR-0400 decision 20
-fn builtin_folders() -> Vec<LibPath> {
-    let mut folders: Vec<LibPath> = BuiltinId::ALL
-        .into_iter()
-        .filter_map(|id| id.path().parent())
-        .filter(|folder| folder.parent().is_some())
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
 }
 
 /// The refusal of a write into the built-in mount — `Conflict` · [`MOUNT_READ_ONLY`] (`args` = `{mount, path}`).
@@ -2824,7 +2556,7 @@ fn mount_rows(state: &State) -> impl Iterator<Item = (LibPath, MountSeen)> + '_ 
 
 /// The registered mounts whose items cannot be read, by name, with the state a reader is told.
 // ADR-0400 decision 6
-fn unavailable_mounts(state: &State) -> Vec<UnavailableMount> {
+pub(crate) fn unavailable_mounts(state: &State) -> Vec<UnavailableMount> {
     let mut unavailable: Vec<UnavailableMount> = state
         .mounts
         .iter()
@@ -2856,13 +2588,11 @@ pub(crate) fn reached_mounts(
     let mut seen = std::collections::HashSet::new();
     let mut reached = Vec::new();
     for (rule, preset) in attached {
-        let AssetRef::Library(path) = preset else {
-            continue;
-        };
+        let AssetRef::Library(path) = preset;
         let refs = closure_by(catalog, path, |doc| rule.refs(doc));
-        let paths = std::iter::once(path).chain(refs.iter().filter_map(|r| match r {
-            AssetRef::Library(path) => Some(path),
-            AssetRef::BuiltIn(_) => None,
+        let paths = std::iter::once(path).chain(refs.iter().map(|r| {
+            let AssetRef::Library(path) = r;
+            path
         }));
         for path in paths {
             if let Some((mount, _)) = mounts.locate(path) {
@@ -3194,7 +2924,9 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use engram_dashboard_agent::launch::{LaunchKitSource, CODEX_TERMINAL_OMITTED};
+    use engram_dashboard_agent::launch::{
+        LaunchKitSource, BUILTIN_UNAVAILABLE, CODEX_TERMINAL_OMITTED,
+    };
     use engram_dashboard_agent::library_commands::LibraryCommandHost;
     use engram_dashboard_agent::profile::{
         AgentProfile, AttachedPreset, ProfileStore, StoreError, StoredProfiles,
@@ -3207,7 +2939,6 @@ mod tests {
     use crate::folder::{
         FolderListing, FolderOps, LaunchWaits, SettledSpawn, Spawn, ThreadSpawn, IO_LIMIT, LIST_CAP,
     };
-    use crate::path::BuiltinId;
     use crate::store::mem::{ListFailure, MemStore, OLD};
     use crate::store::{ContentTag, ScanListing, TrashBundle};
 
@@ -3986,19 +3717,12 @@ mod tests {
         assert!(top.rows.is_empty(), "the virtual root holds no item");
         assert_eq!(
             top.folders,
-            [
-                FolderRow {
-                    path: "built-in".to_owned(),
-                    name: "built-in".to_owned(),
-                    mount_state: Some(no_builtin_folder()),
-                },
-                FolderRow {
-                    path: "library".to_owned(),
-                    name: "library".to_owned(),
-                    mount_state: Some(MountState::Ok),
-                }
-            ],
-            "the mounts are its folders, the built-in among them"
+            [FolderRow {
+                path: "library".to_owned(),
+                name: "library".to_owned(),
+                mount_state: Some(MountState::Ok),
+            }],
+            "the mounts are its folders"
         );
         let root = svc.list(Some(&lp("library"))).unwrap();
         assert!(root.rows.is_empty());
@@ -4111,7 +3835,7 @@ mod tests {
         store.mem("/team").file("rules/a.md", "theirs");
         let top = svc.list(None).unwrap();
         assert!(top.rows.is_empty());
-        assert_eq!(folder_paths(&top), ["built-in", "library", "team"]);
+        assert_eq!(folder_paths(&top), ["library", "team"]);
         assert_eq!(
             store.scans(),
             [scan("/lib", None), scan("/team", None)],
@@ -4168,7 +3892,6 @@ mod tests {
         assert_eq!(
             states(&top),
             [
-                ("built-in".to_owned(), Some(no_builtin_folder())),
                 ("library".to_owned(), Some(MountState::Ok)),
                 ("team".to_owned(), Some(missing.clone()))
             ]
@@ -4184,17 +3907,10 @@ mod tests {
             ["library/rules/a.md"]
         );
 
-        let builtin = UnavailableMount {
-            mount: BUILTIN_MOUNT.to_owned(),
-            state: no_builtin_folder(),
-        };
-        let unavailable = [
-            builtin.clone(),
-            UnavailableMount {
-                mount: team.as_str().to_owned(),
-                state: missing.clone(),
-            },
-        ];
+        let unavailable = [UnavailableMount {
+            mount: team.as_str().to_owned(),
+            state: missing.clone(),
+        }];
         let query = ListFilter {
             query: Some(".md".to_owned()),
             ..ListFilter::default()
@@ -4240,10 +3956,10 @@ mod tests {
         );
         assert_eq!(store.scans(), [scan("/lib", None), scan("/team", None)]);
         assert_eq!(
-            states(&svc.list(None).unwrap())[2],
+            states(&svc.list(None).unwrap())[1],
             ("team".to_owned(), Some(MountState::Ok))
         );
-        assert_eq!(svc.folders().unwrap().unavailable, [builtin]);
+        assert!(svc.folders().unwrap().unavailable.is_empty());
     }
 
     // ADR-0387 per mount · ADR-0400 decision 17: a read entrance stats the mounts its presets name; one that is not
@@ -5198,212 +4914,172 @@ mod tests {
         assert_eq!(LIBRARY_READ_CAP, 16 * 1024 * 1024);
     }
 
-    // ADR-0400 decision 20: the built-in mount's name is matched ASCII case-insensitively on every OS, and what follows
-    //   it — an id, the folder `settings` — exactly, by `list` (with and without a query) and `read` alike.
-    #[test]
-    fn the_builtin_mount_name_matches_in_any_case_and_what_follows_it_exactly() {
-        let dir = crate::builtin::tests::full();
-        let store = TestStore::new(&["/lib"]);
+    /// A service over `/lib` (the mount `library`) and the built-in mount at `/builtin` holding `files` (path inside
+    /// it, text), stats answered by `ops` and threads for jobs.
+    fn with_builtin(
+        files: &[(&str, &str)],
+        ops: Arc<StatOps>,
+    ) -> (Arc<LibraryService>, Arc<TestStore>) {
+        let store = TestStore::new(&["/lib", "/builtin"]);
+        for (rel, text) in files {
+            store.mem("/builtin").file(rel, text);
+        }
         let io = BoundedIo::new(
             IO_LIMIT,
             LaunchWaits::LAUNCH,
             LIST_CAP,
-            Arc::new(StatOps::default()),
+            ops as Arc<dyn FolderOps>,
             Arc::new(ThreadSpawn),
         );
-        let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
-        let query = |text: &str| ListFilter {
-            query: Some(text.to_owned()),
-            ..ListFilter::default()
-        };
-        for top in ["built-in", "Built-In", "BUILT-IN"] {
-            let listed = svc.list(Some(&lp(top))).unwrap();
-            assert_eq!(
-                paths(&listed),
-                ["built-in/default", "built-in/priming"],
-                "{top}"
-            );
-            assert_eq!(folder_paths(&listed), ["built-in/settings"], "{top}");
-            let settings = svc.list(Some(&lp(&format!("{top}/settings")))).unwrap();
-            assert_eq!(paths(&settings), ["built-in/settings/default"], "{top}");
-            let found = svc.list_with(Some(&lp(top)), &query("default")).unwrap();
-            assert_eq!(
-                paths(&found),
-                ["built-in/default", "built-in/settings/default"],
-                "{top}"
-            );
-            let below = svc
-                .list_with(Some(&lp(&format!("{top}/settings"))), &query("default"))
-                .unwrap();
-            assert_eq!(paths(&below), ["built-in/settings/default"], "{top}");
-            let read = svc
-                .read(&lp(&format!("{top}/settings/default")), false)
-                .unwrap();
-            assert_eq!(read.row.path, "built-in/settings/default", "{top}");
-        }
-        // A query answers strictly below the folder asked, as in a library mount: a built-in's own path holds nothing.
-        let own = svc
-            .list_with(Some(&lp("built-in/default")), &query("default"))
+        let svc = service_io(
+            Some("/lib"),
+            &store,
+            Vec::new(),
+            Some(Path::new("/builtin")),
+            io,
+        );
+        (svc, store)
+    }
+
+    // ADR-0520 decision 1: the built-in mount is scanned into the catalog and read like any mount — its folders, its
+    //   items (one the user put there too), a search below it, `read`; the short spellings of the old closed set name
+    //   nothing.
+    #[test]
+    fn the_builtin_mount_is_scanned_and_read_like_any_mount() {
+        let mut files = crate::defaults::fixtures::FILES.to_vec();
+        files.push(("mine/notes.md", "mine"));
+        let (svc, _) = with_builtin(&files, Arc::new(StatOps::default()));
+        let top = svc.list(None).unwrap();
+        assert_eq!(folder_paths(&top), ["built-in", "library"]);
+        assert_eq!(top.folders[0].mount_state, Some(MountState::Ok));
+        let listed = svc.list(Some(&lp("built-in"))).unwrap();
+        assert!(listed.rows.is_empty(), "{:?}", listed.rows);
+        assert_eq!(
+            folder_paths(&listed),
+            [
+                "built-in/instructions",
+                "built-in/mine",
+                "built-in/presets",
+                "built-in/settings"
+            ]
+        );
+        let presets = svc.list(Some(&lp("built-in/presets"))).unwrap();
+        assert_eq!(paths(&presets), ["built-in/presets/default.yaml"]);
+        let found = svc
+            .list_with(
+                Some(&lp("built-in")),
+                &ListFilter {
+                    query: Some("default".to_owned()),
+                    ..ListFilter::default()
+                },
+            )
             .unwrap();
-        assert!(own.rows.is_empty(), "{:?}", own.rows);
-        for folder in ["built-in/SETTINGS", "Built-In/Settings"] {
-            assert!(
-                svc.list(Some(&lp(folder))).unwrap().rows.is_empty(),
-                "{folder}"
-            );
-            let found = svc.list_with(Some(&lp(folder)), &query("default")).unwrap();
-            assert!(found.rows.is_empty(), "{folder}");
-        }
-        for path in [
-            "built-in/SETTINGS/default",
-            "built-in/Default",
-            "BUILT-IN/Priming",
+        assert_eq!(
+            paths(&found),
+            [
+                "built-in/presets/default.yaml",
+                "built-in/settings/default.yaml"
+            ]
+        );
+        let read = svc
+            .read(&lp("built-in/instructions/priming.md"), false)
+            .unwrap();
+        assert_eq!(read.row.path, "built-in/instructions/priming.md");
+        assert_eq!(
+            read.absolute,
+            Path::new("/builtin")
+                .join("instructions")
+                .join("priming.md")
+        );
+        assert_eq!(
+            svc.read(&lp("built-in/mine/notes.md"), false)
+                .unwrap()
+                .row
+                .path,
+            "built-in/mine/notes.md"
+        );
+        for old in [
+            "built-in/default",
+            "built-in/priming",
+            "built-in/settings/default",
         ] {
-            let (class, reason) = refused(svc.read(&lp(path), false).unwrap_err());
+            let (class, reason) = refused(svc.read(&lp(old), false).unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
                 (RefusalClass::NotFound, NOT_FOUND),
-                "{path}"
+                "{old}"
             );
         }
+        let tree: Vec<String> = svc
+            .folders()
+            .unwrap()
+            .folders
+            .into_iter()
+            .map(|node| node.path)
+            .collect();
+        assert!(tree.contains(&"built-in/presets".to_owned()), "{tree:?}");
     }
 
-    // ADR-0400 decision 20: the built-in mount's row tells what its `read` does — with no built-in folder, or one none of
-    //   whose files can be read (here missing), its `list` and `folders` row is unreadable, a whole-tree read names it
-    //   in `unavailable` and `read built-in/…` refuses naming it, while its items stay listed as stand-ins; with the
-    //   folder it is `Ok` and named nowhere.
+    // ADR-0520 decision 1 · ADR-0361 decision 2: the built-in mount's state is its folder's, as any mount's — with its
+    //   copy folder gone it is `missing`, named in a whole-tree answer, and a read inside it refuses naming it.
     #[test]
-    fn the_builtin_mount_row_is_unreadable_exactly_when_its_read_refuses() {
-        let full = crate::builtin::tests::full();
-        let empty = tempfile::tempdir().unwrap();
-        let missing = empty.path().join("builtin");
-        let unreadable = MountState::Unreadable {
-            why: crate::builtin::FOLDER_UNREADABLE.to_owned(),
-        };
-        for (dir, state) in [
-            (None, no_builtin_folder()),
-            (Some(missing.as_path()), unreadable),
-            (Some(full.path()), MountState::Ok),
-        ] {
-            let store = TestStore::new(&["/lib"]);
-            let io = BoundedIo::new(
-                IO_LIMIT,
-                LaunchWaits::LAUNCH,
-                LIST_CAP,
-                Arc::new(StatOps::default()),
-                Arc::new(ThreadSpawn),
-            );
-            let svc = service_io(Some("/lib"), &store, Vec::new(), dir, io);
-            let readable = state == MountState::Ok;
-            let unavailable = match readable {
-                false => vec![UnavailableMount {
-                    mount: BUILTIN_MOUNT.to_owned(),
-                    state: state.clone(),
-                }],
-                true => Vec::new(),
-            };
-            let top = svc.list(None).unwrap();
-            assert_eq!(top.folders[0].path, BUILTIN_MOUNT);
-            assert_eq!(top.folders[0].mount_state, Some(state.clone()));
-            let folders = svc.folders().unwrap();
-            assert_eq!(folders.folders[0].path, BUILTIN_MOUNT);
-            assert_eq!(folders.folders[0].mount_state, Some(state.clone()));
-            assert_eq!(folders.unavailable, unavailable);
-            let found = svc
-                .list_with(
-                    None,
-                    &ListFilter {
-                        query: Some("default".to_owned()),
-                        ..ListFilter::default()
-                    },
-                )
-                .unwrap();
-            assert_eq!(
-                paths(&found),
-                ["built-in/default", "built-in/settings/default"]
-            );
-            assert_eq!(found.unavailable, unavailable);
-            let rows = svc.list(Some(&lp("built-in"))).unwrap().rows;
-            assert_eq!(rows.len(), 2);
-            assert_eq!(
-                rows.iter().all(|row| row.state.is_some()),
-                !readable,
-                "stand-ins exactly when the built-in folder cannot be read: {rows:?}"
-            );
-            let read = svc.read(&lp("built-in/priming"), false);
-            match readable {
-                false => {
-                    let (class, reason) = refused(read.unwrap_err());
-                    assert_eq!(
-                        (class, reason.code.as_str(), &reason.args["mount"]),
-                        (
-                            RefusalClass::Unavailable,
-                            LIBRARY_UNAVAILABLE,
-                            &json!(BUILTIN_MOUNT)
-                        )
-                    );
-                    assert!(
-                        reason.args["message"]
-                            .as_str()
-                            .unwrap()
-                            .ends_with(&state.why()),
-                        "{reason:?}"
-                    );
-                }
-                true => assert_eq!(read.unwrap().row.path, "built-in/priming"),
-            }
-        }
-    }
-
-    // A built-in folder some of whose files read is readable: only the missing built-in stands in.
-    #[test]
-    fn a_builtin_folder_with_one_file_missing_is_readable() {
-        let dir = crate::builtin::tests::full();
-        std::fs::remove_file(dir.path().join(crate::builtin::file_of(BuiltinId::Priming))).unwrap();
-        let store = TestStore::new(&["/lib"]);
-        let io = BoundedIo::new(
-            IO_LIMIT,
-            LaunchWaits::LAUNCH,
-            LIST_CAP,
-            Arc::new(StatOps::default()),
-            Arc::new(ThreadSpawn),
-        );
-        let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
+    fn the_builtin_mount_state_follows_its_folder_like_any_mount() {
+        let ops = Arc::new(StatOps::default());
+        lock(&ops.0).insert(PathBuf::from("/builtin"), FolderStatus::Missing);
+        let (svc, _) = with_builtin(&crate::defaults::fixtures::FILES, ops);
         let top = svc.list(None).unwrap();
-        assert_eq!(top.folders[0].mount_state, Some(MountState::Ok));
-        let read = svc.read(&lp("built-in/priming"), false).unwrap();
-        assert!(read.row.state.is_some(), "the priming stands in");
+        assert_eq!(top.folders[0].path, BUILTIN_MOUNT);
+        assert!(
+            matches!(top.folders[0].mount_state, Some(MountState::Missing { .. })),
+            "{:?}",
+            top.folders[0].mount_state
+        );
+        assert_eq!(
+            svc.folders()
+                .unwrap()
+                .unavailable
+                .iter()
+                .map(|left| left.mount.as_str())
+                .collect::<Vec<_>>(),
+            [BUILTIN_MOUNT]
+        );
+        let (class, reason) = refused(
+            svc.read(&lp("built-in/instructions/priming.md"), false)
+                .unwrap_err(),
+        );
+        assert_eq!(
+            (class, reason.code.as_str(), &reason.args["mount"]),
+            (
+                RefusalClass::Unavailable,
+                LIBRARY_UNAVAILABLE,
+                &json!(BUILTIN_MOUNT)
+            )
+        );
+        let status = svc.status();
+        let row = mount_row(&status, BUILTIN_MOUNT);
+        assert!(row.builtin && !row.default);
+        assert_eq!(row.folder, PathBuf::from("/builtin"));
+        assert!(
+            matches!(row.state, MountState::Missing { .. }),
+            "{:?}",
+            row.state
+        );
     }
 
-    // ADR-0400 decision 20: a built-in file that reads but does not parse is that item's state, not the mount's.
+    // A built-in file that reads but does not parse is that item's state, not the mount's — as in any mount.
     #[test]
     fn a_builtin_file_that_reads_but_does_not_parse_keeps_the_builtin_mount_ok() {
-        let dir = crate::builtin::tests::full();
-        let preset = dir
-            .path()
-            .join(crate::builtin::file_of(BuiltinId::DefaultPreset));
-        std::fs::write(&preset, "kind: preset\nversion: [\n").unwrap();
-        let store = TestStore::new(&["/lib"]);
-        let io = BoundedIo::new(
-            IO_LIMIT,
-            LaunchWaits::LAUNCH,
-            LIST_CAP,
+        let (svc, _) = with_builtin(
+            &[("presets/default.yaml", "kind: preset\nversion: [\n")],
             Arc::new(StatOps::default()),
-            Arc::new(ThreadSpawn),
         );
-        let svc = service_io(Some("/lib"), &store, Vec::new(), Some(dir.path()), io);
-        let top = svc.list(None).unwrap();
-        let builtin = top
-            .folders
-            .iter()
-            .find(|row| row.path == BUILTIN_MOUNT)
-            .expect("the built-in mount row");
-        assert_eq!(builtin.mount_state, Some(MountState::Ok));
         assert_eq!(
             mount_row(&svc.status(), BUILTIN_MOUNT).state,
             MountState::Ok
         );
-        let read = svc.read(&lp("built-in/default"), false).unwrap();
+        let read = svc
+            .read(&lp("built-in/presets/default.yaml"), false)
+            .unwrap();
         assert!(
             read.row.state.is_some(),
             "the preset that does not parse shows its state"
@@ -5414,34 +5090,53 @@ mod tests {
         );
     }
 
-    // ADR-0400 decision 20: the built-in mount is never scanned — a refresh of it walks nothing and says so.
+    // ADR-0520 decision 1: `library.refresh` of a built-in folder scans it.
     #[test]
-    fn a_refresh_of_the_builtin_mount_walks_nothing_and_says_it_is_not_scanned() {
-        let (svc, store) = library();
+    fn a_refresh_of_the_builtin_mount_scans_it() {
+        let (svc, store) = with_builtin(
+            &crate::defaults::fixtures::FILES,
+            Arc::new(StatOps::default()),
+        );
         svc.first_scan_join().unwrap();
-        let walked = store.scans().len();
-        for folder in ["built-in", "Built-In/settings"] {
-            let report = svc.refresh(Some(&lp(folder)));
-            let [(None, why)] = report.errors.as_slice() else {
-                panic!("{report:?}")
-            };
-            assert!(why.contains("the built-in mount is not scanned"), "{why}");
-            assert_eq!(report.changed, 0);
-        }
-        assert_eq!(store.scans().len(), walked, "nothing walked");
+        store
+            .mem("/builtin")
+            .file("presets/mine.yaml", "kind: preset\nversion: 1\n");
+        let report = svc.refresh(Some(&lp("built-in/presets")));
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.changed, 1, "{report:?}");
+        assert_eq!(
+            paths(&svc.list(Some(&lp("built-in/presets"))).unwrap()),
+            [
+                "built-in/presets/default.yaml",
+                "built-in/presets/mine.yaml"
+            ]
+        );
     }
 
     // ADR-0400 decision 4: with no mount registered the virtual root still reads — only the built-in mount, never
     //   `library-unavailable`.
     #[test]
     fn without_a_mount_a_refresh_and_a_list_answer_only_the_builtin_mount() {
-        let (svc, store) = service_on(&["/lib"], None);
-        assert_eq!(svc.refresh(None), RefreshReport::default());
+        let store = TestStore::new(&["/lib", "/builtin"]);
+        let io = BoundedIo::new(
+            IO_LIMIT,
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        let svc = service_io(None, &store, Vec::new(), Some(Path::new("/builtin")), io);
+        let report = svc.refresh(None);
+        assert!(report.errors.is_empty(), "{report:?}");
         let top = svc.list(None).unwrap();
         assert!(top.rows.is_empty(), "{top:?}");
         assert_eq!(folder_paths(&top), ["built-in"]);
         assert!(svc.list(Some(&lp("library"))).unwrap().rows.is_empty());
-        assert!(store.scans().is_empty());
+        assert!(
+            store.scans().iter().all(|(root, _)| root == "/builtin"),
+            "{:?}",
+            store.scans()
+        );
     }
 
     // ── late merges and scans landing in either order ────────────────────────────────────────────────────
@@ -5896,13 +5591,6 @@ mod tests {
             .collect()
     }
 
-    /// The built-in mount's state in a service with no built-in folder.
-    fn no_builtin_folder() -> MountState {
-        MountState::Unreadable {
-            why: crate::builtin::NO_FOLDER.to_owned(),
-        }
-    }
-
     /// The ④ row of `mount`.
     fn library_unavailable(mount: &str, message: &str) -> BlockReason {
         BlockReason::LibraryUnavailable {
@@ -5960,15 +5648,19 @@ mod tests {
         assert_eq!(store.scans(), [scan("/lib", None)], "no second scan");
     }
 
+    // ADR-0520 decision 2: the Default slot's preset, the priming and the default settings come from the catalog's
+    //   built-in mount — an edit there reaches the next resolution once scanned.
     #[test]
-    fn resolve_agent_answers_an_agent_with_a_settings_check_and_reads_the_builtins_once() {
-        let dir = crate::builtin::tests::full();
-        let store = TestStore::new(&["/lib"]);
+    fn resolve_agent_answers_an_agent_with_a_settings_check_and_the_builtins_from_the_catalog() {
+        let store = TestStore::new(&["/lib", "/builtin"]);
         store.mem("/lib").file(
             "P.yaml",
             "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n",
         );
         store.mem("/lib").file("a.md", "a");
+        for (rel, text) in crate::defaults::fixtures::FILES {
+            store.mem("/builtin").file(rel, text);
+        }
         let claude = claude_json(&["library/P.yaml"]);
         let shell = agent(&["library/P.yaml"]);
         let stranger = agent(&[]);
@@ -5983,33 +5675,26 @@ mod tests {
             Some("/lib"),
             &store,
             vec![claude.clone(), shell.clone()],
-            Some(dir.path()),
+            Some(Path::new("/builtin")),
             io,
         );
         let resolution = svc.resolve_agent(claude.id).expect("a claude agent");
-        assert!(
-            resolution.include_priming,
-            "the built-in default is attached"
+        assert_eq!(
+            resolution.priming,
+            Some(
+                Path::new("/builtin")
+                    .join("instructions")
+                    .join("priming.md")
+            ),
+            "the default preset is attached"
         );
         assert_eq!(resolution.instructions[0].0, "library/a.md");
         assert_eq!(
             resolution.raw_settings.len(),
             1,
-            "the built-in settings' claude field"
+            "the default settings' claude field"
         );
         assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
-        // Read once, in `new`: later changes to the files do not reach the service.
-        std::fs::remove_file(dir.path().join(crate::builtin::file_of(BuiltinId::Priming))).unwrap();
-        std::fs::write(
-            dir.path()
-                .join(crate::builtin::file_of(BuiltinId::DefaultSettings)),
-            "kind: settings
-version: 1
-claude: {changed: true}
-",
-        )
-        .unwrap();
-        assert_eq!(svc.resolve_agent(claude.id).as_ref(), Some(&resolution));
         assert_eq!(
             svc.resolve_agent(shell.id),
             None,
@@ -6021,6 +5706,20 @@ claude: {changed: true}
         assert_eq!(ids, [shell.id, claude.id, stranger.id]);
         assert!(all[0].1.is_none() && all[2].1.is_none());
         assert_eq!(all[1].1.as_ref(), Some(&resolution));
+        // An edit of the default settings reaches the next resolution once scanned.
+        store.mem("/builtin").file_version(
+            "settings/default.yaml",
+            "kind: settings\nversion: 1\nclaude: {changed: true}\n",
+            2,
+        );
+        svc.refresh(Some(&lp("built-in/settings")));
+        let edited = svc.resolve_agent(claude.id).expect("a claude agent");
+        assert_eq!(
+            edited.raw_settings[0].value,
+            json!({ "changed": true }),
+            "{:?}",
+            edited.raw_settings
+        );
     }
 
     /// An agent without the Default slot — what it gets is only what `presets` name.
@@ -6090,7 +5789,7 @@ claude: {changed: true}
         assert_eq!(row(terminal.id).backend, "codex");
     }
 
-    /// TRD 11a (7) · §2-4 6 · 17: an agent with only `built-in/default` whose last launch was refused by an agent-level
+    /// TRD 11a (7) · §2-4 6 · 17: an agent with only `built-in/presets/default.yaml` whose last launch was refused by an agent-level
     /// block (its working folder) — the resolution finds nothing, so no block window opens — shows the refusal at its
     /// row: `blocked`, `reasons` empty, `last_refusal` the launch's rows.
     #[test]
@@ -6099,7 +5798,7 @@ claude: {changed: true}
         let mut refused = claude_json(&[]);
         assert!(
             refused.default_preset,
-            "premise: only built-in/default attached"
+            "premise: only built-in/presets/default.yaml attached"
         );
         let block = BlockReason::Broken {
             item: "working-folder:/w".into(),
@@ -6135,7 +5834,7 @@ claude: {changed: true}
             "codex-working-folder-unsafe"
         );
         assert!(row(fine.id).last_refusal.is_empty());
-        // No built-in folder here: the built-in default is a stand-in, and its notice is no omission.
+        // No built-in mount here: the default preset is told missing, and that notice is no omission.
         let notices = svc.resolve_agent(fine.id).unwrap().notices;
         assert_eq!(notices[0].code, BUILTIN_UNAVAILABLE, "premise");
         assert!(
@@ -6342,8 +6041,8 @@ claude: {changed: true}
             "no library preset — not asked"
         );
         let absent = svc.resolve_agent(library.id).unwrap();
-        // ADR-0400 decision 19: block ④ stands for the mount's items only — the built-in default still resolves (its
-        //   stand-in notice here: no built-in folder).
+        // ADR-0400 decision 19: block ④ stands for the mount's items only — the default preset still resolves (here
+        //   told missing: no built-in mount).
         let notices: Vec<&str> = absent.notices.iter().map(|n| n.code.as_str()).collect();
         assert_eq!(notices, [BUILTIN_UNAVAILABLE]);
         assert_eq!(
@@ -6586,7 +6285,7 @@ claude: {changed: true}
                 engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
                 "codex-terminal-omitted"
             ],
-            "the default preset's stand-in (no built-in folder) is told, and the skill is named as left out"
+            "the default preset told missing (no built-in mount), and the skill named as left out"
         );
     }
 
@@ -6788,17 +6487,6 @@ claude: {changed: true}
         status.mounts.iter().map(|row| row.name.as_str()).collect()
     }
 
-    /// The built-in row of a test service (no built-in folder).
-    fn builtin_row() -> MountRow {
-        MountRow {
-            name: BUILTIN_MOUNT.to_owned(),
-            folder: PathBuf::new(),
-            default: false,
-            builtin: true,
-            state: no_builtin_folder(),
-        }
-    }
-
     // ADR-0400 decision 7
     #[test]
     fn a_status_answers_every_mount_in_order_then_the_builtin_with_its_place_and_a_fresh_state() {
@@ -6810,7 +6498,7 @@ claude: {changed: true}
             svc.status(),
             LibraryStatus {
                 daemon_id: "daemon-1".to_owned(),
-                mounts: vec![builtin_row()],
+                mounts: Vec::new(),
                 config: ConfigHealth::Ok,
                 suggested_new: disk.default_root.clone(),
                 root_generation: base,
@@ -6844,7 +6532,6 @@ claude: {changed: true}
                     builtin: false,
                     state: MountState::Ok,
                 },
-                builtin_row(),
             ],
             "list order, the default place told, each folder stat'ed now"
         );
@@ -6897,7 +6584,7 @@ claude: {changed: true}
             },
             "the references already naming `team` outside it — `team`'s own preset does not count"
         );
-        assert_eq!(row_names(&added.status), ["library", "team", "built-in"]);
+        assert_eq!(row_names(&added.status), ["library", "team"]);
         assert_eq!(mount_row(&added.status, "team").state, MountState::Ok);
         assert_eq!(added.status.root_generation, ROOT_BASE + 1);
         assert_eq!(
@@ -6920,7 +6607,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&disk.start().status()),
-            ["library", "team", "built-in"],
+            ["library", "team"],
             "the next start reads it"
         );
     }
@@ -7065,7 +6752,7 @@ claude: {changed: true}
         );
         let why = reason.args["why"].as_str().unwrap();
         assert!(why.contains("canonical path"), "{why}");
-        assert_eq!(row_names(&svc.status()), ["library", "built-in"]);
+        assert_eq!(row_names(&svc.status()), ["library"]);
         assert_eq!(svc.numbers().root, ROOT_BASE);
     }
 
@@ -7115,11 +6802,7 @@ claude: {changed: true}
             doc,
             "nothing written"
         );
-        assert_eq!(
-            row_names(&svc.status()),
-            ["library", "built-in"],
-            "nothing published"
-        );
+        assert_eq!(row_names(&svc.status()), ["library"], "nothing published");
         assert_eq!(svc.numbers().root, ROOT_BASE, "no mount change ran");
 
         svc.add_mount("deep", &disk.at("a/b/c"), true).unwrap();
@@ -7165,7 +6848,7 @@ claude: {changed: true}
                 matches!(status.config, ConfigHealth::ReadOnly { .. }),
                 "{status:?}"
             );
-            assert_eq!(status.mounts, [builtin_row()]);
+            assert_eq!(status.mounts, Vec::<MountRow>::new());
             assert_eq!(svc.first_start(), FirstStart::NotDue);
         }
     }
@@ -7200,7 +6883,7 @@ claude: {changed: true}
                 agents: 1
             }
         );
-        assert_eq!(row_names(&removed.status), ["library", "built-in"]);
+        assert_eq!(row_names(&removed.status), ["library"]);
         assert_eq!(removed.status.root_generation, ROOT_BASE + 1);
         assert_eq!(svc.numbers().change, changes + 1);
         assert!(!has(&svc, "team/x.md"), "its range left the catalog");
@@ -7353,7 +7036,7 @@ claude: {changed: true}
         write_failed(svc.add_mount("team", &disk.at("lib2"), false).unwrap_err());
         assert_eq!(
             row_names(&svc.status()),
-            ["library", "team", "built-in"],
+            ["library", "team"],
             "the add is live"
         );
         assert!(unsaved(&svc));
@@ -7364,7 +7047,7 @@ claude: {changed: true}
         );
         assert_eq!(
             row_names(&disk.start().status()),
-            ["library", "built-in"],
+            ["library"],
             "the next start follows the file that is left"
         );
         svc.config.fail_writes(None);
@@ -7398,11 +7081,7 @@ claude: {changed: true}
 
         svc.config.fail_writes(Some("disk full"));
         write_failed(svc.remove_mount("team").unwrap_err());
-        assert_eq!(
-            row_names(&svc.status()),
-            ["library", "built-in"],
-            "the removal is live"
-        );
+        assert_eq!(row_names(&svc.status()), ["library"], "the removal is live");
         let (class, reason) = refused(svc.remove_mount("teem").unwrap_err());
         assert_eq!(
             (class, reason.code.as_str()),
@@ -7446,11 +7125,11 @@ claude: {changed: true}
             matches!(&status.config, ConfigHealth::Unsaved { .. }),
             "the live state wins: {status:?}"
         );
-        assert_eq!(row_names(&status), ["team", "built-in"], "the live mounts");
+        assert_eq!(row_names(&status), ["team"], "the live mounts");
         let next = disk.start().status();
         assert_eq!(
             (next.mounts, next.config),
-            (vec![builtin_row()], ConfigHealth::Corrupt)
+            (Vec::new(), ConfigHealth::Corrupt)
         );
     }
 
@@ -7548,11 +7227,7 @@ claude: {changed: true}
             "the overlapping mount is not walked"
         );
         let status = svc.status();
-        assert_eq!(
-            row_names(&status),
-            ["library", "inner", "built-in"],
-            "kept registered"
-        );
+        assert_eq!(row_names(&status), ["library", "inner"], "kept registered");
         let held = &mount_row(&status, "inner").state;
         assert!(
             matches!(held, MountState::Unreadable { why } if why.contains("overlaps the library mount library")),
@@ -7733,7 +7408,7 @@ claude: {changed: true}
         let added = join(commands).unwrap();
         join(launch);
         join(reader);
-        assert_eq!(row_names(&added.status), ["inner", "built-in"]);
+        assert_eq!(row_names(&added.status), ["inner"]);
         assert_eq!(
             mount_row(&added.status, "inner").state,
             MountState::Ok,
@@ -8886,16 +8561,13 @@ claude: {changed: true}
         assert_eq!(
             (status.mounts, status.config),
             (
-                vec![
-                    MountRow {
-                        name: "default_library".to_owned(),
-                        folder: disk.at("default_library"),
-                        default: true,
-                        builtin: false,
-                        state: MountState::Ok,
-                    },
-                    builtin_row(),
-                ],
+                vec![MountRow {
+                    name: "default_library".to_owned(),
+                    folder: disk.at("default_library"),
+                    default: true,
+                    builtin: false,
+                    state: MountState::Ok,
+                },],
                 ConfigHealth::Ok
             )
         );
@@ -8926,7 +8598,7 @@ claude: {changed: true}
         let status = svc.status();
         assert_eq!(
             (status.mounts, status.config),
-            (vec![builtin_row()], ConfigHealth::Ok)
+            (Vec::new(), ConfigHealth::Ok)
         );
         std::fs::remove_file(disk.temp.path().join("blocker")).unwrap();
         let next = disk.start();
@@ -8948,7 +8620,7 @@ claude: {changed: true}
         let svc = disk.start();
         assert!(matches!(svc.first_start(), FirstStart::Failed(why) if why.contains("denied")));
         assert!(disk.config().is_none());
-        assert_eq!(svc.status().mounts, [builtin_row()]);
+        assert_eq!(svc.status().mounts, Vec::<MountRow>::new());
         assert_eq!(svc.numbers().root, ROOT_BASE);
         assert!(disk.store.scans().is_empty(), "nothing walked");
         lock(&disk.ops.0).clear();
@@ -9009,7 +8681,7 @@ claude: {changed: true}
         let next = disk.start();
         assert_eq!(next.first_start(), FirstStart::NotDue);
         let status = next.status();
-        assert_eq!(status.mounts, [builtin_row()]);
+        assert_eq!(status.mounts, Vec::<MountRow>::new());
         assert!(
             matches!(&status.config, ConfigHealth::ReadOnly { .. }),
             "{status:?}"
@@ -9109,18 +8781,12 @@ claude: {changed: true}
         let partial = svc.folders().unwrap();
         assert_eq!(
             partial.unavailable,
-            [
-                UnavailableMount {
-                    mount: BUILTIN_MOUNT.to_owned(),
-                    state: no_builtin_folder(),
-                },
-                UnavailableMount {
-                    mount: MountName::first().as_str().to_owned(),
-                    state: MountState::Unreadable {
-                        why: io::Error::from(io::ErrorKind::PermissionDenied).to_string()
-                    }
-                },
-            ],
+            [UnavailableMount {
+                mount: MountName::first().as_str().to_owned(),
+                state: MountState::Unreadable {
+                    why: io::Error::from(io::ErrorKind::PermissionDenied).to_string()
+                }
+            }],
             "a whole-tree read answers partially"
         );
         lock(&disk.ops.0).insert(root.clone(), FolderStatus::Missing);
@@ -9189,7 +8855,7 @@ claude: {changed: true}
         let status = svc.status();
         assert_eq!(
             (status.mounts, status.config),
-            (vec![builtin_row()], ConfigHealth::Corrupt)
+            (Vec::new(), ConfigHealth::Corrupt)
         );
         let added = svc.add_mount("library", &disk.at("lib2"), false).unwrap();
         assert_eq!(added.status.config, ConfigHealth::Ok);
@@ -9442,8 +9108,6 @@ claude: {changed: true}
         assert_eq!(
             tree,
             [
-                ("built-in", "built-in", false),
-                ("built-in/settings", "settings", false),
                 ("library", "library", false),
                 ("library/deep", "deep", false),
                 ("library/deep/er", "er", false),
@@ -9458,7 +9122,18 @@ claude: {changed: true}
     //   absent.
     #[test]
     fn folders_and_read_with_no_mount_answer_only_the_builtin_mount_and_not_found() {
-        let (svc, _store) = service_on(&["/lib"], None);
+        let store = TestStore::new(&["/lib", "/builtin"]);
+        store
+            .mem("/builtin")
+            .file("settings/default.yaml", "kind: settings\nversion: 1\n");
+        let io = BoundedIo::new(
+            IO_LIMIT,
+            LaunchWaits::LAUNCH,
+            LIST_CAP,
+            Arc::new(StatOps::default()),
+            Arc::new(ThreadSpawn),
+        );
+        let svc = service_io(None, &store, Vec::new(), Some(Path::new("/builtin")), io);
         let tree: Vec<String> = svc
             .folders()
             .unwrap()
@@ -9799,7 +9474,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
 
-            assert_eq!(row_names(&answer.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&answer.status), ["library", "shared"]);
             assert_eq!(answer.status.root_generation, root + 1);
             assert_eq!(svc.change_number(), change + 1);
             assert!(answer.written.is_empty() && answer.stopped.is_none());
@@ -9931,7 +9606,7 @@ claude: {changed: true}
                 "{q}"
             );
             assert!(has(&svc, "shared/Q.yaml") && has(&svc, "shared/a.md"));
-            assert_eq!(row_names(&answer.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&answer.status), ["library", "shared"]);
         }
 
         // ADR-0490 decision 6: with no agent and no preset file in the mount's paths, "Preset attached to new agents"
@@ -10159,7 +9834,7 @@ claude: {changed: true}
                 )
                 .unwrap();
             assert_eq!(answer.already_pointing, Pointing::default());
-            assert_eq!(row_names(&answer.status), ["library", "Team", "built-in"]);
+            assert_eq!(row_names(&answer.status), ["library", "Team"]);
             assert_eq!(
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- Team/a.md\n")
@@ -10198,7 +9873,7 @@ claude: {changed: true}
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- team/a.md\n")
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(svc.numbers().root, root);
         }
 
@@ -10233,7 +9908,7 @@ claude: {changed: true}
                 root + 1,
                 "raised before the agents"
             );
-            assert_eq!(row_names(&stopped.status), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&stopped.status), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
 
             // The repeat with the tokens confirmed before the stop: the plan of what is left, nothing applied.
@@ -10253,7 +9928,7 @@ claude: {changed: true}
             assert_eq!(args["plan"]["unread"], json!([]));
             assert_eq!(args["plan"]["agents"].as_array().unwrap().len(), 1);
             assert_eq!(args["root_generation"], json!(root + 1));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
 
             // That plan confirmed with its own tokens finishes the rename.
@@ -10268,7 +9943,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert!(done.written.is_empty());
-            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert!(has(&svc, "shared/Q.yaml"));
             assert_eq!(stored(&disk)[1].0, "shared", "saved");
@@ -10325,10 +10000,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert_eq!(
                 text(&disk, "lib3", "Z.yaml"),
@@ -10377,7 +10049,7 @@ claude: {changed: true}
                 text(&disk, "lib", "P.yaml"),
                 preset("instructions:\n- shared/a.md\n")
             );
-            assert_eq!(row_names(&stopped.status), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&stopped.status), ["library", "team"]);
             assert_eq!(stopped.status.root_generation, root, "not raised");
             assert!(
                 lock(&port.rewrites).is_empty(),
@@ -10408,7 +10080,7 @@ claude: {changed: true}
                 preset("instructions:\n- team/a.md\n- library/b.md\n"),
                 "nothing rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
 
             // That plan confirmed with its own tokens: the rename finishes and is saved.
             let done = svc
@@ -10422,7 +10094,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["shared/Q.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
             assert_eq!(presets_of(&svc, id), ["shared/a.md"]);
             assert_eq!(done.status.config, ConfigHealth::Ok);
             assert_eq!(stored(&disk)[1].0, "shared", "saved");
@@ -10443,11 +10115,7 @@ claude: {changed: true}
             );
             assert_eq!(code, LIBRARY_CONFIG_WRITE_FAILED);
             let status = svc.status();
-            assert_eq!(
-                row_names(&status),
-                ["library", "shared", "built-in"],
-                "live"
-            );
+            assert_eq!(row_names(&status), ["library", "shared"], "live");
             assert!(matches!(status.config, ConfigHealth::Unsaved { .. }));
             let (_, code, _) = code_of(
                 svc.rename_mount("teem", "shared", false, None, None)
@@ -10562,10 +10230,7 @@ claude: {changed: true}
             wait_read_blocked(&svc, blocked + 3);
             release.send(()).unwrap();
             let renamed = join(rename).unwrap();
-            assert_eq!(
-                row_names(&renamed.status),
-                ["library", "shared", "built-in"]
-            );
+            assert_eq!(row_names(&renamed.status), ["library", "shared"]);
             for (what, refusal) in [
                 ("attach", join(stale_attach).err()),
                 ("add", join(stale_add).err()),
@@ -10743,7 +10408,7 @@ claude: {changed: true}
             );
             assert_eq!(code, LIBRARY_CONFIG_WRITE_FAILED);
             let status = svc.status();
-            assert_eq!(row_names(&status), ["library", "Team", "built-in"], "live");
+            assert_eq!(row_names(&status), ["library", "Team"], "live");
             assert!(matches!(status.config, ConfigHealth::Unsaved { .. }));
             assert_eq!(stored(&disk)[1].0, "team", "not saved");
             svc.config.fail_writes(None);
@@ -10752,7 +10417,7 @@ claude: {changed: true}
 
             assert_eq!(repeated.status.config, ConfigHealth::Ok, "saved");
             assert_eq!(stored(&disk)[1].0, "Team");
-            assert_eq!(row_names(&repeated.status), ["library", "Team", "built-in"]);
+            assert_eq!(row_names(&repeated.status), ["library", "Team"]);
             assert_eq!(repeated.already_pointing, Pointing::default());
         }
 
@@ -10787,10 +10452,7 @@ claude: {changed: true}
             let stopped = join(rename).unwrap();
 
             assert_eq!(stopped.written, ["library/P.yaml", "team/Q.yaml"]);
-            assert_eq!(
-                row_names(&stopped.status),
-                ["library", "team", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&stopped.status), ["library", "team", "zed"]);
             assert_eq!(stopped.status.root_generation, root, "not raised");
             let stop = stopped.stopped.expect("stopped at the lost mount");
             assert_eq!(stop.path.as_deref(), Some("zed/Z.yaml"));
@@ -10827,10 +10489,7 @@ claude: {changed: true}
                 .map(|mount| json!([mount["mount"], mount["state"], mount["paths"]]))
                 .collect();
             assert_eq!(unread, [json!(["zed", "missing", ["zed/Z.yaml"]])]);
-            assert_eq!(
-                row_names(&svc.status()),
-                ["library", "team", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&svc.status()), ["library", "team", "zed"]);
 
             let done = svc
                 .rename_mount(
@@ -10844,10 +10503,7 @@ claude: {changed: true}
 
             assert!(done.stopped.is_none());
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
 
             // Deleted outside Engram, its folder there: skipped as not found, the rename finishes.
             let disk = three_mounts();
@@ -10870,10 +10526,7 @@ claude: {changed: true}
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/P.yaml"]);
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", NOT_FOUND)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
         }
 
         // ADR-0400 decisions 12 and 17: a mount recorded readable whose folder is gone since its last walk (no scan
@@ -10934,10 +10587,7 @@ claude: {changed: true}
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/P.yaml", "shared/Q.yaml"]);
             assert_eq!(skipped_rows(&done), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
         }
 
         // ADR-0335 · ADR-0400 decision 12: the renamed mount itself lost while the hold walks it stops the rename with
@@ -10975,7 +10625,7 @@ claude: {changed: true}
                 (RefusalClass::Unavailable, LIBRARY_UNAVAILABLE)
             );
             assert_eq!(args["mount"], json!("team"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(svc.numbers().root, root, "nothing raised");
             let (class, code, args) = code_of(
                 svc.rename_mount(
@@ -11040,10 +10690,7 @@ claude: {changed: true}
                     "paths": ["zed/Z.yaml"],
                 }])
             );
-            assert_eq!(
-                row_names(&svc.status()),
-                ["library", "team", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&svc.status()), ["library", "team", "zed"]);
             let root = args["root_generation"].as_u64().unwrap();
             let answered = args["plan_digest"].as_str().unwrap().to_owned();
             let answer = svc
@@ -11051,10 +10698,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(answer.stopped.is_none() && answer.written.is_empty());
             assert_eq!(skipped_rows(&answer), [("zed/Z.yaml", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&answer.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&answer.status), ["library", "shared", "zed"]);
             assert_eq!(
                 text(&disk, "lib3", "Z.yaml"),
                 preset("instructions:\n- team/a.md\n")
@@ -11185,10 +10829,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", true, Some(root), Some(&answered))
                 .unwrap();
             assert_eq!(skipped_rows(&done), [("zed", LIBRARY_UNAVAILABLE)]);
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
 
             // Walked, then unreadable, holding no reference to `team`: nothing is left unread.
             let disk = three_mounts();
@@ -11204,10 +10845,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
             assert!(done.skipped.is_empty() && done.written.is_empty());
-            assert_eq!(
-                row_names(&done.status),
-                ["library", "shared", "zed", "built-in"]
-            );
+            assert_eq!(row_names(&done.status), ["library", "shared", "zed"]);
         }
 
         // ADR-0400 decision 14: the repeat needs the failed save to have been this rename — the last saved list names
@@ -11321,7 +10959,7 @@ claude: {changed: true}
             assert_eq!(args["root_generation"], json!(root));
             assert_eq!(svc.numbers().root, root, "nothing raised");
             assert!(text(&disk, "lib", "P.yaml").contains("- team/a.md"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
         }
 
@@ -11443,7 +11081,7 @@ claude: {changed: true}
                 .rename_mount("team", "shared", true, Some(root), Some(&answered))
                 .unwrap();
             assert_eq!(done.written, ["library/P.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
         }
 
         // ADR-0405 decision 1: a file that comes to refer to the mount between the answered plan and
@@ -11479,7 +11117,7 @@ claude: {changed: true}
             assert_ne!(fresh, answered);
             assert!(text(&disk, "lib", "P.yaml").contains("- team/a.md"));
             assert!(text(&disk, "lib", "R.yaml").contains("- team/a.md"));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
 
             let done = svc
                 .rename_mount("team", "shared", true, Some(root), Some(&fresh))
@@ -11534,7 +11172,7 @@ claude: {changed: true}
                 preset("instructions:\n- team/a.md\n"),
                 "nothing rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             assert_eq!(presets_of(&svc, id), ["team/a.md"]);
         }
 
@@ -11566,11 +11204,11 @@ claude: {changed: true}
             );
             assert_eq!(args["plan"]["files"], json!([]));
             assert_eq!(args["plan"]["unread"], json!([]));
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
             let done = svc
                 .rename_mount("team", "shared", false, None, None)
                 .unwrap();
-            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
         }
 
         // ADR-0405 decision 1 · ADR-0407 (review round 5): a preset that comes to refer to the mount after a stop — here
@@ -11653,7 +11291,7 @@ claude: {changed: true}
                 text(&disk, "lib2", "Q.yaml").contains("- team/a.md"),
                 "not rewritten"
             );
-            assert_eq!(row_names(&svc.status()), ["library", "team", "built-in"]);
+            assert_eq!(row_names(&svc.status()), ["library", "team"]);
 
             let done = svc
                 .rename_mount(
@@ -11666,7 +11304,7 @@ claude: {changed: true}
                 .unwrap();
             assert!(done.stopped.is_none());
             assert_eq!(done.written, ["library/R.yaml", "shared/Q.yaml"]);
-            assert_eq!(row_names(&done.status), ["library", "shared", "built-in"]);
+            assert_eq!(row_names(&done.status), ["library", "shared"]);
         }
     }
 
@@ -11720,14 +11358,16 @@ claude: {changed: true}
         }
     }
 
-    /// A service over the mounts `library` (`/lib`) and `team` (`/team`), the agents `profiles`, a built-in folder
-    /// holding every built-in, the stat answers of `ops` and threads for jobs.
+    /// A service over the mounts `library` (`/lib`) and `team` (`/team`), the agents `profiles`, the built-in mount
+    /// (`/builtin`) holding the three shipped files, the stat answers of `ops` and threads for jobs.
     fn graph_service(
         profiles: Vec<AgentProfile>,
         ops: Arc<dyn FolderOps>,
     ) -> (Arc<LibraryService>, Arc<TestStore>) {
-        let builtin = crate::builtin::tests::full();
-        let store = TestStore::new(&["/lib", "/team"]);
+        let store = TestStore::new(&["/lib", "/team", "/builtin"]);
+        for (rel, text) in crate::defaults::fixtures::FILES {
+            store.mem("/builtin").file(rel, text);
+        }
         let mount = |name: &str, folder: &str| MountSetting {
             name: MountName::parse(name).unwrap(),
             place: MountPlace::Explicit(PathBuf::from(folder)),
@@ -11740,7 +11380,7 @@ claude: {changed: true}
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
             root_generation_base: ROOT_BASE,
-            builtin_dir: Some(builtin.path().to_path_buf()),
+            builtin_dir: Some(PathBuf::from("/builtin")),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -11856,9 +11496,24 @@ claude: {changed: true}
         assert_eq!(
             items,
             [
-                ("built-in/default", NodeKind::Preset, true, true),
-                ("built-in/priming", NodeKind::Instruction, true, true),
-                ("built-in/settings/default", NodeKind::Settings, true, true),
+                (
+                    "built-in/instructions/priming.md",
+                    NodeKind::Instruction,
+                    true,
+                    true
+                ),
+                (
+                    "built-in/presets/default.yaml",
+                    NodeKind::Preset,
+                    true,
+                    true
+                ),
+                (
+                    "built-in/settings/default.yaml",
+                    NodeKind::Settings,
+                    true,
+                    true
+                ),
                 ("library/broken.yaml", NodeKind::Preset, false, false),
                 ("library/hooks/h", NodeKind::Hook, false, true),
                 ("library/odd.yaml", NodeKind::Unknown, false, false),
@@ -11893,17 +11548,19 @@ claude: {changed: true}
             Some("library")
         );
         assert_eq!(
-            node(&graph, "built-in/priming").mount.as_deref(),
+            node(&graph, "built-in/instructions/priming.md")
+                .mount
+                .as_deref(),
             Some("built-in")
         );
         assert!(node(&graph, "library/top.yaml").rev.is_some());
 
         assert_eq!(
-            edges_of(&graph, &ann_id, "built-in/default"),
+            edges_of(&graph, &ann_id, "built-in/presets/default.yaml"),
             [(Via::Default, None, None, None, None)]
         );
         assert!(
-            edges_of(&graph, &bob_id, "built-in/default").is_empty(),
+            edges_of(&graph, &bob_id, "built-in/presets/default.yaml").is_empty(),
             "bob's slot is off"
         );
         assert_eq!(
@@ -11922,9 +11579,12 @@ claude: {changed: true}
                 "{from}"
             );
         }
-        for to in ["built-in/priming", "built-in/settings/default"] {
+        for to in [
+            "built-in/instructions/priming.md",
+            "built-in/settings/default.yaml",
+        ] {
             assert_eq!(
-                edges_of(&graph, "built-in/default", to),
+                edges_of(&graph, "built-in/presets/default.yaml", to),
                 [(Via::Item, None, None, None, None)]
             );
         }
@@ -12396,7 +12056,7 @@ claude: {changed: true}
         );
         assert_eq!(
             store.scans(),
-            [scan("/lib", None)],
+            [scan("/lib", None), scan("/builtin", None)],
             "the mount that is not there is not walked"
         );
         let calls = ops.calls();
@@ -12407,7 +12067,7 @@ claude: {changed: true}
             .unwrap();
         svc.reference_graph(Some(Focus::Agent(ann.id)), &[ann.id])
             .unwrap();
-        assert_eq!(store.scans(), [scan("/lib", None)]);
+        assert_eq!(store.scans(), [scan("/lib", None), scan("/builtin", None)]);
         assert_eq!(ops.calls(), calls, "no folder op");
         assert_eq!(store.touched_under("/").len(), touched, "no store call");
     }
@@ -12693,19 +12353,20 @@ claude: {changed: true}
     fn a_built_in_in_a_library_presets_list_is_an_edge_carrying_builtin_in_library_preset() {
         let ann = agent(&["library/P.yaml"]);
         let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
-        store
-            .mem("/lib")
-            .file("P.yaml", &preset("presets:\n  - built-in/default\n"));
+        store.mem("/lib").file(
+            "P.yaml",
+            &preset("presets:\n  - built-in/presets/default.yaml\n"),
+        );
 
         let graph = whole_graph(&svc, &[&ann]);
-        assert!(node(&graph, "built-in/default").builtin);
+        assert!(node(&graph, "built-in/presets/default.yaml").builtin);
         assert_eq!(
-            edges_of(&graph, "library/P.yaml", "built-in/default"),
+            edges_of(&graph, "library/P.yaml", "built-in/presets/default.yaml"),
             [(
                 Via::Nest,
                 None,
                 Some(resolve::BUILTIN_IN_LIBRARY_PRESET),
-                Some(&json!({ "path": "built-in/default" })),
+                Some(&json!({ "path": "built-in/presets/default.yaml" })),
                 Some(4)
             )]
         );

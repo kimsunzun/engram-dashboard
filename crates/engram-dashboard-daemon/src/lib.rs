@@ -261,6 +261,14 @@ fn build_daemon_wiring(
     //   could have its fresh folder removed.
     let launch_root = layout.launch_dir();
     engram_dashboard_asset_library::launch::sweep_launch_dir(&launch_root);
+    // ADR-0515: the built-in copy is synced before the service is made, which reads the copy as this sync left it. The
+    //   sync never blocks the start (ADR-0361 decision 2).
+    let builtin_copy = layout.builtin_copy_dir();
+    engram_dashboard_asset_library::defaults::sync(
+        data_dir::find_builtin_dir().as_deref(),
+        &builtin_copy,
+        &state_dir,
+    );
     let start = LibraryStart {
         config: engram_dashboard_asset_library::config::load(&state_dir),
         default_root: layout.default_library_root(),
@@ -277,7 +285,7 @@ fn build_daemon_wiring(
         },
         Some(LaunchInputs {
             launch_root,
-            builtin_dir: data_dir::find_builtin_dir(),
+            builtin_dir: Some(builtin_copy),
             start,
         }),
         control,
@@ -305,7 +313,7 @@ fn build_daemon_wiring(
 struct LaunchInputs {
     /// The volatile launch folder (`DataLayout::launch_dir`).
     launch_root: PathBuf,
-    /// The built-in assets folder (`data_dir::find_builtin_dir`); `None` = none could be found.
+    /// The built-in copy folder (`DataLayout::builtin_copy_dir`); `None` = there is none.
     builtin_dir: Option<PathBuf>,
     start: LibraryStart,
 }
@@ -342,8 +350,8 @@ impl LibraryHost {
 }
 
 /// The library service the daemon launches through, over the production folder waits. `builtin_dir` = the built-in
-/// assets folder (`None` = there is none), `launch_root` = the volatile launch folder, `start` = the root setting read
-/// from `library.json` and the daemon identity. Building it does no disk work beyond the built-ins; the first-start
+/// mount's folder (`None` = there is none), `launch_root` = the volatile launch folder, `start` = the root setting read
+/// from `library.json` and the daemon identity. Building it does no disk work; the first-start
 /// step is the caller's ([`build_daemon_wiring`]). The one builder for production wiring and the harness bin
 /// `roundtrip-smoke`, so the two cannot drift.
 // ADR-0311
@@ -1606,7 +1614,8 @@ mod tests {
 
     /// ★The production assembly plugs the real kits★ (WS tests run the Noop kits, so nothing else sees this): built
     /// over a temp data folder, it sweeps what an earlier daemon left in the launch folder, and the plugged service
-    /// launches a plain claude agent with the built-in default preset (`built-in/default`) from the repo `defaults\` — a real plan whose merged instructions file,
+    /// syncs the built-in copy from the repo `defaults\` into the data folder and launches a plain claude agent with the
+    /// default preset (`built-in/presets/default.yaml`) from it — a real plan whose merged instructions file,
     /// in this launch's volatile folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
@@ -1799,8 +1808,12 @@ mod tests {
             .manager
             .agent_snapshot(created.id)
             .map(|p| p.default_preset);
-        let detached =
-            library.detach_preset(created.id, &["built-in/default".to_owned()], true, None);
+        let detached = library.detach_preset(
+            created.id,
+            &["built-in/presets/default.yaml".to_owned()],
+            true,
+            None,
+        );
         let after = wiring
             .manager
             .agent_snapshot(created.id)

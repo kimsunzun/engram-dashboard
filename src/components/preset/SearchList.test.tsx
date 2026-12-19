@@ -163,7 +163,7 @@ describe('SearchList — one search over the library', () => {
 
   it('check mode marks the checked rows; hide leaves rows out and cap stops the rows drawn', async () => {
     rows = Array.from({ length: 30 }, (_, i) => row(`team/s${String(i).padStart(2, '0')}`))
-    rows.push(row('built-in/default', '', 'Preset'))
+    rows.push(row('built-in/presets/default.yaml', '', 'Preset'))
     await mount({ checked: new Set(['team/s00']), hide: r => r.path.startsWith('built-in/'), cap: 20 })
     await type('s')
     expect(option('s00').getAttribute('aria-selected')).toBe('true')

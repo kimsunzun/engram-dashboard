@@ -991,9 +991,7 @@ fn moved_refs(
         let entries = list_mut(&mut lists, list);
         let mut changed = false;
         for entry in entries.iter_mut() {
-            let AssetRef::Library(path) = &entry.target else {
-                continue;
-            };
+            let AssetRef::Library(path) = &entry.target;
             let Some(new) = moved_to(path, from, to).filter(|new| new.as_str() != path.as_str())
             else {
                 continue;

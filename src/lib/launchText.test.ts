@@ -39,7 +39,7 @@ const NOTICES: LaunchNoticeRow[] = [
   notice('codex-same-name-skills', { name: 'review', paths: ['D:/a', 'D:/b'] }),
   notice('folder-listing-partial', { folder: 'D:/big' }),
   notice('folder-listing-skipped', { folder: 'D:/f', paths: ['locked'] }),
-  notice('builtin-unavailable', { path: 'built-in/default', why: 'gone' }),
+  notice('builtin-unavailable', { path: 'built-in/presets/default.yaml', why: 'gone' }),
   notice('missing-item-skipped', { item: 'team/a.md', via: ['team/p.yaml'] }, 4),
   notice('library-unavailable-skipped', { mount: 'team', message: 'missing', items: ['team/a.md'] }),
   notice('codex-hooks-left-off', { hook: 'team/hooks/h', event: 'Stop', why: 'event' }),
@@ -137,8 +137,8 @@ describe('launch notices', () => {
     expect(launchNoticeText(notice('codex-terminal-folder-omitted', { folder: 'D:/rules', items: [] }))).toBe(
       t('launch.codexTerminalFolderOmitted', { folder: 'D:\\rules' }),
     )
-    expect(launchNoticeText(notice('builtin-unavailable', { path: 'built-in/default', why: 'w' }))).toBe(
-      t('launch.builtinUnavailable', { path: 'built-in/default', why: 'w' }),
+    expect(launchNoticeText(notice('builtin-unavailable', { path: 'built-in/presets/default.yaml', why: 'w' }))).toBe(
+      t('launch.builtinUnavailable', { path: 'built-in/presets/default.yaml', why: 'w' }),
     )
   })
 

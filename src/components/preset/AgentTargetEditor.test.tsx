@@ -88,7 +88,7 @@ afterEach(() => {
 })
 
 describe('AgentTargetEditor — the edits a host turns on', () => {
-  it('detach: × on every row of the Presets area, built-in/default included; rows inside a preset have none', async () => {
+  it('detach: × on every row of the Presets area, built-in/presets/default.yaml included; rows inside a preset have none', async () => {
     await mount({ detach: true })
     expect(within(row('Default (built-in)')).getByRole('button', { name: 'Remove Default (built-in)' })).toBeTruthy()
     expect(within(row('b.yaml')).getByRole('button', { name: 'Remove b.yaml' })).toBeTruthy()

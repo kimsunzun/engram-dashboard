@@ -12,8 +12,8 @@
 //   (known gap G52 · M93).
 // An agent target (`AgentTargetEditor`) uses the same routes on its Presets area with no draft: a pick or a ⇐ add is attached at once
 //   (`agent.attachPreset` — the LLM's command too), and a relink re-points the agent with every other reference to the old path.
-//   Its "+" also shows the pinned "Built in" group at the top with `built-in/default` (PRD R43) — a pick attaches it
-//   (`agent.attachPreset {presets: ['built-in/default']}`, which turns the Default slot on); while the slot is on it is dimmed as
+//   Its "+" also shows the pinned "Built in" group at the top with `built-in/presets/default.yaml` (PRD R43) — a pick attaches it
+//   (`agent.attachPreset {presets: ['built-in/presets/default.yaml']}`, which turns the Default slot on); while the slot is on it is dimmed as
 //   already added — and the ordinary results leave it out. Each pick enters the agent's edit queue when it is picked (ADR-0503 d9).
 // The result line: a success goes after RESULT_CLEAR_MS or at the next edit; a warning stays until the next action.
 
@@ -127,7 +127,7 @@ const POPOVER_STYLE: CSSProperties = {
 export type AddItemsMode =
   /**
    * `presetPath` = the edited preset, which cannot pick itself; `null` = an agent target. `builtIn` = the pinned "Built in" group's
-   * `built-in/default` — its pick, or `null` = already added (dimmed); absent = no group.
+   * `built-in/presets/default.yaml` — its pick, or `null` = already added (dimmed); absent = no group.
    */
   | {
       kind: 'add'
@@ -213,7 +213,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
 }
 
 /**
- * The pinned "Built in" group of an agent's "+" (PRD R43): `built-in/default` by the Settings picker's name and its description;
+ * The pinned "Built in" group of an agent's "+" (PRD R43): `built-in/presets/default.yaml` by the Settings picker's name and its description;
  * `onPick` `null` = already added, dimmed with the reason as an ordinary result is (PRD R6) — a press does nothing.
  */
 function BuiltInGroup({ onPick, focusField, onEscape }: { onPick: (() => void) | null; focusField: () => void; onEscape: () => void }) {
@@ -278,7 +278,7 @@ export interface AgentAttach {
   /**
    * Attaches `paths` — queued now, after the agent's edits before it (ADR-0503 d9) — after `after.current` as it is when its turn
    * comes (else at the end), which then moves to the last one attached. A function gives the paths in that turn from the presets
-   * attached then (`built-in/default` included while the Default slot is on) — ⇐'s reads. Nothing to attach answers 0 applied.
+   * attached then (`built-in/presets/default.yaml` included while the Default slot is on) — ⇐'s reads. Nothing to attach answers 0 applied.
    */
   attach: (paths: string[] | ((attached: ReadonlySet<string>) => Promise<string[]>), after: { current: string | null }) => Promise<AttachOutcome>
   /**

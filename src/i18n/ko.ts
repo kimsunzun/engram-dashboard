@@ -950,7 +950,7 @@ export const ko = {
     whyStale: '읽은 뒤 라이브러리 폴더가 바뀌어 다시 읽습니다 — 다시 해 보세요',
     whyRevMismatch: '읽은 뒤 프리셋이 바뀜',
     whyOrderMismatch: '순서가 붙은 프리셋과 맞지 않음',
-    whyDefaultDetach: 'built-in/default는 확인을 거쳐야 뗄 수 있음',
+    whyDefaultDetach: '기본 (기본 제공)은 확인을 거쳐야 뗄 수 있음',
     whyOther: '거부됨 ({code})',
   },
   agentTree: {

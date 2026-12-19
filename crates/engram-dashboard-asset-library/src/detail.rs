@@ -56,7 +56,7 @@ use crate::folder::{FolderStatus, Need};
 use crate::format::hooks::read_hooks;
 use crate::format::read::{KIND_UNKNOWN, WRONG_KIND};
 use crate::format::{yaml_lines, ParseError};
-use crate::mounts::{admits_inside, in_builtin, virtual_path, MountName, MountPath};
+use crate::mounts::{admits_inside, virtual_path, MountName, MountPath};
 use crate::path::LibPath;
 use crate::store::{admits, EntryKind, LibraryStore};
 use crate::{
@@ -228,7 +228,7 @@ impl Parse {
     }
 }
 
-/// The file a detail read reads, resolved under the library lock (or from the built-ins) — the read itself runs after.
+/// The file a detail read reads, resolved under the library lock — the read itself runs after.
 #[derive(Clone, Debug)]
 pub(crate) struct FileTarget {
     /// The file's library path (a skill's or hook's folder row: its `SKILL.md` or `hooks.json`).
@@ -468,8 +468,8 @@ impl LibraryService {
 
     /// The skill folder `folder` resolved under one read lock, after the first-scan entrance and the mount check.
     fn skill_folder(&self, folder: &LibPath) -> Result<SkillFolder, LibraryRefusal> {
-        // ADR-0400 decisions 4 and 20: a mount's top is no item, and the built-in mount holds no skill.
-        if folder.parent().is_none() || in_builtin(folder) {
+        // ADR-0400 decision 4: a mount's top is no item.
+        if folder.parent().is_none() {
             return Err(not_found(folder.as_str()));
         }
         self.first_scan_join()
@@ -2148,8 +2148,16 @@ mod tests {
         ]);
         let folder = fs::canonicalize(w.base.join("builtin")).unwrap();
         for (path, rel, text) in [
-            ("built-in/default", "presets/default.yaml", preset),
-            ("built-in/priming", "instructions/priming.md", "Prime.\n"),
+            (
+                "built-in/presets/default.yaml",
+                "presets/default.yaml",
+                preset,
+            ),
+            (
+                "built-in/instructions/priming.md",
+                "instructions/priming.md",
+                "Prime.\n",
+            ),
         ] {
             let read = w.read(path);
             assert_eq!(read.text.text.as_deref(), Some(text), "{path}");
@@ -2171,7 +2179,7 @@ mod tests {
             ("instructions/priming.md", "Prime.\n"),
         ]);
         let problem = broken
-            .read("built-in/default")
+            .read("built-in/presets/default.yaml")
             .text
             .problem
             .expect("the preset does not parse");

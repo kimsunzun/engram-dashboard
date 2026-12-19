@@ -78,7 +78,7 @@ export interface SelectedRow {
 
 /**
  * What the editor shows (CP1 · PRD R59 ④).
- * - `preset` — a library path or `built-in/default`: an edit draft with ↶ ↷ and [Save] (`preset.save`).
+ * - `preset` — a library path or `built-in/presets/default.yaml`: an edit draft with ↶ ↷ and [Save] (`preset.save`).
  * - `agent` — an agent id: its working folder and its presets (`agent.presets` · `agent.launchBlocks`). No draft, no undo / redo
  *   and no [Save] (SD26): each edit applies at once through its `agent.*` bus command (`AgentTargetEdits`).
  * A host keys the editor by its target (`key={path}` / `key={agentId}`): a preset's draft belongs to the preset it was started for,

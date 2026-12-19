@@ -103,7 +103,7 @@ pub trait ProfileEditPort: Send + Sync + 'static {
     // ADR-0339
     fn remove_preset_paths(&self, paths: &[String]) -> Result<Vec<AgentId>, ProfileEditError>;
 
-    /// Resets "Preset attached to new agents" to its default (`built-in/default`) only while it still points at
+    /// Resets "Preset attached to new agents" to its default (`DEFAULT_PRESET_PATH`) only while it still points at
     /// `observed` (platform `same_path`) — a confirmed delete's detach. `Ok(true)` = reset.
     // ADR-0490 decision 6
     fn reset_new_agent_preset(&self, observed: &str) -> Result<bool, ProfileEditError>;

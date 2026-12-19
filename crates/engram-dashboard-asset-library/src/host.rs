@@ -7,8 +7,8 @@
 //!   crate-local answer into agent's declared rows; it never calls a second body to rebuild an answer and never reads a
 //!   file back (ADR-0384).
 //! - **Spellings are parsed with the bodies' own rules** (`edit::lib_path` · `edit::parse_ref`) — here for `refresh` /
-//!   `list` / `read` / `skillMembers` / `skillMember` and the preset `path` (`preset.get`: a library path or a
-//!   built-in), by the body for `newFolder` / `newFile` / `relink` and for the items and folders a preset command
+//!   `list` / `read` / `skillMembers` / `skillMember` and the preset `path` (`preset.get`: a library path), by the
+//!   body for `newFolder` / `newFile` / `relink` and for the items and folders a preset command
 //!   names: a `path` / `folder` / `parent` that is not a library path refuses `InvalidArgument` · `item-path-invalid`,
 //!   nothing done.
 //! - **Refusals cross 1:1.** [`LibraryRefusal`] becomes agent's `PortRefusal` with the same class and reason (or the
@@ -616,7 +616,8 @@ const NAME_TAKEN_DURING_COPY: &str = "name-taken-during-copy";
 
 /// The `agent.new {presets}` judgement of an assembly that runs no library service (the daemon's `NoLibrary`): the
 /// attach rule with no catalog — a library preset refuses the whole call `Unavailable` · `library-unavailable`
-/// (`message` = `why`); `built-in/default` and the other spellings are judged as the service judges them.
+/// (`message` = `why`); the default preset (the Default slot) and the other spellings are judged as the service
+/// judges them.
 // ADR-0386
 pub fn judge_new_presets_with_no_library(
     profile: &AgentProfile,
@@ -1729,7 +1730,8 @@ mod tests {
             World::build(profiles, root, None)
         }
 
-        /// A world whose built-in folder holds `built-in/default` as `default_preset` (the other built-ins stand in).
+        /// A world whose built-in mount holds the default preset (`built-in/presets/default.yaml`) as `default_preset`
+        /// (the other well-known paths missing).
         fn with_default_preset(profiles: Vec<AgentProfile>, default_preset: &str) -> World {
             World::build(profiles, true, Some(default_preset))
         }
@@ -1739,9 +1741,7 @@ mod tests {
             let base = dunce::canonicalize(temp.path()).unwrap();
             fs::create_dir_all(base.join("lib")).unwrap();
             if let Some(text) = default_preset {
-                let file = base.join("builtin").join(crate::builtin::file_of(
-                    crate::path::BuiltinId::DefaultPreset,
-                ));
+                let file = base.join("builtin").join("presets").join("default.yaml");
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, text).unwrap();
             }
@@ -1794,6 +1794,15 @@ mod tests {
 
         fn put(&self, rel: &str, text: &str) {
             let path = self.base.join("lib").join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        /// Writes `rel` (`/`-separated) in the built-in mount's folder.
+        fn put_builtin(&self, rel: &str, text: &str) {
+            let path = crate::mounts::MountPath::parse(rel)
+                .unwrap()
+                .to_path(&self.base.join("builtin"));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
@@ -1867,19 +1876,6 @@ mod tests {
 
     const SKILL: &str = "---\nname: s1\ndescription: Says hello\n---\n";
 
-    /// The row of the built-in mount in a world with no built-in folder.
-    fn builtin_status_row() -> MountStatusRow {
-        MountStatusRow {
-            name: "built-in".to_owned(),
-            path: String::new(),
-            default: false,
-            builtin: true,
-            writable: false,
-            state: "unreadable".to_owned(),
-            state_why: Some(crate::builtin::NO_FOLDER.to_owned()),
-        }
-    }
-
     /// `library.status` and the mount commands carry the bodies' answers field by field, in the declared words
     /// (ADR-0400 decision 7).
     #[test]
@@ -1900,7 +1896,7 @@ mod tests {
             out,
             LibraryStatusOk {
                 daemon_id: "test-daemon".to_owned(),
-                mounts: vec![library.clone(), builtin_status_row()],
+                mounts: vec![library.clone()],
                 config: "ok".to_owned(),
                 config_why: None,
                 suggested_new: w.base.join("default-library").display().to_string(),
@@ -1925,7 +1921,7 @@ mod tests {
             path: other.display().to_string(),
             ..library.clone()
         };
-        assert_eq!(added.mounts, [library.clone(), team, builtin_status_row()]);
+        assert_eq!(added.mounts, [library.clone(), team]);
         assert_eq!(added.root_generation, w.svc.status().root_generation);
         assert_ne!(added.root_generation, body.root_generation);
 
@@ -1940,7 +1936,7 @@ mod tests {
                 }
             )
         );
-        assert_eq!(removed.mounts, [library.clone(), builtin_status_row()]);
+        assert_eq!(removed.mounts, [library.clone()]);
 
         let moved_to = w.base.join("lib2");
         let moved = w
@@ -1956,7 +1952,10 @@ mod tests {
     fn with_no_mount_the_status_lists_only_the_builtin() {
         let w = World::make(Vec::new(), false);
         let out = w.port().status().expect("status");
-        assert_eq!(out.mounts, [builtin_status_row()]);
+        assert!(
+            out.mounts.is_empty(),
+            "a world with no built-in folder has no built-in mount"
+        );
     }
 
     /// Every path argument that is not a library path refuses `InvalidArgument` · `item-path-invalid` with nothing
@@ -1970,7 +1969,7 @@ mod tests {
             old.args["why"]
                 .as_str()
                 .unwrap()
-                .contains("\"built-in/default\""),
+                .contains("\"built-in/presets/default.yaml\""),
             "{old:?}"
         );
         let cases: Vec<(&str, (PortClass, Reason))> = vec![
@@ -2035,19 +2034,11 @@ mod tests {
             )
         );
         let missing = || {
-            vec![
-                // No built-in folder in this world: the built-in mount is named too.
-                UnavailableMountRow {
-                    mount: "built-in".to_owned(),
-                    state: "unreadable".to_owned(),
-                    why: crate::builtin::NO_FOLDER.to_owned(),
-                },
-                UnavailableMountRow {
-                    mount: "library".to_owned(),
-                    state: "missing".to_owned(),
-                    why: "missing".to_owned(),
-                },
-            ]
+            vec![UnavailableMountRow {
+                mount: "library".to_owned(),
+                state: "missing".to_owned(),
+                why: "missing".to_owned(),
+            }]
         };
         let folders = w.port().folders().expect("a partial answer");
         assert_eq!(
@@ -2066,7 +2057,7 @@ mod tests {
             .iter()
             .map(|row| row.path.as_str())
             .collect();
-        assert_eq!(paths, ["built-in", "built-in/settings", "library"]);
+        assert_eq!(paths, ["library"]);
         assert_eq!(folders.unavailable, missing());
         let found = w
             .port()
@@ -2075,9 +2066,9 @@ mod tests {
         assert!(found.rows.is_empty());
         assert_eq!(found.unavailable, missing());
         let top = w.port().list(None, None, &[]).expect("the mounts");
-        assert_eq!(top.folders[1].path, "library");
+        assert_eq!(top.folders[0].path, "library");
         assert_eq!(
-            (top.folders[1].state.as_deref(), top.unavailable.len()),
+            (top.folders[0].state.as_deref(), top.unavailable.len()),
             (Some("missing"), 0),
             "the virtual root carries the state on the mount's row"
         );
@@ -2318,16 +2309,27 @@ mod tests {
         );
     }
 
-    /// ADR-0400 decision 20: the built-in is the read-only mount `built-in`, listed like any mount — its row at the
-    /// virtual root, its items (spelling, last name, kind, a stand-in's reason, the agents whose Default slot is on)
-    /// and its virtual folder `settings`, under the same query and kinds; a search of the whole tree finds them too.
+    /// ADR-0520 decision 1: the built-in mount is listed like any mount — its row at the virtual root, its folders and its
+    /// items (spelling, last name, kind, the default preset's references: the agents whose Default slot is on), under the
+    /// same query and kinds; a search of the whole tree finds them too.
     #[test]
     fn the_builtin_mount_lists_its_items_and_folder_like_any_mount_under_the_same_filters() {
-        let w = World::new(vec![
-            agent(&[], true),
-            agent(&[], true),
-            agent(&["library/p.yaml"], false),
-        ]);
+        let w = World::with_default_preset(
+            vec![
+                agent(&[], true),
+                agent(&[], true),
+                agent(&["library/p.yaml"], false),
+            ],
+            crate::defaults::fixtures::DEFAULT_PRESET,
+        );
+        w.put_builtin(
+            "instructions/priming.md",
+            crate::defaults::fixtures::PRIMING,
+        );
+        w.put_builtin(
+            "settings/default.yaml",
+            crate::defaults::fixtures::DEFAULT_SETTINGS,
+        );
         w.put("default-notes.md", "x");
         let top = w.list(None, None, &[]);
         let tops: Vec<(&str, Option<&str>)> = top
@@ -2335,51 +2337,47 @@ mod tests {
             .iter()
             .map(|row| (row.path.as_str(), row.state.as_deref()))
             .collect();
-        // ADR-0400 decision 20: with no built-in folder the mount row says so; its items stand in.
-        assert_eq!(
-            tops,
-            [("built-in", Some("unreadable")), ("library", Some("ok"))]
-        );
+        assert_eq!(tops, [("built-in", Some("ok")), ("library", Some("ok"))]);
 
         let builtin = w.list(Some("built-in"), None, &[]);
-        assert_eq!(
-            paths(&builtin.rows),
-            ["built-in/default", "built-in/priming"]
-        );
-        let row = &builtin.rows[0];
-        assert_eq!(
-            (row.name.as_str(), row.kind.clone(), row.references),
-            ("default", Some(LibraryKind::Preset), 2)
-        );
-        let state = row.state.as_ref().expect("no built-in folder: a stand-in");
-        assert_eq!(
-            state.code,
-            engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE
-        );
-        assert_eq!(builtin.rows[1].kind, Some(LibraryKind::Instruction));
+        assert!(builtin.rows.is_empty(), "{:?}", builtin.rows);
         let folders: Vec<(&str, Option<&str>)> = builtin
             .folders
             .iter()
             .map(|row| (row.path.as_str(), row.state.as_deref()))
             .collect();
-        assert_eq!(folders, [("built-in/settings", None)]);
+        assert_eq!(
+            folders,
+            [
+                ("built-in/instructions", None),
+                ("built-in/presets", None),
+                ("built-in/settings", None)
+            ]
+        );
+        let presets = w.list(Some("built-in/presets"), None, &[]);
+        assert_eq!(paths(&presets.rows), ["built-in/presets/default.yaml"]);
+        let row = &presets.rows[0];
+        assert_eq!(
+            (row.name.as_str(), row.kind.clone(), row.references),
+            ("default.yaml", Some(LibraryKind::Preset), 2)
+        );
+        assert_eq!(row.state, None);
         let settings = w.list(Some("built-in/settings"), None, &[]);
-        assert_eq!(paths(&settings.rows), ["built-in/settings/default"]);
+        assert_eq!(paths(&settings.rows), ["built-in/settings/default.yaml"]);
         assert_eq!(settings.rows[0].kind, Some(LibraryKind::Settings));
-        assert!(settings.folders.is_empty());
 
         let kept = w.list(Some("built-in"), Some("DEF"), &[LibraryKind::Preset]);
-        assert_eq!(paths(&kept.rows), ["built-in/default"]);
+        assert_eq!(paths(&kept.rows), ["built-in/presets/default.yaml"]);
         assert!(kept.folders.is_empty(), "no folder lines with a query");
-        let by_kind = w.list(Some("built-in"), None, &[LibraryKind::Instruction]);
-        assert_eq!(paths(&by_kind.rows), ["built-in/priming"]);
+        let by_kind = w.list(Some("built-in"), Some("i"), &[LibraryKind::Instruction]);
+        assert_eq!(paths(&by_kind.rows), ["built-in/instructions/priming.md"]);
         assert!(w.list(Some("built-in"), Some("zzz"), &[]).rows.is_empty());
         let whole = w.list(None, Some("default"), &[]);
         assert_eq!(
             paths(&whole.rows),
             [
-                "built-in/default",
-                "built-in/settings/default",
+                "built-in/presets/default.yaml",
+                "built-in/settings/default.yaml",
                 "library/default-notes.md"
             ]
         );
@@ -2751,8 +2749,6 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("built-in", "built-in", false),
-                ("built-in/settings", "settings", false),
                 ("library", "library", false),
                 ("library/rules", "rules", false),
                 ("library/skills", "skills", false),
@@ -2963,7 +2959,7 @@ mod tests {
                 "{what}"
             );
         }
-        let builtin = port.preset_get("built-in/default");
+        let builtin = port.preset_get("built-in/presets/default.yaml");
         assert!(
             !matches!(&builtin, Err(PortRefusal::Refused { reason, .. }) if reason.code == ITEM_PATH_INVALID),
             "{builtin:?}"
@@ -2981,7 +2977,7 @@ mod tests {
         let cases: Vec<(&str, (PortClass, Reason))> = vec![
             (
                 "check",
-                refused(port.preset_check("built-in/default", &empty_draft())),
+                refused(port.preset_check("built-in/presets/default.yaml", &empty_draft())),
             ),
             (
                 "save",
@@ -2994,7 +2990,7 @@ mod tests {
             (
                 "reorder",
                 refused(port.preset_reorder(
-                    "built-in/default",
+                    "built-in/presets/default.yaml",
                     PresetSection::Presets,
                     &[],
                     "r",
@@ -3016,7 +3012,7 @@ mod tests {
             ),
             (
                 "relink to",
-                refused(port.relink("library/p.yaml", "built-in/priming", None)),
+                refused(port.relink("library/p.yaml", "built-in/instructions/priming.md", None)),
             ),
         ];
         for (what, (class, reason)) in cases {
@@ -3505,7 +3501,7 @@ mod tests {
         }
     }
 
-    /// `preset.get built-in/default` answers the built-in preset as asked: its spelling, the `rev` of the file it was
+    /// `preset.get built-in/presets/default.yaml` answers the built-in preset as asked: its spelling, the `rev` of the file it was
     /// read from, and how many agents have the Default slot on.
     #[test]
     fn preset_get_answers_the_builtin_default_preset() {
@@ -3518,8 +3514,11 @@ mod tests {
             ],
             text,
         );
-        let view = w.port().preset_get("built-in/default").expect("view");
-        assert_eq!(view.path, "built-in/default");
+        let view = w
+            .port()
+            .preset_get("built-in/presets/default.yaml")
+            .expect("view");
+        assert_eq!(view.path, "built-in/presets/default.yaml");
         assert_eq!(view.rev, crate::launch::sha256_hex(text.as_bytes()));
         assert_eq!(view.description.as_deref(), Some("built in"));
         assert_eq!(view.agents, 2);
@@ -3529,9 +3528,9 @@ mod tests {
         );
     }
 
-    /// ADR-0400 decision 20: `library.read` of a built-in answers its real file in the built-in folder as `absolute`,
-    /// its row and the agents whose Default slot is on; the mount's top and its virtual folder are no items; with no
-    /// built-in folder at all the mount cannot be read.
+    /// ADR-0520 decision 1: `library.read` of a built-in file answers its file in the built-in mount's folder as
+    /// `absolute`, its row and — the default preset — the agents whose Default slot is on; the mount's top and a folder
+    /// are no items; with no built-in mount a built-in path names no mount.
     #[test]
     fn read_answers_a_builtin_at_its_file_in_the_builtin_folder() {
         let (on, off) = (agent(&[], true), agent(&[], false));
@@ -3539,23 +3538,31 @@ mod tests {
             vec![on.clone(), off],
             "kind: preset\nversion: 1\ndescription: built in\n",
         );
-        for spelled in ["built-in/default", "Built-In/default"] {
-            let view = w.port().read(spelled, false).expect(spelled);
-            let file = w.base.join("builtin").join("presets").join("default.yaml");
-            assert_eq!(view.absolute, file.to_string_lossy(), "{spelled}");
-            assert_eq!(view.row.path, "built-in/default");
-            assert_eq!(
-                (
-                    view.row.kind,
-                    view.row.description.as_str(),
-                    view.row.references
-                ),
-                (Some(LibraryKind::Preset), "built in", 1)
-            );
-            assert_eq!(view.agents_direct, [on.id]);
-            assert!(view.presets_direct.is_empty() && view.agents_indirect.is_empty());
-        }
-        let priming = w.port().read("built-in/priming", false).expect("priming");
+        w.put_builtin(
+            "instructions/priming.md",
+            crate::defaults::fixtures::PRIMING,
+        );
+        let view = w
+            .port()
+            .read("built-in/presets/default.yaml", false)
+            .expect("the default preset");
+        let file = w.base.join("builtin").join("presets").join("default.yaml");
+        assert_eq!(view.absolute, file.to_string_lossy());
+        assert_eq!(view.row.path, "built-in/presets/default.yaml");
+        assert_eq!(
+            (
+                view.row.kind,
+                view.row.description.as_str(),
+                view.row.references
+            ),
+            (Some(LibraryKind::Preset), "built in", 1)
+        );
+        assert_eq!(view.agents_direct, [on.id]);
+        assert!(view.presets_direct.is_empty() && view.agents_indirect.is_empty());
+        let priming = w
+            .port()
+            .read("built-in/instructions/priming.md", false)
+            .expect("priming");
         assert_eq!(
             priming.absolute,
             w.base
@@ -3565,7 +3572,12 @@ mod tests {
                 .to_string_lossy()
         );
         assert_eq!(priming.row.kind, Some(LibraryKind::Instruction));
-        for folder in ["built-in", "built-in/settings", "built-in/nope"] {
+        for folder in [
+            "built-in",
+            "built-in/presets",
+            "built-in/nope",
+            "built-in/default",
+        ] {
             let (class, reason) = refused(w.port().read(folder, false));
             assert_eq!(
                 (class, reason.code.as_str()),
@@ -3584,23 +3596,22 @@ mod tests {
         }
 
         let none = World::new(Vec::new());
-        let (class, reason) = refused(none.port().read("built-in/default", false));
+        let (class, reason) = refused(none.port().read("built-in/presets/default.yaml", false));
         assert_eq!(
-            (class, reason.code.as_str(), &reason.args["mount"]),
-            (
-                PortClass::Unavailable,
-                LIBRARY_UNAVAILABLE,
-                &json!("built-in")
-            )
+            (class, reason.code.as_str()),
+            (PortClass::NotFound, crate::NOT_FOUND)
         );
     }
 
-    /// 10a hand-over: `preset.get built-in/default` tells a built-in that stands in — here no built-in folder — as a
-    /// `builtin-unavailable` notice (ADR-0361 · ADR-0400 decision 20).
+    /// ADR-0361 · ADR-0520 decision 6: `preset.get` of the default preset tells each well-known path it lists that is
+    /// missing as a `builtin-unavailable` notice, never a block.
     #[test]
-    fn preset_get_of_a_builtin_that_stands_in_carries_its_notice() {
-        let w = World::new(Vec::new());
-        let view = w.port().preset_get("built-in/default").expect("view");
+    fn preset_get_of_the_default_preset_tells_a_missing_well_known_path() {
+        let w = World::with_default_preset(Vec::new(), crate::defaults::fixtures::DEFAULT_PRESET);
+        let view = w
+            .port()
+            .preset_get("built-in/presets/default.yaml")
+            .expect("view");
         let notices: Vec<(&str, &serde_json::Value)> = view
             .notices
             .iter()
@@ -3608,12 +3619,19 @@ mod tests {
             .collect();
         assert_eq!(
             notices,
-            [(
-                engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
-                &json!({ "path": "built-in/default", "why": "no built-in folder" })
-            )]
+            [
+                (
+                    engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
+                    &json!({ "path": "built-in/instructions/priming.md", "why": crate::NOT_FOUND })
+                ),
+                (
+                    engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
+                    &json!({ "path": "built-in/settings/default.yaml", "why": crate::NOT_FOUND })
+                )
+            ]
         );
         assert!(!view.notices[0].text.is_empty());
+        assert!(view.problems.is_empty(), "{:?}", view.problems);
     }
 
     /// Each folder stat lands as its word, and only `unreadable` carries its reason.
@@ -3880,7 +3898,7 @@ mod tests {
             .port()
             .detach_preset(
                 id,
-                &strings(&["built-in/default", "library/q.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/q.yaml"]),
                 true,
                 None,
             )
@@ -3928,11 +3946,12 @@ mod tests {
             (class, reason.code.as_str()),
             (PortClass::Conflict, crate::edit::REV_MISMATCH)
         );
-        let (class, reason) =
-            refused(
-                w.port()
-                    .detach_preset(id, &strings(&["built-in/default"]), false, None),
-            );
+        let (class, reason) = refused(w.port().detach_preset(
+            id,
+            &strings(&["built-in/presets/default.yaml"]),
+            false,
+            None,
+        ));
         assert_eq!(
             (class, reason.code.as_str()),
             (
@@ -3956,7 +3975,11 @@ mod tests {
             .port()
             .judge_new_presets(
                 &new,
-                &strings(&["library/p.yaml", "library/rules/a.md", "built-in/default"]),
+                &strings(&[
+                    "library/p.yaml",
+                    "library/rules/a.md",
+                    "built-in/presets/default.yaml",
+                ]),
                 Some(current),
             )
             .unwrap();
@@ -3977,9 +4000,9 @@ mod tests {
                         line: None,
                     },
                     SkippedRow {
-                        item: "built-in/default".to_owned(),
+                        item: "built-in/presets/default.yaml".to_owned(),
                         code: crate::edit::ALREADY_PRESENT.to_owned(),
-                        args: json!({ "path": "built-in/default" }),
+                        args: json!({ "path": "built-in/presets/default.yaml" }),
                         line: None,
                     },
                 ],
@@ -3999,7 +4022,7 @@ mod tests {
     }
 
     /// With no library service the judgement answers in port types: a library preset `Unavailable`
-    /// `library-unavailable` with the given reason; `built-in/default` alone judged without it.
+    /// `library-unavailable` with the given reason; `built-in/presets/default.yaml` alone judged without it.
     #[test]
     fn the_judgement_with_no_library_answers_the_attach_rule_in_port_types() {
         let new = claude_agent(&[]);
@@ -4016,9 +4039,12 @@ mod tests {
                 json!({ "message": "none here" })
             )
         );
-        let judged =
-            judge_new_presets_with_no_library(&new, &strings(&["built-in/default"]), "none here")
-                .unwrap();
+        let judged = judge_new_presets_with_no_library(
+            &new,
+            &strings(&["built-in/presets/default.yaml"]),
+            "none here",
+        )
+        .unwrap();
         assert_eq!(judged.attachments.presets, Vec::new());
         assert_eq!(judged.skipped.len(), 1);
         assert_eq!(judged.skipped[0].code, crate::edit::ALREADY_PRESENT);
@@ -4348,7 +4374,7 @@ mod tests {
         assert_eq!(
             deleted.new_agent_preset,
             Some(declared::NewAgentPresetRow {
-                preset: Some("built-in/default".to_owned()),
+                preset: Some("built-in/presets/default.yaml".to_owned()),
                 set: false,
             })
         );
@@ -5013,7 +5039,7 @@ mod tests {
         assert_eq!(calls(&counter), 2, "a stale root generation");
     }
 
-    // The Default slot (`built-in/default`) changes only by attaching or detaching it, so a detach of it is one of these.
+    // The Default slot (`built-in/presets/default.yaml`) changes only by attaching or detaching it, so a detach of it is one of these.
     #[test]
     fn an_agent_preset_edit_signals_once_the_default_slot_included_and_a_refused_one_not_at_all() {
         let profile = claude_agent(&["library/p.yaml"]);
@@ -5047,7 +5073,7 @@ mod tests {
         ));
         assert_eq!(calls(&counter), 2, "a stale base_rev");
         w.port()
-            .detach_preset(id, &strings(&["built-in/default"]), true, None)
+            .detach_preset(id, &strings(&["built-in/presets/default.yaml"]), true, None)
             .unwrap();
         assert_eq!(calls(&counter), 3, "the Default slot detached");
         w.port()

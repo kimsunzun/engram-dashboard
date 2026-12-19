@@ -116,7 +116,7 @@ export function ListRow({
   index: number | null
   /** The entry's `state` from its preset's `preset.get` — its mark when no problem row names it. */
   state?: ReasonRow | null
-  /** Shown instead of the path's last part, with a one-line description after it (`built-in/default` in an agent — PRD R32). */
+  /** Shown instead of the path's last part, with a one-line description after it (`built-in/presets/default.yaml` in an agent — PRD R32). */
   label?: { name: string; description: string }
 }) {
   const view = useRowView()

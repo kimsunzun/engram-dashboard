@@ -105,7 +105,7 @@ describe('sortItems — the drawing order (PRD R12)', () => {
 describe('listItems', () => {
   it('a mount row carries its state; Show built-in off leaves the built-in mount and its items out', () => {
     const top: LibraryListOk = {
-      rows: [row('built-in/default', 'Preset')],
+      rows: [row('built-in/presets/default.yaml', 'Preset')],
       folders: [
         { path: 'team', name: 'team', state: 'missing', state_why: 'C:/gone' },
         { path: 'built-in', name: 'built-in', state: 'ok' },
@@ -113,7 +113,7 @@ describe('listItems', () => {
       unavailable: [],
     }
     const shown = listItems(top, true)
-    expect(shown.map(i => i.path)).toEqual(['team', 'built-in', 'built-in/default'])
+    expect(shown.map(i => i.path)).toEqual(['team', 'built-in', 'built-in/presets/default.yaml'])
     expect(shown[0]).toMatchObject({ kind: 'Folder', folderish: true, mountState: 'missing', mountWhy: 'C:/gone', references: null })
     expect(listItems(top, false).map(i => i.path)).toEqual(['team'])
   })

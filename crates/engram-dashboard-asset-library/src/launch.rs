@@ -79,7 +79,7 @@ use crate::format::YamlFrontMatter;
 use crate::gate::Tags;
 use crate::gate::NOT_FOUND;
 use crate::mounts::{admits_inside, Mount, MountName, Mounts};
-use crate::path::{AssetRef, BuiltinId, LibPath};
+use crate::path::{AssetRef, LibPath, WellKnown};
 use crate::resolve::{
     folder_item, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Resolution,
     RootState, TagRule, Target,
@@ -353,7 +353,7 @@ struct FileRead {
     text: String,
 }
 
-/// The overlay first, then the catalog (and the built-ins through it) for anything the overlay did not ask.
+/// The overlay first, then the catalog for anything the overlay did not ask.
 struct OverlayLookup<'a> {
     overlay: &'a Overlay,
     catalog: CatalogLookup<'a>,
@@ -361,9 +361,7 @@ struct OverlayLookup<'a> {
 
 impl Lookup for OverlayLookup<'_> {
     fn item(&self, r: &AssetRef) -> Looked<'_> {
-        let AssetRef::Library(path) = r else {
-            return self.catalog.item(r);
-        };
+        let AssetRef::Library(path) = r;
         match self.overlay.seen.get(&key(path)) {
             Some(Seen::Item(i)) => {
                 let item = &self.overlay.items[*i];
@@ -371,7 +369,6 @@ impl Lookup for OverlayLookup<'_> {
                     kind: &item.kind,
                     content: &item.content,
                     file: self.overlay.mounts.disk_path(&item.path),
-                    stand_in: None,
                 })
             }
             Some(Seen::Absent) => Looked::Missing,
@@ -459,6 +456,10 @@ struct Stamp {
     /// text without one fits) — `prepare` logs it once.
     #[serde(default)]
     dropped_note: Option<String>,
+    /// The priming's file, one of `files` — `prepare` merges its re-read text first; `None` = no priming.
+    // ADR-0520 decision 2
+    #[serde(default)]
+    priming: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -562,7 +563,17 @@ impl LaunchKitSource for LibraryService {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let priming = plan.include_priming.then(|| self.builtins.priming_text());
+        let priming = match &stamp.priming {
+            Some(file) => Some(
+                texts
+                    .get(&path_key(Path::new(file)))
+                    .map(String::as_str)
+                    .ok_or_else(|| {
+                        PrepareError::Failed(format!("the check did not read the priming {file:?}"))
+                    })?,
+            ),
+            None => None,
+        };
         let parts = priming.is_some() || !sources.is_empty() || stamp.note.is_some();
         let (instructions_file, instructions_hash) = if parts {
             let merged = merge_instructions(priming, &sources);
@@ -673,7 +684,6 @@ impl LibraryService {
                 catalog: CatalogLookup {
                     catalog: &state.catalog,
                     mounts: &state.mounts,
-                    builtins: &self.builtins,
                 },
             };
             resolve(&target, &lookup, backends)
@@ -751,7 +761,9 @@ impl LibraryService {
                 resolution
                     .instructions
                     .iter()
-                    .filter_map(|(_, file)| overlay.read_of(file)),
+                    .map(|(_, file)| file)
+                    .chain(&resolution.priming)
+                    .filter_map(|file| overlay.read_of(file)),
             )
             .chain(
                 resolution
@@ -829,9 +841,11 @@ impl LibraryService {
             config_origins.extend(std::iter::repeat_n(origin, args.len()));
             config_args.extend(args);
         }
+        // ADR-0520 decision 2: the priming is the overlay's read of this launch, so an edit applies at the next launch.
         let priming = resolution
-            .include_priming
-            .then(|| self.builtins.priming_text());
+            .priming
+            .as_deref()
+            .map(|file| overlay.read_of(file).map_or("", |read| read.text.as_str()));
         let pairs: Vec<(&str, &str)> = sources
             .iter()
             .map(|(source, text)| (source.path.as_str(), text.as_str()))
@@ -930,6 +944,10 @@ impl LibraryService {
             files: stamp,
             note,
             dropped_note,
+            priming: resolution
+                .priming
+                .as_ref()
+                .map(|file| file.to_string_lossy().into_owned()),
         })
         .expect("a stamp of strings serializes");
         Ok(LaunchPlan {
@@ -955,7 +973,7 @@ impl LibraryService {
                 })
                 .collect(),
             hooks,
-            include_priming: resolution.include_priming,
+            include_priming: resolution.priming.is_some(),
             notices,
             real: true,
             folders: resolution
@@ -996,17 +1014,13 @@ impl LibraryService {
         let mut todo: Vec<LibPath> = want
             .presets
             .iter()
-            .filter_map(|preset| match preset {
-                AssetRef::Library(path) => Some(path.clone()),
-                AssetRef::BuiltIn(_) => None,
+            .map(|preset| {
+                let AssetRef::Library(path) = preset;
+                path.clone()
             })
             .collect();
         if want.default_preset {
-            if let ItemContent::Preset { doc, .. } =
-                self.builtins.view(BuiltinId::DefaultPreset).content
-            {
-                todo.extend(rule.refs(doc).into_iter().cloned());
-            }
+            todo.push(WellKnown::DefaultPreset.path());
         }
         loop {
             let mut waiting: Vec<LibPath> = Vec::new();
@@ -2210,7 +2224,7 @@ mod tests {
                 put(
                     &base,
                     "builtin/presets/default.yaml",
-                    "kind: preset\nversion: 1\ninstructions:\n  - built-in/priming\n",
+                    "kind: preset\nversion: 1\ninstructions:\n  - built-in/instructions/priming.md\n",
                 );
             }
             let ops = Arc::new(Gated::default());
@@ -2854,6 +2868,8 @@ mod tests {
         );
         assert!(plan.notices.is_empty(), "{:?}", plan.notices);
         let mut stamped = vec![
+            lossy(&w.at("builtin/presets/default.yaml")),
+            lossy(&w.at("builtin/instructions/priming.md")),
             lossy(&w.at("lib/P.yaml")),
             lossy(&w.at("lib/settings/s.yaml")),
             lossy(&a_md),
@@ -3015,8 +3031,17 @@ mod tests {
             );
             assert_eq!(w.ops.count("stat", &w.at("lib")), 1);
             assert_eq!(w.ops.count("stat", &folder), 0, "no folder IO");
-            assert_eq!(w.ops.ops("canonical"), 0, "no advisory phase");
-            assert!(lock(&w.store.reads).is_empty(), "no library file read");
+            assert_eq!(
+                w.ops.count("canonical", &unsafe_cwd),
+                0,
+                "no advisory phase"
+            );
+            assert!(
+                lock(&w.store.reads)
+                    .iter()
+                    .all(|read| !read.starts_with(w.at("lib"))),
+                "no file of the mount that cannot be read is read"
+            );
         }
     }
 
@@ -3060,7 +3085,12 @@ mod tests {
                 )],
                 "{message}"
             );
-            assert!(lock(&w.store.reads).is_empty(), "no library file read");
+            assert!(
+                lock(&w.store.reads)
+                    .iter()
+                    .all(|read| !read.starts_with(w.at("lib"))),
+                "no file of the skipped mount read — the built-in mount's are"
+            );
             assert_eq!(
                 w.store.first_links.load(Ordering::SeqCst),
                 0,
@@ -3727,7 +3757,7 @@ mod tests {
             .filter(|notice| notice.code == BUILTIN_UNAVAILABLE)
             .collect();
         assert_eq!(told.len(), 1, "{:?}", plan.notices);
-        assert_eq!(told[0].args["path"], "built-in/default");
+        assert_eq!(told[0].args["path"], "built-in/presets/default.yaml");
     }
 
     #[test]
@@ -4055,9 +4085,11 @@ mod tests {
     //   `library-read-failed` row once the budget is spent instead of holding the call.
     #[test]
     fn a_dry_check_answers_within_its_read_budget_while_a_store_read_is_held() {
+        // No built-in mount: the load-time overlap check of two mounts would spend the short budget first.
         let w = World::with(Setup {
             merges: Merges::Defer,
             read_limit: ms(100),
+            priming: None,
             ..Setup::default()
         });
         let p_yaml = w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
@@ -4092,9 +4124,11 @@ mod tests {
     //   answers a `library-read-failed` row instead of holding the call.
     #[test]
     fn a_dry_checks_link_probe_answers_within_its_read_budget_while_held() {
+        // No built-in mount: the load-time overlap check of two mounts would spend the short budget first.
         let w = World::with(Setup {
             merges: Merges::Defer,
             read_limit: ms(100),
+            priming: None,
             ..Setup::default()
         });
         w.put("lib/P.yaml", &preset(&["library/gone.md"], &[], &[], &[]));
@@ -4165,9 +4199,11 @@ mod tests {
     // ADR-0360 decision 4: a dry check asked again while its link probe is still held joins that probe's worker.
     #[test]
     fn a_repeated_dry_check_joins_its_held_link_probe_instead_of_starting_another() {
+        // No built-in mount: the load-time overlap check of two mounts would spend the short budget first.
         let w = World::with(Setup {
             merges: Merges::Defer,
             read_limit: ms(100),
+            priming: None,
             ..Setup::default()
         });
         w.put("lib/P.yaml", &preset(&["library/gone.md"], &[], &[], &[]));
@@ -4319,7 +4355,11 @@ mod tests {
     /// does not block, so with only that the advisory phase runs (ADR-0387).
     #[test]
     fn a_blocked_check_runs_no_advisory_io_and_judges_the_working_folder_as_spelled() {
-        let w = World::new();
+        // No built-in mount: the load-time overlap check of two mounts would canonicalize them.
+        let w = World::with(Setup {
+            priming: None,
+            ..Setup::default()
+        });
         let target = w.folder("plain", &[]);
         let cwd = w.at("x&y");
         link_dir(&target, &cwd).unwrap();
@@ -4503,7 +4543,11 @@ mod tests {
         if path_key(Path::new("A")) != path_key(Path::new("a")) {
             return;
         }
-        let w = World::new();
+        // No built-in mount: the load-time overlap check of two mounts would canonicalize the library place too.
+        let w = World::with(Setup {
+            priming: None,
+            ..Setup::default()
+        });
         w.put("lib/skills/alpha/SKILL.md", &skill("alpha"));
         w.put(
             "lib/P.yaml",
@@ -4573,8 +4617,10 @@ mod tests {
 
     #[test]
     fn a_hung_native_root_waits_for_the_required_phase_and_spends_only_advisory_time() {
+        // No built-in mount: the load-time overlap check of two mounts would canonicalize them.
         let w = World::with(Setup {
             waits: waits(10_000, 3_000),
+            priming: None,
             ..Setup::default()
         });
         let native = w.at("home/.agents/skills");
@@ -4878,6 +4924,41 @@ mod tests {
         assert_eq!(kit.last_applied_instructions_hash, None);
         assert_eq!(file.parent(), kit.volatile_dir.as_deref());
         assert_eq!(kit.volatile_dir, Some(volatile_dir(&w.at("launch"), id, 1)));
+    }
+
+    // ADR-0520 decision 2: the priming and the default preset are read from the built-in mount at each launch — an edit of
+    //   either applies at the next launch with no restart; an edit between a check and its prepare is `Stale`.
+    #[test]
+    fn a_launch_reads_an_edited_priming_and_default_preset() {
+        let w = World::new();
+        w.put("lib/rules/a.md", "A");
+        let profile = with_default(agent(codex(JSON), &[], &w.at("work")));
+        let id = profile.id;
+        let plan = w.svc.check(&profile).unwrap();
+        let kit = w.svc.prepare(plan, id, 1).unwrap();
+        let first = fs::read_to_string(kit.instructions_file.unwrap()).unwrap();
+        assert_eq!(first, merge_instructions(Some("PRIMING"), &[]));
+
+        w.put("builtin/instructions/priming.md", "EDITED PRIMING");
+        w.put(
+            "builtin/presets/default.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - built-in/instructions/priming.md\n  - library/rules/a.md\n",
+        );
+        let plan = w.svc.check(&profile).unwrap();
+        assert!(plan.include_priming);
+        let kit = w.svc.prepare(plan, id, 2).unwrap();
+        let second = fs::read_to_string(kit.instructions_file.unwrap()).unwrap();
+        assert_eq!(
+            second,
+            merge_instructions(Some("EDITED PRIMING"), &[("library/rules/a.md", "A")])
+        );
+
+        let plan = w.svc.check(&profile).unwrap();
+        w.put("builtin/instructions/priming.md", "EDITED AGAIN");
+        assert!(
+            matches!(w.svc.prepare(plan, id, 3), Err(PrepareError::Stale(_))),
+            "the priming changed since the check"
+        );
     }
 
     #[test]

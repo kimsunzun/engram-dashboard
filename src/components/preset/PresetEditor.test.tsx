@@ -278,21 +278,21 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
 
 describe('PresetEditor — read-only (a built-in preset)', () => {
   it('has no ×, no ↶ ↷ Save and never sends preset.check; its problems come from preset.get', async () => {
-    answer('preset.get built-in/default', preset('built-in/default', {
-      instructions: [{ path: 'built-in/priming', line: 1 }],
-      problems: [{ kind: 'broken', item: 'built-in/priming', via: ['built-in/default'], code: 'yaml-syntax', args: {} }],
+    answer('preset.get built-in/presets/default.yaml', preset('built-in/presets/default.yaml', {
+      instructions: [{ path: 'built-in/instructions/priming.md', line: 1 }],
+      problems: [{ kind: 'broken', item: 'built-in/instructions/priming.md', via: ['built-in/presets/default.yaml'], code: 'yaml-syntax', args: {} }],
     }))
     render(
       <LibraryQueryProvider>
-        <PresetEditor target={{ kind: 'preset', path: 'built-in/default' }} readOnly />
+        <PresetEditor target={{ kind: 'preset', path: 'built-in/presets/default.yaml' }} readOnly />
       </LibraryQueryProvider>,
     )
     await advance()
-    expect(row('priming')).toBeTruthy()
+    expect(row('priming.md')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Undo (Ctrl+Z)' })).toBeNull()
-    expect(within(screen.getByRole('list', { name: 'Problems' })).getByRole('listitem').textContent).toContain('built-in/priming')
+    expect(within(screen.getByRole('list', { name: 'Problems' })).getByRole('listitem').textContent).toContain('built-in/instructions/priming.md')
     await advance(PRESET_CHECK_DELAY_MS * 2)
     expect(calls('preset.check')).toEqual([])
   })

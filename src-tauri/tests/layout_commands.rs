@@ -1056,7 +1056,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     //   kind in the `settings.set` · `settings.schema` summaries (ADR-0493).
     // 34: `agentPresets.showBlocked` (the launch-block window).
     // 35: `slot.focusLast` gains `slot_id` (ADR-0503 d8).
-    assert_eq!(CATALOG_VERSION, 35);
+    // 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
+    assert_eq!(CATALOG_VERSION, 36);
     assert_eq!(COMMAND_SPECS.len(), 52);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);

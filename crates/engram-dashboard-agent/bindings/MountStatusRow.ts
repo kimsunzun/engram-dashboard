@@ -5,7 +5,7 @@
  */
 export type MountStatusRow = { name: string, 
 /**
- * The folder it maps to (the built-in `built-in`: the install's built-in folder, empty when there is none).
+ * The folder it maps to (the built-in `built-in`: its editable copy in the data folder).
  */
 path: string, 
 /**
@@ -23,8 +23,7 @@ builtin: boolean,
 writable: boolean, 
 /**
  * `ok` | `missing` (not there or not a folder — its items read as absent) | `unreadable` (there but cannot be
- * read, did not answer, or overlaps an earlier mount — a launch reaching it is refused); a user mount's is
- * checked now, the built-in's is the one read at start.
+ * read, did not answer, or overlaps an earlier mount — a launch reaching it is refused), checked now.
  */
 state: string, 
 /**

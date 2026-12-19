@@ -134,7 +134,7 @@ beforeEach(() => {
   answer('agent.launchBlocks', { agent_id: AGENT, name: 'reviewer', reasons: [] })
   answer('library.status', { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 7 })
   answer(`preset.get ${ATTACHED}`, ATTACHED_VIEW)
-  answer('preset.get built-in/default', preset('built-in/default'))
+  answer('preset.get built-in/presets/default.yaml', preset('built-in/presets/default.yaml'))
   daemon.busCommand.mockReset()
   daemon.busCommand.mockImplementation(async (name, args) => {
     const path = (args as { path?: string }).path
@@ -195,11 +195,11 @@ describe('AgentPresetsSlot — a claude agent', () => {
     expect(folderInput().readOnly).toBe(false)
   })
 
-  it('lists built-in/default first, then the attached presets in attach order — no undo, redo or Save', async () => {
+  it('lists built-in/presets/default.yaml first, then the attached presets in attach order — no undo, redo or Save', async () => {
     answer('agent.presets', agentView({ presets: [ATTACHED, 'team/b.yaml'] }))
     await mount()
     const rows = within(screen.getByRole('list', { name: 'Presets' })).getAllByRole('listitem')
-    expect(rows.map(r => r.getAttribute('title'))).toEqual(['built-in/default', ATTACHED, 'team/b.yaml'])
+    expect(rows.map(r => r.getAttribute('title'))).toEqual(['built-in/presets/default.yaml', ATTACHED, 'team/b.yaml'])
     // PRD R32: the built-in preset by its name, with its one-line description, both on the row itself.
     expect(rows[0].getAttribute('aria-label')).toBe('Default (built-in)')
     expect(rows[0].textContent).toContain('Default (built-in)')
@@ -209,7 +209,7 @@ describe('AgentPresetsSlot — a claude agent', () => {
     expect(screen.queryByRole('button', { name: /Undo/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Redo/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
-    // The slot turns every edit on: each row of the Presets area, built-in/default included, carries × (AgentPresetsEdits.test.tsx).
+    // The slot turns every edit on: each row of the Presets area, built-in/presets/default.yaml included, carries × (AgentPresetsEdits.test.tsx).
     expect(rows.map(r => within(r).queryByRole('button', { name: /^Remove / }) !== null)).toEqual([true, true, true])
   })
 
@@ -339,7 +339,7 @@ describe('AgentPresetsSlot — a codex terminal agent', () => {
     // A new agent answer lands at once; the preset reads are held back.
     answer('agent.presets', codexWith(['team/rules.md'], { cwd: 'D:/other' }))
     answer(`preset.get ${ATTACHED}`, () => new Promise(() => {}))
-    answer('preset.get built-in/default', () => new Promise(() => {}))
+    answer('preset.get built-in/presets/default.yaml', () => new Promise(() => {}))
     act(() => daemon.libraryChanged?.())
     await advance()
     expect(folderInput().value).toBe('D:\\other')
@@ -355,11 +355,11 @@ describe('AgentPresetsSlot — what the Presets area shows when it has no rows',
     expect(screen.queryByRole('list', { name: 'Presets' })).toBeNull()
   })
 
-  it('only the built-in/default row when that is all — no notice about having no user preset', async () => {
+  it('only the built-in/presets/default.yaml row when that is all — no notice about having no user preset', async () => {
     answer('agent.presets', agentView({ presets: [] }))
     await mount()
     expect(within(screen.getByRole('list', { name: 'Presets' })).getAllByRole('listitem').map(r => r.getAttribute('title'))).toEqual([
-      'built-in/default',
+      'built-in/presets/default.yaml',
     ])
     expect(problemList()).toBeNull()
   })

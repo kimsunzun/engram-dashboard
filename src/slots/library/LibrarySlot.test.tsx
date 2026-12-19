@@ -460,7 +460,7 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
 
   it.each([
     ['one preset', ['team/p.yaml'], ['preset'], 'team/p.yaml', 'false'],
-    ['the built-in preset (read-only)', ['built-in/default'], ['preset'], 'built-in/default', 'true'],
+    ['the built-in preset (read-only)', ['built-in/presets/default.yaml'], ['preset'], 'built-in/presets/default.yaml', 'true'],
   ])('the right pane is the preset editor when the selection is %s', async (_what, selection, kinds, path, readOnly) => {
     await mount(notice(3, 'team', { state: { ...notice(3, 'team').state, selection, selection_kinds: kinds } }))
     const pane = screen.getByRole('region', { name: 'Details' })

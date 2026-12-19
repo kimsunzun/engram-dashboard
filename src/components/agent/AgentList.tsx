@@ -325,7 +325,7 @@ export default function AgentList() {
   }
 
   // 12a hand-over (ADR-0497): a person's launch refused with block reasons asks the shell for that agent's block window beside the
-  //   row. The row keeps its refusal display whatever the shell answers — `NotBlocked` and `NoWindow` (only `built-in/default`
+  //   row. The row keeps its refusal display whatever the shell answers — `NotBlocked` and `NoWindow` (only `built-in/presets/default.yaml`
   //   attached) open nothing, and an opened window does not replace the row's ⛔ (TRD §2-4 6). A failed request is only logged:
   //   the refusal is already shown at the row (failure-reporting rule a).
   const requestBlockWindow = (agentId: string) => {

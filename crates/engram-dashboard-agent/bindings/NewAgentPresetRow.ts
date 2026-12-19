@@ -3,6 +3,6 @@
 /**
  * "Preset attached to new agents" as `agent.newAgentPreset` answers it — `preset` = the preset new agents get
  * (`null` = nothing), `set` = false while it is not set — never set, or reset to the default by a delete (then
- * `built-in/default`).
+ * `built-in/presets/default.yaml`).
  */
 export type NewAgentPresetRow = { preset?: string | null, set: boolean, };

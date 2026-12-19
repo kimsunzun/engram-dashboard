@@ -1,6 +1,6 @@
 // The agent tree's human request for the launch-block window (`show_launch_blocked`, `src-tauri/src/commands/launch_block.rs`)
 //   — the human path of the bus `agentPresets.showBlocked`, which the LLM calls instead. The shell decides whether a window
-//   opens (`Opened` · `Reused`) or not (`NotBlocked`; `NoWindow` for an agent with only `built-in/default` attached).
+//   opens (`Opened` · `Reused`) or not (`NotBlocked`; `NoWindow` for an agent with only `built-in/presets/default.yaml` attached).
 // ADR-0497
 
 import { invoke } from '@tauri-apps/api/core'

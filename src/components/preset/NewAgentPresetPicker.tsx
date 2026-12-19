@@ -19,15 +19,15 @@ import { lastPart } from '../../lib/libraryPath'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
+import { BUILT_IN_DEFAULT } from './agentTarget'
 import { failureText } from './presetWords'
 import SearchList from './SearchList'
 
-export const BUILT_IN_DEFAULT = 'built-in/default'
 const BUILT_IN_PREFIX = 'built-in/'
 /** Search results drawn at most (PRD R44). */
 export const PICKER_RESULT_CAP = 100
 
-/** The preset new agents get: a path, or `null` = none. Not set = `built-in/default`. */
+/** The preset new agents get: a path, or `null` = none. Not set = the default preset (`BUILT_IN_DEFAULT`). */
 function chosen(answer: AgentNewAgentPresetOk): string | null {
   return answer.set ? (answer.preset ?? null) : BUILT_IN_DEFAULT
 }

@@ -42,6 +42,8 @@ const MCP_CONFIG_DIR: &str = "mcp-config";
 const USAGE_PROBE_DIR: &str = "usage-probe";
 const LAUNCH_DIR: &str = "launch";
 const LIBRARY_DIR: &str = "default_library";
+/// The built-in copy (ADR-0515 decision 2).
+const BUILTIN_COPY_DIR: &str = "built-in";
 
 /// The data folder [`default_data_root`] finds — the path only.
 pub fn default_data_dir() -> PathBuf {
@@ -168,11 +170,12 @@ fn install_root_of(exe: &Path) -> Option<PathBuf> {
     exe.parent().map(|p| p.to_path_buf())
 }
 
-/// The distribution's built-in asset folder (`built-in/…` — the asset library's `builtin_dir` value):
+/// The distribution's shipped originals of the built-in mount — what the built-in copy
+/// ([`DataLayout::builtin_copy_dir`]) is synced from at every start (the asset library's `defaults::sync`):
 /// `<install root>\defaults`, on the same anchor as [`find_install_root`] — the repo root for a dev build, the exe's
 /// folder for a release (the release zip puts `defaults\` beside the exes). An install resource, not data, so
 /// `ENGRAM_DATA_DIR` does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked
-/// (the asset library stands in for what it cannot read).
+/// (the sync logs what it cannot read and starts anyway).
 // ADR-0092
 // ADR-0361
 // ADR-0368
@@ -274,6 +277,13 @@ impl DataLayout {
         // A relative data folder (a relative `ENGRAM_DATA_DIR`) is made absolute against the working folder, so a
         //   mount at the default place compares equal and the first start never publishes a relative folder.
         std::path::absolute(&place).unwrap_or(place)
+    }
+
+    /// The built-in copy — the folder of the asset library's mount `built-in`, synced from [`find_builtin_dir`] at every
+    /// start before the library service is made.
+    // ADR-0515 decision 2
+    pub fn builtin_copy_dir(&self) -> PathBuf {
+        self.root.join(BUILTIN_COPY_DIR)
     }
 
     pub fn daemon_state_dir(&self) -> PathBuf {
@@ -642,7 +652,7 @@ mod tests {
     /// The release puts the built-in folder beside the exes under the name this daemon looks for
     /// (`$BuiltinDirName` in `scripts/build-release.ps1` = [`BUILTIN_DIR`]) — the direction no other test sees: the
     /// tests above pin the daemon side only, so renaming the script's folder alone stays green there, and the release
-    /// daemon then finds no built-in folder and every built-in stands in (ADR-0361).
+    /// daemon then finds no shipped folder to sync the built-in copy from (ADR-0361 · ADR-0515).
     // TRD S25 step-17
     #[test]
     fn the_release_ships_builtin_under_the_folder_name_the_daemon_reads() {
@@ -656,6 +666,15 @@ mod tests {
             .expect("`$BuiltinDirName = '...'` line");
         let names: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
         assert_eq!(names, [BUILTIN_DIR], "{line}");
+    }
+
+    #[test]
+    fn the_builtin_copy_is_built_in_in_the_data_folder() {
+        let root = std::env::temp_dir().join("engram-data");
+        assert_eq!(
+            DataLayout::new(&root).builtin_copy_dir(),
+            root.join("built-in")
+        );
     }
 
     #[test]

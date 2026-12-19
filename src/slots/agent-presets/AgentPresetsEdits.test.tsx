@@ -153,7 +153,7 @@ beforeEach(() => {
   answer('library.status', { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 7 })
   answer('library.refresh', { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] })
   answer('library.list', { rows: [], folders: [], unavailable: [] } satisfies LibraryListOk)
-  for (const path of [A, B, 'team/c.yaml', 'built-in/default']) answer(`preset.get ${path}`, preset(path))
+  for (const path of [A, B, 'team/c.yaml', 'built-in/presets/default.yaml']) answer(`preset.get ${path}`, preset(path))
   daemon.busCommand.mockReset()
   daemon.busCommand.mockImplementation(async (name, args) => {
     const path = (args as { path?: string }).path
@@ -223,7 +223,7 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     fireEvent.click(options.find(o => o.getAttribute('data-search-path') === 'team/c.yaml')!)
     await advance()
     expect(calls('agent.attachPreset')).toEqual([{ target: AGENT, presets: ['team/c.yaml'], after: A, root_generation: 7 }])
-    expect(shownPresets()).toEqual(['built-in/default', A, 'team/c.yaml', B])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, 'team/c.yaml', B])
     expect(calls('agent.presets')).toHaveLength(1)
   })
 
@@ -253,7 +253,7 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     pick('team/d.yaml')
     await advance()
     expect(calls('agent.attachPreset').map(a => (a as { after: string | null }).after)).toEqual([A, A])
-    expect(shownPresets()).toEqual(['built-in/default', A, 'team/d.yaml', B])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, 'team/d.yaml', B])
   })
 
   it('each "+" opening keeps its own insertion point: a late answer of an earlier opening does not move it', async () => {
@@ -301,7 +301,7 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     fireEvent.click(fromLibrary)
     await advance()
     expect(calls('agent.attachPreset')).toEqual([{ target: AGENT, presets: ['team/c.yaml'], after: null, root_generation: 7 }])
-    expect(shownPresets()).toEqual(['built-in/default', A, B, 'team/c.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B, 'team/c.yaml'])
   })
 
   it('"⇐" is off and says why while no library slot holds a preset selection', async () => {
@@ -332,7 +332,7 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     await advance()
     expect(statusText()).toContain('Not attached: the library folder team cannot be read')
     expect(calls('agent.presets')).toHaveLength(2)
-    expect(shownPresets()).toEqual(['built-in/default', A, B])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B])
   })
 
   it('a stale root generation reads the library status again too', async () => {
@@ -361,7 +361,7 @@ describe('detach — × (agent.detachPreset)', () => {
     pressRemove('a.yaml')
     await advance()
     expect(calls('agent.detachPreset')).toEqual([{ target: AGENT, presets: [A], root_generation: 7 }])
-    expect(shownPresets()).toEqual(['built-in/default', B])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', B])
     expect(document.activeElement).toBe(row('b.yaml'))
     expect(calls('agent.presets')).toHaveLength(reads)
   })
@@ -402,7 +402,7 @@ describe('detach — two in flight, the agent gone, another view of the agent', 
     expect(calls('agent.detachPreset').map(a => (a as { presets: string[] }).presets)).toEqual([[A], [B]])
     answers[1].resolve(agentView({ presets: ['team/c.yaml'] }))
     await advance()
-    expect(shownPresets()).toEqual(['built-in/default', 'team/c.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', 'team/c.yaml'])
     expect(document.activeElement).toBe(row('c.yaml'))
   })
 
@@ -430,7 +430,7 @@ describe('detach — two in flight, the agent gone, another view of the agent', 
     await advance()
     const titles = (slot: HTMLElement) =>
       within(within(slot).getByRole('list', { name: 'Presets' })).getAllByRole('listitem').map(r => r.getAttribute('title'))
-    expect(titles(two)).toEqual(['built-in/default', B])
+    expect(titles(two)).toEqual(['built-in/presets/default.yaml', B])
     expect(calls('agent.presets')).toHaveLength(reads)
   })
 })
@@ -461,16 +461,16 @@ describe('relink and the edit queue', () => {
     await advance()
     expect(calls('agent.detachPreset')).toEqual([])
     expect(alertText()).toContain('Not detached — the presets changed since they were read; they are shown as they are now.')
-    expect(shownPresets()).toEqual(['built-in/default', 'team/new.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', 'team/new.yaml'])
   })
 })
 
-describe('detach built-in/default — the confirmation (ADR-0498 d2)', () => {
+describe('detach built-in/presets/default.yaml — the confirmation (ADR-0498 d2)', () => {
   it('asks first with the agreed text; Cancel sends nothing and hands the focus back to the ×', async () => {
     await mount()
     const button = pressRemove('Default (built-in)')
     const dialog = screen.getByRole('alertdialog')
-    expect(within(dialog).getByRole('heading').textContent).toBe('Detach built-in/default?')
+    expect(within(dialog).getByRole('heading').textContent).toBe('Detach Default (built-in)?')
     expect(dialog.textContent).toContain('The agent loses the Engram guide, Engram messages and the control channel.')
     expect(dialog.textContent).toContain('Do not ask me again')
     expect(screen.getByTestId('detach-default-confirm').textContent).toBe('Detach')
@@ -487,7 +487,7 @@ describe('detach built-in/default — the confirmation (ADR-0498 d2)', () => {
     pressRemove('Default (built-in)')
     fireEvent.click(screen.getByTestId('detach-default-confirm'))
     await advance()
-    expect(calls('agent.detachPreset')).toEqual([{ target: AGENT, presets: ['built-in/default'], yes: true, root_generation: 7 }])
+    expect(calls('agent.detachPreset')).toEqual([{ target: AGENT, presets: ['built-in/presets/default.yaml'], yes: true, root_generation: 7 }])
     expect(shownPresets()).toEqual([A, B])
     expect(document.activeElement).toBe(row('a.yaml'))
   })
@@ -510,7 +510,7 @@ describe('detach built-in/default — the confirmation (ADR-0498 d2)', () => {
     pressRemove('Default (built-in)')
     await advance()
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(calls('agent.detachPreset')).toEqual([{ target: AGENT, presets: ['built-in/default'], yes: true, root_generation: 7 }])
+    expect(calls('agent.detachPreset')).toEqual([{ target: AGENT, presets: ['built-in/presets/default.yaml'], yes: true, root_generation: 7 }])
   })
 })
 
@@ -522,7 +522,7 @@ describe('reorder — ⋮⋮ / Alt+↑ / Alt+↓ (agent.reorderPresets)', () => 
     fireEvent.keyDown(row('a.yaml'), { key: 'ArrowDown', altKey: true })
     await advance()
     expect(calls('agent.reorderPresets')).toEqual([{ target: AGENT, order: [B, A], base_rev: 'rev-1', root_generation: 7 }])
-    expect(shownPresets()).toEqual(['built-in/default', B, A])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', B, A])
     expect(document.activeElement).toBe(row('a.yaml'))
     expect(calls('agent.presets')).toHaveLength(1)
   })
@@ -551,7 +551,7 @@ describe('reorder — ⋮⋮ / Alt+↑ / Alt+↓ (agent.reorderPresets)', () => 
     expect(calls('agent.reorderPresets')[1]).toEqual({ target: AGENT, order: [B, 'team/c.yaml', A], base_rev: 'rev-2', root_generation: 7 })
     answers[1].resolve(agentView({ presets: [B, 'team/c.yaml', A], base_rev: 'rev-3' }))
     await advance()
-    expect(shownPresets()).toEqual(['built-in/default', B, 'team/c.yaml', A])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', B, 'team/c.yaml', A])
     expect(alertText()).toEqual([])
   })
 
@@ -614,7 +614,7 @@ describe('reorder — ⋮⋮ / Alt+↑ / Alt+↓ (agent.reorderPresets)', () => 
     await advance()
     expect(alertText()).toContain('Not moved — the presets changed since they were read; they are shown as they are now.')
     expect(calls('agent.presets')).toHaveLength(2)
-    expect(shownPresets()).toEqual(['built-in/default', A, B, 'team/c.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B, 'team/c.yaml'])
   })
 })
 
@@ -640,7 +640,7 @@ describe('relink — [Relink] on a not-found attached preset (library.relink)', 
     await advance()
     expect(calls('library.relink')).toEqual([{ from: 'team/gone.yaml', to: 'team/new.yaml', root_generation: 7 }])
     expect(calls('agent.presets')).toHaveLength(2)
-    expect(shownPresets()).toEqual(['built-in/default', 'team/new.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', 'team/new.yaml'])
     expect(document.activeElement).toBe(row('new.yaml'))
   })
 })
@@ -702,7 +702,7 @@ describe('one edit in flight per slot (ADR-0503 d9)', () => {
     await advance()
     expect(calls('agent.detachPreset')).toEqual([])
     expect(alertText()).toContain('Not detached — the presets changed since they were read; they are shown as they are now.')
-    expect(shownPresets()).toEqual(['built-in/default', 'team/new.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', 'team/new.yaml'])
     expect(error).toHaveBeenCalled()
     error.mockRestore()
   })
@@ -740,9 +740,9 @@ describe('one edit in flight per slot (ADR-0503 d9)', () => {
 })
 
 describe('the pinned "Built in" group under "+"', () => {
-  it('while the Default slot is off, a pick of the pinned built-in/default attaches it; it then shows as already added, the focus kept in the search', async () => {
+  it('while the Default slot is off, a pick of the pinned built-in/presets/default.yaml attaches it; it then shows as already added, the focus kept in the search', async () => {
     answer('agent.presets', agentView({ default_preset: false }))
-    answer('agent.attachPreset', { applied: ['built-in/default'], skipped: [], view: agentView({ default_preset: true }) })
+    answer('agent.attachPreset', { applied: ['built-in/presets/default.yaml'], skipped: [], view: agentView({ default_preset: true }) })
     await mount()
     expect(shownPresets()).toEqual([A, B])
     fireEvent.click(within(head()).getByRole('button', { name: 'Add to Presets' }))
@@ -753,8 +753,8 @@ describe('the pinned "Built in" group under "+"', () => {
     pinned().focus()
     fireEvent.click(pinned())
     await advance()
-    expect(calls('agent.attachPreset')).toEqual([{ target: AGENT, presets: ['built-in/default'], after: null, root_generation: 7 }])
-    expect(shownPresets()).toEqual(['built-in/default', A, B])
+    expect(calls('agent.attachPreset')).toEqual([{ target: AGENT, presets: ['built-in/presets/default.yaml'], after: null, root_generation: 7 }])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B])
     expect(pinned().getAttribute('aria-disabled')).toBe('true')
     expect(pinned().textContent).toContain('Already added')
     expect(document.activeElement).toBe(within(popover).getByRole('searchbox'))
@@ -764,9 +764,9 @@ describe('the pinned "Built in" group under "+"', () => {
     expect(calls('agent.attachPreset')).toHaveLength(1)
   })
 
-  it('while the Default slot is on, the pinned row shows dimmed as already added, and the search does not list built-in/default again', async () => {
+  it('while the Default slot is on, the pinned row shows dimmed as already added, and the search does not list built-in/presets/default.yaml again', async () => {
     answer('library.list', (args: { query: string | null }) => ({
-      rows: args.query === null ? [] : [searchRow('built-in/default'), searchRow('team/c.yaml')],
+      rows: args.query === null ? [] : [searchRow('built-in/presets/default.yaml'), searchRow('team/c.yaml')],
       folders: [],
       unavailable: [],
     }))
@@ -960,7 +960,7 @@ describe('FIX round — lines cleared at the press, picks queued at the pick', (
     // Another hand moved it back meanwhile: the answer equals the view drawn, and the cache keeps the drawn object.
     moved.resolve(agentView())
     await advance()
-    expect(shownPresets()).toEqual(['built-in/default', A, B])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B])
     expect(document.activeElement).toBe(row('a.yaml'))
   })
 
@@ -983,7 +983,7 @@ describe('FIX round — lines cleared at the press, picks queued at the pick', (
     //   is not drawn again yet.
     moved.resolve(agentView({ presets: [A, 'team/c.yaml', B], base_rev: 'rev-2' }))
     await act(() => promiseJobs())
-    expect(shownPresets()).toEqual(['built-in/default', A, B, 'team/c.yaml'])
+    expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B, 'team/c.yaml'])
     fireEvent.keyDown(row('c.yaml'), { key: 'ArrowDown', altKey: true })
     expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(false)
     await advance()
@@ -1160,7 +1160,7 @@ describe('round 3 — every edit enters the queue at its press', () => {
     fireEvent.click(pinned)
     fireEvent.click(pinned)
     await advance()
-    attached.resolve({ applied: ['built-in/default'], skipped: [], view: agentView({ default_preset: true }) })
+    attached.resolve({ applied: ['built-in/presets/default.yaml'], skipped: [], view: agentView({ default_preset: true }) })
     await advance()
     expect(calls('agent.attachPreset')).toHaveLength(1)
     // Only the search field's hint: no add result line.

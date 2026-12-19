@@ -977,14 +977,14 @@ export const en = {
     folderTimedOut: 'Folder did not answer in time — {path}',
     folderNotFound: 'Folder not found — {path} ({why})',
     setFailed: 'Not changed: {why}',
-    defaultDescription: 'Engram guide, Engram messages · control channel, claude auto-update off', // built-in/default's line in an agent slot (PRD R32).
+    defaultDescription: 'Engram guide, Engram messages · control channel, claude auto-update off', // The default preset's line in an agent slot (PRD R32).
     whyNotAbsolute: 'not an absolute path',
     whyMissing: 'missing',
     whyNotAFolder: 'not a folder',
     whyShareNotReachable: 'its network share is not reachable',
   },
   agentPresetsEdit: {
-    detachDefaultTitle: 'Detach built-in/default?', // ADR-0498 d2: × on built-in/default asks first (PRD R32).
+    detachDefaultTitle: 'Detach Default (built-in)?', // ADR-0498 d2: × on the default preset asks first (PRD R32).
     detachDefaultBody: 'The agent loses the Engram guide, Engram messages and the control channel.',
     detach: 'Detach',
     attachFailed: 'Not attached: {why}',
@@ -1004,7 +1004,7 @@ export const en = {
     whyStale: 'the library folders changed since they were read — they are read again, try again',
     whyRevMismatch: 'the presets changed since they were read',
     whyOrderMismatch: 'the order does not match the attached presets',
-    whyDefaultDetach: 'built-in/default is detached only after a confirmation',
+    whyDefaultDetach: 'Default (built-in) is detached only after a confirmation',
     whyOther: 'refused ({code})',
   },
   agentTree: {

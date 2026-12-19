@@ -59,16 +59,16 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 
   {tool} agent.new --backend <claude|codex> --cwd <folder> [--name <name>] [--presets <JSON array of presets>]
       Only creates — the agent joins the registry asleep and agent_id is returned. The backend is chosen at creation; no command changes it.
-      presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. presets are exactly what it gets — built-in/default only if listed, [] = nothing; without presets it gets the preset attached to new agents (agent.newAgentPreset). A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
+      presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. presets are exactly what it gets — built-in/presets/default.yaml only if listed, [] = nothing; without presets it gets the preset attached to new agents (agent.newAgentPreset). A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
       After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent.
 
   {tool} agent.spawn --cwd <folder> [--name <name>] [--presets <JSON array of presets>]
-      Creates a claude agent in that folder and starts it. presets work as in agent.new (exactly those; omitted = the preset attached to new agents); with presets the reply carries attached (what was attached, built-in/default first) and skipped. presets with --target is INVALID_ARGUMENT.
+      Creates a claude agent in that folder and starts it. presets work as in agent.new (exactly those; omitted = the preset attached to new agents); with presets the reply carries attached (what was attached, built-in/presets/default.yaml first) and skipped. presets with --target is INVALID_ARGUMENT.
 
   {tool} agent.newAgentPreset
-      The preset attached to new agents (agent.new · agent.spawn --cwd · agent.spawnInto · the screen's create menus, unless presets are given): preset (built-in/default = the Default slot · a library preset · null = nothing) and set (false = not set — never set, or reset to the default when deleting its preset detached it — so built-in/default).
-  {tool} agent.setNewAgentPreset --preset <built-in/default|library preset|none>
-      Sets it (--preset none = JSON null: new agents get nothing); existing agents do not change. A library preset is judged as agent.attachPreset judges it — one it would skip is refused (NOT_FOUND not-found · INVALID_ARGUMENT wrong-kind · item-path-invalid). Moving, renaming or relinking that preset (or renaming its mount) re-points it; deleting it lists it in the plan (plan.new_agent_preset), and the detach form resets it to built-in/default. Those replies carry new_agent_preset — the setting as they left it — when they changed it (else null).
+      The preset attached to new agents (agent.new · agent.spawn --cwd · agent.spawnInto · the screen's create menus, unless presets are given): preset (built-in/presets/default.yaml = the Default slot · a library preset · null = nothing) and set (false = not set — never set, or reset to the default when deleting its preset detached it — so built-in/presets/default.yaml).
+  {tool} agent.setNewAgentPreset --preset <built-in/presets/default.yaml|library preset|none>
+      Sets it (--preset none = JSON null: new agents get nothing); existing agents do not change. A library preset is judged as agent.attachPreset judges it — one it would skip is refused (NOT_FOUND not-found · INVALID_ARGUMENT wrong-kind · item-path-invalid). Moving, renaming or relinking that preset (or renaming its mount) re-points it; deleting it lists it in the plan (plan.new_agent_preset), and the detach form resets it to built-in/presets/default.yaml. Those replies carry new_agent_preset — the setting as they left it — when they changed it (else null).
 
   {tool} agent.spawn --target <name|id>
       Starts it — fresh the first time, or resuming the previous session if there is one. If the launch is blocked, nothing starts: it returns CONFLICT and args.reasons carries the reasons — fix the listed items and start it again. A preset item that is not found, or one in a library mount that is not registered or not there, does not stop the start: it is left out and named in notices. notices in a success reply name what the start left out — on purpose, or because it was not found (the same bundle comes only once per agent).
@@ -285,7 +285,7 @@ key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). A
 
   theme.default    the theme of windows with no per-window theme. One of dark · light · e-ink; default dark. Changing it changes those windows at once
   ui.language      the screen (UI) language. One of en · ko; default en. Changing it changes every window · the tray · tab names at once. Log and LLM-facing text does not change
-  confirm.hidden   the confirmations hidden by "Do not ask me again" — every one of them, the tray Quit's "Don't ask again" included. An id-set of app.quit (the tray's Quit, which stops the daemon and every agent too; Quit itself is the person's — no command quits the app) · detach-default (detaching built-in/default from an agent) · mount-remove (removing a mount on the library screen); default "" (none hidden). settings.reset confirm.hidden brings every one back, the same as the agents tab's reset button
+  confirm.hidden   the confirmations hidden by "Do not ask me again" — every one of them, the tray Quit's "Don't ask again" included. An id-set of app.quit (the tray's Quit, which stops the daemon and every agent too; Quit itself is the person's — no command quits the app) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen); default "" (none hidden). settings.reset confirm.hidden brings every one back, the same as the agents tab's reset button
   chat.style.*     11 font size · line height · spacing values of the chat screen. Provisional names, so they change or go away when the chat screen is redone
 
 A value is always one string, and kind sets the accepted form. Replies come in canonical form (E-INK → e-ink, 15.0PX → 15px).
@@ -318,7 +318,7 @@ data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it 
 ## library
 {tool} library — the library: instruction, skill, hook, settings and preset files in the library's mounts, and the presets attached to agents. When an agent starts, it gets what its attached presets list. The library screens on the dashboard (the Library 1–4 areas and the agent preset areas — open, reveal an item, view state, go to the area used last) are libraryView.* · agentPresets.* · slot.focusLast in {tool} help window.
 
-The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in read-only mount built-in holds built-in/default (the Default preset — the priming and the default settings, which new agents get unless the preset attached to new agents (agent.newAgentPreset) or their presets say otherwise) · built-in/priming · built-in/settings/default; they cannot be edited, and the old spelling engram:/… is refused.
+The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in read-only mount built-in holds built-in/presets/default.yaml (the Default preset — the priming and the default settings, which new agents get unless the preset attached to new agents (agent.newAgentPreset) or their presets say otherwise) · built-in/instructions/priming.md · built-in/settings/default.yaml; they cannot be edited, and the old spelling engram:/… is refused.
 
   instruction   a .md file. Its text goes into the agent instructions
   skill         a folder holding SKILL.md
@@ -370,9 +370,9 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
   {tool} library.renameMount --mount <mount name> --to <new name> [--yes true --root_generation <n> --plan_digest <digest>]
       Renames a mount and re-points every reference to it — in the preset files of every mount, then in agents. Two calls when files change or references stay unread (below)
   {tool} library.folders
-      Every folder, flat. A skill folder is marked skill, a hook folder hook; a mount carries its state. The folders of a mount that cannot be read are left out, and the mount is named in unavailable — except the built-in mount, whose folders stay even when it is named there
+      Every folder, flat. A skill folder is marked skill, a hook folder hook; a mount carries its state. The folders of a mount that cannot be read are left out, and the mount is named in unavailable
   {tool} library.list [--folder <path>] [--query <text>] [--kinds <JSON array of Instruction|Skill|SkillFile|Hook|HookFile|Settings|Preset>]
-      The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable (the built-in mount's rows still come, as stand-ins, even when it is named there). Per row path · kind · name · description · state (why the file is broken, null if it reads)
+      The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable. Per row path · kind · name · description · state (why the file is broken, null if it reads)
   {tool} library.read --path <path> [--text true]
       One item: its file on disk, the presets and agents that reach it, new_agent_preset (true = the preset attached to new agents is this one — it counts among the references), an excerpt. --text true also reads its file (a skill or hook folder: its SKILL.md or hooks.json): text is at most 64 KB (truncated true = cut there; null = not a text file, judged over the whole file, or over its first 16 MB when it is longer — only size comes; checked_to_cap true = the text answered was checked over its first 16 MB only, the file going on past them — false whenever text is null), problem is why a broken file does not read, its line counted in that text (problem_past_cut true = the line lies past the cut), and open is where the file is on disk, checked to stay inside its mount (null when its path is not valid Unicode)
   {tool} library.skillMembers --folder <skill folder> [--cursor <cursor>]
@@ -422,7 +422,7 @@ A file command can take long (a copy across volumes). If {tool} prints CONNECT_F
 
 Emptying the trash and deleting for good are done by the user in the library screen.
 
-  {tool} preset.get --path <path|built-in/default>
+  {tool} preset.get --path <path|built-in/presets/default.yaml>
       The lists, each entry with its state (a settings entry also with fields — its file's top-level field names), folders, conflicts, problems, rev and how many agents attach it
   {tool} preset.add --path <path> (--items <list> [--backend <claude|codex>] | --folders <list>) [--after <entry>]
       Adds after that entry (at the end if omitted). Adds what it can: each item it could not add is in skipped with its code and args. One bad folder refuses the whole call
@@ -443,9 +443,9 @@ Emptying the trash and deleting for good are done by the user in the library scr
   {tool} agent.presets --target <name|id>
       The agent's presets: default_preset (the Default slot), presets in call order, base_rev, and the folders, conflicts, problems and notices a start would meet. A start leaves out the items that are not found; a folder entry or a mount it cannot read stops it
   {tool} agent.attachPreset --target <name|id> --presets <list> [--after <preset>]
-      Attaches what it can; each one it could not attach is in skipped. built-in/default turns the Default slot on
+      Attaches what it can; each one it could not attach is in skipped. built-in/presets/default.yaml turns the Default slot on
   {tool} agent.detachPreset --target <name|id> --presets <list> [--yes true]
-      built-in/default turns the Default slot off, only with yes
+      built-in/presets/default.yaml turns the Default slot off, only with yes
   {tool} agent.reorderPresets --target <name|id> --order <list> --base_rev <base_rev>
       order = every preset agent.presets shows, each once
   {tool} agent.new --backend <claude|codex> --cwd <folder> --presets <list>

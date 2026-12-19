@@ -27,7 +27,7 @@ describe('nodeLocation — which nodes carry "Go to location" (Q8)', () => {
       node('lib/skills/s1', 'Skill'),
       node('lib/hooks/h1', 'Hook'),
       node('lib/settings.json', 'Settings'),
-      node('built-in/default', 'Preset', { mount: 'built-in', builtin: true }),
+      node('built-in/presets/default.yaml', 'Preset', { mount: 'built-in', builtin: true }),
     ]) {
       expect(nodeLocation(row), row.id).toEqual({ kind: 'library', path: row.id })
     }

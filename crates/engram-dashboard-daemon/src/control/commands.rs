@@ -1777,7 +1777,7 @@ mod tests {
             ("agent.presets", json!({ "target": target })),
             (
                 "agent.attachPreset",
-                json!({ "target": target, "presets": ["built-in/default"] }),
+                json!({ "target": target, "presets": ["built-in/presets/default.yaml"] }),
             ),
             (
                 "agent.detachPreset",
@@ -1800,7 +1800,7 @@ mod tests {
     }
 
     /// Without a library, `agent.new {presets}` applies the attach rule with no catalog: a library preset refuses the
-    /// whole call `CONFLICT` `library-unavailable` and creates nothing; `built-in/default` alone creates the agent with
+    /// whole call `CONFLICT` `library-unavailable` and creates nothing; `built-in/presets/default.yaml` alone creates the agent with
     /// the Default slot on — the list is judged over an agent with nothing attached (ADR-0490 decision 5) — and a given
     /// `root_generation` is not compared (there is no root).
     // ADR-0386
@@ -1818,7 +1818,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/default", "p.yaml"] }),
+            json!({ "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/presets/default.yaml", "p.yaml"] }),
         )
         .expect_err("a library preset with no library");
         assert_eq!(err.code(), ErrorCode::Conflict);
@@ -1832,7 +1832,7 @@ mod tests {
             &table,
             "agent.new",
             json!({
-                "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/default"],
+                "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/presets/default.yaml"],
                 "root_generation": 123_456,
             }),
         )

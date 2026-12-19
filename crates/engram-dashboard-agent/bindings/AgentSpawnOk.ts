@@ -9,7 +9,7 @@ export type AgentSpawnOk = { agent_id: string, name: string, state: string, crea
  */
 notices: Array<LaunchNoticeRow>, 
 /**
- * With `presets`: what was attached, in order (`built-in/default` first when the Default slot is on);
+ * With `presets`: what was attached, in order (`built-in/presets/default.yaml` first when the Default slot is on);
  * else `null`.
  */
 attached?: Array<string> | null, 

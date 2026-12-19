@@ -9,11 +9,12 @@
 //!   holds only because every writer of an existing agent's attachments queues under the library write lock.
 //! - **The port cell must be filled.** An empty or dead cell refuses `Internal` · [`PROFILE_EDIT_UNAVAILABLE`] before
 //!   anything is read or written — never a silent no-op.
-//! - **An agent takes presets only**: a library preset, or `built-in/default` for its Default slot.
+//! - **An agent takes presets only**: a library preset, or the default preset's path (`DEFAULT_PRESET_PATH` —
+//!   [`WellKnown::DefaultPreset`]) for its Default slot.
 //! - **Only an `attach` naming a library preset needs the library.** It refuses `Unavailable` · `library-unavailable`
 //!   when no first scan could be applied or the mounts are unknown (`library.json` unusable), and — with `mount` —
 //!   when a named preset's mount cannot be read (never walked this run, or not `Ok` when last seen, after a walk
-//!   again; ADR-0400 decision 19), nothing applied. `detach`, `reorder` and an `attach` of `built-in/default` alone
+//!   again; ADR-0400 decision 19), nothing applied. `detach`, `reorder` and an `attach` of the default preset alone
 //!   judge nothing against the catalog and work with no mount; their answer view shows the rows resolution gives
 //!   under those mount states.
 //! - **Answers are built inside the change.** The answer view is resolved inside the change from the attachments as
@@ -54,7 +55,7 @@ use crate::format::ListName;
 use crate::gate::NOT_FOUND;
 use crate::launch::sha256_hex;
 use crate::mounts::{Mount, MountName, Mounts};
-use crate::path::{AssetRef, BuiltinId};
+use crate::path::{AssetRef, WellKnown};
 use crate::resolve::{
     ref_key, resolve, CatalogLookup, Looked, Lookup, MountStates, Problem, RefKey, Resolution,
     ResolvedFolder, TagRule, Target,
@@ -65,7 +66,7 @@ use crate::{
     RefusalClass,
 };
 
-/// The code of a `detach` of `built-in/default` without `yes` while the agent's Default slot is on (`args` =
+/// The code of a `detach` of the default preset without `yes` while the agent's Default slot is on (`args` =
 /// `{agent}`).
 pub const DEFAULT_PRESET_DETACH: &str = "default-preset-detach";
 
@@ -78,7 +79,7 @@ pub const PROFILE_EDIT_UNAVAILABLE: &str = "profile-edit-unavailable";
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentPresetsView {
     pub agent: AgentId,
-    /// The Default slot (`built-in/default`).
+    /// The Default slot (the default preset, [`WellKnown::DefaultPreset`]).
     pub default_preset: bool,
     /// The attached presets as the profile spells them, in attach order.
     pub presets: Vec<String>,
@@ -272,7 +273,7 @@ impl LibraryService {
     }
 
     /// Attaches `presets` to `agent` (partial apply): a library preset goes into the list right after the `after`
-    /// anchor in call order (no anchor in the list = at its end); `built-in/default` turns the Default slot on. Each one
+    /// anchor in call order (no anchor in the list = at its end); the default preset turns the Default slot on. Each one
     /// that cannot be attached is skipped with a reason: not a reference (`item-path-invalid`), not in the catalog
     /// (`not-found`), not a preset (`wrong-kind`), already attached ([`ALREADY_PRESENT`], by catalog key). Naming a
     /// library preset with no first scan applied, or while the mounts are unknown (`library.json` unusable), refuses
@@ -300,12 +301,12 @@ impl LibraryService {
         })
     }
 
-    /// Detaches `presets` from `agent`: every attached entry with the same catalog key goes; `built-in/default` turns
+    /// Detaches `presets` from `agent`: every attached entry with the same catalog key goes; the default preset turns
     /// the Default slot off. A spelling that is not a reference matches an attached entry by its exact text, so a
     /// stored entry that does not parse can be dropped. Idempotent for references (a repeated raw spelling refuses once its
     /// entry is gone) and not edition-checked. A spelling that is not a
     /// reference and matches no attached entry refuses the whole call `InvalidArgument` · `item-path-invalid`;
-    /// `built-in/default` while the slot is on and `yes` is not given refuses `Conflict` · [`DEFAULT_PRESET_DETACH`].
+    /// the default preset while the slot is on and `yes` is not given refuses `Conflict` · [`DEFAULT_PRESET_DETACH`].
     /// Plus the refusals every edit can answer (module header).
     pub fn detach_preset(
         &self,
@@ -321,7 +322,7 @@ impl LibraryService {
         for preset in presets {
             match parse_ref(preset) {
                 Ok(target) => {
-                    default_named |= matches!(target, AssetRef::BuiltIn(BuiltinId::DefaultPreset));
+                    default_named |= is_default(&target);
                     keys.push(AttachedKey::Ref(ref_key(&target)));
                 }
                 Err(reason) => {
@@ -422,7 +423,6 @@ impl LibraryService {
             let lookup = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
             let (attachments, (_, skipped)) = attach(profile, &lookup, presets, None);
             // ADR-0400 decision 18: read in the lock that judged, so a change landing after it moves the number.
@@ -555,11 +555,7 @@ impl LibraryService {
         before: &RootSeen,
         op: impl FnOnce(&AgentProfile, &CatalogLookup<'_>) -> Result<(Attachments, T), LibraryRefusal>,
     ) -> Result<(T, PendingAgentView), LibraryRefusal> {
-        let lookup = CatalogLookup {
-            catalog,
-            mounts,
-            builtins: &self.builtins,
-        };
+        let lookup = CatalogLookup { catalog, mounts };
         let profile = self
             .values
             .registry
@@ -627,7 +623,6 @@ impl LibraryService {
             let lookup = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
             let states = seen.states(&state.mounts, |name| state.seen(name));
             (
@@ -733,20 +728,26 @@ impl Lookup for NoCatalog {
     }
 }
 
-/// Whether `presets` name a library preset — the one case an attach needs the library for.
-fn names_library(presets: &[String]) -> bool {
-    presets
-        .iter()
-        .any(|preset| matches!(AssetRef::parse(preset), Ok(AssetRef::Library(_))))
+/// Whether `target` is the default preset — the Default slot's spelling, by catalog key.
+fn is_default(target: &AssetRef) -> bool {
+    let AssetRef::Library(path) = target;
+    WellKnown::of(path) == Some(WellKnown::DefaultPreset)
 }
 
-/// The library presets `presets` name, as parsed.
+/// Whether `presets` name a library preset other than the default — the one case an attach needs the library for.
+fn names_library(presets: &[String]) -> bool {
+    library_paths(presets).next().is_some()
+}
+
+/// The library presets `presets` name, as parsed — the default preset (the Default slot) aside.
 fn library_paths(presets: &[String]) -> impl Iterator<Item = crate::path::LibPath> + '_ {
     presets
         .iter()
-        .filter_map(|preset| match AssetRef::parse(preset) {
-            Ok(AssetRef::Library(path)) => Some(path),
-            _ => None,
+        .filter_map(|preset| AssetRef::parse(preset).ok())
+        .filter(|target| !is_default(target))
+        .map(|target| {
+            let AssetRef::Library(path) = target;
+            path
         })
 }
 
@@ -794,21 +795,14 @@ fn attach(
                 continue;
             }
         };
-        match &target {
-            AssetRef::BuiltIn(BuiltinId::DefaultPreset) => {
-                if next.default_preset {
-                    skipped.push(skip(preset, ALREADY_PRESENT, None));
-                } else {
-                    next.default_preset = true;
-                    applied.push(preset.clone());
-                }
-                continue;
+        if is_default(&target) {
+            if next.default_preset {
+                skipped.push(skip(preset, ALREADY_PRESENT, None));
+            } else {
+                next.default_preset = true;
+                applied.push(preset.clone());
             }
-            AssetRef::BuiltIn(_) => {
-                skipped.push(skip(preset, WRONG_KIND, None));
-                continue;
-            }
-            AssetRef::Library(_) => {}
+            continue;
         }
         match lookup.item(&target) {
             Looked::Present(view) if list_of(view.kind) == Some(ListName::Presets) => {}
@@ -1790,7 +1784,11 @@ mod tests {
             );
             let builtin = w
                 .svc
-                .judge_new_presets(&new_profile, &strings(&["built-in/default"]), None)
+                .judge_new_presets(
+                    &new_profile,
+                    &strings(&["built-in/presets/default.yaml"]),
+                    None,
+                )
                 .unwrap();
             assert!(
                 builtin.attachments.default_preset,
@@ -1924,7 +1922,7 @@ mod tests {
             .svc
             .detach_preset(
                 agent,
-                &strings(&["built-in/default", "library/P.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/P.yaml"]),
                 true,
                 None,
             )
@@ -1981,7 +1979,7 @@ mod tests {
 
         let stale = w.svc.detach_preset(
             agent,
-            &strings(&["built-in/default"]),
+            &strings(&["built-in/presets/default.yaml"]),
             true,
             Some(current + 1),
         );
@@ -1993,7 +1991,12 @@ mod tests {
         assert!(w.port.writes().is_empty());
         assert!(w
             .svc
-            .detach_preset(agent, &strings(&["built-in/default"]), true, Some(current))
+            .detach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                true,
+                Some(current)
+            )
             .is_ok());
     }
 
@@ -2012,14 +2015,14 @@ mod tests {
                 agent,
                 &strings(&[
                     "library/R.yaml",
-                    "built-in/default",
+                    "built-in/presets/default.yaml",
                     "library/S.yaml",
                     "library/Q.yaml",
                     "library/rules/a.md",
-                    "built-in/priming",
+                    "built-in/instructions/priming.md",
                     "library/M.yaml",
                     "../x.yaml",
-                    "built-in/default",
+                    "built-in/presets/default.yaml",
                     "library/R.yaml",
                 ]),
                 Some("library/P.yaml"),
@@ -2034,17 +2037,21 @@ mod tests {
             .collect();
         assert_eq!(
             answer.applied,
-            strings(&["library/R.yaml", "built-in/default", "library/S.yaml"])
+            strings(&[
+                "library/R.yaml",
+                "built-in/presets/default.yaml",
+                "library/S.yaml"
+            ])
         );
         assert_eq!(
             skips,
             [
                 ("library/Q.yaml", ALREADY_PRESENT),
                 ("library/rules/a.md", WRONG_KIND),
-                ("built-in/priming", WRONG_KIND),
+                ("built-in/instructions/priming.md", NOT_FOUND),
                 ("library/M.yaml", NOT_FOUND),
                 ("../x.yaml", ITEM_PATH_INVALID),
-                ("built-in/default", ALREADY_PRESENT),
+                ("built-in/presets/default.yaml", ALREADY_PRESENT),
                 ("library/R.yaml", ALREADY_PRESENT),
             ]
         );
@@ -2108,7 +2115,7 @@ mod tests {
 
         let without_yes = w.svc.detach_preset(
             agent,
-            &strings(&["library/P.yaml", "built-in/default"]),
+            &strings(&["library/P.yaml", "built-in/presets/default.yaml"]),
             false,
             None,
         );
@@ -2126,14 +2133,19 @@ mod tests {
 
         let with_yes = w
             .svc
-            .detach_preset(agent, &strings(&["built-in/default"]), true, None)
+            .detach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                true,
+                None,
+            )
             .unwrap();
         assert!(!with_yes.default_preset);
         let again = w
             .svc
             .detach_preset(
                 agent,
-                &strings(&["built-in/default", "library/P.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/P.yaml"]),
                 false,
                 None,
             )
@@ -2250,7 +2262,11 @@ mod tests {
         for order in [
             &["library/P.yaml", "library/Q.yaml"][..],
             &["library/P.yaml", "library/Q.yaml", "library/Q.yaml"],
-            &["library/P.yaml", "library/Q.yaml", "built-in/default"],
+            &[
+                "library/P.yaml",
+                "library/Q.yaml",
+                "built-in/presets/default.yaml",
+            ],
         ] {
             let (class, reason) =
                 refused(w.svc.reorder_presets(agent, &strings(order), &rev, None));
@@ -2453,10 +2469,12 @@ mod tests {
         let missing = AgentId::new_v4();
         let answers = [
             code(w.svc.agent_presets(missing)),
-            code(
-                w.svc
-                    .attach_preset(missing, &strings(&["built-in/default"]), None, None),
-            ),
+            code(w.svc.attach_preset(
+                missing,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None,
+            )),
             code(w.svc.reorder_presets(missing, &[], "x", None)),
         ];
         for answer in answers {
@@ -2468,10 +2486,12 @@ mod tests {
         let w = World::new(vec![profile]);
         *lock(&w.port.fail) = Some(ProfileEditError::NotFound(agent));
         assert_eq!(
-            code(
-                w.svc
-                    .attach_preset(agent, &strings(&["built-in/default"]), None, None)
-            ),
+            code(w.svc.attach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None
+            )),
             (RefusalClass::NotFound, NOT_FOUND.to_owned())
         );
     }
@@ -2493,8 +2513,8 @@ mod tests {
                 .iter()
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
-            ["built-in"],
-            "a valid empty mount list"
+            Vec::<&str>::new(),
+            "a valid empty mount list (no built-in folder in this world)"
         );
 
         let library = w
@@ -2511,7 +2531,12 @@ mod tests {
 
         let default = w
             .svc
-            .attach_preset(agent, &strings(&["built-in/default"]), None, None)
+            .attach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None,
+            )
             .unwrap();
         let rev = default.view.base_rev.clone();
         let reorder = w
@@ -2528,7 +2553,7 @@ mod tests {
             .detach_preset(agent, &strings(&["library/Q.yaml"]), false, None)
             .unwrap();
 
-        assert_eq!(default.applied, strings(&["built-in/default"]));
+        assert_eq!(default.applied, strings(&["built-in/presets/default.yaml"]));
         assert_eq!(
             reorder.presets,
             strings(&["library/Q.yaml", "library/P.yaml"])
@@ -2560,7 +2585,12 @@ mod tests {
 
         let detach = w
             .svc
-            .detach_preset(agent, &strings(&["built-in/default"]), true, None)
+            .detach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                true,
+                None,
+            )
             .unwrap();
 
         assert!(
@@ -2680,9 +2710,9 @@ mod tests {
     fn the_new_agent_judgement_is_attachs_over_a_profile_outside_the_registry() {
         let presets = strings(&[
             "library/R.yaml",
-            "built-in/default",
+            "built-in/presets/default.yaml",
             "library/rules/a.md",
-            "built-in/priming",
+            "built-in/instructions/priming.md",
             "library/M.yaml",
             "../x.yaml",
             "library/S.yaml",
@@ -2714,7 +2744,7 @@ mod tests {
     }
 
     // ADR-0490 decision 5: over a new agent with nothing attached, a populated list gives exactly what it names — the
-    //   Default slot only when `built-in/default` is listed.
+    //   Default slot only when `built-in/presets/default.yaml` is listed.
     #[test]
     fn a_populated_creation_list_gives_the_default_slot_only_when_it_lists_it() {
         let w = World::new(Vec::new());
@@ -2729,7 +2759,7 @@ mod tests {
             .svc
             .judge_new_presets(
                 &bare,
-                &strings(&["built-in/default", "library/R.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/R.yaml"]),
                 None,
             )
             .unwrap();
@@ -2793,17 +2823,22 @@ mod tests {
         }
         let default = w
             .svc
-            .attach_preset(agent, &strings(&["built-in/default"]), None, None)
+            .attach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(
             default.applied,
-            strings(&["built-in/default"]),
+            strings(&["built-in/presets/default.yaml"]),
             "the built-in needs no mount"
         );
     }
 
     /// With a valid empty mount list, a library preset names no mount — absent, skipped `not-found` (ADR-0400 decision
-    /// 4) — while `built-in/default` alone is judged without the library.
+    /// 4) — while `built-in/presets/default.yaml` alone is judged without the library.
     #[test]
     fn the_new_agent_judgement_with_no_mount_skips_a_library_preset_and_judges_the_default_alone() {
         let w = World::with_no_mount(Vec::new());
@@ -2827,7 +2862,10 @@ mod tests {
             .svc
             .judge_new_presets(
                 &new,
-                &strings(&["built-in/default", "built-in/priming"]),
+                &strings(&[
+                    "built-in/presets/default.yaml",
+                    "built-in/instructions/priming.md",
+                ]),
                 None,
             )
             .unwrap();
@@ -2840,8 +2878,8 @@ mod tests {
         assert_eq!(
             skips,
             [
-                ("built-in/default", ALREADY_PRESENT),
-                ("built-in/priming", WRONG_KIND)
+                ("built-in/presets/default.yaml", ALREADY_PRESENT),
+                ("built-in/instructions/priming.md", NOT_FOUND)
             ]
         );
     }
@@ -2870,10 +2908,11 @@ mod tests {
         );
         // Without a library preset too — the generation is compared whenever presets are judged.
         assert_eq!(
-            code(
-                w.svc
-                    .judge_new_presets(&new, &strings(&["built-in/default"]), Some(current + 1))
-            ),
+            code(w.svc.judge_new_presets(
+                &new,
+                &strings(&["built-in/presets/default.yaml"]),
+                Some(current + 1)
+            )),
             (RefusalClass::Conflict, ROOT_GENERATION_STALE.to_owned())
         );
         let judged = w
@@ -2891,7 +2930,7 @@ mod tests {
 
         let (class, reason) = refused(judge_new_presets_without_library(
             &new,
-            &strings(&["built-in/default", "library/R.yaml"]),
+            &strings(&["built-in/presets/default.yaml", "library/R.yaml"]),
             "no service",
         ));
         assert_eq!(
@@ -2902,7 +2941,7 @@ mod tests {
 
         let judged = judge_new_presets_without_library(
             &new,
-            &strings(&["built-in/default", "../x.yaml"]),
+            &strings(&["built-in/presets/default.yaml", "../x.yaml"]),
             "no service",
         )
         .unwrap();

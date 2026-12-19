@@ -86,13 +86,14 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   settings kind `id-set` joins the `settings.set` · `settings.schema` summaries (ADR-0493).
 // Generation 34: `agentPresets.showBlocked` joins (the launch-block window — `crate::launch_block`).
 // Generation 35: `slot.focusLast` gains `slot_id` (show exactly that area — ADR-0503 d8).
+// Generation 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 35;
+    catalog_version: 36;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -290,7 +291,7 @@ declare_commands! {
 
     /// How agentPresets.showBlocked ended — `Opened` = the agent's block window opened · `Reused` = it was open: its list was replaced
     /// and it came forward · `NotBlocked` = nothing blocks a launch of the agent, nothing opened · `NoWindow` = blocked, but the agent
-    /// has no library preset attached (only built-in/default, or nothing), so no window opens.
+    /// has no library preset attached (only the Default slot — built-in/presets/default.yaml — or nothing), so no window opens.
     enum BlockedOutcome {
         Opened,
         Reused,

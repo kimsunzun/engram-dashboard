@@ -518,9 +518,7 @@ fn renamed(
         let entries = list_mut(&mut lists, list);
         let mut changed = false;
         for entry in entries.iter_mut() {
-            let AssetRef::Library(path) = &entry.target else {
-                continue;
-            };
+            let AssetRef::Library(path) = &entry.target;
             let Some((to, _)) = renames
                 .get(&key(path))
                 .filter(|(to, goes)| *goes == list && to.as_str() != path.as_str())
@@ -1273,8 +1271,8 @@ mod tests {
             );
         }
         for (from, to) in [
-            ("built-in/default", "library/new/a.md"),
-            ("library/old/a.md", "built-in/priming"),
+            ("built-in/presets/default.yaml", "library/new/a.md"),
+            ("library/old/a.md", "built-in/instructions/priming.md"),
             ("library/old/a.md", "built-in/settings/x.md"),
         ] {
             assert_eq!(

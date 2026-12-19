@@ -1,8 +1,9 @@
-//! Reference spellings. A library asset is named by [`LibPath`] (a `/` path from the virtual library root, its first
-//! name a mount — ADR-0396), a built-in asset by `built-in/<id>` ([`BuiltinId`]) — a path in the reserved read-only mount
-//! `built-in` (ADR-0400 decision 20); [`AssetRef`] is either. The spelling before that mount, `engram:/<id>`, is refused
-//! with a clue, never rewritten (ADR-0398). A preset's folder entry is not an asset: [`FolderRef`] holds an absolute
-//! folder path as the file spells it and its normalized form.
+//! Reference spellings. An asset is named by [`LibPath`] (a `/` path from the virtual library root, its first name a
+//! mount — ADR-0396), the built-in mount `built-in` included: a built-in file is named by its path there, which is its
+//! path in the shipped folder (`built-in/presets/default.yaml` — ADR-0520 decision 2). [`AssetRef`] is what a preset
+//! item or an attached preset points at. The spelling before that mount, `engram:/<id>`, is refused with a clue, never
+//! rewritten (ADR-0398). [`WellKnown`] names the built-in paths other features look up. A preset's folder entry is not
+//! an asset: [`FolderRef`] holds an absolute folder path as the file spells it and its normalized form.
 //!
 //! Equality on these types is spelling equality. Whether two library paths name the same item is the OS rule: compare
 //! their `catalog::key`s. A `LibPath` has no disk path of its own: only `mounts.rs` joins one to a mount's folder
@@ -12,12 +13,14 @@
 
 use std::path::{Path, PathBuf};
 
+use engram_dashboard_agent::profile::DEFAULT_PRESET_PATH;
 use engram_dashboard_platform::fs::{
     is_reserved_device_name, normalize_folder, path_key, NotAbsolute,
 };
 use relative_path::RelativePathBuf;
 
-use crate::mounts::{builtin_rest, BUILTIN_MOUNT};
+use crate::catalog::{key, ItemKind};
+use crate::mounts::BUILTIN_MOUNT;
 
 /// The built-in spelling before the `built-in` mount — refused with a clue (ADR-0400 decision 20).
 const OLD_BUILTIN_SCHEME: &str = "engram:/";
@@ -41,9 +44,8 @@ pub enum PathError {
     ReservedDeviceName(String),
     #[error("character {0:?} is not allowed")]
     ForbiddenChar(char),
-    #[error("unknown built-in asset id {0:?} (after 'built-in/')")]
-    UnknownBuiltin(String),
-    /// `engram:/<id>` — the payload is the spelling to write instead (`built-in/<id>`).
+    /// `engram:/<id>` — the payload is the spelling to write instead: the file path of that built-in in the mount
+    /// `built-in` (`built-in/<id>` for an id that was never one).
     #[error("'engram:/' is the old built-in spelling; write {0:?}")]
     OldBuiltinSpelling(String),
     #[error("path is not under the library root")]
@@ -139,79 +141,90 @@ impl LibPath {
     }
 }
 
-/// A built-in asset — the closed set of `built-in/…` ids, backed by files of the distribution's `defaults\` folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum BuiltinId {
-    /// `built-in/default` — the built-in preset 「Default」.
+/// A well-known path: a shipped file of the mount `built-in` that other features look up by its path — the Default slot
+/// expands the default preset, the priming goes first in the merged instructions, the default settings apply. Each is an
+/// ordinary library path the user may edit, move or delete; a resolution that reaches one that is missing, unreadable or
+/// of another kind tells `builtin-unavailable` and goes on without it (ADR-0361).
+// ADR-0520 decisions 2 and 6
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WellKnown {
+    /// `built-in/presets/default.yaml` — the preset of the Default slot (agent `DEFAULT_PRESET_PATH`).
     DefaultPreset,
-    /// `built-in/priming` — the priming instruction.
+    /// `built-in/instructions/priming.md` — the priming instruction.
     Priming,
-    /// `built-in/settings/default` — the built-in settings.
+    /// `built-in/settings/default.yaml` — the default settings.
     DefaultSettings,
 }
 
-impl BuiltinId {
-    pub const ALL: [BuiltinId; 3] = [
-        BuiltinId::DefaultPreset,
-        BuiltinId::Priming,
-        BuiltinId::DefaultSettings,
+impl WellKnown {
+    pub const ALL: [WellKnown; 3] = [
+        WellKnown::DefaultPreset,
+        WellKnown::Priming,
+        WellKnown::DefaultSettings,
     ];
 
-    /// The id after `built-in/` — the built-in's path inside the mount.
-    pub fn id(self) -> &'static str {
+    /// Its spelling — a path in the mount `built-in` equal to the shipped file's path in `defaults\`.
+    pub fn spelling(self) -> &'static str {
         match self {
-            BuiltinId::DefaultPreset => "default",
-            BuiltinId::Priming => "priming",
-            BuiltinId::DefaultSettings => "settings/default",
+            WellKnown::DefaultPreset => DEFAULT_PRESET_PATH,
+            WellKnown::Priming => "built-in/instructions/priming.md",
+            WellKnown::DefaultSettings => "built-in/settings/default.yaml",
         }
     }
 
-    fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|builtin| builtin.id() == id)
+    pub fn path(self) -> LibPath {
+        LibPath::parse(self.spelling()).expect("a well-known spelling is a library path")
     }
 
-    /// Its path in the virtual library: `built-in/<id>` — where `list` and `read` find it (ADR-0400 decision 20).
-    pub fn path(self) -> LibPath {
-        LibPath(RelativePathBuf::from(format!(
-            "{BUILTIN_MOUNT}/{}",
-            self.id()
-        )))
+    /// The well-known path `path` names, by catalog key (the platform rule).
+    pub fn of(path: &LibPath) -> Option<WellKnown> {
+        let want = key(path);
+        Self::ALL
+            .into_iter()
+            .find(|known| key(&known.path()) == want)
+    }
+
+    /// The kind of item its role needs.
+    pub fn kind(self) -> ItemKind {
+        match self {
+            WellKnown::DefaultPreset => ItemKind::Preset,
+            WellKnown::Priming => ItemKind::Instruction,
+            WellKnown::DefaultSettings => ItemKind::Settings,
+        }
     }
 }
 
-/// What a preset item or an attached preset points at.
+/// What a preset item or an attached preset points at — a library path; one in the mount `built-in` is no different
+/// (ADR-0520 decision 2).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AssetRef {
     Library(LibPath),
-    BuiltIn(BuiltinId),
 }
 
 impl AssetRef {
-    /// A [`LibPath`] whose first name is the mount `built-in` (ASCII case-insensitive on every OS) = a built-in: the rest
-    /// must be a [`BuiltinId`] id, spelled exactly (else `UnknownBuiltin`, the mount's top and its folder `settings`
-    /// included); any other `LibPath` = a library reference. `engram:/<id>` = `OldBuiltinSpelling` naming `built-in/<id>`.
+    /// A [`LibPath`] spelling. `engram:/<id>` = `OldBuiltinSpelling` naming the file path of that built-in in the mount
+    /// `built-in`. The short spellings of the closed built-in set (`built-in/default`, `built-in/priming`,
+    /// `built-in/settings/default`) have no reader of their own (ADR-0398): they are ordinary paths, absent unless a file
+    /// is there.
     // ADR-0400 decision 20
+    // ADR-0520 decision 2
     pub fn parse(text: &str) -> Result<Self, PathError> {
         if let Some(rest) = text.strip_prefix(OLD_BUILTIN_SCHEME) {
-            return Err(PathError::OldBuiltinSpelling(format!(
-                "{BUILTIN_MOUNT}/{rest}"
-            )));
+            let clue = match rest {
+                "default" => WellKnown::DefaultPreset.spelling().to_owned(),
+                "priming" => WellKnown::Priming.spelling().to_owned(),
+                "settings/default" => WellKnown::DefaultSettings.spelling().to_owned(),
+                _ => format!("{BUILTIN_MOUNT}/{rest}"),
+            };
+            return Err(PathError::OldBuiltinSpelling(clue));
         }
-        let path = LibPath::parse(text)?;
-        let Some(rest) = builtin_rest(&path) else {
-            return Ok(AssetRef::Library(path));
-        };
-        BuiltinId::from_id(rest)
-            .map(AssetRef::BuiltIn)
-            .ok_or_else(|| PathError::UnknownBuiltin(rest.to_owned()))
+        LibPath::parse(text).map(AssetRef::Library)
     }
 
-    /// The text [`AssetRef::parse`] reads back to `self` — a built-in as `built-in/<id>`.
+    /// The text [`AssetRef::parse`] reads back to `self`.
     pub fn spelling(&self) -> String {
-        match self {
-            AssetRef::Library(path) => path.as_str().to_owned(),
-            AssetRef::BuiltIn(builtin) => format!("{BUILTIN_MOUNT}/{}", builtin.id()),
-        }
+        let AssetRef::Library(path) = self;
+        path.as_str().to_owned()
     }
 }
 
@@ -483,33 +496,22 @@ mod tests {
         assert_eq!(lib("Team/RULES2/a.md").replace_prefix(&from, &to), None);
     }
 
-    // ADR-0400 decision 20: the first name `built-in` (any ASCII case, on every OS) is the built-in mount; the old
-    //   spelling `engram:/…` is refused with the new one in its message, not rewritten (ADR-0398).
+    // ADR-0520 decision 2: a path in the mount `built-in` is an ordinary library path — the short spellings of the old
+    //   closed set too; the old spelling `engram:/…` is refused with the file path in its message, not rewritten
+    //   (ADR-0398).
     #[test]
-    fn asset_ref_parse_maps_the_built_in_mount_to_the_builtins_and_refuses_the_old_spelling_with_a_clue(
+    fn asset_ref_parse_reads_built_in_paths_as_library_paths_and_refuses_the_old_spelling_with_a_clue(
     ) {
-        for (text, id) in [
-            ("built-in/default", BuiltinId::DefaultPreset),
-            ("built-in/priming", BuiltinId::Priming),
-            ("built-in/settings/default", BuiltinId::DefaultSettings),
-            ("Built-In/default", BuiltinId::DefaultPreset),
-            ("BUILT-IN/settings/default", BuiltinId::DefaultSettings),
-        ] {
-            assert_eq!(AssetRef::parse(text), Ok(AssetRef::BuiltIn(id)), "{text}");
-        }
-        assert_eq!(
-            AssetRef::parse("library/rules/a.md"),
-            Ok(AssetRef::Library(lib("library/rules/a.md")))
-        );
-        assert_eq!(
-            AssetRef::parse("built-inx/default"),
-            Ok(AssetRef::Library(lib("built-inx/default")))
-        );
-        // ADR-0489: the spelling before the rename has no reader of its own — it names a user mount `engram`.
         for text in [
+            "built-in/presets/default.yaml",
+            "Built-In/instructions/priming.md",
+            "built-in/default",
+            "built-in/settings",
+            "built-in/mine/x.md",
+            "built-in",
+            "library/rules/a.md",
+            // ADR-0489: the spelling before the rename has no reader of its own — it names a user mount `engram`.
             "engram/default",
-            "Engram/priming",
-            "engram/settings/default",
         ] {
             assert_eq!(
                 AssetRef::parse(text),
@@ -517,32 +519,24 @@ mod tests {
                 "{text}"
             );
         }
-        for (unknown, id) in [
-            ("built-in", ""),
-            ("built-in/nope", "nope"),
-            ("built-in/settings", "settings"),
-            ("built-in/Default", "Default"),
-            ("built-in/default/x", "default/x"),
+        for (old, clue) in [
+            ("engram:/default", "built-in/presets/default.yaml"),
+            ("engram:/priming", "built-in/instructions/priming.md"),
+            ("engram:/settings/default", "built-in/settings/default.yaml"),
+            ("engram:/other", "built-in/other"),
+            ("engram:/", "built-in/"),
         ] {
+            let refused = AssetRef::parse(old).unwrap_err();
             assert_eq!(
-                AssetRef::parse(unknown),
-                Err(PathError::UnknownBuiltin(id.to_owned())),
-                "{unknown}"
+                refused,
+                PathError::OldBuiltinSpelling(clue.to_owned()),
+                "{old}"
+            );
+            assert!(
+                refused.to_string().contains(&format!("{clue:?}")),
+                "the clue names the file path: {refused}"
             );
         }
-        let old = AssetRef::parse("engram:/settings/default").unwrap_err();
-        assert_eq!(
-            old,
-            PathError::OldBuiltinSpelling("built-in/settings/default".to_owned())
-        );
-        assert!(
-            old.to_string().contains("\"built-in/settings/default\""),
-            "the clue names the new spelling: {old}"
-        );
-        assert_eq!(
-            AssetRef::parse("engram:/"),
-            Err(PathError::OldBuiltinSpelling("built-in/".to_owned()))
-        );
         assert_eq!(
             AssetRef::parse("engram:default"),
             Err(PathError::ForbiddenChar(':'))
@@ -556,20 +550,39 @@ mod tests {
 
     #[test]
     fn asset_ref_spelling_reads_back_to_the_same_ref() {
-        let refs = BuiltinId::ALL
-            .into_iter()
-            .map(AssetRef::BuiltIn)
-            .chain([AssetRef::Library(lib("업무/a.md"))]); // hangul-ok — non-ASCII path fixture
-        for asset in refs {
+        // hangul-ok-begin — non-ASCII path fixture
+        for text in ["built-in/presets/default.yaml", "업무/a.md"] {
+            // hangul-ok-end
+            let asset = AssetRef::Library(lib(text));
             assert_eq!(
                 AssetRef::parse(&asset.spelling()),
                 Ok(asset.clone()),
                 "{asset:?}"
             );
         }
+    }
+
+    // ADR-0520 decision 2: the well-known paths are the shipped files' paths in the mount, matched by catalog key.
+    #[test]
+    fn a_well_known_path_is_a_shipped_file_path_in_the_built_in_mount() {
         assert_eq!(
-            AssetRef::BuiltIn(BuiltinId::DefaultSettings).spelling(),
-            "built-in/settings/default"
+            WellKnown::ALL.map(WellKnown::spelling),
+            [
+                "built-in/presets/default.yaml",
+                "built-in/instructions/priming.md",
+                "built-in/settings/default.yaml"
+            ]
+        );
+        for known in WellKnown::ALL {
+            assert_eq!(WellKnown::of(&known.path()), Some(known));
+        }
+        assert_eq!(WellKnown::of(&lib("built-in/default")), None);
+        assert_eq!(WellKnown::of(&lib("library/presets/default.yaml")), None);
+        let upper = lib("BUILT-IN/presets/DEFAULT.yaml");
+        assert_eq!(
+            WellKnown::of(&upper).is_some(),
+            key(&upper) == key(&WellKnown::DefaultPreset.path()),
+            "by catalog key"
         );
     }
 

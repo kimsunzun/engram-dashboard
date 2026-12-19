@@ -2,6 +2,6 @@ kind: preset
 version: 1
 description: Engram default — priming and default settings
 instructions:
-  - built-in/priming
+  - built-in/instructions/priming.md
 settings:
-  - built-in/settings/default
+  - built-in/settings/default.yaml

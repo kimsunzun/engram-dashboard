@@ -54,9 +54,7 @@ use engram_dashboard_platform::fs::{normalize_folder, path_key, PathKey};
 use engram_dashboard_platform::shell::path_is_cli_safe;
 use serde_json::{json, Value};
 
-use crate::catalog::{
-    key, preset_refs, yaml_file, yaml_item, Catalog, Item, ItemContent, ItemKind,
-};
+use crate::catalog::{key, yaml_file, yaml_item, Catalog, Item, ItemContent, ItemKind};
 use crate::folder::{FolderStatus, LaunchIo, Need};
 use crate::format::read::{
     BACKEND_TAG_NOT_ALLOWED, BACKEND_TAG_UNKNOWN, FOLDER_PATH_RELATIVE, ITEM_PATH_INVALID,
@@ -69,8 +67,8 @@ use crate::format::{
 use crate::gate::{State, NOT_FOUND};
 use crate::launch::{sha256_hex, FolderReads, LIBRARY_READ_FAILED};
 use crate::mounts::{admits_inside, in_builtin, Mounts};
-use crate::path::{AssetRef, BuiltinId, FolderRef, LibPath, PresetItem};
-use crate::refs::{default_slot_count, referrers_of};
+use crate::path::{AssetRef, FolderRef, LibPath, PresetItem};
+use crate::refs::referrers_of;
 use crate::resolve::{
     ref_key, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Problem, RefKey,
     Resolution, RootState, Target, BUILTIN_IN_LIBRARY_PRESET, FOLDER_NOT_FOUND,
@@ -126,8 +124,7 @@ pub(crate) const ITEM_LISTS: [ListName; 5] = [
     ListName::Settings,
 ];
 
-/// One item an edit names: a reference spelling (a library path or `built-in/…`) and its backend tag (`None` =
-/// common).
+/// One item an edit names: a reference spelling (a library path) and its backend tag (`None` = common).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewItem {
     pub path: String,
@@ -146,7 +143,7 @@ pub enum AddEntries {
 /// What a `remove` removes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoveEntries {
-    /// Reference spellings, matched by catalog key (built-ins by id) in every list.
+    /// Reference spellings, matched by catalog key in every list.
     Items(Vec<String>),
     /// Folder paths, matched by the key of the normalized path (a relative entry by its spelling).
     Folders(Vec<String>),
@@ -208,10 +205,10 @@ pub struct PresetView {
     pub conflicts: Vec<Problem>,
     /// Every other problem row, inner presets' included (each with its `via`).
     pub problems: Vec<Problem>,
-    /// The notices of resolving the preset on its own — a built-in it reaches (itself included) that stands in, as
+    /// The notices of resolving the preset on its own — a well-known path it reaches that cannot serve its role, as
     /// `builtin-unavailable` (ADR-0361).
     pub notices: Vec<Notice>,
-    /// The agents that attach it (`built-in/default`: the agents whose default slot is on).
+    /// The agents that attach it (the default preset: also the agents whose Default slot is on).
     pub agents: usize,
 }
 
@@ -348,7 +345,6 @@ impl Lookup for DraftLookup<'_> {
                 kind: &self.draft.kind,
                 content: &self.draft.content,
                 file: self.inner.mounts.disk_path(path),
-                stand_in: None,
             }),
             _ => self.inner.item(r),
         }
@@ -393,27 +389,18 @@ struct PendingView {
 impl LibraryService {
     /// The `preset.get` view of `preset` from the catalog (no disk read of the preset): its rows with their states, its
     /// folder entries with their stats, the conflict and problem rows of resolving it on its own, its `rev` and how
-    /// many agents attach it. A library preset passes the first-scan entrance; so does `built-in/default` when its file
-    /// lists a library item, though it needs no mount.
+    /// many agents attach it. It passes the first-scan entrance.
     ///
-    /// Refusals: a library preset with no first scan applied `Unavailable` · `library-unavailable`; one whose mount
+    /// Refusals: no first scan applied `Unavailable` · `library-unavailable`; a preset whose mount
     /// cannot be read `Unavailable` · `library-unavailable` `{mount, message}` (ADR-0400 decision 6); a path the catalog
     /// does not hold `NotFound` · `not-found`; a file that does not read `InvalidArgument` with its reason; an item
     /// that is not a preset `InvalidArgument` · `wrong-kind`.
     pub fn preset_get(&self, preset: &AssetRef) -> Result<PresetView, LibraryRefusal> {
-        let library = match preset {
-            AssetRef::Library(path) => {
-                self.first_scan_join()
-                    .map_err(LibraryRefusal::unavailable)?;
-                // ADR-0400 decision 6: an item of a mount that cannot be read is not answered from a stale catalog.
-                self.refuse_unusable_mount(path)?;
-                true
-            }
-            AssetRef::BuiltIn(id) => match self.builtins.view(*id).content {
-                ItemContent::Preset { doc, .. } => preset_refs(doc).next().is_some(),
-                _ => false,
-            },
-        };
+        let AssetRef::Library(path) = preset;
+        self.first_scan_join()
+            .map_err(LibraryRefusal::unavailable)?;
+        // ADR-0400 decision 6: an item of a mount that cannot be read is not answered from a stale catalog.
+        self.refuse_unusable_mount(path)?;
         let want = Want {
             backend: None,
             mode: None,
@@ -422,7 +409,7 @@ impl LibraryService {
             unparsed: Vec::new(),
         };
         let (mut resolved, base) =
-            self.resolve_over(&[&want], library, None, |state, lookup, states| {
+            self.resolve_over(&[&want], true, None, |state, lookup, states| {
                 self.view_base(state, lookup, states, preset)
             });
         Ok(self.complete_view(base?, resolved.remove(0)))
@@ -488,12 +475,10 @@ impl LibraryService {
                 .collect()
         };
         let (folders, folder_keys) = own_folders(doc);
-        let registry = &self.values.registry;
-        let agents = match preset {
-            AssetRef::Library(path) => referrers_of(catalog, registry, path).agents.len(),
-            AssetRef::BuiltIn(BuiltinId::DefaultPreset) => default_slot_count(registry),
-            AssetRef::BuiltIn(_) => 0,
-        };
+        let AssetRef::Library(path) = preset;
+        let agents = referrers_of(catalog, &self.values.registry, path)
+            .agents
+            .len();
         ViewBase {
             view: PresetView {
                 path: preset.spelling(),
@@ -528,11 +513,7 @@ impl LibraryService {
         doc: &PresetDoc,
         rev: &str,
     ) -> PendingView {
-        let lookup = CatalogLookup {
-            catalog,
-            mounts,
-            builtins: &self.builtins,
-        };
+        let lookup = CatalogLookup { catalog, mounts };
         let at = AssetRef::Library(preset.clone());
         let states = read_states(mounts, |name| mounts.seen(name), &HashMap::new(), &Ok(()));
         let base = self.view_parts(catalog, mounts, &lookup, &states, &at, doc, rev);
@@ -579,7 +560,7 @@ impl LibraryService {
             .problems
             .into_iter()
             .partition(|problem| matches!(problem, BlockReason::Conflict { .. }));
-        // ADR-0400 decision 20: `preset.get built-in/default` tells a built-in that stands in.
+        // ADR-0361: a well-known path the preset reaches that cannot serve its role is told.
         view.notices = resolution.notices;
         view
     }
@@ -616,7 +597,7 @@ impl LibraryService {
     /// right after the `after` anchor of that list in call order (no anchor in that list = at its end); a folder is
     /// stored normalized, after the `after` folder (any spelling). Items are skipped with a reason — not a reference
     /// (`item-path-invalid`), not in the catalog (`not-found`), in no list of its kind (`wrong-kind`), an unknown or
-    /// unallowed tag, a built-in in `presets`,
+    /// unallowed tag, a preset of the built-in mount in the `presets` of a preset outside it,
     /// a preset that would close a cycle, or already listed ([`ALREADY_PRESENT`], by key regardless of tag). Folders
     /// are stat'ed before the change; inside it a folder already listed (by normalized key) is skipped, and then any
     /// other relative, cmd-unsafe, missing, not-a-folder, unreadable or timed-out path refuses the whole call
@@ -760,8 +741,8 @@ impl LibraryService {
 
     /// Replaces each list of `preset` the draft carries with the draft's, all or nothing: any mismatch refuses the whole
     /// save `InvalidArgument` · [`PRESET_SAVE_REFUSED`] listing every one — not a reference, an unknown or unallowed tag,
-    /// a built-in in `presets`, one target twice in a list ([`ITEM_DUPLICATE`]), an item of another kind, a preset that
-    /// would close a cycle, a relative folder, two folders equal after normalization. A missing item or folder and a
+    /// a preset of the built-in mount in the `presets` of a preset outside it, one target twice in a list
+    /// ([`ITEM_DUPLICATE`]), an item of another kind, a preset that would close a cycle, a relative folder, two folders equal after normalization. A missing item or folder and a
     /// cmd-unsafe folder are legal. A list the draft omits stays as it is; in a list it carries, each entry the reader
     /// could not model stays at its original index, the draft's entries fill the other places, and one past the new end
     /// goes to the end (ADR-0523). A kept item keeps its entry (its other keys survive a respelling); folders are stored
@@ -778,7 +759,6 @@ impl LibraryService {
             let lookup = CatalogLookup {
                 catalog: edit.catalog,
                 mounts: edit.mounts,
-                builtins: &self.builtins,
             };
             let (lists, refused) = self.draft_lists(draft, Some(edit.doc), preset, &lookup);
             if !refused.is_empty() {
@@ -798,8 +778,8 @@ impl LibraryService {
     /// catalog overlaid with it, refused items left out, the line problems of the file entries it keeps) — no write; file,
     /// catalog and `rev` unchanged. Answers the folder list with its stats, the conflict rows, and the problem rows: the
     /// resolution's, then one `Broken` row per mismatch (`args` = `{path, list}`). A draft item has no file line, so its
-    /// rows carry none. A draft listing a library item passes the first-scan entrance (its failure `Unavailable` ·
-    /// `library-unavailable`); a built-in-only draft answers whatever the library is, after waiting out a pending first
+    /// rows carry none. A draft listing an item passes the first-scan entrance (its failure `Unavailable` ·
+    /// `library-unavailable`); one listing none answers whatever the library is, after waiting out a pending first
     /// scan when it keeps any list of the file (a list the draft omits). The file's lists a draft keeps count as listed: one
     /// naming a library item makes the resolution judge the mounts it reaches (a mount that cannot be read is its
     /// `library-unavailable` row — ADR-0420). A preset whose mount cannot be read refuses `Unavailable` ·
@@ -814,13 +794,13 @@ impl LibraryService {
             .into_iter()
             .filter_map(|list| draft.items(list))
             .flatten()
-            .any(|item| matches!(AssetRef::parse(&item.path), Ok(AssetRef::Library(_))));
+            .any(|item| AssetRef::parse(&item.path).is_ok());
         if drafted {
             self.first_scan_join()
                 .map_err(LibraryRefusal::unavailable)?;
         } else if !ListName::ALL.into_iter().all(|list| draft.carries(list)) {
             // A list the draft omits is read from the catalog: wait out a pending first scan. Its failure is
-            //   not this draft's answer — a built-in-only draft answers without the library (the kept lists are then
+            //   not this draft's answer — a draft listing no item answers without the library (the kept lists are then
             //   empty). Redundant today: `refuse_unusable_mount` below walks a mount not yet seen again, which joins
             //   the first scan — a change there must keep a real wait here.
             if let Err(why) = self.first_scan_join() {
@@ -833,7 +813,6 @@ impl LibraryService {
             let lookup = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
             let current = match state.catalog.get(&key(preset)).map(|item| &item.content) {
                 Some(ItemContent::Preset { doc, .. }) => Some(doc),
@@ -841,12 +820,9 @@ impl LibraryService {
             };
             let (lists, refused) = self.draft_lists(draft, current, preset, &lookup);
             // ADR-0420 · ADR-0523: the file's entries in a list the draft omits are listed library items too.
-            let kept_lib = ITEM_LISTS.into_iter().any(|list| {
-                !draft.carries(list)
-                    && lists_ref(&lists, list)
-                        .iter()
-                        .any(|item| matches!(item.target, AssetRef::Library(_)))
-            });
+            let kept_lib = ITEM_LISTS
+                .into_iter()
+                .any(|list| !draft.carries(list) && !lists_ref(&lists, list).is_empty());
             // ADR-0358: the save writes a kept entry from its original node, so what the reader found wrong in that node
             //   stays (a tag in `presets` / `settings` is kept as written) — the check shows the same line problems: those
             //   of each kept entry, every entry of a list the draft omits among them, and of every entry the reader could
@@ -1244,6 +1220,20 @@ impl LibraryService {
         if in_builtin(path) {
             return Err(mount_read_only(path.as_str()));
         }
+        self.admit_read(mounts, path)
+    }
+
+    /// [`LibraryService::admit`] for a path that is only read — a copy's source: the same rules, a path in the built-in
+    /// mount included.
+    // ADR-0365
+    pub(crate) fn admit_read(
+        &self,
+        mounts: &Mounts,
+        path: &LibPath,
+    ) -> Result<PathBuf, LibraryRefusal> {
+        if path.parent().is_none() {
+            return Err(virtual_root_read_only(Some(path)));
+        }
         if !admits_inside(path) {
             return Err(dot_or_temp(path));
         }
@@ -1294,6 +1284,7 @@ impl LibraryService {
                     kind,
                     tag,
                     read_seq,
+                    digest: sha256_hex(bytes),
                     content,
                 }],
                 true,
@@ -1319,7 +1310,6 @@ impl LibraryService {
         let lookup = CatalogLookup {
             catalog: edit.catalog,
             mounts: edit.mounts,
-            builtins: &self.builtins,
         };
         let anchor = after.and_then(|after| AssetRef::parse(after).ok());
         let mut lists = as_read(edit.doc);
@@ -1398,7 +1388,7 @@ impl LibraryService {
     }
 
     /// Why `target` (tagged `backend`) cannot be listed in `list` of library preset `own` — an unallowed or unknown tag,
-    /// a built-in in `presets`, an item of another kind, a preset that reaches `own` (or is `own`); `None` = it fits. A
+    /// a preset of the built-in mount in the `presets` of a preset outside it, an item of another kind, a preset that reaches `own` (or is `own`); `None` = it fits. A
     /// target the lookup does not hold fits (a missing line is legal content).
     fn mismatch(
         &self,
@@ -1417,7 +1407,8 @@ impl LibraryService {
                 return Some(BACKEND_TAG_UNKNOWN);
             }
         }
-        if list == ListName::Presets && matches!(target, AssetRef::BuiltIn(_)) {
+        let AssetRef::Library(target_path) = target;
+        if list == ListName::Presets && in_builtin(target_path) && !in_builtin(own) {
             return Some(BUILTIN_IN_LIBRARY_PRESET);
         }
         if let Looked::Present(view) = lookup.item(target) {
@@ -1978,9 +1969,7 @@ pub(crate) fn list_of(kind: &ItemKind) -> Option<ListName> {
 /// `presets` lists in the catalog — the only lists resolution expands (a preset listed under another list is a
 /// `wrong-kind` row there, not an expansion). Own's own lists are never walked: the walk ends where it reaches `own`.
 pub(crate) fn closes_cycle(catalog: &Catalog, own: &LibPath, target: &AssetRef) -> bool {
-    let AssetRef::Library(target) = target else {
-        return false;
-    };
+    let AssetRef::Library(target) = target;
     let own = key(own);
     let mut visited = HashSet::new();
     let mut stack = vec![key(target)];
@@ -1992,10 +1981,7 @@ pub(crate) fn closes_cycle(catalog: &Catalog, own: &LibPath, target: &AssetRef) 
             continue;
         }
         if let Some(ItemContent::Preset { doc, .. }) = catalog.get(&at).map(|item| &item.content) {
-            stack.extend(doc.presets.iter().filter_map(|item| match &item.target {
-                AssetRef::Library(path) => Some(key(path)),
-                AssetRef::BuiltIn(_) => None,
-            }));
+            stack.extend(doc.presets.iter().map(|item| ref_key(&item.target)));
         }
     }
     false
@@ -2024,21 +2010,21 @@ fn row_state(
         if ref_key(&item.target) == ref_key(own) {
             return reason(PRESET_CYCLE, json!({ "path": path }));
         }
-        if matches!(own, AssetRef::Library(_)) && matches!(item.target, AssetRef::BuiltIn(_)) {
+        let (AssetRef::Library(own_path), AssetRef::Library(target)) = (own, &item.target);
+        if !in_builtin(own_path) && in_builtin(target) {
             return reason(BUILTIN_IN_LIBRARY_PRESET, json!({ "path": path }));
         }
     }
-    if let AssetRef::Library(at) = &item.target {
-        match states.of(at) {
-            (mount, RootState::Unreadable(why)) => {
-                return reason(
-                    LIBRARY_UNAVAILABLE,
-                    json!({ "mount": mount, "message": why }),
-                );
-            }
-            (_, RootState::Absent(_)) => return reason(NOT_FOUND, json!({ "path": path })),
-            (_, RootState::Ok) => {}
+    let AssetRef::Library(at) = &item.target;
+    match states.of(at) {
+        (mount, RootState::Unreadable(why)) => {
+            return reason(
+                LIBRARY_UNAVAILABLE,
+                json!({ "mount": mount, "message": why }),
+            );
         }
+        (_, RootState::Absent(_)) => return reason(NOT_FOUND, json!({ "path": path })),
+        (_, RootState::Ok) => {}
     }
     match lookup.item(&item.target) {
         Looked::Missing => reason(NOT_FOUND, json!({ "path": path })),
@@ -2066,10 +2052,9 @@ fn settings_fields(
     item: &PresetItem,
 ) -> Option<Vec<String>> {
     // ADR-0400 decision 6: an item of a mount that cannot be read is not answered from a stale catalog.
-    if let AssetRef::Library(at) = &item.target {
-        if !matches!(states.of(at), (_, RootState::Ok)) {
-            return None;
-        }
+    let AssetRef::Library(at) = &item.target;
+    if !matches!(states.of(at), (_, RootState::Ok)) {
+        return None;
     }
     match lookup.item(&item.target) {
         Looked::Present(view) => match view.content {
@@ -2092,22 +2077,20 @@ pub(crate) fn parse_ref(text: &str) -> Result<AssetRef, Reason> {
 }
 
 /// A library path spelling a write may target, or `InvalidArgument` · `item-path-invalid` (`args` = `{path, why}`). A
-/// path inside the built-in mount — a built-in or any other name under `built-in` — refuses `Conflict` ·
-/// `mount-read-only`; `built-in` alone passes, and the caller refuses it as any mount's top (ADR-0400 decision 5).
+/// path inside the built-in mount refuses `Conflict` · `mount-read-only`; `built-in` alone passes, and the caller
+/// refuses it as any mount's top (ADR-0400 decision 5).
 // ADR-0400 decision 20
 pub(crate) fn lib_path(text: &str) -> Result<LibPath, LibraryRefusal> {
     match parse_ref(text) {
+        Ok(AssetRef::Library(path)) if in_builtin(&path) && path.parent().is_some() => {
+            Err(mount_read_only(path.as_str()))
+        }
         Ok(AssetRef::Library(path)) => Ok(path),
-        Ok(AssetRef::BuiltIn(id)) => Err(mount_read_only(id.path().as_str())),
-        Err(reason) => match LibPath::parse(text) {
-            Ok(path) if in_builtin(&path) && path.parent().is_none() => Ok(path),
-            Ok(path) if in_builtin(&path) => Err(mount_read_only(path.as_str())),
-            _ => Err(invalid(reason)),
-        },
+        Err(reason) => Err(invalid(reason)),
     }
 }
 
-/// A library path spelling a read may name — a built-in's included — or `InvalidArgument` · `item-path-invalid`
+/// A library path spelling a read may name, or `InvalidArgument` · `item-path-invalid`
 /// (`args` = `{path, why}`; the old built-in spelling `engram:/…` with its clue).
 // ADR-0400 decision 20
 pub(crate) fn read_path(text: &str) -> Result<LibPath, LibraryRefusal> {
@@ -2200,6 +2183,7 @@ mod tests {
         ThreadSpawn, IO_LIMIT, LIST_CAP,
     };
     use crate::mounts::MountPath;
+    use crate::path::WellKnown;
     use crate::store::{FsStore, LibraryStore, ScanListing, TrashBundle};
     use crate::LibraryValues;
 
@@ -2425,7 +2409,8 @@ mod tests {
             World::make(profiles, root, None, false)
         }
 
-        /// A world whose built-in folder holds `built-in/default` as `default_preset` (the other built-ins stand in).
+        /// A world whose built-in mount holds the default preset (`built-in/presets/default.yaml`) as `default_preset` (the
+        /// other well-known paths missing).
         fn with_default(default_preset: &str) -> World {
             World::make(Vec::new(), true, Some(default_preset), false)
         }
@@ -2688,9 +2673,11 @@ mod tests {
 
     #[test]
     fn the_view_shows_each_row_with_its_state_and_counts_the_agents() {
-        let w = World::with(
+        let w = World::make(
             vec![agent(&["library/P.yaml"], false), agent(&[], true)],
             true,
+            Some(&preset("")),
+            false,
         );
         library(
             &w,
@@ -2716,7 +2703,7 @@ mod tests {
         assert_eq!(view.agents, 1);
         let default = w
             .svc
-            .preset_get(&AssetRef::BuiltIn(BuiltinId::DefaultPreset))
+            .preset_get(&AssetRef::Library(WellKnown::DefaultPreset.path()))
             .unwrap();
         assert_eq!(default.agents, 1, "the agent whose default slot is on");
     }
@@ -2752,13 +2739,13 @@ mod tests {
     // ADR-0400 decision 4: with no mount registered a library path names no mount — absent, not unavailable.
     #[test]
     fn the_builtin_default_answers_with_no_root_while_library_presets_and_edits_do_not() {
-        let w = World::with(Vec::new(), false);
+        let w = World::make(Vec::new(), false, Some(&preset("")), false);
         w.put("P.yaml", &preset(""));
         let default = w
             .svc
-            .preset_get(&AssetRef::BuiltIn(BuiltinId::DefaultPreset))
+            .preset_get(&AssetRef::Library(WellKnown::DefaultPreset.path()))
             .unwrap();
-        assert_eq!(default.path, "built-in/default");
+        assert_eq!(default.path, "built-in/presets/default.yaml");
         let got = refused(w.svc.preset_get(&AssetRef::Library(lp("library/P.yaml"))));
         assert_eq!(code(&got), (RefusalClass::NotFound, NOT_FOUND));
         let added = refused(w.svc.preset_add(
@@ -2769,7 +2756,7 @@ mod tests {
         ));
         assert_eq!(code(&added), (RefusalClass::NotFound, NOT_FOUND));
         let builtin_only = PresetDraft {
-            instructions: Some(vec![item("built-in/priming")]),
+            instructions: Some(vec![item("built-in/instructions/priming.md")]),
             ..sent_lists()
         };
         assert!(w
@@ -2841,7 +2828,7 @@ mod tests {
             item("library/gone.md"),
             tagged("library/rules/a.md", "nobody"),
             tagged("library/S.yaml", "claude"),
-            item("built-in/default"),
+            item("built-in/presets/default.yaml"),
             item("library/Q.yaml"),
             item("library/P.yaml"),
             item("library/skills/s/SKILL.md"),
@@ -2861,7 +2848,7 @@ mod tests {
                 ("library/gone.md", NOT_FOUND),
                 ("library/rules/a.md", BACKEND_TAG_UNKNOWN),
                 ("library/S.yaml", BACKEND_TAG_NOT_ALLOWED),
-                ("built-in/default", BUILTIN_IN_LIBRARY_PRESET),
+                ("built-in/presets/default.yaml", NOT_FOUND),
                 ("library/Q.yaml", PRESET_CYCLE),
                 ("library/P.yaml", PRESET_CYCLE),
                 ("library/skills/s/SKILL.md", WRONG_KIND),
@@ -3103,7 +3090,7 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         let draft = PresetDraft {
             presets: Some(vec![
-                item("built-in/default"),
+                item("built-in/presets/default.yaml"),
                 item("library/Q.yaml"),
                 tagged("library/P2.yaml", "claude"),
             ]),
@@ -4003,7 +3990,7 @@ mod tests {
         w.put("rules/a.md", "a");
         let view = w
             .svc
-            .preset_get(&AssetRef::BuiltIn(BuiltinId::DefaultPreset))
+            .preset_get(&AssetRef::Library(WellKnown::DefaultPreset.path()))
             .unwrap();
         assert_eq!(paths(&view.instructions), ["library/rules/a.md"]);
         assert_eq!(view.instructions[0].state, None, "the first scan found it");
@@ -4051,7 +4038,7 @@ mod tests {
         let f1 = w.folder("f1");
         w.put("P.yaml", &preset(&format!("folders:\n- '{f1}'\n")));
         let draft = PresetDraft {
-            instructions: Some(vec![item("built-in/priming")]),
+            instructions: Some(vec![item("built-in/instructions/priming.md")]),
             ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
@@ -4072,7 +4059,7 @@ mod tests {
         w.put("h/hooks.json", r#"{"hooks": []}"#);
         w.put("P.yaml", &preset("hooks:\n- library/h\n"));
         let draft = PresetDraft {
-            instructions: Some(vec![item("built-in/priming")]),
+            instructions: Some(vec![item("built-in/instructions/priming.md")]),
             folders: Some(Vec::new()),
             ..sent_lists()
         };

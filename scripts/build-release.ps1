@@ -14,10 +14,11 @@
 #       clean target/release, so if an exe with the old name is left over and you fix only the manifest below to that old name,
 #       both the existence check and the tripwire pass and **that stale binary gets packaged as is** (even though the build did not
 #       update that file). When you fix the manifest, check the output directory too.
-#     - defaults/ is the asset library's built-in folder (built-in/…, the priming defaults/instructions/priming.md included),
-#       found relative to find_install_root (data_dir::find_builtin_dir — ADR-0327 · ADR-0370 · ADR-0515). The file list is $ExpectedBuiltins below,
-#       which tests keep equal to the code's set (asset-library builtin.rs · daemon data_dir.rs). A missing built-in will not
-#       block a launch (it is stood in for — ADR-0361), so the tripwire below is what keeps a release from shipping without one.
+#     - defaults/ holds the shipped originals of the asset library's built-in mount (built-in/…, the priming defaults/instructions/priming.md included),
+#       found relative to find_install_root (data_dir::find_builtin_dir — ADR-0327 · ADR-0370 · ADR-0515); the daemon copies them into the
+#       data folder's built-in copy at start. The file list is $ExpectedBuiltins below, which tests keep equal to the repo's defaults/
+#       (asset-library defaults.rs · daemon data_dir.rs). A missing shipped file will not block a launch (builtin-unavailable — ADR-0361),
+#       so the tripwire below is what keeps a release from shipping without one.
 #       That rule looks for .git·[workspace] markers among the exe's ancestors regardless of build mode — for a release folder assembled
 #       outside the checkout there is no marker, so install_root = the exe directory, and for one inside a checkout like launch\release of launch\build.bat,
 #       it is that checkout's root, so it reads the repository's prompts/ and defaults/ rather than the distribution folder's.
@@ -57,7 +58,7 @@ $BuiltinSrc  = Join-Path $ProjectRoot $BuiltinDirName
 # ── manifest: the exact set that goes into the release folder (single source). exe = from target/release, prompt = from prompts/, built-in = from defaults/, doc = from the step (0) output. ──
 $ExpectedExes    = @('engram-dashboard.exe', 'engram-dashboard-daemon.exe', 'engram.exe', 'engram-tray.exe')
 $ExpectedPrompts = @('engram-help.md')
-# Paths relative to defaults/, '/'-separated — the file names are the asset library's builtin::file_of (B14).
+# Paths relative to defaults/, '/'-separated — each one's path in the built-in mount (ADR-0520 decision 2).
 # ADR-0368
 $ExpectedBuiltins = @('presets/default.yaml', 'instructions/priming.md', 'settings/default.yaml')
 # ADR-0294 · ADR-0100: third-party license notices — the runtime does not read them, so they are unrelated to the co-location invariant above, and are only

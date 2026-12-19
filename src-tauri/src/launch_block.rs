@@ -218,7 +218,7 @@ pub struct DryRun {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachments {
     pub name: String,
-    /// The library presets attached — `built-in/default` is not among them (it is that answer's `default_preset`).
+    /// The library presets attached — the default preset is not among them (it is that answer's `default_preset`).
     pub presets: Vec<String>,
 }
 
@@ -317,7 +317,7 @@ pub enum BlockedShown {
     Reused,
     /// Nothing blocks the agent (the dry run found no reason) — nothing opened.
     NotBlocked,
-    /// Blocked, but the agent has no library preset attached (only `built-in/default`, or nothing): no window; the
+    /// Blocked, but the agent has no library preset attached (only the Default slot, or nothing): no window; the
     /// reasons are in the answer and the agent tree row shows them (PRD R61 · SD20).
     NoWindow,
 }
@@ -1092,7 +1092,7 @@ mod tests {
         assert!(w.opened().is_empty());
     }
 
-    // PRD R61 · SD20: an agent with no library preset (only built-in/default, or nothing) never gets the window.
+    // PRD R61 · SD20: an agent with no library preset (only the Default slot, or nothing) never gets the window.
     #[test]
     fn a_blocked_agent_with_no_library_preset_gets_its_reasons_but_no_window() {
         let w = world();

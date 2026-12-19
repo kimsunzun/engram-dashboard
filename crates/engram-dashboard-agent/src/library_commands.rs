@@ -147,7 +147,7 @@ pub struct LibraryReadView {
 /// What `preset.add` / `preset.remove` name — items or folders, never both in one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresetEntries {
-    /// Reference spellings (a library path or `built-in/…`), as typed.
+    /// Reference spellings (library paths), as typed.
     Items(Vec<String>),
     /// Folder spellings, as typed.
     Folders(Vec<String>),
@@ -440,7 +440,7 @@ pub trait LibraryCommandHost: Send + Sync {
         to: &str,
         root_generation: Option<u64>,
     ) -> Result<LibraryRelinkOk, PortRefusal>;
-    /// `path` = a library path or a built-in (`built-in/…`).
+    /// `path` = a library path.
     fn preset_get(&self, path: &str) -> Result<PresetView, PortRefusal>;
     fn preset_check(
         &self,
@@ -1798,7 +1798,7 @@ fn verb_set_new_agent_preset(
     const COMMAND: &str = "agent.setNewAgentPreset";
     let Some(preset) = args.preset else {
         return Err(CommandError::invalid_argument(
-            "preset is required — a preset path (built-in/default or a library preset), or null for none",
+            "preset is required — a preset path (built-in/presets/default.yaml or a library preset), or null for none",
         ));
     };
     // ADR-0400 decision 18: the write lands only while the library's change number is still the one the path was judged
@@ -3571,7 +3571,7 @@ mod tests {
                 { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "builtin": null,
                   "rev": "r1", "problem": { "code": "yaml-syntax", "args": { "why": null }, "line": null },
                   "used": true },
-                { "id": "built-in/priming", "kind": "Instruction", "name": "priming", "mount": "built-in",
+                { "id": "built-in/instructions/priming.md", "kind": "Instruction", "name": "priming", "mount": "built-in",
                   "builtin": true, "rev": null, "problem": null, "used": true },
                 { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
                   "builtin": null, "rev": null, "problem": null, "used": true },
@@ -3579,7 +3579,7 @@ mod tests {
             "edges": [
                 { "from": agent_node_id(agent), "to": "library/p.yaml", "via": "attach", "backend": null,
                   "problem": null },
-                { "from": "library/p.yaml", "to": "built-in/priming", "via": "item", "backend": "codex",
+                { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "backend": "codex",
                   "problem": null },
                 { "from": "library/p.yaml", "to": "library/gone.md", "via": "item", "backend": null,
                   "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
@@ -3643,14 +3643,14 @@ mod tests {
                     { "id": agent_node_id(bob), "kind": "Agent", "name": "bob" },
                     { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "rev": "r1",
                       "problem": { "code": "yaml-syntax", "args": { "why": null } }, "used": true },
-                    { "id": "built-in/priming", "kind": "Instruction", "name": "priming", "mount": "built-in",
+                    { "id": "built-in/instructions/priming.md", "kind": "Instruction", "name": "priming", "mount": "built-in",
                       "builtin": true, "used": true },
                     { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
                       "used": true },
                 ],
                 "edges": [
                     { "from": agent_node_id(bob), "to": "library/p.yaml", "via": "attach" },
-                    { "from": "library/p.yaml", "to": "built-in/priming", "via": "item", "backend": "codex" },
+                    { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "backend": "codex" },
                     { "from": "library/p.yaml", "to": "library/gone.md", "via": "item",
                       "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
                 ],
@@ -3936,7 +3936,7 @@ mod tests {
             }],
             "notices": [{
                 "code": "builtin-unavailable",
-                "args": { "path": "built-in/default", "why": "w" },
+                "args": { "path": "built-in/presets/default.yaml", "why": "w" },
                 "line": null,
                 "text": "t",
             }],
@@ -3970,10 +3970,10 @@ mod tests {
         let cases: Vec<(&str, Value, Value, &str, Value)> = vec![
             (
                 "preset.get",
-                json!({ "path": "built-in/default" }),
+                json!({ "path": "built-in/presets/default.yaml" }),
                 preset_view(),
                 "preset_get",
-                json!({ "path": "built-in/default" }),
+                json!({ "path": "built-in/presets/default.yaml" }),
             ),
             (
                 "preset.check",
@@ -4626,11 +4626,11 @@ mod tests {
             ),
             (
                 "agent.detachPreset",
-                json!({ "target": "bob", "presets": ["built-in/default"] }),
+                json!({ "target": "bob", "presets": ["built-in/presets/default.yaml"] }),
                 port_view(bob),
                 "detach_preset",
                 json!({
-                    "agent": bob, "presets": ["built-in/default"], "yes": false, "root_generation": null,
+                    "agent": bob, "presets": ["built-in/presets/default.yaml"], "yes": false, "root_generation": null,
                 }),
             ),
             (
@@ -4860,7 +4860,7 @@ mod tests {
         let cases = [
             (
                 "agent.detachPreset",
-                json!({ "target": "bob", "presets": ["built-in/default"] }),
+                json!({ "target": "bob", "presets": ["built-in/presets/default.yaml"] }),
                 refused(
                     PortClass::Conflict,
                     "default-preset-detach",
@@ -4969,7 +4969,7 @@ mod tests {
             "stopped": {
                 "path": null, "code": "profile-store-refused", "args": { "why": "w" }, "message": "m",
             },
-            "new_agent_preset": { "preset": "built-in/default", "set": false },
+            "new_agent_preset": { "preset": "built-in/presets/default.yaml", "set": false },
         })
     }
 
@@ -5028,11 +5028,11 @@ mod tests {
             ),
             (
                 "library.copy",
-                json!({ "paths": ["built-in/default"], "to_folder": "library" }),
+                json!({ "paths": ["built-in/presets/default.yaml"], "to_folder": "library" }),
                 json!({ "items": [] }),
                 "copy_items",
                 json!({
-                    "paths": ["built-in/default"], "to_folder": "library", "on_conflict": null,
+                    "paths": ["built-in/presets/default.yaml"], "to_folder": "library", "on_conflict": null,
                     "root_generation": null,
                 }),
             ),

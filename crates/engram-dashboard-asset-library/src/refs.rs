@@ -1,14 +1,15 @@
 //! The reusable reference walk: what a preset reaches ([`closure`]), who refers to an item ([`referrers_of`]) and how
 //! many ([`reference_count`] — the `library.list` row; `library.read` derives its lists from the same result).
 //!
-//! - Only library references are walked. A built-in (`built-in/…`) is not a library item, and a preset's folder entry is
-//!   not an asset reference at all (ADR-0341) — neither is walked. The one built-in count is [`default_slot_count`]
-//!   (agents with the Default slot on).
+//! - Only library references are walked — the built-in mount's paths included; a preset's folder entry is not an asset
+//!   reference at all (ADR-0341) and is not walked.
 //! - The preset side comes from the catalog (`used_by` — direct and through nested presets); the agent side is read
 //!   from the profile registry each time (agent references are never stored — M5): an agent refers to an item when one
-//!   of its attached preset paths names it by platform `same_path`. "Preset attached to new agents" naming the item is one
+//!   of its attached preset paths names it by platform `same_path`, and to the default preset
+//!   ([`WellKnown::DefaultPreset`]) when its Default slot is on. "Preset attached to new agents" naming the item is one
 //!   more reference (ADR-0490 decision 6).
 // ADR-0341
+// ADR-0520 decision 2
 // TRD S25 step-7 §3-5
 
 use std::collections::HashSet;
@@ -21,7 +22,7 @@ use engram_dashboard_platform::fs::same_path;
 
 use crate::catalog::{key, preset_refs, Catalog, ItemContent};
 use crate::format::PresetDoc;
-use crate::path::{AssetRef, LibPath};
+use crate::path::{AssetRef, LibPath, WellKnown};
 
 /// Every library reference `preset` reaches, each once (by catalog key) as the first referencing preset spells it:
 /// its lists in order (presets, instructions, skills, hooks, settings), each nested preset the catalog holds followed at once
@@ -75,7 +76,8 @@ fn direct_refs(
 pub struct ItemReferrers {
     /// The presets that reach the item (directly or through nested presets, the item itself excluded), by path.
     pub presets: Vec<LibPath>,
-    /// The agents with a preset attached at the item's path (`same_path`), in id order.
+    /// The agents with a preset attached at the item's path (`same_path`) — for the default preset also those whose
+    /// Default slot is on —, in id order.
     pub agents: Vec<AgentId>,
     /// "Preset attached to new agents" is a path equal to the item's by platform `same_path`.
     // ADR-0490 decision 6
@@ -101,10 +103,14 @@ pub fn referrers_of(
         .into_iter()
         .map(|preset| preset.path.clone())
         .collect();
+    let default_slot = WellKnown::of(item) == Some(WellKnown::DefaultPreset);
     let mut agents: Vec<AgentId> = registry
         .attachments()
         .into_iter()
-        .filter(|(_, attached)| attached.presets.iter().any(|preset| names(&preset.path)))
+        .filter(|(_, attached)| {
+            (default_slot && attached.default_preset)
+                || attached.presets.iter().any(|preset| names(&preset.path))
+        })
         .map(|(id, _)| id)
         .collect();
     agents.sort_unstable();
@@ -115,16 +121,6 @@ pub fn referrers_of(
         agents,
         new_agent_preset,
     }
-}
-
-/// The number of agents whose Default slot is on — the agents that take the built-in preset `built-in/default` (an agent
-/// takes it only through that slot; a library preset never lists a built-in).
-pub fn default_slot_count(registry: &ProfileRegistry) -> usize {
-    registry
-        .attachments()
-        .iter()
-        .filter(|(_, attached)| attached.default_preset)
-        .count()
 }
 
 /// The number of references to `item` ([`ItemReferrers::count`]).
@@ -205,11 +201,11 @@ mod tests {
     }
 
     #[test]
-    fn closure_walks_nested_presets_depth_first_once_each_without_builtins_or_folders() {
+    fn closure_walks_nested_presets_depth_first_once_each_without_folders() {
         let mut lib = Lib::new();
         lib.store.file(
             "top.yaml",
-            "kind: preset\nversion: 1\npresets:\n  - library/mid.yaml\ninstructions:\n  - built-in/priming\n  - library/rules/a.md\n\
+            "kind: preset\nversion: 1\npresets:\n  - library/mid.yaml\ninstructions:\n  - built-in/instructions/priming.md\n  - library/rules/a.md\n\
              skills:\n  - library/skills/s\nsettings:\n  - library/s.yaml\nfolders:\n  - /abs/folder\n",
         );
         lib.store.file(
@@ -226,14 +222,17 @@ mod tests {
                 "library/rules/b.md",
                 "library/rules/a.md",
                 "library/rules/missing.md",
+                "built-in/instructions/priming.md",
                 "library/skills/s",
                 "library/s.yaml"
-            ]
+            ],
+            "a built-in path is walked like any library path (ADR-0520 decision 2)"
         );
         assert_eq!(
             spellings(&closure(&lib.catalog, &lp("library/mid.yaml"))),
             [
                 "library/top.yaml",
+                "built-in/instructions/priming.md",
                 "library/rules/a.md",
                 "library/skills/s",
                 "library/s.yaml",
@@ -312,6 +311,7 @@ mod tests {
                 kind: ItemKind::Preset,
                 tag,
                 read_seq: 1,
+                digest: String::new(),
                 content: ItemContent::Preset {
                     doc: PresetDoc {
                         version: 1,
@@ -352,7 +352,7 @@ mod tests {
         lib.scan(None);
         let exact = agent(&["library/mid.yaml"]);
         let other_case = agent(&["library/MID.yaml"]);
-        let elsewhere = agent(&["library/top.yaml", "built-in/default"]);
+        let elsewhere = agent(&["library/top.yaml", "built-in/presets/default.yaml"]);
         let registry = registry(vec![exact.clone(), other_case.clone(), elsewhere.clone()]);
 
         let mut want_agents = vec![exact.id];

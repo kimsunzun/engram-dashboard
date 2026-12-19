@@ -1153,22 +1153,23 @@ impl Gate {
         Ok(answer)
     }
 
-    /// Publishes `mount` as the only mount without walking it: a Root ticket, exclusive behind every earlier ticket;
-    /// one write lock sets the mounts and raises the root generation. This ticket is not counted as pending, and the
-    /// first scan is lowered again — a whole scan of the empty list (a reader before the first start) raised it — so
-    /// the first scan of `mount` is a real walk. `Err` = a mount is already published: nothing changed. (The stat of
-    /// the mount's folder is the caller's — before this call.)
+    /// Publishes `mount` as the only registered mount without walking it (the built-in mount, if any, stays after it): a
+    /// Root ticket, exclusive behind every earlier ticket; one write lock sets the mounts and raises the root generation.
+    /// This ticket is not counted as pending, and the first scan is lowered again — a whole scan before the first start
+    /// (a reader's) raised it — so the first scan of `mount` is a real walk. `Err` = a registered mount is already
+    /// published: nothing changed. (The stat of the mount's folder is the caller's — before this call.)
     ///
-    /// Unlike a mount change ([`Gate::change_mount`]) it drops no range: it relies on the invariant that while no mount is
-    /// published the catalog is empty — a scan, the list safety net and a launch overlay read under a mount, and a
-    /// merge noted before this publish is dropped by the raised root generation. No change body may insert a catalog
-    /// item while no mount is published (an agent-preset edit runs with no root but writes no item), or it could leave
+    /// Unlike a mount change ([`Gate::change_mount`]) it drops no range: it relies on the invariant that while no
+    /// registered mount is published the catalog holds nothing outside the built-in mount's range — a scan, the list
+    /// safety net and a launch overlay read under a mount, and a merge noted before this publish is dropped by the raised
+    /// root generation. No change body may insert a catalog item outside the built-in mount while no registered mount is
+    /// published (an agent-preset edit runs with no root but writes no item), or it could leave
     /// an item this publish would carry into the new mount.
     // ADR-0382
     pub(crate) fn publish_mount_unwalked(&self, mount: Mount) -> Result<(), String> {
         let _turn = self.take_turn(Kind::Root);
         let mut state = write(&self.lib);
-        if let Some(published) = state.mounts.iter().next() {
+        if let Some(published) = state.mounts.registered().next() {
             return Err(format!(
                 "a library mount is already published: {} at {}",
                 published.name.as_str(),
@@ -1178,7 +1179,10 @@ impl Gate {
         self.write_mounts(&mut state, |state| {
             state.seen.remove(&mount.name.key());
             state.stamps.remove(&mount.name.key());
-            state.mounts = Mounts::new(vec![mount]).expect("one mount takes no name");
+            state
+                .mounts
+                .push(mount)
+                .expect("no other registered mount takes a name");
         });
         let mut turns = lock(&self.turns);
         turns.numbers.root += 1;

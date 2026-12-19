@@ -13,8 +13,11 @@ import { folderItem, rowKey } from './presetProblems'
 
 type AgentFolderRow = AgentPresetsOk['folders'][number]
 
-/** The Default slot's preset — the plain first row of the Presets area when `default_preset` is on (PRD SD36). */
-export const BUILT_IN_DEFAULT = 'built-in/default'
+/**
+ * The Default slot's preset — the plain first row of the Presets area when `default_preset` is on (PRD SD36): the daemon's
+ * `DEFAULT_PRESET_PATH`, the shipped file's path in the built-in mount (ADR-0520 decision 2).
+ */
+export const BUILT_IN_DEFAULT = 'built-in/presets/default.yaml'
 
 /**
  * The root an agent target names its rows under: none. A problem row's `via` starts at an attached preset, which is a row of the

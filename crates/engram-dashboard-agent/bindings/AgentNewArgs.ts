@@ -17,7 +17,7 @@ output_format?: AgentOutputFormat | null,
  */
 backend: AgentBackend, 
 /**
- * Exactly the presets to attach — `built-in/default` turns the Default slot on; `[]` = nothing. Unspecified =
+ * Exactly the presets to attach — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing. Unspecified =
  * "Preset attached to new agents" (`agent.newAgentPreset`).
  */
 presets?: Array<string> | null, 

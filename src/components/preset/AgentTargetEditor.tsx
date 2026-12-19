@@ -1,5 +1,5 @@
 // The preset editor's agent target (PRD R31 · R32 · SD24–26 · SD36 · SD37): an agent's two areas — "Working folder"
-//   (`WorkspaceField`) and "Presets" (`built-in/default` as the plain first row when the Default slot is on, then the attached
+//   (`WorkspaceField`) and "Presets" (`built-in/presets/default.yaml` as the plain first row when the Default slot is on, then the attached
 //   presets in attach order, each expanding read-only as in the preset target, folder entries included) — under a head (name ·
 //   backend · mode · Graph) and the problem list. Its reads are `useAgentPresets`; the host mounts the re-fetch causes.
 // No draft, no undo / redo and no Save, and no "applies at next launch" line (SD25 · SD26): each edit goes out at once through its
@@ -64,7 +64,7 @@ import WorkspaceField from './WorkspaceField'
 export interface AgentTargetEdits {
   /** "+" and "⇐" on the Presets area head — `agent.attachPreset`. */
   attach?: boolean
-  /** × on a row of the Presets area, `built-in/default` included (asked first) — `agent.detachPreset`. */
+  /** × on a row of the Presets area, `built-in/presets/default.yaml` included (asked first) — `agent.detachPreset`. */
   detach?: boolean
   /** ⋮⋮ · Alt+↑ / Alt+↓ on an attached preset — `agent.reorderPresets`. */
   reorder?: boolean
@@ -417,7 +417,7 @@ export default function AgentTargetEditor({
                 ) : rows.length === 0 ? (
                   <p className="px-1 text-muted">{t('agentPresets.noPresets')}</p>
                 ) : onReorder ? (
-                  // ⋮⋮ · Alt+↑ / Alt+↓ move the attached presets (`built-in/default` is no part of their order).
+                  // ⋮⋮ · Alt+↑ / Alt+↓ move the attached presets (`built-in/presets/default.yaml` is no part of their order).
                   <ReorderScope lists={{ presets: attached, ...NO_LISTS }} dispatch={noEdit} onMove={move}>
                     {presetRows}
                   </ReorderScope>
