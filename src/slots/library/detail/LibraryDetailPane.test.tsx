@@ -629,7 +629,7 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
     expect(screen.getByRole('option', { name: 'z.txt' }).matches(inactive)).toBe(false)
   })
 
-  // The fill is read from :focus-within: a focused row the list loses (renamed, then refreshed) does not leave it active.
+  // The fill is read from where the focus is (`:has(:focus)` in fileLines.css): a focused row the list loses (renamed, then refreshed) does not leave it active.
   it('the file shown goes back to the inactive fill when the focused file row is removed by a refresh (C11 · R10)', async () => {
     skillDaemon()
     renderPane(view(['team/review'], ['skill']))

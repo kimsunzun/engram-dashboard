@@ -3923,9 +3923,9 @@ mod tests {
         );
     }
 
-    // ADR-0523 decision 1: a list the save omits keeps its entries (unmodeled ones included); its formatting follows the
-    // whole-file rewrite (ADR-0358 — comments and flow style are not kept). This fixture is already in the writer's format, so its bytes stay the same — its unmodeled entries and the other keys of its maps
-    //   included — while a supplied list changes beside it.
+    // ADR-0523 decision 1: a list the save omits keeps its entries, its unmodeled ones and the other keys of its maps
+    //   included, while a supplied list changes beside it. Formatting follows the whole-file rewrite (ADR-0358); this fixture
+    //   is already in the writer's format, so its bytes stay the same.
     #[test]
     fn an_omitted_list_keeps_its_entries_through_a_save_of_another_list() {
         let w = World::new();

@@ -130,8 +130,8 @@ pub use secret::Secret;
 ///   never recorded and X → none → X does not show X again. No reader of v12 is kept (ADR-0398 — v12 never shipped).
 ///
 /// - v14: `preset.save` keeps the entries it cannot model and takes each list as optional (ADR-0523), and the editor no longer asks
-///   before a save. Silent with a v13 daemon: a save that sends a list holding such an entry drops it there with nothing loud, the
-///   confirm that used to warn being gone. (A save that omits a list is refused loudly by a v13 daemon — not the reason.)
+///   before a save. Silent with a v13 daemon: it needs all four item lists, so a save that sends all four drops such an entry there with
+///   nothing loud, the confirm that used to warn being gone. (A save that omits a list is refused loudly by a v13 daemon.)
 ///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
