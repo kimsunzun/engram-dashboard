@@ -89,7 +89,8 @@
 //! Once per run, before any mount is stat'ed or changed — by that job, a reader, a launch, `status` or a mount command,
 //! whichever comes first, the others waiting for it — the mounts are judged against each other: a mount overlapping an
 //! earlier one is held — registered, never walked, read as unreadable naming the other — until it is relocated or
-//! removed, or the mount it overlaps is, after which it is judged again (ADR-0400 decision 10). The built-in mount and
+//! removed, or a mount change frees it: every hold is recomputed in mount order after each mount change, and a mount
+//! it releases is walked once the change is saved (ADR-0400 decision 10). The built-in mount and
 //! the shipped originals are judged first and never held: a saved mount overlapping either is (ADR-0520 decision 4).
 //! Catalog readers wait for the scan at the first-scan entrance; launch checks skip the
 //! entrance and do not wait.
@@ -466,7 +467,7 @@ pub struct LibraryService {
     /// Serializes the mount commands and the first start, each across its change and its save (module header).
     mount_change: Mutex<()>,
     /// The mounts held as overlapping another place at load — never walked until relocated or removed, or judged free
-    /// again once the mount they overlap is ([`LibraryService::rejudge_held_by`]) (ADR-0400 decision 10). A leaf lock:
+    /// again at a mount change ([`LibraryService::recompute_holds`]) (ADR-0400 decision 10). A leaf lock:
     /// nothing else is taken while it is held.
     overlapping: Mutex<Vec<Held>>,
     /// How far the load-time overlap judgement is ([`LibraryService::judge_at_load`]); `load_judged` wakes its waiters.
@@ -1592,8 +1593,8 @@ impl LibraryService {
     /// name looked up — the same name already at the same folder is a repeat (ADR-0400 decision 14): nothing changes
     /// but the save —, then on one read budget the overlap judgement against every mount ([`mounts::overlap`]), the
     /// folder created and its stat ([`LibraryService::judge_new_folder`] has the order), then the mount walked and
-    /// published under a `Root` ticket ([`Gate::change_mount`]) and — only after that — `library.json` written with
-    /// every mount.
+    /// published under a `Root` ticket ([`Gate::change_mount`]), every hold recomputed
+    /// ([`LibraryService::recompute_holds`]), and — only after that — `library.json` written with every mount.
     ///
     /// Refusals: a name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`]; a relative path `InvalidArgument`
     /// · `item-path-invalid`; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`] before anything
@@ -1644,7 +1645,10 @@ impl LibraryService {
                     path = %escape_controls(&folder.to_string_lossy()),
                     "library mount added"
                 );
-                self.save_after(&name, &folder, "added")?;
+                let released = self.recompute_holds(&read);
+                let saved = self.save_after(&name, &folder, "added");
+                self.walk_released(&released);
+                saved?;
             }
         }
         Ok(MountAnswer {
@@ -1657,8 +1661,8 @@ impl LibraryService {
     /// touched, ever; references to it read absent from then on. Answers the status after the change, what now points
     /// at the name, and whether it was removed now or only saved — a name not registered while `library.json` is
     /// `unsaved` and its last saved list still names it repeats a removal whose save failed (ADR-0400 decision 14). The
-    /// mount-change mutex is held across the change and the save that follows it. A mount held as overlapping the removed
-    /// one is judged again after the change ([`LibraryService::rejudge_held_by`]).
+    /// mount-change mutex is held across the change and the save that follows it. Every hold is recomputed after the
+    /// change ([`LibraryService::recompute_holds`]) and the mounts it released are walked after the save.
     ///
     /// Refusals: the built-in `built-in` `Conflict` · [`MOUNT_READ_ONLY`]; another name the rules refuse `InvalidArgument`
     /// · [`MOUNT_NAME_INVALID`]; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`]; a name not
@@ -1688,11 +1692,13 @@ impl LibraryService {
                     path = %escape_controls(&live.folder.to_string_lossy()),
                     "library mount removed"
                 );
-                self.rejudge_held_by(&read, &live.name);
-                self.save_mounts_or_refuse(&format!(
+                let released = self.recompute_holds(&read);
+                let saved = self.save_mounts_or_refuse(&format!(
                     "the library mount {} is removed but not saved",
                     live.name.as_str()
-                ))?;
+                ));
+                self.walk_released(&released);
+                saved?;
                 Removal::Removed
             }
             None if self.config.unsaved_removal(&name) => {
@@ -1721,7 +1727,7 @@ impl LibraryService {
     /// [`MOUNT_READ_ONLY`], the overlap is judged against every other mount, and the mount
     /// already at that folder is a repeat (nothing changes but the save) unless it is held as overlapping another one
     /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range; a mount held as
-    /// overlapping it is judged again after ([`LibraryService::rejudge_held_by`]).
+    /// recomputed after ([`LibraryService::recompute_holds`]), the mounts released walked after the save.
     // ADR-0381
     // ADR-0400 decisions 10, 13, 14 and 15
     pub fn relocate_mount(
@@ -1767,8 +1773,10 @@ impl LibraryService {
             path = %escape_controls(&folder.to_string_lossy()),
             "library mount relocated"
         );
-        self.rejudge_held_by(&read, &live.name);
-        self.save_after(&live.name, &folder, "relocated")?;
+        let released = self.recompute_holds(&read);
+        let saved = self.save_after(&live.name, &folder, "relocated");
+        self.walk_released(&released);
+        saved?;
         Ok(self.status())
     }
 
@@ -2124,11 +2132,27 @@ impl LibraryService {
         judged
     }
 
-    /// The body of [`LibraryService::judge_at_load`], its asks on `read`. No mount is walked before it: nothing to
-    /// record in the gate.
+    /// The body of [`LibraryService::judge_at_load`], its asks on `read`: every mount [`LibraryService::judge_holds`]
+    /// finds is held. No mount is walked before it: nothing to record in the gate.
+    fn hold_overlapping(&self, read: &LaunchIo) {
+        let found = self.judge_holds(read);
+        let mut overlapping = lock(&self.overlapping);
+        for (mount, with) in found {
+            tracing::warn!(
+                mount = mount.name.as_str(),
+                "library mount held; not walked: {}",
+                with.why()
+            );
+            overlapping.push(Held { mount, with });
+        }
+    }
+
+    /// The registered mounts that overlap a fixed place or an earlier mount, each with what it overlaps — the load-time
+    /// judgement ([`mounts::overlapping`], on `read`; nothing fails closed). Holds no library lock but a brief read.
+    // ADR-0400 decision 10
     // ADR-0520 decision 4: the built-in and the shipped originals are fixed places, judged first and never held — a
     //   saved mount overlapping either is the one held, whatever its place in the list.
-    fn hold_overlapping(&self, read: &LaunchIo) {
+    fn judge_holds(&self, read: &LaunchIo) -> Vec<(Mount, OverlapWith)> {
         let mounts = self.gate.with_read(|state| state.mounts.clone());
         let mut fixed: Vec<(PathBuf, OverlapWith)> = mounts
             .iter()
@@ -2140,29 +2164,20 @@ impl LibraryService {
         }
         let registered: Vec<Mount> = mounts.registered().cloned().collect();
         if registered.is_empty() || fixed.len() + registered.len() < 2 {
-            return;
+            return Vec::new();
         }
         let places: Vec<PathBuf> = fixed.iter().map(|(folder, _)| folder.clone()).collect();
-        let found = overlapping(&places, &registered, &DiskProbe { io: &self.io, read });
-        let mut overlapping = lock(&self.overlapping);
-        for (name, other) in found {
-            let Some(mount) = mounts.get(name.as_str()) else {
-                continue;
-            };
-            let with = match other {
-                Overlapped::Fixed(at) => fixed[at].1.clone(),
-                Overlapped::Mount(other) => OverlapWith::Mount(other),
-            };
-            tracing::warn!(
-                mount = name.as_str(),
-                "library mount held; not walked: {}",
-                with.why()
-            );
-            overlapping.push(Held {
-                mount: mount.clone(),
-                with,
-            });
-        }
+        overlapping(&places, &registered, &DiskProbe { io: &self.io, read })
+            .into_iter()
+            .filter_map(|(name, other)| {
+                let mount = mounts.get(name.as_str())?.clone();
+                let with = match other {
+                    Overlapped::Fixed(at) => fixed[at].1.clone(),
+                    Overlapped::Mount(other) => OverlapWith::Mount(other),
+                };
+                Some((mount, with))
+            })
+            .collect()
     }
 
     /// Why `mount` is held as overlapping another place at load, if it is (the same name at the same folder).
@@ -2182,56 +2197,47 @@ impl LibraryService {
         lock(&self.overlapping).retain(|held| held.mount.name.key() != name.key());
     }
 
-    /// Judges again, on `read`, each mount held as overlapping the mount `changed` — just removed or relocated, so what
-    /// held it may be gone ([`LibraryService::overlaps_now`] against every other mount and the shipped originals). One
-    /// now free is released and walked in place, as a relocate to its own folder is (a walk that fails leaves it
-    /// registered there, judged free — logged); one still overlapping stays held, naming what it overlaps now; one whose
-    /// judgement gave no answer stays held as it was (logged). Called by the mount command under the mount-change mutex,
-    /// after its change.
+    /// Recomputes every hold after a mount change (add, remove, relocate, rename), on `read`, with the load-time
+    /// judgement in mount order ([`LibraryService::judge_holds`] — fixed places first): a held mount found overlapping
+    /// nothing now is released; one still found keeps its hold, naming what it overlaps now (a renamed blocker by its
+    /// new name). A mount not held stays so — every mount command refuses a new overlap. Answers the released mounts,
+    /// for the caller to walk once its change is saved ([`LibraryService::walk_released`]). Called under the
+    /// mount-change mutex, after the change.
     // ADR-0400 decision 10
-    fn rejudge_held_by(&self, read: &LaunchIo, changed: &MountName) {
-        let due: Vec<Mount> = lock(&self.overlapping)
-            .iter()
-            .filter(|held| matches!(&held.with, OverlapWith::Mount(with) if with.key() == changed.key()))
-            .map(|held| held.mount.clone())
-            .collect();
-        for mount in due {
-            match self.overlaps_now(read, &mount.folder, Some(&mount.name), false) {
-                Ok(None) => {
-                    self.release_overlap(&mount.name);
-                    let change = MountChange::Relocate {
-                        name: mount.name.clone(),
-                        folder: mount.folder.clone(),
-                    };
-                    match self
-                        .gate
-                        .change_mount(change, |mount| self.build_scan(mount, None, &Tags::new()))
-                    {
-                        Ok(_) => tracing::info!(
-                            mount = mount.name.as_str(),
-                            with = changed.as_str(),
-                            "library mount no longer overlaps; walked"
-                        ),
-                        Err(why) => tracing::warn!(
-                            mount = mount.name.as_str(),
-                            with = changed.as_str(),
-                            "library mount no longer overlaps; walk failed: {why}"
-                        ),
-                    }
+    pub(crate) fn recompute_holds(&self, read: &LaunchIo) -> Vec<MountName> {
+        if lock(&self.overlapping).is_empty() {
+            return Vec::new();
+        }
+        let found = self.judge_holds(read);
+        let mut held = lock(&self.overlapping);
+        let mut released = Vec::new();
+        for old in std::mem::take(&mut *held) {
+            match found
+                .iter()
+                .find(|(mount, _)| mount.name.key() == old.mount.name.key())
+            {
+                Some((mount, with)) => held.push(Held {
+                    mount: mount.clone(),
+                    with: with.clone(),
+                }),
+                None => {
+                    tracing::info!(
+                        mount = old.mount.name.as_str(),
+                        "library mount no longer overlaps; released"
+                    );
+                    released.push(old.mount.name);
                 }
-                Ok(Some(with)) => {
-                    for held in lock(&self.overlapping).iter_mut() {
-                        if held.mount.name.key() == mount.name.key() {
-                            held.with = with.clone();
-                        }
-                    }
-                }
-                Err(why) => tracing::warn!(
-                    mount = mount.name.as_str(),
-                    "library mount still held; its overlap could not be judged again: {}",
-                    escape_controls(&why)
-                ),
             }
+        }
+        released
+    }
+
+    /// Walks the mounts `released` from their holds ([`LibraryService::recompute_holds`]) — after the mount command's
+    /// save, so a slow folder does not keep the change unsaved: each is stat'ed fresh and walked only when it stats `Ok`
+    /// ([`LibraryService::rewalk_unusable`]); one not walked now is walked by its next reader (ADR-0400 decision 17).
+    pub(crate) fn walk_released(&self, released: &[MountName]) {
+        if !released.is_empty() {
+            self.rewalk_unusable(released);
         }
     }
 
@@ -3412,13 +3418,16 @@ mod tests {
     // ── folder ops, spawners, the registry ───────────────────────────────────────────────────────────────
 
     /// Folder ops whose stat answers from a table (default `Ok`); a folder's canonical path is its spelling except for
-    /// the folders listed in the second table (an OS error), and no folder has an identity (`Unsupported`); nothing
+    /// the folders listed in the second table (an OS error) and the fourth (a link's target), and no folder has an
+    /// identity (`Unsupported`); nothing
     /// else is modeled. The canonicalize of the folder at the door (the third field) waits until the door opens.
     #[derive(Default)]
     struct StatOps(
         Mutex<HashMap<PathBuf, FolderStatus>>,
         Mutex<Vec<PathBuf>>,
         CanonicalDoor,
+        /// Folders whose canonical path is another folder — a link's target.
+        Mutex<HashMap<PathBuf, PathBuf>>,
     );
 
     /// A folder whose canonicalize waits (at most 60 s) until [`CanonicalDoor::open`]; `parked` = one is waiting.
@@ -3480,6 +3489,9 @@ mod tests {
 
         fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
             self.2.pass(p);
+            if let Some(target) = lock(&self.3).get(p) {
+                return Ok(target.clone());
+            }
             match lock(&self.1).iter().any(|listed| listed == p) {
                 true => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
                 false => Ok(p.to_path_buf()),
@@ -7459,6 +7471,21 @@ mod tests {
         disk
     }
 
+    /// A disk whose `library.json` saves `library` at `lib` and `inner` at `link`, a link to `lib/sub` (its canonical
+    /// path) — `inner` overlaps `library` through it — with a preset in `link`.
+    fn linked_disk() -> OnDisk {
+        let disk = OnDisk::new(&["lib", "link"], "library", None);
+        std::fs::write(
+            disk.config_path(),
+            disk.mounts_doc(&[("library", "lib"), ("inner", "link")]),
+        )
+        .unwrap();
+        disk.mem("link")
+            .file("P.yaml", "kind: preset\nversion: 1\n");
+        lock(&disk.ops.3).insert(disk.at("link"), disk.at("lib/sub"));
+        disk
+    }
+
     fn is_held(state: &MountState) -> bool {
         matches!(state, MountState::Unreadable { why } if why.contains("overlaps the library mount library"))
     }
@@ -7520,9 +7547,11 @@ mod tests {
         }
     }
 
-    // FIX 1 · ADR-0400 decision 10: a held mount judged again that still overlaps another mount stays held, naming it.
+    // FIX 5 (round 2) · ADR-0400 decision 10: the holds are recomputed in mount order after a change — two mounts held
+    //   by a common blocker that also overlap each other: once it goes, the earlier is released and walked, the later
+    //   stays held naming the earlier, as a restart would judge them.
     #[test]
-    fn a_held_mount_judged_again_that_still_overlaps_stays_held_naming_what_it_overlaps_now() {
+    fn once_a_common_blocker_goes_the_earlier_of_two_overlapping_held_mounts_is_released() {
         let disk = OnDisk::new(&["lib", "lib/sub", "lib/sub/x"], "library", None);
         std::fs::write(
             disk.config_path(),
@@ -7533,24 +7562,66 @@ mod tests {
             ]),
         )
         .unwrap();
+        disk.mem("lib/sub")
+            .file("P.yaml", "kind: preset\nversion: 1\n");
         let svc = disk.start();
         assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        assert!(is_held(&mount_row(&svc.status(), "deep").state), "premise");
         svc.remove_mount("library").unwrap();
         let status = svc.status();
-        let inner = &mount_row(&status, "inner").state;
-        assert!(
-            held_by(inner, "overlaps the library mount deep"),
-            "{inner:?}"
-        );
+        assert_eq!(mount_row(&status, "inner").state, MountState::Ok);
         let deep = &mount_row(&status, "deep").state;
         assert!(
             held_by(deep, "overlaps the library mount inner"),
             "{deep:?}"
         );
+        assert_eq!(
+            disk.store.scans(),
+            [scan(disk.at("lib/sub").to_str().unwrap(), None)],
+            "the released one is walked after the removal; the held one is not"
+        );
+        assert!(has(&svc, "inner/P.yaml"));
+    }
+
+    // FIX 3 (round 2): the removal is saved before the mount it released is walked — a slow walk does not keep the old
+    //   list on disk.
+    #[test]
+    fn a_removal_is_saved_before_the_mount_it_released_is_walked() {
+        let disk = overlapping_disk();
+        let svc = disk.start();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        disk.store
+            .hold_at(At::Start, disk.at("lib/sub").to_str().unwrap());
+        let removal = on_thread(&svc, |svc| svc.remove_mount("library").map(drop));
+        disk.store.wait_held();
+        let names: Vec<String> = stored(&disk).into_iter().map(|(name, _)| name).collect();
+        disk.store.release();
+        join(removal).unwrap();
+        assert_eq!(names, ["inner"], "saved while the walk was held");
+        assert_eq!(mount_row(&svc.status(), "inner").state, MountState::Ok);
+    }
+
+    // FIX 5 (round 2) · ADR-0400 decision 10: a hold names its blocker by the blocker's name now — after a rename, the
+    //   new one.
+    #[test]
+    fn a_hold_names_a_renamed_blocker_by_its_new_name() {
+        let disk = overlapping_disk();
+        let svc = disk.start();
+        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
+        // The held mount is listed unread in the plan, so the rename is confirmed with its digest.
+        let (_, reason) = refused(
+            svc.rename_mount("library", "main", true, None, None)
+                .unwrap_err(),
+        );
+        let digest = reason.args["plan_digest"].as_str().unwrap().to_owned();
+        let root = reason.args["root_generation"].as_u64();
+        svc.rename_mount("library", "main", true, root, Some(&digest))
+            .unwrap();
+        let status = svc.status();
+        let state = &mount_row(&status, "inner").state;
         assert!(
-            disk.store.scans().is_empty(),
-            "neither is walked: {:?}",
-            disk.store.scans()
+            held_by(state, "overlaps the library mount main"),
+            "{state:?}"
         );
     }
 
@@ -8030,18 +8101,15 @@ mod tests {
 
     // ADR-0400 decision 10: a held mount relocated to its own folder and judged free is no longer held during its
     //   walk — a scan whose stat falls in that walk is not told the stale hold, so its newer stamp does not record the
-    //   hold over the walk: the mount is usable right after, with no read walking it again. (It stays held through the
-    //   removal of the mount it overlapped: its folder's canonical path fails there, so it is not judged free then.)
+    //   hold over the walk: the mount is usable right after, with no read walking it again. (Freed by its link being
+    //   re-pointed — no mount change, so only the relocate judges it again.)
     #[test]
     fn a_scan_during_a_held_mounts_relocation_in_place_does_not_record_the_hold_over_the_walk() {
-        let disk = overlapping_disk();
+        let disk = linked_disk();
         let svc = disk.start();
         assert!(is_held(&mount_row(&svc.status(), "inner").state));
-        let sub = disk.at("lib/sub");
-        lock(&disk.ops.1).push(sub.clone());
-        svc.remove_mount("library").unwrap();
-        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
-        lock(&disk.ops.1).clear();
+        lock(&disk.ops.3).insert(disk.at("link"), disk.at("elsewhere"));
+        let sub = disk.at("link");
         disk.store.hold_at(At::Start, sub.to_str().unwrap());
         let relocate = {
             let sub = sub.clone();
@@ -8082,11 +8150,11 @@ mod tests {
     //   again (still overlapping: refused) and, once free, walked and published.
     #[test]
     fn a_held_mount_relocated_to_its_own_folder_is_judged_again_and_walked_once_free() {
-        let disk = overlapping_disk();
+        let disk = linked_disk();
         let svc = disk.start();
         assert!(is_held(&mount_row(&svc.status(), "inner").state));
         let (class, reason) = refused(
-            svc.relocate_mount("inner", &disk.at("lib/sub"), false)
+            svc.relocate_mount("inner", &disk.at("link"), false)
                 .unwrap_err(),
         );
         assert_eq!(
@@ -8094,14 +8162,11 @@ mod tests {
             (RefusalClass::Conflict, MOUNT_OVERLAPS, &json!("library")),
             "judged again, not saved as a repeat"
         );
-        // Its folder's canonical path fails at the removal, so it is not judged free then and stays held.
-        lock(&disk.ops.1).push(disk.at("lib/sub"));
-        svc.remove_mount("library").unwrap();
-        assert!(is_held(&mount_row(&svc.status(), "inner").state), "premise");
-        lock(&disk.ops.1).clear();
+        // The link is re-pointed away from `library` — no mount change, so the hold stays until this relocate.
+        lock(&disk.ops.3).insert(disk.at("link"), disk.at("elsewhere"));
         let root = svc.numbers().root;
         let status = svc
-            .relocate_mount("inner", &disk.at("lib/sub"), false)
+            .relocate_mount("inner", &disk.at("link"), false)
             .unwrap();
         assert_eq!(mount_row(&status, "inner").state, MountState::Ok);
         assert_eq!(status.root_generation, root + 1, "a mount change ran");

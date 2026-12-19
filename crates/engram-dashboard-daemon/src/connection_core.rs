@@ -1731,17 +1731,28 @@ impl ConnectionCore {
                 // ADR-0490: the tree's create menu is a creation path too — the setting applied is inserted only while
                 //   the registry still holds it (a rename or delete rewriting it rewrites the roster in the same lock), else
                 //   applied again.
-                let created = loop {
-                    let setting = manager.new_agent_preset();
+                // ADR-0520 decision 6: off the async worker — the default-preset check reads under the library lock, which a
+                //   write may hold; awaited, so the reply still follows the create.
+                let mgr = manager.clone();
+                let created = tokio::task::spawn_blocking(move || loop {
+                    let setting = mgr.new_agent_preset();
                     let mut attached = profile.clone();
-                    setting.apply_to(&mut attached, manager.default_preset_present());
-                    match manager.try_create_agent_if(attached, |now| *now == setting) {
+                    setting.apply_to(&mut attached, mgr.default_preset_present());
+                    match mgr.try_create_agent_if(attached, |now| *now == setting) {
                         Ok(Some(stored)) => break Ok(stored),
                         Ok(None) => tracing::debug!(
                             conn_id,
                             "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
                         ),
                         Err(e) => break Err(e),
+                    }
+                })
+                .await;
+                let created = match created {
+                    Ok(created) => created,
+                    Err(e) => {
+                        reply(sink, request_id, Err(format!("create task failed: {e}")));
+                        return DispatchFlow::Continue;
                     }
                 };
                 match created {
@@ -2840,6 +2851,36 @@ mod tests {
             assert!(
                 window.contains("spawn_blocking") && window.contains("mgr.as_ref()"),
                 "only the receiver has the pool-copy name and there is no handover — the name is right but it still runs on an async worker:\n{window}"
+            );
+        }
+    }
+
+    /// FIX 7 (round 2) · ADR-0520 decision 6: the default-preset check of a creation reads under the library lock, so it
+    /// is never called on an async worker — measured from the source, as the siblings above: each call site has the
+    /// blocking-pool handover within a few lines above and calls it on the pool copy (`mgr`).
+    #[test]
+    fn the_default_preset_check_runs_on_the_blocking_pool() {
+        let src = include_str!("connection_core.rs");
+        let production = src.split("mod tests {").next().expect("production section");
+        let lines: Vec<&str> = production.lines().collect();
+        let call_sites: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.contains("default_preset_present()") && !l.trim_start().starts_with("//")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            !call_sites.is_empty(),
+            "the check's call site is gone — this item's premise is stale"
+        );
+        for i in call_sites {
+            let window = lines[i.saturating_sub(6)..=i].join("\n");
+            assert!(
+                window.contains("spawn_blocking")
+                    && lines[i].contains("mgr.default_preset_present()"),
+                "the default-preset check runs on an async worker:\n{window}"
             );
         }
     }

@@ -504,7 +504,11 @@ impl LibraryService {
                     fixed = done.fixed.len(),
                     "library mount renamed"
                 );
-                self.save_mounts_or_refuse(&rename_unsaved(&from, &to))?;
+                // ADR-0400 decision 10: a hold naming the renamed mount names it by its new name.
+                let released = self.recompute_holds(&read);
+                let saved = self.save_mounts_or_refuse(&rename_unsaved(&from, &to));
+                self.walk_released(&released);
+                saved?;
             }
             Some(stop) => tracing::warn!(
                 mount = from.as_str(),

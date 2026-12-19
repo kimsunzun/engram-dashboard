@@ -135,6 +135,12 @@ pub struct AttachedPreset {
 // ADR-0520 decision 2
 pub const DEFAULT_PRESET_PATH: &str = "built-in/presets/default.yaml";
 
+/// Whether `path` spells the default preset ([`DEFAULT_PRESET_PATH`]) — compared by platform path key, as preset paths
+/// are.
+pub fn is_default_preset_path(path: &str) -> bool {
+    path_key(Path::new(path)) == path_key(Path::new(DEFAULT_PRESET_PATH))
+}
+
 /// "Preset attached to new agents" — the one registry-level setting every creation path applies before registration
 /// ([`NewAgentPreset::apply_to`]), stored beside the profiles in the profile file.
 // ADR-0490

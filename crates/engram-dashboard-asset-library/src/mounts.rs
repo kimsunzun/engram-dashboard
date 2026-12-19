@@ -24,7 +24,9 @@
 //!   offline mount) is judged on its spelling, logged. At load the saved mounts are judged against each other
 //!   ([`overlapping`]), where nothing fails closed: a canonical path that cannot be had falls back to the spelling, and
 //!   an identity that gives no answer is left unknown while the canonical path still judges — each logged. Known
-//!   escapes: SMB servers that give no file id, one share under several host spellings.
+//!   escapes: SMB servers that give no file id, one share under several host spellings; at load (and when the holds are
+//!   recomputed after a mount change) a fixed place or saved mount whose canonical path cannot be had is judged on its
+//!   spelling, so a saved mount reaching a fixed place through a link is then not held (logged).
 //! - **Names inside a mount** ([`admits_inside`]): the store's name rule applies to the names below a mount's top only;
 //!   the mount's own name is held by the name rules above.
 // ADR-0396

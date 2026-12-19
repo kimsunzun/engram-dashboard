@@ -26,6 +26,8 @@
 //!   no port — the caller creates the profile with the accepted list in one registry write (ADR-0386 decision 5). The
 //!   default preset listed while it is not there ([`LibraryService::default_preset_present`]) is skipped `not-found`:
 //!   a new agent gets no Default slot then (ADR-0520 decision 6); an existing agent's attach takes it as before.
+//! - **Known limit**: the default preset's presence is read from the catalog and the built-in mount's recorded state, so
+//!   a file put back (or removed) on disk counts only from the next scan of the built-in mount.
 //!
 //! ## Refusals every edit can answer
 //!
@@ -54,7 +56,7 @@ use crate::edit::{
 };
 use crate::format::read::WRONG_KIND;
 use crate::format::ListName;
-use crate::gate::NOT_FOUND;
+use crate::gate::{MountState, State, NOT_FOUND};
 use crate::launch::sha256_hex;
 use crate::mounts::{Mount, MountName, Mounts};
 use crate::path::{AssetRef, WellKnown};
@@ -400,28 +402,7 @@ impl LibraryService {
     /// path shares (ADR-0520 decision 6): applying the setting through `LaunchKitSource::default_preset_present`, and
     /// [`LibraryService::judge_new_presets`] for a list naming it. Waits for no scan.
     pub fn default_preset_present(&self) -> bool {
-        self.gate.with_read(|state| {
-            self.default_preset_present_in(&CatalogLookup {
-                catalog: &state.catalog,
-                mounts: &state.mounts,
-            })
-        })
-    }
-
-    /// [`LibraryService::default_preset_present`] over `lookup`: a readable preset at [`WellKnown::DefaultPreset`].
-    /// Before the first scan is raised the catalog does not know, and the answer is `true` — the agent keeps the slot,
-    /// and its launch tells `builtin-unavailable` should the preset be missing then.
-    fn default_preset_present_in(&self, lookup: &dyn Lookup) -> bool {
-        if !self.gate.first_scan_raised() {
-            return true;
-        }
-        let target = AssetRef::Library(WellKnown::DefaultPreset.path());
-        matches!(
-            lookup.item(&target),
-            Looked::Present(view)
-                if *view.kind == WellKnown::DefaultPreset.kind()
-                    && !matches!(view.content, ItemContent::Broken { .. })
-        )
+        self.gate.with_read(default_preset_present_in)
     }
 
     /// The `agent.new {presets}` judgement: `presets` judged over `profile` — the profile to be created, not in the
@@ -455,7 +436,7 @@ impl LibraryService {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
             };
-            let default_present = self.default_preset_present_in(&lookup);
+            let default_present = default_preset_present_in(state);
             let (attachments, (_, skipped)) =
                 attach(profile, &lookup, presets, None, default_present);
             // ADR-0400 decision 18: read in the lock that judged, so a change landing after it moves the number.
@@ -761,6 +742,34 @@ impl Lookup for NoCatalog {
     fn item(&self, _: &AssetRef) -> Looked<'_> {
         Looked::Missing
     }
+}
+
+/// [`LibraryService::default_preset_present`] under the library lock `state`, from the built-in mount's recorded state:
+/// `false` = the built-in mount is usable and holds no readable preset at [`WellKnown::DefaultPreset`], or there is no
+/// built-in mount, or it was missing when last seen; `true` = it holds one, or whether it does is not known — the mount
+/// unreadable, not answering or not walked yet (before the first scan too): the agent keeps the slot, and its launch
+/// tells `builtin-unavailable` should the preset be missing then. No IO: a file put back or removed on disk counts from
+/// the next scan.
+// ADR-0520 decision 6
+fn default_preset_present_in(state: &State) -> bool {
+    let Some(builtin) = state.mounts.iter().find(|mount| mount.is_builtin()) else {
+        return false;
+    };
+    let seen = state.seen(&builtin.name);
+    if !seen.usable() {
+        return !matches!(seen.shown(), MountState::Missing { .. });
+    }
+    let lookup = CatalogLookup {
+        catalog: &state.catalog,
+        mounts: &state.mounts,
+    };
+    let target = AssetRef::Library(WellKnown::DefaultPreset.path());
+    matches!(
+        lookup.item(&target),
+        Looked::Present(view)
+            if *view.kind == WellKnown::DefaultPreset.kind()
+                && !matches!(view.content, ItemContent::Broken { .. })
+    )
 }
 
 /// Whether `target` is the default preset — the Default slot's spelling, by catalog key.
@@ -1802,13 +1811,14 @@ mod tests {
 
     // ── an unknown mount list ───────────────────────────────────────────────────────────────────────────────
 
-    /// A world whose `library.json` holds `text`, read as a daemon start reads it.
+    /// A world whose `library.json` holds `text`, read as a daemon start reads it, with a built-in mount as every daemon
+    /// has.
     fn config_world(profiles: Vec<AgentProfile>, text: &'static str) -> World {
         let config = move |_: &Path, state: &Path| {
             fs::write(state.join(crate::config::LIBRARY_CONFIG_FILE), text).unwrap();
             crate::config::load(state)
         };
-        World::make_with(
+        World::make_full(
             profiles,
             config,
             true,
@@ -1816,6 +1826,7 @@ mod tests {
             Arc::new(StdFolderOps),
             IO_LIMIT,
             Arc::new(ThreadSpawn),
+            true,
         )
     }
 
@@ -2872,36 +2883,32 @@ mod tests {
         assert_eq!(w.attachments(agent), attached(true, &["library/R.yaml"]));
     }
 
-    // FIX 5 · ADR-0520 decision 6: the creation-time judgement — the default preset in the catalog as a readable
-    //   preset; before the first scan is raised the catalog does not know and the slot is kept.
+    // FIX 5 · ADR-0520 decision 6: the creation-time judgement follows the built-in mount's recorded state — a usable
+    //   mount without a readable default preset, a missing mount or no built-in mount at all is `false`; a mount not
+    //   walked yet (before the first scan) is not known, `true`.
     #[test]
-    fn the_default_preset_is_present_when_the_catalog_holds_it_and_taken_as_present_before_the_first_scan(
-    ) {
-        let missing = World::new(Vec::new());
-        assert!(
-            missing.svc.default_preset_present(),
-            "before the first scan"
-        );
-        missing.svc.first_scan_join().unwrap();
-        assert!(!missing.svc.default_preset_present());
+    fn the_default_preset_is_present_by_the_builtin_mounts_state_and_not_known_counts_as_present() {
+        let none = World::new(Vec::new());
+        none.svc.first_scan_join().unwrap();
+        assert!(!none.svc.default_preset_present(), "no built-in mount");
 
-        let present = World::with_builtin(Vec::new());
-        present.svc.first_scan_join().unwrap();
-        assert!(present.svc.default_preset_present());
-        fs::write(
-            present
-                .base
-                .join("builtin")
-                .join("presets")
-                .join("default.yaml"),
-            "kind: preset\nversion: [\n",
-        )
-        .unwrap();
-        present.svc.refresh(None);
+        let w = World::with_builtin(Vec::new());
+        assert!(w.svc.default_preset_present(), "not walked yet");
+        w.svc.first_scan_join().unwrap();
+        assert!(w.svc.default_preset_present());
+        let file = w.base.join("builtin").join("presets").join("default.yaml");
+        fs::write(&file, "kind: preset\nversion: [\n").unwrap();
+        w.svc.refresh(None);
         assert!(
-            !present.svc.default_preset_present(),
+            !w.svc.default_preset_present(),
             "a broken one serves no slot"
         );
+        fs::remove_file(&file).unwrap();
+        w.svc.refresh(None);
+        assert!(!w.svc.default_preset_present(), "deleted");
+        fs::remove_dir_all(w.base.join("builtin")).unwrap();
+        w.svc.refresh(None);
+        assert!(!w.svc.default_preset_present(), "the mount missing");
     }
 
     // ADR-0386 decision 5 (user O3): a missing library.json whose first start has not published the default mount —

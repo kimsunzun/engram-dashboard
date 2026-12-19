@@ -67,8 +67,9 @@ use crate::commands::{
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
 use crate::persistence::PROFILES_FILE;
 use crate::profile::{
-    AgentCommand as CoreAgentCommand, AgentOutputFormat as CoreAgentOutputFormat, AgentProfile,
-    NewAgentPreset, StoreError, DEFAULT_PRESET_PATH,
+    is_default_preset_path, AgentCommand as CoreAgentCommand,
+    AgentOutputFormat as CoreAgentOutputFormat, AgentProfile, NewAgentPreset, StoreError,
+    DEFAULT_PRESET_PATH,
 };
 use crate::profile_edit::Attachments;
 use crate::types::AgentId;
@@ -1786,9 +1787,11 @@ impl From<AgentNewAgentPresetOk> for AgentSetNewAgentPresetOk {
     }
 }
 
-/// `agent.setNewAgentPreset` — a path is judged as `agent.attachPreset` judges it, over an agent with nothing
-/// attached; one it would skip refuses with the skip's code.
+/// `agent.setNewAgentPreset` — the default preset's path is stored as the Default slot unjudged (a preference kept
+/// while its file is missing; whether it is there is judged at each creation); another path is judged as
+/// `agent.attachPreset` judges it, over an agent with nothing attached; one it would skip refuses with the skip's code.
 // ADR-0490
+// ADR-0520 decision 6
 fn verb_set_new_agent_preset(
     host: &dyn AgentCommandHost,
     library: &dyn LibraryCommandHost,
@@ -1807,6 +1810,9 @@ fn verb_set_new_agent_preset(
     loop {
         let (next, change) = match &preset {
             None => (NewAgentPreset::None, None),
+            Some(path) if is_default_preset_path(path) => {
+                (NewAgentPreset::Path(DEFAULT_PRESET_PATH.to_owned()), None)
+            }
             Some(path) => {
                 reject_blanks(&[(
                     "preset",

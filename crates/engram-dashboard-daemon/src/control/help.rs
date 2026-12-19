@@ -907,6 +907,8 @@ mod tests {
             "agent.duplicate --target",
             "check agent.list before calling again",
             "does not stop the start: it is left out and named in notices",
+            // ADR-0520 decision 6
+            "a new agent gets no Default slot",
             pointer.as_str(),
         ] {
             assert!(

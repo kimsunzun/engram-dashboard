@@ -656,12 +656,6 @@ impl Gate {
     pub(crate) fn numbers(&self) -> Numbers {
         lock(&self.turns).numbers
     }
-
-    /// Whether the first scan is raised — a leaf read that waits for no scan.
-    pub(crate) fn first_scan_raised(&self) -> bool {
-        lock(&self.turns).first.raised
-    }
-
     pub(crate) fn with_read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
         #[cfg(test)]
         if matches!(

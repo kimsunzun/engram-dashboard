@@ -1691,9 +1691,12 @@ mod tests {
 
     /// FIX 6: one well-known path reached from two lists under two spellings of one catalog key is told once.
     // ADR-0520 decision 6
-    #[cfg(windows)]
     #[test]
     fn a_well_known_path_spelled_two_ways_is_told_once() {
+        // Only a case-insensitive file system has two spellings of one catalog key.
+        if path_key(Path::new("A")) != path_key(Path::new("a")) {
+            return;
+        }
         let lib = library(&[(
             "P.yaml",
             &preset("instructions:\n  - built-in/instructions/priming.md\nsettings:\n  - Built-In/Instructions/Priming.md\n"),

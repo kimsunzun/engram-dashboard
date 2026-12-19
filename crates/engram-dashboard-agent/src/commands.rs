@@ -1038,10 +1038,12 @@ declare_commands! {
     /// With `cwd`, a launch blocked before the agent is added answers `CONFLICT` with `args.reasons` and creates
     /// nothing; a start failure after the add is `INTERNAL` with `args.agent_id` (plus `args.reasons` when blocked) —
     /// start that agent by target, do not create another. A new agent gets "Preset attached to new agents"
-    /// (`agent.newAgentPreset`) unless `presets` is given.
+    /// (`agent.newAgentPreset`) unless `presets` is given — but no Default slot while the default preset
+    /// (`built-in/presets/default.yaml`) is missing.
     // ADR-0369
     // ADR-0387
     // ADR-0490
+    // ADR-0520 decision 6
     #[effect(Write)]
     #[since(1)]
     #[deadline(Launch)]
@@ -1074,8 +1076,12 @@ declare_commands! {
     /// Registers a new agent in the roster (does not launch it — it stays asleep). `presets` are judged as
     /// `agent.attachPreset` judges them: the agent is created with what can be attached, each one left out is in
     /// `skipped` with why. CONFLICT `library-unavailable` (a library preset named while the library cannot be read —
-    /// with `mount` when that preset's mount cannot be read) or `root-generation-stale` creates nothing.
+    /// with `mount` when that preset's mount cannot be read) or `root-generation-stale` creates nothing. Without
+    /// `presets` it gets "Preset attached to new agents" (`agent.newAgentPreset`). While the default preset
+    /// (`built-in/presets/default.yaml`) is missing, a new agent gets no Default slot — named in `presets`, it is skipped
+    /// `not-found`.
     // ADR-0386
+    // ADR-0520 decision 6
     #[effect(Write)]
     #[since(1)]
     "agent.new" => args AgentNewArgs {
@@ -1108,8 +1114,10 @@ declare_commands! {
     /// "Preset attached to new agents" — what every new agent gets unless its creation names `presets` (`agent.new`,
     /// `agent.spawn --cwd`, `agent.spawnInto`, the screen's create menus). `preset` = the preset path
     /// (`built-in/presets/default.yaml` = the Default slot), `null` = nothing; `set` = false while it is not set — never set, or reset
-    /// to the default by a delete (then `built-in/presets/default.yaml`).
+    /// to the default by a delete (then `built-in/presets/default.yaml`). While the default preset is missing, a new agent
+    /// gets no Default slot; the setting itself is kept and applies again once the file is back.
     // ADR-0490
+    // ADR-0520 decision 6
     #[effect(Read)]
     #[since(10)]
     "agent.newAgentPreset" => args AgentNewAgentPresetArgs {}
@@ -1118,7 +1126,8 @@ declare_commands! {
             set: bool,
         } errors [];
 
-    /// Sets "Preset attached to new agents". `preset` = `built-in/presets/default.yaml` or a library preset, judged as
+    /// Sets "Preset attached to new agents". `preset` = `built-in/presets/default.yaml` (the Default slot — accepted
+    /// while its file is missing too: new agents get it once the file is back) or a library preset, judged as
     /// `agent.attachPreset` judges it — one it would skip refuses (NOT_FOUND `not-found` · INVALID_ARGUMENT
     /// `wrong-kind` · `item-path-invalid`); `null` = new agents get nothing. Existing agents do not change. Answers the
     /// setting as stored. CONFLICT `library-unavailable` (a library preset named while its mount cannot be read) or the
@@ -6682,15 +6691,17 @@ mod tests {
     }
 
     /// `agent.setNewAgentPreset`: `null` stores none without asking the library; a path is judged over an agent with
-    /// nothing attached and stored as accepted; `built-in/presets/default.yaml` (judged as the Default slot) is stored as that path.
+    /// nothing attached and stored as accepted; `built-in/presets/default.yaml` (the Default slot) is stored as that path
+    /// unjudged — accepted while its file is missing too (ADR-0520 decision 6).
     #[test]
     fn set_new_agent_preset_stores_what_the_judgement_accepts() {
         let host = FakeHost::new();
         let library = crate::library_commands::fake::FakeLibrary::answering(Ok(json!({
             "default_preset": false, "presets": ["team/P.yaml"], "skipped": [],
         })));
+        // FIX 4 (round 2): what the library would answer for a missing default preset — never asked.
         library.then.lock().unwrap().push_back(Ok(json!({
-            "default_preset": true, "presets": [], "skipped": [],
+            "default_preset": false, "presets": [], "skipped": [{ "item": "built-in/presets/default.yaml", "code": "not-found", "args": {}, "line": null }],
         })));
         let (table, notify) =
             wiring_with_library(&host, Arc::clone(&library) as Arc<dyn LibraryCommandHost>);
@@ -6731,7 +6742,11 @@ mod tests {
         let out = call(&table, "agent.setNewAgentPreset", json!({ "preset": null })).expect("sets");
         assert_eq!(out, json!({ "preset": null, "set": true }));
         assert_eq!(*host.new_agent_preset.lock().unwrap(), NewAgentPreset::None);
-        assert_eq!(library.calls().len(), 2, "null is not judged");
+        assert_eq!(
+            library.calls().len(),
+            1,
+            "neither the Default slot nor null is judged"
+        );
         // R2: each write rings the roster trigger (`profile-list-updated`) once.
         assert_eq!(*notify.calls.lock().unwrap(), 3);
     }

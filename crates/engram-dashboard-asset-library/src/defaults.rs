@@ -14,17 +14,23 @@
 //!   (no copy folder), whose fresh record is saved before the first copy too, so a reset stopped part-way is still one
 //!   at the next start.
 //! - **The record's read**: corrupt content (malformed, a digest that is not 64 lowercase hex digits, past the cap) is
-//!   copied aside and the sync runs as with none; a newer record, or one whose read itself fails (a lock held past the
-//!   data-file budget, a permission), is left in place — the sync runs as with none and saves nothing (ADR-0291 R16: a
+//!   copied aside and the sync runs as with none; a newer record is left in place — the sync runs as with none and
+//!   saves nothing. A record whose read itself fails (a lock held past the data-file budget, a permission) skips the
+//!   whole sync that start — no copy, no save — so its tombstones and digests survive a transient lock (ADR-0291 R16: a
 //!   healthy file briefly locked is neither set aside nor overwritten). A record the read cap would refuse is not
 //!   written.
 //! - **The copy is a mount**: a copy file is read with the library's read cap ([`LIBRARY_READ_CAP`]), and nothing below
 //!   the copy folder is followed — a path through a link is left as it is (ADR-0365).
-//! - **Known limits** (T-222): a sync stopped part-way is not repaired as one step — each file is whole and one equal to
-//!   the shipped bytes is recorded at the next start (rule 1); a record that cannot be read brings deleted shipped files
-//!   back; a user edit whose bytes equal a later release's shipped file is recorded as untouched (rule 1 cannot tell them
-//!   apart); an edit saved, or a link made, between a file's read and its replacement (rule 5) is overwritten or written
-//!   through — the sync runs once, before the daemon serves anything.
+//! - **Known limits** (T-222 — rare, nothing of the user's lost, or caused only by the user's own concurrent action):
+//!   - a sync stopped part-way is not repaired as one step — each file is whole and one equal to the shipped bytes is
+//!     recorded at the next start (rule 1);
+//!   - a corrupt record brings deleted shipped files back;
+//!   - a user edit whose bytes equal a later release's shipped file is recorded as untouched (rule 1 cannot tell them
+//!     apart);
+//!   - a reset whose fresh record could not be saved, stopped before its final save, leaves the old record: the files
+//!     not copied yet read as deleted at the next start;
+//!   - an edit saved, a file created or a link made between a file's read and its write (rule 5's replacement, rule 3's
+//!     copy) is overwritten or written through.
 // ADR-0361
 // ADR-0515
 // ADR-0520
@@ -152,8 +158,8 @@ fn sync_until(
             (Entries::new(), Claim::NotYet)
         }
         (Loaded::Failed(e), _) => {
-            tracing::warn!(path = ?record, "built-in digest record unreadable; syncing as with none: {e}");
-            (Entries::new(), Claim::NotYet)
+            tracing::warn!(path = ?record, "built-in digest record unreadable; built-in copy not synced: {e}");
+            return;
         }
     };
     // A lost copy folder is a reset: its fresh record replaces the old one before the first copy, so the old tombstones
@@ -860,14 +866,14 @@ mod tests {
         assert!(!setup.record().contains_key(PRIMING.0));
     }
 
-    // FIX 7 · ADR-0291 R16: a record whose read itself fails is neither copied aside nor overwritten; the sync runs as
-    //   with none.
+    // FIX 7 · ADR-0291 R16: a record whose read itself fails skips the whole sync that start — nothing copied, the
+    //   record neither copied aside nor overwritten — so a lock that clears before a later save cannot replace it.
     #[test]
-    fn a_record_whose_read_fails_is_left_in_place_and_the_sync_runs_as_with_none() {
+    fn a_record_whose_read_fails_skips_the_sync_and_is_left_in_place() {
         let setup = Setup::new(&[PRESET]);
         fs::create_dir_all(setup.record_path()).unwrap();
         setup.sync();
-        assert_eq!(setup.copy_text(PRESET.0).as_deref(), Some(PRESET.1));
+        assert!(!setup.copy.exists(), "nothing copied");
         assert!(setup.record_path().is_dir(), "left in place");
         assert!(!setup
             .state
