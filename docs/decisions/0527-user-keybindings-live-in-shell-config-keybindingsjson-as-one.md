@@ -15,7 +15,7 @@ ADR-0505 decision 10 puts user changes in a dedicated keybindings file holding o
 6. Unknown fields and rows the frontend cannot use stay in the file on every write.
 
 ## Rejected alternatives
-- **Rows grouped by area (Zed's `[{context, bindings: {key: action}}]`, also Claude Code's blocks)** — VS Code and t3code use a flat array of `{key, command, when}` rules (research D12), and a row that carries its own area is the same object `keybindings.set` takes and `keybindings.list` answers, so precedence is plain file order. Grounds: review. weak — the user chose the recommended row list (quote in Context); the sources do not record that the grouped shape was put to the user as an option.
+- **Rows grouped by area (Zed's `[{context, bindings: {key: action}}]`, also Claude Code's blocks)** — VS Code and t3code use a flat array of `{key, command, when}` rules (research D12), and a row that carries its own area is the same object `keybindings.set` takes and `keybindings.list` answers, so precedence is plain file order. Grounds: review. weak — rejected directly by the user: the grouped shape was put to the user as the alternative to the recommended row list (S68 handoff of 2026-12-13, options "one row per binding" / "grouped by area (Zed)"), and the user chose the row list (quote in Context). Row lists are the easiest shape for an LLM to add or remove one row.
 - **Keys inside `settings.json`** — already rejected by ADR-0505 (a setting is one string per fixed key; 6 of 9 checked apps use a dedicated file).
 
 ## Rationale
