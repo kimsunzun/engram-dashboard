@@ -1,40 +1,64 @@
-# S60 tracking quick wins — landed on the branch, CI green; waiting for the user (merge + open questions)
+# S68 keyboard shortcut system — 4 of 5 pre-implementation decisions settled; popup Esc (A5) still open
 
 ## What to know first
-- Do NOT merge to master without the user. Branch v0.5.0/chore/tracking-quick-wins is pushed at 99772cdd.
-- The Linux cross-platform backend failure is NOT from S60 (see Verification).
+- S68 is design-only so far: PRD + TRD v5 passed a deep PRD+TRD review (lead · input-routing lens · codex, 5 rounds). **No code written.**
+- The user settled A1–A4 of TRD §12 "Ask before implementing" in this session (lines below). **The TRD text still shows the old A3/A4 proposals** (PascalCase area names, notify file watcher) — it must be edited to match the decisions, then the changed parts re-reviewed.
+- A5 (Esc of the two small popup windows) is undecided. The user found the explanations confusing and asked to have it explained **as a step-by-step timeline** in the next session. Explain only what is asked; answer questions without appending options or the pending question.
 
 ## One-line status · next first action
-- Status: S60 implemented (TRD Implemented), reviewed (TRD full ×5 rounds; code: U4 full, U1 deep, U2 deep, U3 full — all PASS incl. Codex), QA'd, pushed; ci.yml run 48429840701 = success.
-- Next: report to the user and ask (1) merge? (2) the open questions below. Merge procedure = docs/handbook/branch-commit.md (merge-tree/commit-tree/update-ref, no checkout of master).
+- Status: waiting on the user for A5; everything else before implementation is decided.
+- Next first action: explain A5 to the user as a timeline (facts below), get the decision, then update trd.md (A3, A4, A5) → delta re-review → ADRs for the TRD decisions → `/engram-implement` plan notice → coding.
 
-## Repo state (measured 20261210-091543)
-- Branch v0.5.0/chore/tracking-quick-wins, HEAD 99772cdd, pushed (0 ahead of origin before this handoff commit). origin/master has moved on (d0a9e1aa) — merge-tree check needed before merging.
-- Uncommitted: none (tracked).
+### A5 facts (verified by reading code, not run)
+- Window 1 — the **agent monitoring picker**: slot right-click → "Monitor agent" opens a centered list window over a dimmed full-window backdrop (search box "Search agents (name, path)" + running agents). Choosing an agent puts it into that slot and the window disappears. `src/components/slot/AgentMonitoringPicker.tsx`: a document keydown listener closes it on Esc regardless of focus; clicking the backdrop closes it; focus starts in the search box; there is no focus trap, so Tab moves focus to elements behind the backdrop (e.g. a chat input) while it stays open.
+- Window 2 — the **usage details popup**: clicking a usage slot's summary row opens a small "Usage details" popup. `src/components/slot/UsageSlot.tsx`: Esc closes it when focus is in the popup, on the summary row, or nowhere (body); a mousedown outside or focus moving elsewhere closes it at once. Only one can be open at a time (opening another slot's popup is an outside click).
+- "Closes" means only that small window disappears (a cancel before choosing). The slot, agents and the Engram client are untouched. After an agent has been chosen the picker is already gone; Esc in a chat slot then keeps its existing meaning (interrupt the running turn, ADR-0237).
+- Why it matters: the new system resolves Esc from the focused element. Clicking outside already closes both windows, so the only problem cases are (1) picker open and Tab moved focus behind it, (2) the focused button inside the usage popup disappeared (focus drops to body). In those cases Esc would no longer reach the window.
+- Options: (a) ★ keep focus inside — Tab cycles inside the picker while it is open (WAI-ARIA dialog pattern), usage popup takes focus back when its focused element disappears; no redirect rule needed. (b) TRD v5's redirect rule (Esc goes to an open popup; review found defects around it in 3 rounds). (c) leave these two windows' Esc on their existing document listeners (not rebindable, not listed; needs a rule so a user's global Esc row does not swallow it; ADR-0505 exception line). (a) is new since the TRD review → its TRD text needs review.
+
+## Repo state (measured at save)
+- Branch `v0.5.0/feat/keybindings` · HEAD `503949bf` · ahead/behind origin 0/0 · working tree clean (before this handoff commit).
+- Engram repo (`I:/Engram`, master): commit `3a348cc` (global-feedback row) — not pushed.
 
 ## Verification state
-- QA (HEAD 117291cc, code identical to 99772cdd except docs): build, 34 gates, full backend regression, frontend 3352, claude lane, codex lane all green; mutations 9/10 caught (the 10th was a wrong line choice); AC6 no L5 leftovers.
-- Failed once: daemon control_send::c2_live_mid_turn_send_parks_and_delivers_after_turn_end — twice at ~05:05/05:25 KST during an account usage-limit window; passes alone, as a whole target and in the claude lane afterwards. Marked 「넘어감(잠정)」 — ask the user.
-- Not run: GUI tree-rename caret check (session locked) → user rows in docs/unverified-tests.md (caret + Korean IME).
-- CI: ci.yml 48429840701 success. cross-platform 48434963613 (dispatched by me): frontend ubuntu/macOS success; backend ubuntu FAILURE in src-tauri lib_unit daemon_client::connection::tests::the_production_transport_attaches_answers_and_follows_the_daemon_to_a_new_port — panicked at src-tauri/src/daemon_client/connection/tests.rs:3287:76 "account: Kind(Unsupported)" (platform::account::current_account_id unsupported off Windows; test from the S37 multi-daemon merge, file untouched by S60; last cross-platform run on master was 2026-12-02, before that merge) → pre-existing on master, not recorded in tracking yet. backend macOS: still running at save time.
+- Run: PRD+TRD review — PASS at `eec14551` (TRD v5), recorded in trd.md "Review record". ADR lint clean for ADR-0505.
+- Not run / unverified: any code, build or test (none written). How WebView2 reports Ctrl+Shift+letter / bare Esc under the Microsoft Korean IME (planned as the first step of TRD U2). The app's actual Tab order across slots (described from browser/xterm defaults only).
+- Labels: nothing uncommitted; nothing gate-unpassed.
 
-## Failed approaches
-- none new.
+## Failed approaches (do-not)
+- Do not re-propose the popup "redirect" rule as the default without addressing why it kept failing review (M1 → N1/N5 → user-row Enter case; TRD §4-2 rule 2, A5).
+- Do not take area names from external apps before checking the app's existing names (CLAUDE.md "Conventions first" check order puts the app's existing names before research).
 
 ## Resume command
-- `gh run view 48434963613 --json status,conclusion,jobs` and `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -3`
+`git -C I:/Engram/apps/engram-dashboard-wt4 log --oneline -3 v0.5.0/feat/keybindings && sed -n '/Ask before implementing/,/Ask at the closing report/p' I:/Engram/apps/engram-dashboard-wt4/docs/process/S68-keybindings/trd.md`
 
 ## Decisions
-User (this session): T-100/T-144/T-169/T-56/T-101/T-95/T-102 closed; T-33 「무시하고 해」; feedback → global feedback; 「일단 여기까지만 작업 다하고 핸드오프 하거나 그냥 종료하면 될듯」.
-Claude: T-30 and T-55 dropped from S60 (findings added to their tracking items); T-97 latch-before-force; T-123 same bytes under a moved tag still write, failed/unadmitted re-read refuses rev-mismatch; lanes run once at the end (F8 changed from per-unit since QA ran once on the final tree).
-Open for the user:
-- Merge to master?
-- T-215: F2 (T-33 load WARN only, no lasting signal) + ADR-0485 amendment for the kept-parent refusal.
-- c2_live timing failure during the usage-limit window — accept as environmental?
-- Linux cross-platform failure (pre-existing from multi-daemon) — record/fix separately?
-- Not-fixed 권장 (listed in tracking T-212..T-214 or here): rowContext not memoized; IME Enter during composition; U3 real 50 ms budget test; Reap guard double panic on a poisoned lock; T-168 WARN-count test wording; T-97 unforced-vs-forced interleaving (refuted by risk reviewer).
-- Remaining tracking items not yet discussed: T-78 (codex --no-alt-screen), T-39, T-19, T-188, T-119, T-69, T-70.
-- QA skill: mutation marker scan false positive on untracked .claude/handoff/attachments evidence JSON (improvement candidate for engram-qa).
+### User decided (this session)
+- Where the three LLM keybinding commands (list · set · reset) live · 상황: default keymap and command registry are frontend-owned, a shell copy would need a second table that can drift, tray-only sessions get UNSUPPORTED · 선택지 frontend ★ / shell · 고른 것 「프론트 추천안으로 해줘」 · 같음 · 근거(Claude): only the frontend can name the shadowed default, warn about TUI keys and offer command-id candidates.
+- Keybindings file location and shape · 상황: `<data root>/shell/config/` already exists and holds settings.json (`src-tauri/src/discovery/layout.rs` shell_config_dir) · 선택지 `shell/config/keybindings.json` with one row per binding ★ / grouped by area (Zed) · 고른 것 「ㅇㅇ 그럼 거기다 넣어. 다음」 · 같음 · 근거(Claude): VS Code · Zed · Claude Code keep keybindings next to settings; row lists (VS Code, t3code) are easiest for the LLM to add/remove one row.
+- Area names · 상황: the app already has the words (render mode `terminal`, command prefixes `chat.` `agentlist.` `referenceGraph.` `slot.` `tab.`), command argument enum words are already case-insensitive (`renderModeCommands.ts` matchDeclaredSpelling rule) · 선택지 Zed/Claude Code PascalCase names / existing command-prefix words ★ · 고른 것 「일단 음.. 기존 명령접두어? 어쨋든 기존 명령걸 유지하는게 좋을듯.」 · 같음 · 근거(Claude): existing app names come before external conventions. Decided differently from the research/TRD recommendation (PascalCase from Zed and Claude Code). Resulting names: `terminal`, `chat`, `agentlist`, `referenceGraph`, `slot` (existing) + `global`, `tabbar`, `popup`, `textInput` (new), `<owner> > textInput` for an owner's input.
+- File watcher for hand edits · 상황: changes through the LLM commands (and a future options screen) are written by the shell and broadcast without a watcher, settings.json has no watcher today, a watcher would add the `notify` crate · 선택지 watch (notify) / no watch ★ · 고른 것 「아니 음.. 외부에서 바꾼건 어쩔 수 없지. 이걸 왜 감시해? LLM이 바꾸거나 사람이 옵션에서 바꾸거나하는것만 갱신을 시켜야지.」 · 같음 · 근거: 「LLM이 바꾸거나 사람이 옵션에서 바꾸거나하는것만 갱신을 시켜야지」 · 조건: 「외부에서 바꾼건 어쩔 수 없지」. Decided differently from the research/TRD recommendation (watcher, as VS Code · Claude Code · t3code). External edits apply at the next app start (and the TRD's byte check makes the next keybinding write pick them up, never overwrite them).
+- Options-screen keybinding UI later needs no separate system (answered, not a choice): it sits on the same keymap and the same three commands.
+
+### Claude decided (this session)
+- Area-name input stays case-insensitive by reusing the existing command enum-word rule — no new rule.
+- No crate added (notify dropped with A4).
+
+### Open (user)
+- A5 — the Esc of the agent monitoring picker and the usage details popup (above). Default proposal (a).
+- TRD §12 "Ask at the closing report" B1–B15 — asked after implementation, built with defaults.
+- Codex cross-check of `docs/research/terminal-focus-shortcuts-2026-12-06.md` — needs the user's approval to send to codex (still "review pending" in that report).
+- TRD-based Korean HTML structure diagram — only if the user asks (`docs/process/S68-keybindings/structure.html` is the pre-PRD discussion page).
+
+## Worker conversations to resume
+- Codex review thread `01a26bc7-80cc-7940-bb38-0041fa3a223b` · target S68 PRD+TRD · last tokens used 191,772 · last verdict PASS (TRD v5, `eec14551`; verdict files were in the session scratchpad and may be gone). Under 200k, so one resume for the TRD v6 delta review is allowed; beyond that start a fresh call with the previous findings + delta.
+
+## Stop conditions
+- Do not start coding before A5 is decided and trd.md is updated for A3/A4/A5 and its changed parts pass re-review.
 
 ## Reference paths
-- docs/process/S60-tracking-quick-wins/{README,prd,trd}.md · docs/decisions/0485/0486/0487 · docs/tracking.md (T-212..T-215)
+- `docs/process/S68-keybindings/trd.md` — §12 decisions (A1–A5, B1–B15, C1–C24), §4-1 area table, §4-2 rule 2 (popup redirect), §3-1 file shape, §6 write path.
+- `docs/process/S68-keybindings/prd.md` · `README.md` · `structure.html`
+- `docs/decisions/0505-keyboard-shortcuts-are-user-rebindable-through-llm-commands.md`
+- `docs/research/keybinding-system-conventions-2026-12-13.md` · `docs/research/terminal-focus-shortcuts-2026-12-06.md`
+- `src/components/slot/AgentMonitoringPicker.tsx` (Esc listener, backdrop close) · `src/components/slot/UsageSlot.tsx` (popup onKey / onDown / onFocusIn) · `src/commands/keybindings.ts` (today's table and focus guard)
