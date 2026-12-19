@@ -4,7 +4,7 @@
 
 ## 1. What · why
 
-Users cannot change shortcuts today, and the app barely has any. The global table (`BINDINGS` in `src/commands/keybindings.ts`) holds one entry (Ctrl+Tab → `tab.next`), and it is ignored whenever focus is in a terminal or a text input — which is almost always in this app. Every other key (chat Enter and Esc, rename Enter/Esc, picker arrows, popup Esc) is wired by hand inside its own component, invisible to the LLM and impossible to rebind (tracking T-42).
+Users cannot change shortcuts today, and the app barely has any. The global table (`BINDINGS` in `src/commands/keybindings.ts`) holds one entry (Ctrl+Tab → `tab.next`), and it is ignored whenever focus is in a terminal or a text input — which is almost always in this app. Every other key (chat Enter and Esc, rename Enter/Esc, picker arrows, popup Esc) is wired by hand inside its own component, invisible to the LLM and impossible to rebind (tracking T-42). The picker's keys stay its own after this topic, by design: the picker becomes a modal through the shared `Modal`, whose keys are not shortcuts (TRD A5).
 
 This topic builds the shortcut *system*: one keymap the user can change through the LLM, resolved the same way everywhere, working inside terminals and text inputs and in Korean IME mode. The default key list beyond today's keys is a later topic (user 2026-12-09: "the list comes after the system").
 
@@ -12,7 +12,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 
 **In scope**
 - Keymap model, resolution, storage of user changes, LLM commands, live update of every window.
-- Moving today's keys into the keymap with unchanged behaviour: Ctrl+Tab, chat Esc interrupt, chat Enter send, tab/agent rename Enter/Esc, the Esc close that popups and menus have today, reference-graph node keys. Two changes are intended and recorded in the TRD (§1, §4-7): Ctrl+Tab now also switches tabs while focus is in a terminal or a text input (ADR-0505 decision 3 — xterm.js 6.0.0 sends those panes only a plain Tab for it), and rarely typed modifier variants of these keys that the TRD does not list stop working — combinations of two or more modifiers (Shift counted, e.g. Ctrl+Shift+Enter in a rename field) and omitted single-modifier variants (e.g. Alt+Enter on a reference-graph node). Keys of modal dialogs stay with the shared `Modal` — the monitoring picker's keys too: it is a modal with a backdrop of its own today and renders through `Modal` (TRD A5); listeners that only observe keys (scroll follow) stay as they are.
+- Moving today's keys into the keymap with unchanged behaviour: Ctrl+Tab, chat Esc interrupt, chat Enter send, tab/agent rename Enter/Esc, the Esc close that popups and menus have today, reference-graph node keys. Three changes are intended and recorded in the TRD (§1, §4-7, A5): Ctrl+Tab now also switches tabs while focus is in a terminal or a text input (ADR-0505 decision 3 — xterm.js 6.0.0 sends those panes only a plain Tab for it); the monitoring picker becomes a modal through the shared `Modal` (centered, Tab kept inside it, the rest of the window inert and shortcuts paused while it is open); and rarely typed modifier variants of these keys that the TRD does not list stop working — combinations of two or more modifiers (Shift counted, e.g. Ctrl+Shift+Enter in a rename field) and omitted single-modifier variants (e.g. Alt+Enter on a reference-graph node). Keys of modal dialogs stay with the shared `Modal` — the monitoring picker's keys too: it is a modal with a backdrop of its own today and renders through `Modal` (TRD A5); listeners that only observe keys (scroll follow) stay as they are.
 - Menus that do not take focus or close on Esc today (the slot right-click menu) start doing both — new behaviour, following WAI-ARIA (conv D16).
 - Showing bound keys next to commands in right-click menus and tooltips.
 
@@ -36,7 +36,7 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 - **R8 Reset.** Reset one binding or command to its default, or reset all. Resetting removes the user's row, so the shadowed default applies again. Conv D5.
 - **R9 User changes live in a dedicated keybindings file**, separate from the settings file, holding only what the user changed (layered over the defaults). The shell owns reading and writing it; the daemon does not know about keys. User decision 2026-12-13, conv D11 · D12.
 - **R10 LLM control.** Three commands on the existing bus: list (filter by area, key or command), set (bind or unbind), reset (one or all). Each follows `docs/reference/llm-command-conventions.md`: one call per request, words the LLM already knows (command id, key text, area name), the state after the change in the response, errors with candidates. CLAUDE.md "LLM-first control".
-- **R11 Live update.** A change applies to every open window (main and pop-outs) immediately, the same way a settings change does today.
+- **R11 Live update.** A change made through the app (the LLM commands; later the options screen) applies to every open window (main and pop-outs) immediately, the same way a settings change does today. A hand edit of the file applies at the next app start, or when the next write the app makes picks it up (TRD A4).
 - **R12 Display.** A bound key is shown next to its command in right-click menus and tooltips; the shown key is the one that would actually run that command in that place. Conv D7.
 - **R13 Today's keys keep working** after they move into the keymap (scope list above), including: chat Esc does not interrupt while a popup is open; a modal dialog (the shared `Modal`) still blocks shortcuts while it is up.
 
@@ -46,11 +46,11 @@ This topic builds the shortcut *system*: one keymap the user can change through 
 - **AC2** With the Windows Korean IME in 한글 mode, the same key still works. While a syllable is being composed in the chat box, Enter completes the syllable and does not send.
 - **AC3** Binding Ctrl+Tab to another command: the set response names the shadowed default (tab switching); Ctrl+Tab now runs the new command; resetting Ctrl+Tab brings tab switching back.
 - **AC4** The same key bound globally and in the chat area: pressing it in a chat runs the chat binding; pressing it in the agent tree runs the global one.
-- **AC5** Keys with no binding behave as before inside a terminal: typing, Ctrl+C (interrupt in claude), Ctrl+R, Esc and Shift+Tab reach the TUI.
+- **AC5** Keys with no binding that applies there behave as before inside a terminal: typing, Ctrl+C (interrupt in claude), Ctrl+R, Esc and Shift+Tab reach the TUI. The default Esc row that closes an open non-modal popup never applies there: such a popup closes as soon as focus moves into a terminal (TRD §4-5).
 - **AC6** User bindings survive an app restart; the settings file is unchanged by any keybinding command.
 - **AC7** The list command returns the effective bindings, filterable by area, key and command, and marks which rows are user changes.
 - **AC8** Right-click menus show the bound key next to each command that has one.
-- **AC9** Every key listed in R13 still does what it did before this topic, apart from the two intended changes in §2 (Ctrl+Tab also inside terminals and inputs; modifier variants the TRD does not list, single or combined).
+- **AC9** Every key listed in R13 still does what it did before this topic, apart from the three intended changes in §2 (Ctrl+Tab also inside terminals and inputs; the monitoring picker as a modal; modifier variants the TRD does not list, single or combined).
 
 ## 5. Open decisions
 
@@ -66,4 +66,4 @@ None waiting for the user. Main's calls taken under the user's "follow the recom
 - **xterm.js under the Korean IME drops Ctrl+letter and Esc** (xtermjs/xterm.js#6065, open). It affects the TUIs' own keys too; our pre-key hook must not make it worse.
 - **Unconsumed keys may still trigger WebView2 browser accelerators** (e.g. Ctrl+Shift+I in dev builds) — unverified.
 - **Two notions of focus** (shell's focused slot vs DOM focus) can disagree; the area must follow DOM focus.
-- **Popups that do not take focus today** would make their Esc unreachable through the keymap until fixed.
+- **A menu that loses focus without a `focusout`** (its focused item removed): the slot menu and the tree row menu do not register as open popups, so Esc would not close it until an outside press (TRD §13).
