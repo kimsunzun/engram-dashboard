@@ -514,3 +514,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0527](0527-user-keybindings-live-in-shell-config-keybindingsjson-as-one.md) | User keybindings live in shell/config/keybindings.json as one row per binding, the latest row wins and a null command unbinds | Accepted |
 | [0528](0528-keybinding-llm-commands-are-frontend-registry-commands-the.md) | Keybinding LLM commands are frontend registry commands, the shell only stores the file, and the frontend validates rows and keeps human-only commands out of user rows | Accepted |
 | [0529](0529-no-keybindings-file-watcher-a-hand-edit-applies-at-the-next.md) | No keybindings file watcher, a hand edit applies at the next app start or when the next app write finds it by its byte check | Accepted |
+| [0530](0530-open-non-modal-popups-register-while-open-and-close-on-esc.md) | Open non-modal popups register while open and close on Esc through a default global row that runs popup.close | Accepted |
