@@ -433,10 +433,10 @@ Emptying the trash and deleting for good are done by the user in the library scr
       The backend words an entry can be tagged with
   {tool} preset.reorder --path <path> --section <presets|instructions|skills|hooks|settings|folders> --order <list> --base_rev <rev>
       order = every entry preset.get shows in that section, each once. The section words are lowercase, as the preset file spells its keys
-  {tool} preset.save --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>] [--base_rev <rev>]
-      Replaces the lists, all or nothing. <entries> = a JSON array of {"path": "…", "backend": "…"} (backend may be left out). hooks or folders omitted = they stay
-  {tool} preset.check --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>]
-      Judges that draft as preset.save would, without writing; hooks or folders omitted = the file's, judged as they are
+  {tool} preset.save --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--base_rev <rev>]
+      Replaces each list given, all or nothing; a list omitted stays as it is. <entries> = a JSON array of {"path": "…", "backend": "…"} (backend may be left out). An entry preset.get cannot show (a problem line) stays at its index in a list given
+  {tool} preset.check --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>]
+      Judges that draft as preset.save would, without writing; a list omitted = the file's, judged as it is
   {tool} preset.previewFolder --folder <absolute folder> [--backend <claude|codex>]
       What each backend would load from that folder. Reads only
 

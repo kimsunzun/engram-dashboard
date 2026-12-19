@@ -4,14 +4,13 @@
 // Every function here returns a new draft and never changes the one it is given; `createDraft` also takes a fresh instance number.
 // The draft also holds the lists the file has now (`file` — the last `preset.get` / `preset.save` answer) and the root generation its
 //   path was read under (`generation`, bound by the editor): the saved marker names the snapshot equal to `file`, and a list equal to
-//   the file's is left out of a save or check where the daemon allows it (`hooks`, `folders`), so the entries of those lists it cannot
-//   model stay in the file (ADR-0338 · ADR-0420).
+//   the file's is left out of a save or check, so the daemon leaves that list as it is (ADR-0523).
 // The daemon judges the draft (`preset.check`) and writes it (`preset.save`); this module does not resolve, validate or order
 //   anything beyond the edits themselves.
 
 import type { LibraryStatusOk, PresetCheckArgs, PresetGetOk, PresetSaveArgs } from '../../api/busTypes'
 
-type PresetEntryArg = PresetSaveArgs['presets'][number]
+type PresetEntryArg = NonNullable<PresetSaveArgs['presets']>[number]
 
 /** `library.status` `root_generation` — a save under another one is refused (`root-generation-stale`). */
 export type RootGeneration = LibraryStatusOk['root_generation']
@@ -262,19 +261,14 @@ export function applyEdit(draft: PresetDraft, edit: DraftEdit): PresetDraft {
 }
 
 /**
- * The `preset.check` arguments of the snapshot shown. `hooks` and `folders` are left out while they equal the file's — the daemon
- * then keeps the file's own lists, the entries it cannot model included (a hook with an unknown backend word …); the four other
- * lists are always sent and replace the file's whole (ADR-0338), so their unmodeled entries go on a save.
+ * The `preset.check` arguments of the snapshot shown: only the lists that differ from the file's. The daemon leaves an omitted list
+ * as it is, and keeps each entry it cannot model (a hook with an unknown backend word …) at its index in a list sent (ADR-0523).
  */
 export function checkArgs(draft: PresetDraft): PresetCheckArgs {
   const lists = currentLists(draft)
-  const { hooks, folders, ...rest } = entryArgs(lists)
-  return {
-    path: draft.path,
-    ...rest,
-    ...(sameEntries(lists.hooks, draft.file.hooks) ? {} : { hooks }),
-    ...(sameEntries(lists.folders, draft.file.folders) ? {} : { folders }),
-  }
+  const args = entryArgs(lists)
+  const changed = DRAFT_SECTIONS.filter(section => !sameEntries(lists[section], draft.file[section]))
+  return { path: draft.path, ...Object.fromEntries(changed.map(section => [section, args[section]])) }
 }
 
 /** The `preset.save` arguments of the snapshot shown: `checkArgs` under `generation` — a stale one is refused, nothing written. */

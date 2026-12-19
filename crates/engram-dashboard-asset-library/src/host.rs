@@ -1485,11 +1485,11 @@ fn preset_draft(draft: &PresetDraftInput) -> PresetDraft {
             .collect()
     };
     PresetDraft {
-        presets: items(&draft.presets),
-        instructions: items(&draft.instructions),
-        skills: items(&draft.skills),
+        presets: draft.presets.as_deref().map(items),
+        instructions: draft.instructions.as_deref().map(items),
+        skills: draft.skills.as_deref().map(items),
         hooks: draft.hooks.as_deref().map(items),
-        settings: items(&draft.settings),
+        settings: draft.settings.as_deref().map(items),
         folders: draft.folders.clone(),
     }
 }
@@ -2804,11 +2804,11 @@ mod tests {
 
     fn empty_draft() -> PresetDraftInput {
         PresetDraftInput {
-            presets: Vec::new(),
-            instructions: Vec::new(),
-            skills: Vec::new(),
+            presets: Some(Vec::new()),
+            instructions: Some(Vec::new()),
+            skills: Some(Vec::new()),
             hooks: None,
-            settings: Vec::new(),
+            settings: Some(Vec::new()),
             folders: None,
         }
     }
@@ -3203,7 +3203,7 @@ mod tests {
         let (w, _) = preset_world();
         let before = fs::read(w.base.join("lib").join("p.yaml")).unwrap();
         let mut bad = empty_draft();
-        bad.skills = vec![arg("library/rules/a.md")];
+        bad.skills = Some(vec![arg("library/rules/a.md")]);
         let (class, reason) = refused(w.port().preset_save("library/p.yaml", &bad, None, None));
         assert_eq!(
             (class, reason.code.as_str()),
@@ -3212,7 +3212,7 @@ mod tests {
         assert_eq!(fs::read(w.base.join("lib").join("p.yaml")).unwrap(), before);
 
         let mut good = empty_draft();
-        good.instructions = vec![arg("library/rules/a.md")];
+        good.instructions = Some(vec![arg("library/rules/a.md")]);
         good.folders = Some(Vec::new());
         let view = w
             .port()
@@ -3229,7 +3229,7 @@ mod tests {
         let (w, folder) = preset_world();
         let before = fs::read(w.base.join("lib").join("p.yaml")).unwrap();
         let mut draft = empty_draft();
-        draft.skills = vec![arg("library/rules/a.md")];
+        draft.skills = Some(vec![arg("library/rules/a.md")]);
         let out = w
             .port()
             .preset_check("library/p.yaml", &draft)
@@ -3303,7 +3303,7 @@ mod tests {
         assert_eq!(rows(&view), as_written);
 
         let mut omitted = empty_draft();
-        omitted.instructions = vec![arg("library/rules/r.md")];
+        omitted.instructions = Some(vec![arg("library/rules/r.md")]);
         let out = w
             .port()
             .preset_check("library/p.yaml", &omitted)

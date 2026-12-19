@@ -72,28 +72,6 @@ export function targetsOf(row: ProblemRow, root: string): string[] {
   return [rowKey(chainOf(row.via ?? [], root), row.item)]
 }
 
-/** The codes of a list entry the daemon's reader cannot model (asset-library `format/read.rs` `read_item` · `read_folder`). */
-const UNMODELED_CODES: ReadonlySet<string> = new Set(['item-shape-invalid', 'item-path-invalid', 'backend-tag-unknown'])
-
-/**
- * The open preset's own line problems about entries the daemon cannot model in one of `lists` — a save that sends such a list
- * replaces it whole and drops them (ADR-0338). They are the `broken` rows naming the preset itself with no chain, `args` =
- * `{list, index, …}`. Read them from `preset.get`: a `preset.check` leaves out the line problems of the entries a save drops.
- */
-export function unmodeledRows(rows: readonly ProblemRow[], root: string, lists: ReadonlySet<string>): ProblemRow[] {
-  return rows.filter(row => {
-    const list = (row.args as { list?: unknown } | null)?.list
-    return (
-      row.kind === 'broken' &&
-      row.item === root &&
-      (row.via ?? []).length === 0 &&
-      UNMODELED_CODES.has(row.code) &&
-      typeof list === 'string' &&
-      lists.has(list)
-    )
-  })
-}
-
 /** The problem rows by the key of each row they mark. */
 export function marksByRow(rows: readonly ProblemRow[], root: string): Map<string, ProblemRow[]> {
   const marks = new Map<string, ProblemRow[]>()

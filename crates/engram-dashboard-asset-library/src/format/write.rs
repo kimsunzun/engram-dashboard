@@ -45,7 +45,7 @@ use crate::path::{ItemOrigin, PresetItem};
 
 /// The new content of the six lists.
 ///
-/// Caller contract: the lists and `drop_unmodeled` come from [`parse_preset`] on the same text passed to
+/// Caller contract: the lists come from [`parse_preset`] on the same text passed to
 /// [`rewrite_lists`], list by list; an item the caller keeps carries the `origin` it was read with. An item without an
 /// origin is matched to an original entry only by an unchanged spelling — so a kept item whose path changes must carry
 /// its origin, or it is written as a new item and loses its map's other keys.
@@ -57,9 +57,11 @@ pub struct PresetLists {
     pub hooks: Vec<PresetItem>,
     pub settings: Vec<PresetItem>,
     pub folders: Vec<FolderItem>,
-    /// Unmodeled entries ([`super::read::Unmodeled`]) the caller removes on purpose, as `(list, index)`; every other
-    /// unmodeled entry is kept.
-    pub drop_unmodeled: Vec<(ListName, u32)>,
+    /// The lists whose unmodeled entries ([`super::read::Unmodeled`]) keep their original index — the lists a
+    /// `preset.save` supplies. In every other list each follows the nearest original entry before it that is still
+    /// listed. Every unmodeled entry is kept either way.
+    // ADR-0523
+    pub unmodeled_at_index: Vec<ListName>,
 }
 
 /// One folder entry to write: `path` as it is to be stored. The caller passes an untouched entry's original spelling
@@ -447,13 +449,16 @@ impl<'de> Visitor<'de> for ScanVisitor {
 
 /// Replaces the six list nodes of the top-level map `entries` (see [`rewrite_lists`] for absent and `null` keys).
 fn replace_lists(entries: &mut Vec<(Node, Node)>, doc: &PresetDoc, lists: &PresetLists) {
-    let dropped: HashSet<(ListName, u32)> = lists.drop_unmodeled.iter().copied().collect();
-    let kept = |list: ListName| -> Vec<u32> {
-        doc.unmodeled
-            .iter()
-            .filter(|entry| entry.list == list && !dropped.contains(&(list, entry.index)))
-            .map(|entry| entry.index)
-            .collect()
+    let kept = |list: ListName| -> KeptUnmodeled {
+        KeptUnmodeled {
+            indices: doc
+                .unmodeled
+                .iter()
+                .filter(|entry| entry.list == list)
+                .map(|entry| entry.index)
+                .collect(),
+            at_index: lists.unmodeled_at_index.contains(&list),
+        }
     };
     let position = |entries: &[(Node, Node)], list: ListName| {
         entries
@@ -551,6 +556,13 @@ fn modeled_spellings(
     modeled
 }
 
+/// The unmodeled entries of one list, by original index (ascending), and where they go: at that index, or after the
+/// nearest original entry before them that is still listed.
+struct KeptUnmodeled {
+    indices: Vec<u32>,
+    at_index: bool,
+}
+
 /// One entry of a new list: its origin, its spelling (the identity rule for an entry without an origin) and how it is
 /// written from its original node (`None` = a new entry).
 struct Wanted<'a> {
@@ -560,12 +572,14 @@ struct Wanted<'a> {
 }
 
 /// The new entries of one list: each wanted entry written from the original node it is identified with, and every
-/// kept unmodeled entry copied after the nearest original entry before it that is still in the list (at the head when
-/// none is), in original order. Linear apart from the ordered set of taken entries (log n per lookup).
+/// unmodeled entry copied in original order — at its original index, the wanted entries filling the other places and
+/// an entry past the new end going to the end (`at_index`, ADR-0523); otherwise after the nearest original entry before
+/// it that is still in the list (at the head when none is). Linear apart from the ordered set of taken entries (log n
+/// per lookup).
 fn build_list(
     original: &[Node],
     modeled: &[(u32, String)],
-    kept_unmodeled: &[u32],
+    kept_unmodeled: &KeptUnmodeled,
     wanted: Vec<Wanted<'_>>,
 ) -> Vec<Node> {
     let modeled_set: HashSet<u32> = modeled.iter().map(|(index, _)| *index).collect();
@@ -600,8 +614,20 @@ fn build_list(
     }
 
     let node_at = |index: u32| original.get(index as usize);
+    if kept_unmodeled.at_index {
+        let mut out: Vec<Node> = Vec::with_capacity(wanted.len() + kept_unmodeled.indices.len());
+        let mut pinned = kept_unmodeled.indices.iter().copied().peekable();
+        for (entry, slot) in wanted.iter().zip(&assigned) {
+            while let Some(index) = pinned.next_if(|&index| index as usize <= out.len()) {
+                out.extend(node_at(index).cloned());
+            }
+            out.push((entry.render)(slot.and_then(node_at)));
+        }
+        out.extend(pinned.filter_map(|index| node_at(index).cloned()));
+        return out;
+    }
     let mut anchored: HashMap<Option<u32>, Vec<u32>> = HashMap::new();
-    for &index in kept_unmodeled {
+    for &index in &kept_unmodeled.indices {
         let anchor = taken.range(..index).next_back().copied();
         anchored.entry(anchor).or_default().push(index);
     }
@@ -718,7 +744,7 @@ mod tests {
                     origin: folder.origin,
                 })
                 .collect(),
-            drop_unmodeled: Vec::new(),
+            unmodeled_at_index: Vec::new(),
         }
     }
 
@@ -969,20 +995,62 @@ mod tests {
         );
     }
 
+    // ADR-0523 decision 2
     #[test]
-    fn unmodeled_entries_go_only_when_listed_to_drop() {
+    fn in_a_list_kept_at_index_unmodeled_entries_keep_their_index_and_the_items_fill_the_rest() {
         let mut lists = as_read(UNMODELED);
-        lists.drop_unmodeled = vec![(ListName::Skills, 1)];
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        let s4 = lists.skills.remove(2);
+        lists.skills.insert(0, s4);
+        lists.skills.remove(2);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s1\n- s2\n- path: s3\n  backend: fakebe\n  x: 1\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- s4\n- 42\n- s1\n- path: s3\n  backend: fakebe\n  x: 1\n"
         );
-        lists.drop_unmodeled.push((ListName::Skills, 3));
-        // A drop naming another list leaves this one's entries alone.
-        lists.drop_unmodeled.push((ListName::Instructions, 1));
+    }
+
+    // ADR-0523 decision 2
+    #[test]
+    fn in_a_list_kept_at_index_new_items_flow_around_unmodeled_entries() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        lists.skills = ["n1", "n2", "n3", "n4", "n5"]
+            .into_iter()
+            .map(|path| new_item(path, None))
+            .collect();
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s1\n- s2\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- n1\n- 42\n- n2\n- path: s3\n  backend: fakebe\n  x: 1\n- n3\n- n4\n- n5\n"
+        );
+    }
+
+    // ADR-0523 decision 2: past the new end = to the end, in original order; a list kept at index with no item left holds
+    //   only its unmodeled entries.
+    #[test]
+    fn in_a_list_kept_at_index_entries_past_the_new_end_go_to_the_end_in_original_order() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        lists.skills.truncate(1);
+        assert_eq!(
+            write(UNMODELED, &lists),
+            "kind: preset\nversion: 1\nskills:\n- s1\n- 42\n- path: s3\n  backend: fakebe\n  x: 1\n"
+        );
+        lists.skills.clear();
+        assert_eq!(
+            write(UNMODELED, &lists),
+            "kind: preset\nversion: 1\nskills:\n- 42\n- path: s3\n  backend: fakebe\n  x: 1\n"
+        );
+    }
+
+    // ADR-0523: the placement is per list — one list kept at index leaves another list's entries on their anchors.
+    #[test]
+    fn a_list_not_kept_at_index_keeps_the_anchor_rule() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Instructions];
+        lists.skills.remove(0);
+        assert_eq!(
+            write(UNMODELED, &lists),
+            "kind: preset\nversion: 1\nskills:\n- 42\n- s2\n- path: s3\n  backend: fakebe\n  x: 1\n- s4\n"
         );
     }
 

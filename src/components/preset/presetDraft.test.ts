@@ -171,20 +171,23 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
     expect(isDirty(loaded(d, 'p', currentLists(d)))).toBe(false)
   })
 
-  it('a save or check leaves out hooks and folders while they equal the file, so the entries the daemon cannot model there stay', () => {
+  it('a save or check sends only the lists that differ from the file, so the daemon leaves the others as they are (ADR-0523)', () => {
     let d = createDraft('p', lists({ hooks: [e('team/h', 'claude')] }), 7 as unknown as bigint)
+    expect(checkArgs(d)).toEqual({ path: 'p' })
     d = applyEdit(d, { type: 'remove', section: 'instructions', index: 0 })
-    expect(checkArgs(d)).toEqual({
-      path: 'p',
-      presets: [{ path: 'team/inner.yaml' }],
-      instructions: [{ path: 'team/b.md', backend: null }],
-      skills: [{ path: 'team/review', backend: 'codex' }],
-      settings: [{ path: 'team/s.yaml' }],
-    })
-    expect(saveArgs(d, d.generation!).root_generation).toBe(7)
+    expect(checkArgs(d)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }] })
+    expect(saveArgs(d, d.generation!)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }], root_generation: 7 })
     d = applyEdit(d, { type: 'setTag', section: 'hooks', index: 0, backend: null })
     d = applyEdit(d, { type: 'remove', section: 'folders', index: 0 })
-    expect(checkArgs(d)).toMatchObject({ hooks: [{ path: 'team/h', backend: null }], folders: [] })
+    expect(checkArgs(d)).toEqual({
+      path: 'p',
+      instructions: [{ path: 'team/b.md', backend: null }],
+      hooks: [{ path: 'team/h', backend: null }],
+      folders: [],
+    })
+    // Undone back to the file's entries, a list is left out again.
+    d = applyEdit(d, { type: 'add', section: 'instructions', entries: [e('team/a.md')], after: null })
+    expect(Object.keys(checkArgs(d))).toContain('instructions')
   })
 
   it('bound replaces the generation every time (null unbinds); loaded keeps it, also when a clean draft starts afresh', () => {

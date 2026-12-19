@@ -52,8 +52,8 @@ import {
   type RootGeneration,
 } from './presetDraft'
 import { attachEditorKeys, registerPresetEditorCommands, type EditorKeyHandlers } from './presetEditorCommands'
-import { folderItem, marksByRow, splitKey, targetsOf, unmodeledRows } from './presetProblems'
-import { failureText, listTitle, SECTION_TITLES } from './presetWords'
+import { folderItem, marksByRow, splitKey, targetsOf } from './presetProblems'
+import { failureText, SECTION_TITLES } from './presetWords'
 import ProblemList from './ProblemList'
 import { useSavePreset, type SaveRequest } from './useSavePreset'
 // Piece C: the add routes — the "+" popover, ⇐ and [Relink].
@@ -235,49 +235,16 @@ function PresetTargetEditor({
   const { expanded, toggle, focusKey, flashKey, onFocused, goTo, renameKeys } = useRowFocus()
   const pressProblem = (row: ProblemRow) => goTo(targetsOf(row, path)[0])
 
-  // What a save sent later builds from — a confirmation's answer, a stale refusal's retry: the editor as it is then.
-  const latest = useRef({ draft, read: get.data })
-  latest.current = { draft, read: get.data }
+  // What a save sent later builds from — a stale refusal's retry: the editor as it is then.
+  const latest = useRef({ draft })
+  latest.current = { draft }
   const confirm = useConfirm()
-  // Saves the draft as it is now under `generation` — its own, or the one re-read after a stale refusal. A save replaces each list
-  //   it sends whole (ADR-0338): when the file holds entries this editor cannot show in such a list, the person confirms dropping
-  //   them first — until the daemon takes each list as optional.
+  // Saves the draft as it is now under `generation` — its own, or the one re-read after a stale refusal. It sends only the lists
+  //   that differ from the file's, and the daemon keeps the entries this editor cannot show where they are (ADR-0523).
   const saveUnder = (generation: RootGeneration) => {
     const now = latest.current.draft
     if (readOnly || now === null || !isDirty(now)) return
-    const request: SaveRequest = { instance: now.instance, id: currentId(now), generation, args: saveArgs(now, generation) }
-    const sent = new Set<string>(DRAFT_SECTIONS.filter(section => section in request.args))
-    const dropped = unmodeledRows(latest.current.read?.problems ?? [], path, sent)
-    if (dropped.length === 0) {
-      send(request)
-      return
-    }
-    void confirm
-      .ask({
-        testId: 'preset-drop-unmodeled',
-        title:
-          dropped.length === 1 ? t('presetEditor.dropTitleOne') : t('presetEditor.dropTitle', { n: String(dropped.length) }),
-        body: (
-          <>
-            <p>{t('presetEditor.dropBody')}</p>
-            <ul>
-              {dropped.map((row, i) => (
-                <li key={i}>
-                  {t('presetEditor.dropLine', {
-                    list: listTitle((row.args as { list?: unknown }).list),
-                    line: blockReasonText(row),
-                  })}
-                </li>
-              ))}
-            </ul>
-          </>
-        ),
-        confirmLabel: t('presetEditor.dropConfirm'),
-        danger: true,
-      })
-      .then(answer => {
-        if (answer === 'confirm') send(request)
-      })
+    send({ instance: now.instance, id: currentId(now), generation, args: saveArgs(now, generation) })
   }
   // A stale refusal of a draft still unsaved: the mounts changed since the preset was read. The person may save it as it is now,
   //   under the generation `library.status` gives now; Cancel keeps the draft.

@@ -71,13 +71,13 @@ function answer(key: string, value: unknown) {
 /** `preset.save`'s answer: the preset as committed — the draft's lists as rows. */
 function savedAs(args: { path: string; folders?: string[] } & Record<string, { path: string; backend?: string | null }[] | undefined>) {
   const rows = (list: { path: string; backend?: string | null }[]) => list.map((e, i) => ({ ...e, line: i + 1 }))
+  // Left out = the file's own list stays (ADR-0523).
   return preset(args.path, {
-    presets: rows(args.presets!),
-    instructions: rows(args.instructions!),
-    skills: rows(args.skills!),
-    // Left out = the file's own list stays.
+    presets: args.presets ? rows(args.presets) : ROOT_VIEW.presets,
+    instructions: args.instructions ? rows(args.instructions) : ROOT_VIEW.instructions,
+    skills: args.skills ? rows(args.skills) : ROOT_VIEW.skills,
     hooks: args.hooks ? rows(args.hooks) : ROOT_VIEW.hooks,
-    settings: rows(args.settings!),
+    settings: args.settings ? rows(args.settings) : ROOT_VIEW.settings,
     folders: args.folders ? args.folders.map((path, i) => ({ path, line: i + 1, status: 'ok' })) : ROOT_VIEW.folders,
   })
 }
@@ -216,14 +216,8 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     expect(calls('preset.save')).toEqual([
       [
         'preset.save',
-        {
-          path: ROOT,
-          presets: [{ path: 'team/inner.yaml' }],
-          instructions: [{ path: 'team/rules.md', backend: null }],
-          skills: [{ path: 'team/zeta', backend: 'codex' }],
-          settings: [{ path: 'team/s.yaml' }],
-          root_generation: 7,
-        },
+        // ADR-0523: only the list that changed.
+        { path: ROOT, skills: [{ path: 'team/zeta', backend: 'codex' }], root_generation: 7 },
       ],
     ])
     expect(unsaved()).toBeNull()
@@ -322,16 +316,7 @@ describe('PresetEditor — problems: the debounced check, the list, the marks', 
     expect(calls('preset.check')).toEqual([
       [
         'preset.check',
-        {
-          path: ROOT,
-          presets: [{ path: 'team/inner.yaml' }],
-          instructions: [],
-          skills: [
-            { path: 'team/zeta', backend: 'codex' },
-            { path: 'team/alpha', backend: null },
-          ],
-          settings: [{ path: 'team/s.yaml' }],
-        },
+        { path: ROOT, instructions: [] },
       ],
     ])
     expect(problems()).toHaveLength(1)
@@ -533,12 +518,12 @@ describe('PresetEditor — review round 1', () => {
   })
 
   it('back at the saved state, a new edit within the rest time does not bring the earlier draft\'s check back', async () => {
-    answer('preset.check', (args: { instructions: unknown[] }) => ({
+    answer('preset.check', (args: { skills?: unknown[] }) => ({
       save_refuses: false,
       folders: [],
       conflicts: [],
       problems:
-        args.instructions.length === 1
+        args.skills?.length === 1
           ? [{ kind: 'broken', item: 'team/zeta', via: [ROOT], code: 'yaml-syntax', args: {} }]
           : [],
     }))
@@ -601,7 +586,7 @@ describe('PresetEditor — review round 1', () => {
   })
 })
 
-describe('PresetEditor — a save that would drop lines this editor cannot show', () => {
+describe('PresetEditor — a save of a preset with lines this editor cannot show (ADR-0523)', () => {
   const unmodeled = (list: string, index: number, line: number): ProblemRow => ({
     kind: 'broken',
     item: ROOT,
@@ -610,63 +595,36 @@ describe('PresetEditor — a save that would drop lines this editor cannot show'
     args: { list, index },
     line,
   })
-  const dialog = () => screen.queryByRole('alertdialog')
+  const sentLists = () =>
+    calls('preset.save').map(([, a]) => ['presets', 'instructions', 'skills', 'hooks', 'settings', 'folders'].filter(k => k in (a as object)))
 
-  it('asks first, naming each line; Cancel sends nothing and keeps the draft', async () => {
-    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('instructions', 1, 5), unmodeled('skills', 0, 8)] })
+  it('saves without asking and sends only the list the person changed, also when that list holds such a line', async () => {
+    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('skills', 1, 5), unmodeled('instructions', 0, 8)] })
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     fireEvent.click(saveButton())
     await advance()
-    expect(within(dialog()!).getByRole('heading').textContent).toBe('Save and drop 2 lines this editor cannot show?')
-    expect(within(dialog()!).getAllByRole('listitem').map(li => li.textContent)).toEqual([
-      expect.stringMatching(/^Instructions · team\/p\.yaml \(line 5\): /),
-      expect.stringMatching(/^Skills · team\/p\.yaml \(line 8\): /),
-    ])
-    fireEvent.click(screen.getByTestId('preset-drop-unmodeled-cancel'))
-    await advance()
-    expect(dialog()).toBeNull()
-    expect(calls('preset.save')).toEqual([])
-    expect(unsaved()).not.toBeNull()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(sentLists()).toEqual([['skills']])
+    expect(calls('preset.save')[0][1]).toMatchObject({ path: ROOT, skills: [{ path: 'team/zeta', backend: 'codex' }] })
   })
 
-  it('Ctrl+S asks too, and confirming saves', async () => {
-    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('settings', 2, 9)] })
+  it('Ctrl+S saves without asking too, sending each changed list', async () => {
+    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('hooks', 1, 9)] })
     const dispose = installKeybindings(undefined, false)
     try {
       await mount()
-      fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-      row('rules.md').focus()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove hooky' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
+      row('alpha').focus()
       fireEvent.keyDown(document.activeElement!, { key: 's', ctrlKey: true })
       await advance()
-      expect(within(dialog()!).getByRole('heading').textContent).toBe('Save and drop 1 line this editor cannot show?')
-      fireEvent.click(screen.getByTestId('preset-drop-unmodeled-confirm'))
-      await advance()
-      expect(calls('preset.save')).toHaveLength(1)
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(sentLists()).toEqual([['instructions', 'hooks']])
       expect(unsaved()).toBeNull()
     } finally {
       dispose()
     }
-  })
-
-  it('does not ask when the lines sit only in a list the save leaves out (unchanged hooks)', async () => {
-    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('hooks', 1, 9)] })
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    fireEvent.click(saveButton())
-    await advance()
-    expect(dialog()).toBeNull()
-    expect(calls('preset.save')).toHaveLength(1)
-  })
-
-  it('asks when the save sends that list (the hooks were changed)', async () => {
-    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('hooks', 1, 9)] })
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove hooky' }))
-    fireEvent.click(saveButton())
-    await advance()
-    expect(dialog()).not.toBeNull()
-    expect(calls('preset.save')).toEqual([])
   })
 })
 

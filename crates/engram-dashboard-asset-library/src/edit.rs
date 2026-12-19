@@ -152,18 +152,40 @@ pub enum RemoveEntries {
     Folders(Vec<String>),
 }
 
-/// The lists a `save` writes or a `check` judges.
+/// The lists a `save` writes or a `check` judges. Each `None` = that list is left as it is, the entries the reader could
+/// not model included — a caller that knows no hooks cannot wipe them, and an editor sends only the lists it changed.
+// ADR-0420
+// ADR-0523
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresetDraft {
-    pub presets: Vec<NewItem>,
-    pub instructions: Vec<NewItem>,
-    pub skills: Vec<NewItem>,
-    /// `None` = the hook list is left as it is — a caller that knows no hooks cannot wipe them.
-    // ADR-0420
+    pub presets: Option<Vec<NewItem>>,
+    pub instructions: Option<Vec<NewItem>>,
+    pub skills: Option<Vec<NewItem>>,
     pub hooks: Option<Vec<NewItem>>,
-    pub settings: Vec<NewItem>,
-    /// `None` = the folder list is left as it is.
+    pub settings: Option<Vec<NewItem>>,
     pub folders: Option<Vec<String>>,
+}
+
+impl PresetDraft {
+    /// The item list of `list` the draft carries; `None` = left as it is (also for `Folders`, which holds no items).
+    fn items(&self, list: ListName) -> Option<&[NewItem]> {
+        match list {
+            ListName::Presets => self.presets.as_deref(),
+            ListName::Instructions => self.instructions.as_deref(),
+            ListName::Skills => self.skills.as_deref(),
+            ListName::Hooks => self.hooks.as_deref(),
+            ListName::Settings => self.settings.as_deref(),
+            ListName::Folders => None,
+        }
+    }
+
+    /// Whether the draft carries `list`.
+    fn carries(&self, list: ListName) -> bool {
+        match list {
+            ListName::Folders => self.folders.is_some(),
+            _ => self.items(list).is_some(),
+        }
+    }
 }
 
 /// The `preset.get` view.
@@ -736,13 +758,13 @@ impl LibraryService {
         })
     }
 
-    /// Replaces the item lists of `preset` (its hooks and its folders only when the draft carries them) with `draft`,
-    /// all or nothing: any mismatch refuses the whole save `InvalidArgument` · [`PRESET_SAVE_REFUSED`] listing every
-    /// one — not a reference, an unknown or unallowed tag, a built-in in `presets`, one target twice in a list
-    /// ([`ITEM_DUPLICATE`]), an item of another kind, a preset that would close a cycle, a relative folder, two folders
-    /// equal after normalization. A missing item or folder and a cmd-unsafe folder are legal. Each list the save
-    /// supplies is replaced whole — the entries the reader could not model go too; an omitted `hooks` or `folders`
-    /// stays as it is (ADR-0420). A kept item keeps its entry (its other keys survive a respelling); folders are stored
+    /// Replaces each list of `preset` the draft carries with the draft's, all or nothing: any mismatch refuses the whole
+    /// save `InvalidArgument` · [`PRESET_SAVE_REFUSED`] listing every one — not a reference, an unknown or unallowed tag,
+    /// a built-in in `presets`, one target twice in a list ([`ITEM_DUPLICATE`]), an item of another kind, a preset that
+    /// would close a cycle, a relative folder, two folders equal after normalization. A missing item or folder and a
+    /// cmd-unsafe folder are legal. A list the draft omits stays as it is; in a list it carries, each entry the reader
+    /// could not model stays at its original index, the draft's entries fill the other places, and one past the new end
+    /// goes to the end (ADR-0523). A kept item keeps its entry (its other keys survive a respelling); folders are stored
     /// normalized; keys outside the lists are never touched. A `base_rev` other than the `rev` of the bytes read inside
     /// the change refuses `Conflict` · [`REV_MISMATCH`]. Plus the refusals every edit can answer (module header).
     pub fn preset_save(
@@ -788,21 +810,16 @@ impl LibraryService {
         preset: &LibPath,
         draft: &PresetDraft,
     ) -> Result<CheckAnswer, LibraryRefusal> {
-        let drafted = [
-            &draft.presets,
-            &draft.instructions,
-            &draft.skills,
-            &draft.settings,
-        ]
-        .into_iter()
-        .chain(&draft.hooks)
-        .flatten()
-        .any(|item| matches!(AssetRef::parse(&item.path), Ok(AssetRef::Library(_))));
+        let drafted = ITEM_LISTS
+            .into_iter()
+            .filter_map(|list| draft.items(list))
+            .flatten()
+            .any(|item| matches!(AssetRef::parse(&item.path), Ok(AssetRef::Library(_))));
         if drafted {
             self.first_scan_join()
                 .map_err(LibraryRefusal::unavailable)?;
-        } else if draft.folders.is_none() || draft.hooks.is_none() {
-            // The file's folder or hook list is read from the catalog: wait out a pending first scan. Its failure is
+        } else if !ListName::ALL.into_iter().all(|list| draft.carries(list)) {
+            // A list the draft omits is read from the catalog: wait out a pending first scan. Its failure is
             //   not this draft's answer — a built-in-only draft answers without the library (the kept lists are then
             //   empty). Redundant today: `refuse_unusable_mount` below walks a mount not yet seen again, which joins
             //   the first scan — a change there must keep a real wait here.
@@ -823,15 +840,17 @@ impl LibraryService {
                 _ => None,
             };
             let (lists, refused) = self.draft_lists(draft, current, preset, &lookup);
-            // ADR-0420: the file's hooks the draft keeps are listed library items too.
-            let kept_lib = draft.hooks.is_none()
-                && lists
-                    .hooks
-                    .iter()
-                    .any(|item| matches!(item.target, AssetRef::Library(_)));
+            // ADR-0420 · ADR-0523: the file's entries in a list the draft omits are listed library items too.
+            let kept_lib = ITEM_LISTS.into_iter().any(|list| {
+                !draft.carries(list)
+                    && lists_ref(&lists, list)
+                        .iter()
+                        .any(|item| matches!(item.target, AssetRef::Library(_)))
+            });
             // ADR-0358: the save writes a kept entry from its original node, so what the reader found wrong in that node
             //   stays (a tag in `presets` / `settings` is kept as written) — the check shows the same line problems: those
-            //   of each kept entry, and the whole folder or hook list's when the draft leaves it as it is (ADR-0420).
+            //   of each kept entry, every entry of a list the draft omits among them, and of every entry the reader could
+            //   not model, which a save never drops (ADR-0523).
             let kept: HashSet<(&str, u64)> = ITEM_LISTS
                 .into_iter()
                 .flat_map(|list| {
@@ -844,6 +863,12 @@ impl LibraryService {
                         .origin
                         .map(|origin| (ListName::Folders.key(), origin.index))
                 }))
+                .chain(
+                    current
+                        .into_iter()
+                        .flat_map(|doc| &doc.unmodeled)
+                        .map(|entry| (entry.list.key(), entry.index)),
+                )
                 .map(|(list, index)| (list, u64::from(index)))
                 .collect();
             let line_problems: Vec<Reason> = current
@@ -852,13 +877,9 @@ impl LibraryService {
                         .iter()
                         .filter(|problem| {
                             let list = problem.args["list"].as_str().unwrap_or_default();
-                            let whole = (list == ListName::Folders.key()
-                                && draft.folders.is_none())
-                                || (list == ListName::Hooks.key() && draft.hooks.is_none());
-                            whole
-                                || problem.args["index"]
-                                    .as_u64()
-                                    .is_some_and(|index| kept.contains(&(list, index)))
+                            problem.args["index"]
+                                .as_u64()
+                                .is_some_and(|index| kept.contains(&(list, index)))
                         })
                         .cloned()
                         .collect()
@@ -1412,8 +1433,8 @@ impl LibraryService {
 
     /// The lists `draft` makes over `doc` (the file as read; `None` = none known) and every mismatch, the mismatched
     /// entries left out. A kept item takes the origin of the first unused entry of its list with its key; a folder the
-    /// origin of the first unused entry with its normalized key, and is written normalized. Draft hooks or folders
-    /// omitted = `doc`'s hooks or folders as they are, unmodeled entries included (ADR-0420).
+    /// origin of the first unused entry with its normalized key, and is written normalized. A list the draft omits =
+    /// `doc`'s list as it is (ADR-0420 · ADR-0523); the unmodeled entries of a list it carries keep their index.
     fn draft_lists(
         &self,
         draft: &PresetDraft,
@@ -1424,18 +1445,11 @@ impl LibraryService {
         let mut refused = Vec::new();
         let mut lists = PresetLists::default();
         for list in ITEM_LISTS {
-            let given = match list {
-                ListName::Presets => &draft.presets,
-                ListName::Instructions => &draft.instructions,
-                ListName::Skills => &draft.skills,
-                ListName::Hooks => match &draft.hooks {
-                    Some(hooks) => hooks,
-                    None => {
-                        lists.hooks = doc.map(|doc| doc.hooks.clone()).unwrap_or_default();
-                        continue;
-                    }
-                },
-                _ => &draft.settings,
+            let Some(given) = draft.items(list) else {
+                *list_mut(&mut lists, list) = doc
+                    .map(|doc| doc_list(doc, list).to_vec())
+                    .unwrap_or_default();
+                continue;
             };
             let original: &[PresetItem] = doc.map_or(&[], |doc| doc_list(doc, list));
             let mut used = HashSet::new();
@@ -1478,20 +1492,11 @@ impl LibraryService {
             }
             *list_mut(&mut lists, list) = kept;
         }
-        // ADR-0338: a supplied list replaces the file's whole list — the entries the reader could not model too.
-        lists.drop_unmodeled = doc
-            .map(|doc| {
-                doc.unmodeled
-                    .iter()
-                    .filter(|entry| match entry.list {
-                        ListName::Folders => draft.folders.is_some(),
-                        ListName::Hooks => draft.hooks.is_some(),
-                        _ => true,
-                    })
-                    .map(|entry| (entry.list, entry.index))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // ADR-0523
+        lists.unmodeled_at_index = ListName::ALL
+            .into_iter()
+            .filter(|&list| draft.carries(list))
+            .collect();
         lists.folders = match &draft.folders {
             None => doc.map(|doc| as_read(doc).folders).unwrap_or_default(),
             Some(given) => {
@@ -1887,12 +1892,13 @@ pub(crate) fn as_read(doc: &PresetDoc) -> PresetLists {
                 origin: folder.origin,
             })
             .collect(),
-        drop_unmodeled: Vec::new(),
+        unmodeled_at_index: Vec::new(),
     }
 }
 
 /// Whether `a` and `b` write the same lists: per item its spelling, tag and origin (not its line), per folder its
-/// path and origin, and the dropped unmodeled entries.
+/// path and origin. Where the unmodeled entries go is left out: with the same entries both placements give the file's
+/// order.
 fn same_lists(a: &PresetLists, b: &PresetLists) -> bool {
     let items =
         |list: &[PresetItem]| -> Vec<(String, Option<String>, Option<crate::path::ItemOrigin>)> {
@@ -1904,7 +1910,6 @@ fn same_lists(a: &PresetLists, b: &PresetLists) -> bool {
         .into_iter()
         .all(|list| items(lists_ref(a, list)) == items(lists_ref(b, list)))
         && a.folders == b.folders
-        && a.drop_unmodeled == b.drop_unmodeled
 }
 
 pub(crate) fn doc_list(doc: &PresetDoc, list: ListName) -> &[PresetItem] {
@@ -2603,6 +2608,17 @@ mod tests {
         }
     }
 
+    /// A draft sending the four item lists empty and leaving hooks and folders as they are; a test fills in what it sends.
+    fn sent_lists() -> PresetDraft {
+        PresetDraft {
+            presets: Some(Vec::new()),
+            instructions: Some(Vec::new()),
+            skills: Some(Vec::new()),
+            settings: Some(Vec::new()),
+            ..PresetDraft::default()
+        }
+    }
+
     fn items(paths: &[&str]) -> AddEntries {
         AddEntries::Items(paths.iter().map(|path| item(path)).collect())
     }
@@ -2753,16 +2769,16 @@ mod tests {
         ));
         assert_eq!(code(&added), (RefusalClass::NotFound, NOT_FOUND));
         let builtin_only = PresetDraft {
-            instructions: vec![item("built-in/priming")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("built-in/priming")]),
+            ..sent_lists()
         };
         assert!(w
             .svc
             .preset_check(&lp("library/P.yaml"), &builtin_only)
             .is_ok());
         let library_draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let checked = w
             .svc
@@ -3086,20 +3102,20 @@ mod tests {
         let f1 = w.folder("f1");
         let sep = std::path::MAIN_SEPARATOR;
         let draft = PresetDraft {
-            presets: vec![
+            presets: Some(vec![
                 item("built-in/default"),
                 item("library/Q.yaml"),
                 tagged("library/P2.yaml", "claude"),
-            ],
-            instructions: vec![
+            ]),
+            instructions: Some(vec![
                 item("library/a//b"),
                 item("library/rules/a.md"),
                 tagged("library/rules/a.md", "codex"),
                 tagged("library/rules/b.md", "nobody"),
-            ],
-            skills: vec![item("library/rules/a.md")],
+            ]),
+            skills: Some(vec![item("library/rules/a.md")]),
             hooks: Some(vec![item("library/rules/a.md")]),
-            settings: Vec::new(),
+            settings: Some(Vec::new()),
             folders: Some(vec!["rel/x".to_owned(), f1.clone(), format!("{f1}{sep}")]),
         };
         let before = w.bytes("P.yaml");
@@ -3147,9 +3163,9 @@ mod tests {
         );
         let gone = w.base.join("gone").to_string_lossy().into_owned();
         let draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md"), item("library/gone.md")],
+            instructions: Some(vec![item("library/rules/a.md"), item("library/gone.md")]),
             folders: Some(vec![gone]),
-            ..PresetDraft::default()
+            ..sent_lists()
         };
         let view = w
             .svc
@@ -3180,8 +3196,8 @@ mod tests {
             "instructions:\n- path: library/rules/a.md\n  note: keep me\n",
         );
         let draft = PresetDraft {
-            instructions: vec![item("library/Rules/A.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/Rules/A.md")]),
+            ..sent_lists()
         };
         w.svc
             .preset_save(&lp("library/P.yaml"), &draft, None, None)
@@ -3198,8 +3214,8 @@ mod tests {
         let w = World::new();
         library(&w, "");
         let draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let stale = refused(
             w.svc
@@ -3233,8 +3249,8 @@ mod tests {
         assert!(!w.lib("P.yaml").exists());
         fs::remove_dir_all(w.lib("team")).unwrap();
         let draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let parent_gone =
             refused(
@@ -3394,12 +3410,12 @@ mod tests {
         svc.preset_reorder(&p, ListName::Instructions, &order, &view.rev, None)
             .unwrap();
         let draft = PresetDraft {
-            instructions: vec![
+            instructions: Some(vec![
                 tagged("library/rules/a.md", "codex"),
                 item("library/rules/b.md"),
-            ],
+            ]),
             folders: Some(vec![f1]),
-            ..PresetDraft::default()
+            ..sent_lists()
         };
         let after = svc.preset_save(&p, &draft, Some(&view.rev), None).unwrap();
         assert_eq!(w.writes(), 0);
@@ -3696,9 +3712,9 @@ mod tests {
         library(&w, "instructions:\n- library/rules/a.md\n");
         let view = w.view("library/P.yaml");
         let draft = PresetDraft {
-            instructions: vec![item("library/gone.md")],
-            skills: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/gone.md")]),
+            skills: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
         let mismatch = checked
@@ -3787,37 +3803,147 @@ mod tests {
         assert_eq!(folder_paths(&added.view), [f.as_str()]);
     }
 
+    // ADR-0523 decision 2: in a list the save supplies, an unmodeled entry stays at its original index and the draft's
+    //   entries fill the other places; an omitted list stays as it is.
     #[test]
-    fn save_replaces_each_supplied_list_whole_unmodeled_entries_included() {
+    fn save_keeps_each_unmodeled_entry_of_a_supplied_list_at_its_index() {
         let w = World::new();
         library(
             &w,
-            "instructions:\n- library/42\n- library/rules/a.md\nfolders:\n- {a: b}\n",
+            "instructions:\n- library/rules/a.md\n- 42\n- library/rules/b.md\nfolders:\n- {a: b}\n",
         );
         let draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![
+                item("library/rules/c.md"),
+                item("library/rules/b.md"),
+                item("library/rules/a.md"),
+            ]),
+            ..sent_lists()
         };
         w.svc
             .preset_save(&lp("library/P.yaml"), &draft, None, None)
             .unwrap();
         let text = w.text("P.yaml");
-        assert!(!text.contains("42"), "{text}");
         assert!(
-            text.contains("a: b"),
+            text.contains("instructions:\n- library/rules/c.md\n- 42\n- library/rules/b.md\n- library/rules/a.md\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("folders:\n- a: b\n"),
             "an omitted list stays as it is: {text}"
         );
-        w.put("E.yaml", &preset("instructions:\n- library/42\n"));
-        let writes = w.writes();
+    }
+
+    // ADR-0523 decision 2: an unmodeled entry whose index is past the new end goes to the end, in original order.
+    #[test]
+    fn save_moves_unmodeled_entries_past_the_new_end_to_the_end_in_original_order() {
+        let w = World::new();
+        library(
+            &w,
+            "instructions:\n- library/rules/a.md\n- library/rules/b.md\n- 42\n- library/rules/c.md\n- 43\n",
+        );
+        let draft = PresetDraft {
+            instructions: Some(vec![item("library/rules/c.md")]),
+            ..sent_lists()
+        };
         w.svc
-            .preset_save(&lp("library/E.yaml"), &PresetDraft::default(), None, None)
+            .preset_save(&lp("library/P.yaml"), &draft, None, None)
+            .unwrap();
+        assert!(
+            w.text("P.yaml")
+                .contains("instructions:\n- library/rules/c.md\n- 42\n- 43\n"),
+            "{}",
+            w.text("P.yaml")
+        );
+    }
+
+    // ADR-0523 decision 1: a save that omits every list, or sends a list holding only unmodeled entries empty, writes
+    //   nothing — the entries stay.
+    #[test]
+    fn a_save_that_changes_no_modeled_entry_writes_nothing_and_keeps_unmodeled_entries() {
+        let w = World::new();
+        library(&w, "instructions:\n- 42\n");
+        let before = w.bytes("P.yaml");
+        let writes = w.writes();
+        for draft in [PresetDraft::default(), sent_lists()] {
+            w.svc
+                .preset_save(&lp("library/P.yaml"), &draft, None, None)
+                .unwrap();
+        }
+        assert_eq!(w.writes(), writes);
+        assert_eq!(w.bytes("P.yaml"), before);
+    }
+
+    // ADR-0523 consequences: add, remove and reorder keep an unmodeled entry too — after the nearest original entry before
+    //   it that is still listed (at the head when none is).
+    #[test]
+    fn add_remove_and_reorder_keep_an_unmodeled_entry_on_its_anchor() {
+        let w = World::new();
+        library(
+            &w,
+            "instructions:\n- library/rules/a.md\n- 42\n- library/rules/b.md\n",
+        );
+        let p = lp("library/P.yaml");
+        w.svc
+            .preset_add(
+                &p,
+                &items(&["library/rules/c.md"]),
+                Some("library/rules/a.md"),
+                None,
+            )
+            .unwrap();
+        assert!(
+            w.text("P.yaml").contains("instructions:\n- library/rules/a.md\n- 42\n- library/rules/c.md\n- library/rules/b.md\n"),
+            "{}",
+            w.text("P.yaml")
+        );
+        let view = w
+            .svc
+            .preset_remove(
+                &p,
+                &RemoveEntries::Items(strings(&["library/rules/c.md"])),
+                None,
+            )
+            .unwrap();
+        assert!(
+            w.text("P.yaml")
+                .contains("instructions:\n- library/rules/a.md\n- 42\n- library/rules/b.md\n"),
+            "{}",
+            w.text("P.yaml")
+        );
+        let order = strings(&["library/rules/b.md", "library/rules/a.md"]);
+        w.svc
+            .preset_reorder(&p, ListName::Instructions, &order, &view.rev, None)
+            .unwrap();
+        assert!(
+            w.text("P.yaml")
+                .contains("instructions:\n- library/rules/b.md\n- library/rules/a.md\n- 42\n"),
+            "{}",
+            w.text("P.yaml")
+        );
+    }
+
+    // ADR-0523 decision 1: a list the save omits keeps its bytes — its unmodeled entries and the other keys of its maps
+    //   included — while a supplied list changes beside it.
+    #[test]
+    fn an_omitted_list_keeps_its_bytes_through_a_save_of_another_list() {
+        let w = World::new();
+        let skills = "skills:\n- library/skills/s\n- 42\n- path: library/skills/s2\n  note: keep\n";
+        library(
+            &w,
+            &format!("instructions:\n- library/rules/a.md\n{skills}"),
+        );
+        let draft = PresetDraft {
+            instructions: Some(vec![item("library/rules/b.md")]),
+            ..PresetDraft::default()
+        };
+        w.svc
+            .preset_save(&lp("library/P.yaml"), &draft, None, None)
             .unwrap();
         assert_eq!(
-            w.writes(),
-            writes + 1,
-            "dropping an unmodeled entry is a change"
+            w.text("P.yaml"),
+            preset(&format!("instructions:\n- library/rules/b.md\n{skills}"))
         );
-        assert!(!w.text("E.yaml").contains("42"));
     }
 
     #[test]
@@ -3825,8 +3951,8 @@ mod tests {
         let w = World::new();
         library(&w, "folders:\n- rel/x\n");
         let draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
         let relative = checked
@@ -3924,8 +4050,8 @@ mod tests {
         let f1 = w.folder("f1");
         w.put("P.yaml", &preset(&format!("folders:\n- '{f1}'\n")));
         let draft = PresetDraft {
-            instructions: vec![item("built-in/priming")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("built-in/priming")]),
+            ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
         let shown: Vec<&str> = checked
@@ -3945,9 +4071,9 @@ mod tests {
         w.put("h/hooks.json", r#"{"hooks": []}"#);
         w.put("P.yaml", &preset("hooks:\n- library/h\n"));
         let draft = PresetDraft {
-            instructions: vec![item("built-in/priming")],
+            instructions: Some(vec![item("built-in/priming")]),
             folders: Some(Vec::new()),
-            ..PresetDraft::default()
+            ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
         let broken: Vec<(&str, &str)> = checked
@@ -3968,10 +4094,11 @@ mod tests {
         );
     }
 
-    // ADR-0420 · ADR-0338: a hook entry the reader could not model (an unknown backend tag) stays through a save that
-    //   omits the hooks, and a check that omits them shows its line problem; a save that gives hooks replaces it.
+    // ADR-0420 · ADR-0523: a hook entry the reader could not model (an unknown backend tag) stays through a save that
+    //   omits the hooks, and a check that omits them shows its line problem; a save that gives hooks keeps it too.
     #[test]
-    fn an_unmodeled_hook_entry_stays_through_a_save_that_omits_the_hooks_and_shows_in_its_check() {
+    fn an_unmodeled_hook_entry_stays_through_a_save_that_omits_or_gives_the_hooks_and_shows_in_its_check(
+    ) {
         let w = World::new();
         library(
             &w,
@@ -3979,8 +4106,8 @@ mod tests {
         );
         w.put("h/hooks.json", r#"{"hooks": {}}"#);
         let omitted = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &omitted).unwrap();
         let unknown_tag: Vec<&Value> = checked
@@ -4007,14 +4134,18 @@ mod tests {
         assert!(text.contains("library/rules/a.md"), "{text}");
 
         let given = PresetDraft {
-            hooks: Some(vec![item("library/h")]),
+            hooks: Some(Vec::new()),
             ..omitted
         };
         w.svc
             .preset_save(&lp("library/P.yaml"), &given, None, None)
             .unwrap();
         let text = w.text("P.yaml");
-        assert!(!text.contains("fakebe"), "{text}");
+        assert!(
+            text.contains("hooks:\n- path: library/h\n  backend: fakebe\n"),
+            "{text}"
+        );
+        assert!(!text.contains("- library/h\n"), "{text}");
     }
 
     #[test]
@@ -4050,8 +4181,8 @@ mod tests {
         let f1 = w.folder("f1");
         library(&w, &format!("folders:\n- '{f1}'\n"));
         let draft = PresetDraft {
-            instructions: vec![item("library/rules/a.md")],
-            ..PresetDraft::default()
+            instructions: Some(vec![item("library/rules/a.md")]),
+            ..sent_lists()
         };
         let view = w
             .svc
@@ -4207,8 +4338,8 @@ mod tests {
         let w = World::new();
         library(&w, "settings:\n- path: library/S.yaml\n  backend: codex\n");
         let draft = PresetDraft {
-            settings: vec![item("library/S.yaml")],
-            ..PresetDraft::default()
+            settings: Some(vec![item("library/S.yaml")]),
+            ..sent_lists()
         };
         let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
         assert!(checked.problems.iter().any(|problem| matches!(

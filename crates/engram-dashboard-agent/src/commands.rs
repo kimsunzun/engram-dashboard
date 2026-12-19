@@ -1964,21 +1964,22 @@ declare_commands! {
 
     /// Judges a draft of the preset's lists as `preset.save` would, without writing: the folders it would list, the
     /// conflicts and problems a launch of it would meet, and `save_refuses` = a save of this draft would be refused
-    /// (each mismatch is a `broken` problem with `args` `{path, list}`). `folders` or `hooks` omitted = the file's
-    /// folders or hooks stay, judged as they are.
+    /// (each mismatch is a `broken` problem with `args` `{path, list}`). A list omitted = the file's list stays, judged
+    /// as it is.
     /// CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read) · `mount-read-only` (a
     /// path in the built-in mount `built-in`).
     #[effect(Read)]
     #[since(9)]
     "preset.check" => args PresetCheckArgs {
         path: String,
-        presets: Vec<PresetEntryArg>,
-        instructions: Vec<PresetEntryArg>,
-        skills: Vec<PresetEntryArg>,
-        /// Omitted = the file's hooks stay.
+        /// Each list omitted = the file's list stays as it is.
         // ADR-0420
+        // ADR-0523
+        presets: Option<Vec<PresetEntryArg>>,
+        instructions: Option<Vec<PresetEntryArg>>,
+        skills: Option<Vec<PresetEntryArg>>,
         hooks: Option<Vec<PresetEntryArg>>,
-        settings: Vec<PresetEntryArg>,
+        settings: Option<Vec<PresetEntryArg>>,
         folders: Option<Vec<String>>,
     } -> ok PresetCheckOk {
         save_refuses: bool,
@@ -2090,23 +2091,25 @@ declare_commands! {
         view: PresetView,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Replaces the four lists (and `hooks` and `folders`, when given — omitted = they stay) with the draft, all or
-    /// nothing: any mismatch (not a path, an unknown backend word, one item twice in a list, an item of another kind, a cycle, a
-    /// relative folder …) refuses the whole save, INVALID_ARGUMENT `preset-save-refused` listing each. A missing item
-    /// is allowed. `base_rev` (optional) = the `rev` you read; CONFLICT `rev-mismatch` = the file changed since.
+    /// Replaces each list given with the draft's, all or nothing; a list omitted stays as it is. In a list given, an
+    /// entry the reader cannot model stays at its index, the given entries fill the other places, and one past the new
+    /// end goes to the end. Any mismatch (not a path, an unknown backend word, one item twice in a list, an item of
+    /// another kind, a cycle, a relative folder …) refuses the whole save, INVALID_ARGUMENT `preset-save-refused`
+    /// listing each. A missing item is allowed. `base_rev` (optional) = the `rev` you read; CONFLICT `rev-mismatch` = the file changed since.
     /// NOT_FOUND `not-found`; CONFLICT `library-unavailable` · `mount-read-only` · `root-generation-stale` ·
     /// `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
     "preset.save" => args PresetSaveArgs {
         path: String,
-        presets: Vec<PresetEntryArg>,
-        instructions: Vec<PresetEntryArg>,
-        skills: Vec<PresetEntryArg>,
-        /// Omitted = the file's hooks stay.
+        /// Each list omitted = the file's list stays as it is.
         // ADR-0420
+        // ADR-0523
+        presets: Option<Vec<PresetEntryArg>>,
+        instructions: Option<Vec<PresetEntryArg>>,
+        skills: Option<Vec<PresetEntryArg>>,
         hooks: Option<Vec<PresetEntryArg>>,
-        settings: Vec<PresetEntryArg>,
+        settings: Option<Vec<PresetEntryArg>>,
         folders: Option<Vec<String>>,
         base_rev: Option<String>,
         /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.

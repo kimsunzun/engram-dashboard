@@ -153,17 +153,17 @@ pub enum PresetEntries {
     Folders(Vec<String>),
 }
 
-/// A draft of a preset's lists (`preset.save` · `preset.check`), spellings as typed.
+/// A draft of a preset's lists (`preset.save` · `preset.check`), spellings as typed. Each `None` = the file's list
+/// stays as it is.
+// ADR-0420
+// ADR-0523
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetDraftInput {
-    pub presets: Vec<PresetEntryArg>,
-    pub instructions: Vec<PresetEntryArg>,
-    pub skills: Vec<PresetEntryArg>,
-    /// `None` = the file's hook list stays as it is.
-    // ADR-0420
+    pub presets: Option<Vec<PresetEntryArg>>,
+    pub instructions: Option<Vec<PresetEntryArg>>,
+    pub skills: Option<Vec<PresetEntryArg>>,
     pub hooks: Option<Vec<PresetEntryArg>>,
-    pub settings: Vec<PresetEntryArg>,
-    /// `None` = the file's folder list stays as it is.
+    pub settings: Option<Vec<PresetEntryArg>>,
     pub folders: Option<Vec<String>>,
 }
 
@@ -4081,6 +4081,20 @@ mod tests {
                         "skills": [], "hooks": null, "settings": [], "folders": null,
                     },
                     "base_rev": "r1", "root_generation": 4,
+                }),
+            ),
+            (
+                "preset.save",
+                json!({ "path": "p.yaml", "skills": [{ "path": "s1" }] }),
+                preset_view(),
+                "preset_save",
+                json!({
+                    "path": "p.yaml",
+                    "draft": {
+                        "presets": null, "instructions": null, "skills": [{ "path": "s1", "backend": null }],
+                        "hooks": null, "settings": null, "folders": null,
+                    },
+                    "base_rev": null, "root_generation": null,
                 }),
             ),
             (
