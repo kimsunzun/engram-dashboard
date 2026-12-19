@@ -19,6 +19,7 @@ import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { resetAgentPresetsCollapseForTest } from '../../slots/agent-presets/agentPresetsCollapse'
 import type { AgentTargetEdits } from './AgentTargetEditor'
+import { selectionFills } from '../../styles/testing/selectionFills'
 import editorRowCss from './editorRow.css?raw'
 import PresetEditor from './PresetEditor'
 
@@ -133,16 +134,14 @@ describe('AgentTargetEditor — the edits a host turns on', () => {
   })
 
   it('the selected row is drawn active only while a row of this editor holds the focus (editorRow.css · C11 · R10)', async () => {
-    const activeRule = [...editorRowCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)].find(m =>
-      m[2].includes('var(--row-selected-bg)'),
-    )!
+    const { active } = selectionFills(editorRowCss)
     await mount({ detach: true })
     fireEvent.click(row('b.yaml'))
-    expect(row('b.yaml').matches(activeRule[1].trim())).toBe(false)
+    expect(row('b.yaml').matches(active)).toBe(false)
     act(() => row('a.yaml').focus())
-    expect(row('b.yaml').matches(activeRule[1].trim())).toBe(true)
+    expect(row('b.yaml').matches(active)).toBe(true)
     act(() => screen.getByRole('button', { name: /Graph/ }).focus())
-    expect(row('b.yaml').matches(activeRule[1].trim())).toBe(false)
+    expect(row('b.yaml').matches(active)).toBe(false)
   })
 
   it('with no edits turned on: no ×, no ⋮⋮ and no head buttons', async () => {

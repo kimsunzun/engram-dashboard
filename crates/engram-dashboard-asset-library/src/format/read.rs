@@ -93,7 +93,8 @@ pub struct PresetDoc {
     pub settings: Vec<PresetItem>,
     /// Every string entry, also one whose path is not absolute (that one is a line problem too).
     pub folders: Vec<FolderRef>,
-    /// List entries the reader could not model — each is also a line problem. The writer keeps them.
+    /// List entries the reader could not model — each is also a line problem. The writer keeps them. In the order of
+    /// [`ListName::ALL`], index order inside each.
     pub unmodeled: Vec<Unmodeled>,
     /// Per-entry breakage that does not stop the read, in the order of [`ListName::ALL`], entry order inside each.
     pub line_problems: Vec<Reason>,

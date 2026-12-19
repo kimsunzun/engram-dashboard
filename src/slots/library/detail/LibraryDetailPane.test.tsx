@@ -22,9 +22,12 @@ import { __resetRegistryForTest, CommandFailure, register } from '../../../comma
 import type { FileTextRow, LibraryReadOk, LibraryStatusOk } from '../../../api/busTypes'
 import type { ViewStates } from '../../../../src-tauri/bindings/ViewStates'
 import type { LibraryActions } from '../libraryActions'
-import { clearLibraryQueriesForTest, LibraryQueryProvider, type LibraryQuery } from '../libraryQueries'
+import { classSpecificity, selectionFills } from '../../../styles/testing/selectionFills'
+import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider, type LibraryQuery } from '../libraryQueries'
 import { refreshLibraryViewStates, resetLibraryViewStoreForTest, type LibraryViewState } from '../libraryViewStore'
+import fileLinesCss from './fileLines.css?raw'
 import LibraryDetailPane, { ItemDetail } from './LibraryDetailPane'
+import detailPaneSource from './LibraryDetailPane.tsx?raw'
 import { KEEP_OLD_MS, READ_SETTLE_MS } from './useDetailRead'
 
 
@@ -611,15 +614,45 @@ describe('LibraryDetailPane — a skill and its files (PRD SD31)', () => {
     renderPane(view(['team/review'], ['skill']))
     await openToggles(['detail.files'])
     await advance(READ_SETTLE_MS)
+    const { active, inactive } = selectionFills(fileLinesCss)
+    expect(classSpecificity(active)).toBeGreaterThan(classSpecificity(inactive))
+    expect(detailPaneSource).toMatch(/^import '\.\/fileLines\.css'$/m)
+    const fileA = () => screen.getByRole('option', { name: 'refs/a.md' })
+    const look = () => ({ active: fileA().matches(active), inactive: fileA().matches(inactive) })
+    fireEvent.click(fileA())
+    await advance(0)
+    expect(look()).toEqual({ active: false, inactive: true })
+    act(() => screen.getByRole('option', { name: 'z.txt' }).focus())
+    expect(look()).toEqual({ active: true, inactive: true })
+    act(() => screen.getByRole('button', { name: 'Files 3' }).focus())
+    expect(look()).toEqual({ active: false, inactive: true })
+    expect(screen.getByRole('option', { name: 'z.txt' }).matches(inactive)).toBe(false)
+  })
+
+  // The fill is read from :focus-within: a focused row the list loses (renamed, then refreshed) does not leave it active.
+  it('the file shown goes back to the inactive fill when the focused file row is removed by a refresh (C11 · R10)', async () => {
+    skillDaemon()
+    renderPane(view(['team/review'], ['skill']))
+    await openToggles(['detail.files'])
+    await advance(READ_SETTLE_MS)
+    const { active, inactive } = selectionFills(fileLinesCss)
     const fileA = () => screen.getByRole('option', { name: 'refs/a.md' })
     fireEvent.click(fileA())
     await advance(0)
-    expect(fileA().style.background).toBe('var(--row-selected-inactive-bg)')
     act(() => screen.getByRole('option', { name: 'z.txt' }).focus())
-    expect(fileA().style.background).toBe('var(--row-selected-bg)')
-    act(() => screen.getByRole('button', { name: 'Files 3' }).focus())
-    expect(fileA().style.background).toBe('var(--row-selected-inactive-bg)')
-    expect(screen.getByRole('option', { name: 'z.txt' }).style.background).toBe('')
+    expect(fileA().matches(active)).toBe(true)
+    const answer = daemon.busCommand.getMockImplementation()!
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      const out = (await answer(name, args)) as { rows?: { path: string }[] }
+      return name === 'library.skillMembers' && out.rows ? { ...out, rows: out.rows.filter(r => r.path !== 'team/review/z.txt') } : out
+    })
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance(READ_SETTLE_MS)
+    expect(screen.queryByRole('option', { name: 'z.txt' })).toBeNull()
+    expect(fileA().getAttribute('aria-selected')).toBe('true')
+    expect({ active: fileA().matches(active), inactive: fileA().matches(inactive) }).toEqual({ active: false, inactive: true })
   })
 
   it('by keyboard: one tab stop, ↑ / ↓ move, Enter shows the file, Enter again or Ctrl+Enter opens it', async () => {

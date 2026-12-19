@@ -216,7 +216,7 @@ function PresetTargetEditor({
     [editing],
   )
   const { state: saveState, save, dismiss: dismissSaveFailure } = useSavePreset(request =>
-    setDraft(d => (d && d.instance === request.instance ? bound(markSaved(d, request.id), request.generation) : d)),
+    setDraft(d => (d && d.instance === request.instance ? bound(markSaved(d, request.id, request.args), request.generation) : d)),
   )
 
   const dirty = draft !== null && isDirty(draft)

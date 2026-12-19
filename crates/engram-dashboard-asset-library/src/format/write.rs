@@ -451,12 +451,16 @@ impl<'de> Visitor<'de> for ScanVisitor {
 fn replace_lists(entries: &mut Vec<(Node, Node)>, doc: &PresetDoc, lists: &PresetLists) {
     let kept = |list: ListName| -> KeptUnmodeled {
         KeptUnmodeled {
-            indices: doc
-                .unmodeled
-                .iter()
-                .filter(|entry| entry.list == list)
-                .map(|entry| entry.index)
-                .collect(),
+            indices: {
+                let mut indices: Vec<u32> = doc
+                    .unmodeled
+                    .iter()
+                    .filter(|entry| entry.list == list)
+                    .map(|entry| entry.index)
+                    .collect();
+                indices.sort_unstable();
+                indices
+            },
             at_index: lists.unmodeled_at_index.contains(&list),
         }
     };
@@ -1039,6 +1043,31 @@ mod tests {
         assert_eq!(
             write(UNMODELED, &lists),
             "kind: preset\nversion: 1\nskills:\n- 42\n- path: s3\n  backend: fakebe\n  x: 1\n"
+        );
+    }
+
+    // ADR-0523: the at-index placement sorts the unmodeled indices itself — it does not lean on the order they come in.
+    #[test]
+    fn placement_at_index_does_not_depend_on_the_order_of_the_unmodeled_entries() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        lists.skills.truncate(1);
+        let run = |doc: &PresetDoc| {
+            let mut tree = parse_tree(UNMODELED).unwrap();
+            let Node::Map(entries) = &mut tree else {
+                panic!("not a map")
+            };
+            replace_lists(entries, doc, &lists);
+            serialize(&tree).unwrap()
+        };
+        let read = doc(UNMODELED);
+        let mut reversed = read.clone();
+        reversed.unmodeled.reverse();
+        assert_eq!(run(&reversed), run(&read));
+        assert!(
+            run(&read).contains("skills:\n- s1\n- 42\n- path: s3\n"),
+            "{}",
+            run(&read)
         );
     }
 

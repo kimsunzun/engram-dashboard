@@ -14,7 +14,9 @@ import type { PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, CommandFailure, register } from '../../commands/registry'
 import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { classSpecificity, selectionFills } from '../../styles/testing/selectionFills'
 import editorRowCss from './editorRow.css?raw'
+import editorRowSource from './EditorRow.tsx?raw'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, ROW_FLASH_MS, validSelection, type PresetEditorProps } from './PresetEditor'
 
 const ROOT = 'team/p.yaml'
@@ -411,14 +413,13 @@ describe('PresetEditor — rows: nested presets, selection and the card slot', (
   })
 
   it('the selected row keeps the inactive fill (editorRow.css) until a row of its editor, or a control on one, holds the focus (C11 · R10)', async () => {
-    const rules = [...editorRowCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
-    const selectorsFilling = (fill: string) => rules.filter(m => m[2].includes(fill)).flatMap(m => m[1].split(',').map(s => s.trim()))
-    const active = selectorsFilling('var(--row-selected-bg)')
-    const inactive = selectorsFilling('var(--row-selected-inactive-bg)')
-    expect([active.length, inactive.length]).toEqual([1, 1])
+    const { active, inactive } = selectionFills(editorRowCss)
+    // Where both match, the active rule wins; and the row component loads the stylesheet.
+    expect(classSpecificity(active)).toBeGreaterThan(classSpecificity(inactive))
+    expect(editorRowSource).toMatch(/^import '\.\/editorRow\.css'$/m)
     await mount()
     fireEvent.click(row('rules.md'))
-    const look = () => ({ active: row('rules.md').matches(active[0]), inactive: row('rules.md').matches(inactive[0]) })
+    const look = () => ({ active: row('rules.md').matches(active), inactive: row('rules.md').matches(inactive) })
     expect(look()).toEqual({ active: false, inactive: true })
     act(() => row('rules.md').focus())
     expect(look()).toEqual({ active: true, inactive: true })
@@ -428,7 +429,7 @@ describe('PresetEditor — rows: nested presets, selection and the card slot', (
     expect(look().active).toBe(true)
     act(() => screen.getByRole('button', { name: 'Add to Skills' }).focus())
     expect(look()).toEqual({ active: false, inactive: true })
-    expect(row('alpha').matches(inactive[0])).toBe(false)
+    expect(row('alpha').matches(inactive)).toBe(false)
   })
 })
 
@@ -445,6 +446,19 @@ describe('PresetEditor — review round 1', () => {
     })
     await advance()
   }
+
+  // ADR-0523 d1: the LLM's preset.add under an unsaved edit of another list is not overwritten by Save.
+  it('an outside change to another list under an unsaved edit is not sent back by Save', async () => {
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
+    await outside({ ...ROOT_VIEW, instructions: [...ROOT_VIEW.instructions, { path: 'team/llm.md', line: 9 }] })
+    fireEvent.click(saveButton())
+    await advance()
+    const sent = calls('preset.save').map(([, a]) =>
+      Object.keys(a as object).filter(k => k !== 'path' && k !== 'root_generation'),
+    )
+    expect(sent).toEqual([['skills']])
+  })
 
   it('removing an instruction and saving leaves the unchanged hooks and folders out, so the file keeps what the daemon cannot model there (an unknown-tag hook)', async () => {
     await mount()

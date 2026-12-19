@@ -800,8 +800,8 @@ impl LibraryService {
     /// resolution's, then one `Broken` row per mismatch (`args` = `{path, list}`). A draft item has no file line, so its
     /// rows carry none. A draft listing a library item passes the first-scan entrance (its failure `Unavailable` ·
     /// `library-unavailable`); a built-in-only draft answers whatever the library is, after waiting out a pending first
-    /// scan when it keeps the file's folders or hooks. The file's hooks a draft keeps count as listed: one naming a
-    /// library item makes the resolution judge the mounts it reaches (a mount that cannot be read is its
+    /// scan when it keeps any list of the file (a list the draft omits). The file's lists a draft keeps count as listed: one
+    /// naming a library item makes the resolution judge the mounts it reaches (a mount that cannot be read is its
     /// `library-unavailable` row — ADR-0420). A preset whose mount cannot be read refuses `Unavailable` ·
     /// `library-unavailable` `{mount, message}` (walked again first), as `preset.get` does — its current lists would come
     /// from a stale catalog (ADR-0400 decision 6).
@@ -3923,10 +3923,11 @@ mod tests {
         );
     }
 
-    // ADR-0523 decision 1: a list the save omits keeps its bytes — its unmodeled entries and the other keys of its maps
+    // ADR-0523 decision 1: a list the save omits keeps its entries (unmodeled ones included); its formatting follows the
+    // whole-file rewrite (ADR-0358 — comments and flow style are not kept). This fixture is already in the writer's format, so its bytes stay the same — its unmodeled entries and the other keys of its maps
     //   included — while a supplied list changes beside it.
     #[test]
-    fn an_omitted_list_keeps_its_bytes_through_a_save_of_another_list() {
+    fn an_omitted_list_keeps_its_entries_through_a_save_of_another_list() {
         let w = World::new();
         let skills = "skills:\n- library/skills/s\n- 42\n- path: library/skills/s2\n  note: keep\n";
         library(
@@ -4109,20 +4110,23 @@ mod tests {
             instructions: Some(vec![item("library/rules/a.md")]),
             ..sent_lists()
         };
-        let checked = w.svc.preset_check(&lp("library/P.yaml"), &omitted).unwrap();
-        let unknown_tag: Vec<&Value> = checked
-            .problems
-            .iter()
-            .filter_map(|problem| match problem {
-                BlockReason::Missing { reason, .. }
-                | BlockReason::Broken { reason, .. }
-                | BlockReason::Conflict { reason, .. }
-                | BlockReason::LibraryUnavailable { reason } => Some(reason),
-            })
-            .filter(|reason| reason.code == BACKEND_TAG_UNKNOWN)
-            .map(|reason| &reason.args)
-            .collect();
-        assert_eq!(unknown_tag.len(), 1, "{:?}", checked.problems);
+        let unknown_tags = |draft: &PresetDraft| -> Vec<Value> {
+            let checked = w.svc.preset_check(&lp("library/P.yaml"), draft).unwrap();
+            checked
+                .problems
+                .iter()
+                .filter_map(|problem| match problem {
+                    BlockReason::Missing { reason, .. }
+                    | BlockReason::Broken { reason, .. }
+                    | BlockReason::Conflict { reason, .. }
+                    | BlockReason::LibraryUnavailable { reason } => Some(reason),
+                })
+                .filter(|reason| reason.code == BACKEND_TAG_UNKNOWN)
+                .map(|reason| reason.args.clone())
+                .collect()
+        };
+        let unknown_tag = unknown_tags(&omitted);
+        assert_eq!(unknown_tag.len(), 1, "{unknown_tag:?}");
         assert_eq!(unknown_tag[0]["list"], "hooks");
         assert_eq!(unknown_tag[0]["index"], 1);
 
@@ -4137,6 +4141,11 @@ mod tests {
             hooks: Some(Vec::new()),
             ..omitted
         };
+        // ADR-0523: a check that sends the hooks shows the unmodeled entry's line problem too — the save keeps that entry.
+        let unknown_tag = unknown_tags(&given);
+        assert_eq!(unknown_tag.len(), 1, "{unknown_tag:?}");
+        assert_eq!(unknown_tag[0]["list"], "hooks");
+        assert_eq!(unknown_tag[0]["index"], 1);
         w.svc
             .preset_save(&lp("library/P.yaml"), &given, None, None)
             .unwrap();

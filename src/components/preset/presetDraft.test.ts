@@ -94,7 +94,7 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
   it('the ● follows the saved snapshot: a save marks it, an undo past it brings the ● back, a redo to it clears it', () => {
     let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
     expect(isDirty(d)).toBe(true)
-    d = markSaved(d, currentId(d))
+    d = markSaved(d, currentId(d), checkArgs(d))
     expect(isDirty(d)).toBe(false)
     d = undo(d)
     expect(isDirty(d)).toBe(true)
@@ -105,21 +105,23 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
   it('a save whose snapshot is no longer shown (an edit came after it) keeps the ●; undoing back to that snapshot clears it', () => {
     let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
     const sent = currentId(d)
+    const sentArgs = checkArgs(d)
     d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
-    d = markSaved(d, sent)
+    d = markSaved(d, sent, sentArgs)
     expect(isDirty(d)).toBe(true)
     expect(isDirty(undo(d))).toBe(false)
   })
 
   it('an edit after an undo cuts the redo tail; a saved snapshot cut off leaves no clean point', () => {
     let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    d = markSaved(d, currentId(d))
+    const cutArgs = checkArgs(d)
+    d = markSaved(d, currentId(d), cutArgs)
     const cutId = currentId(d)
     d = applyEdit(undo(d), { type: 'remove', section: 'settings', index: 0 })
     expect(canRedo(d)).toBe(false)
     expect(isDirty(d)).toBe(true)
     expect(isDirty(undo(d))).toBe(true)
-    expect(isDirty(markSaved(undo(d), cutId))).toBe(true)
+    expect(isDirty(markSaved(undo(d), cutId, cutArgs))).toBe(true)
   })
 
   it('applyPathMap rewrites every snapshot, keeps the first place of a path, drops removed paths and re-keys the save target', () => {
@@ -137,14 +139,14 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
     // The saved snapshot (the first) is still the clean point — the reply rewrote the file the same way.
     expect(isDirty(undo(d))).toBe(false)
     // A save sent before the rewrite names an id the draft no longer has.
-    expect(markSaved(d, clean).savedId).toBeNull()
+    expect(markSaved(d, clean, { path: 'team/p.yaml' }).savedId).toBeNull()
   })
 
   it('loaded starts the draft, starts afresh when a clean draft meets other lists, keeps it when the same, keeps unsaved edits', () => {
     const first = loaded(null, 'p', lists())
     expect(currentLists(first)).toEqual(lists())
     const edited = applyEdit(first, { type: 'remove', section: 'presets', index: 0 })
-    const saved = markSaved(edited, currentId(edited))
+    const saved = markSaved(edited, currentId(edited), checkArgs(edited))
     expect(loaded(saved, 'p', currentLists(saved))).toBe(saved)
     const outside = loaded(saved, 'p', lists({ hooks: [e('team/h')] }))
     expect(paths(outside, 'hooks')).toEqual(['team/h'])
@@ -171,7 +173,7 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
     expect(isDirty(loaded(d, 'p', currentLists(d)))).toBe(false)
   })
 
-  it('a save or check sends only the lists that differ from the file, so the daemon leaves the others as they are (ADR-0523)', () => {
+  it('a save or check sends only the lists the person changed, so the daemon leaves the others as they are (ADR-0523)', () => {
     let d = createDraft('p', lists({ hooks: [e('team/h', 'claude')] }), 7 as unknown as bigint)
     expect(checkArgs(d)).toEqual({ path: 'p' })
     d = applyEdit(d, { type: 'remove', section: 'instructions', index: 0 })
@@ -185,9 +187,48 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
       hooks: [{ path: 'team/h', backend: null }],
       folders: [],
     })
-    // Undone back to the file's entries, a list is left out again.
-    d = applyEdit(d, { type: 'add', section: 'instructions', entries: [e('team/a.md')], after: null })
-    expect(Object.keys(checkArgs(d))).toContain('instructions')
+    // Undone back to its first entries, a list is left out again.
+    d = undo(undo(d))
+    expect(checkArgs(d)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }] })
+    d = undo(d)
+    expect(Object.keys(checkArgs(d))).not.toContain('instructions')
+    expect(checkArgs(d)).toEqual({ path: 'p' })
+  })
+
+  // ADR-0523 d1: a list changed outside this editor (the LLM's preset.add) under unsaved edits is not one the person changed.
+  it('a read that brings an outside change under unsaved edits does not make an untouched list look changed', () => {
+    let d = createDraft('p', lists())
+    d = applyEdit(d, { type: 'remove', section: 'skills', index: 0 })
+    d = loaded(d, 'p', lists({ instructions: [e('team/a.md'), e('team/b.md'), e('team/llm.md')] }))
+    expect(d.savedId).toBeNull()
+    expect(checkArgs(d)).toEqual({ path: 'p', skills: [] })
+    // Undone back to the start, nothing is the person's change; the outside instruction stays the file's.
+    expect(checkArgs(undo(d))).toEqual({ path: 'p' })
+  })
+
+  // ADR-0523 d1: a save answer that carries a newer list the save left out does not make that list look changed for the next save.
+  it('a save answer with a newer omitted list, while another edit is pending, leaves that list out of the next save', () => {
+    let d = createDraft('p', lists())
+    d = applyEdit(d, { type: 'remove', section: 'skills', index: 0 })
+    const sentId = currentId(d)
+    const sent = checkArgs(d)
+    d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
+    d = markSaved(d, sentId, sent)
+    d = loaded(d, 'p', lists({ skills: [], instructions: [e('team/llm.md')] }))
+    expect(checkArgs(d)).toEqual({ path: 'p', settings: [] })
+  })
+
+  // A save whose snapshot an edit after an undo cut off: the sent lists are on disk, so the base takes them.
+  it('a save of a snapshot no longer in the history measures the next edits from the lists it sent', () => {
+    let d = createDraft('p', lists())
+    d = applyEdit(d, { type: 'remove', section: 'skills', index: 0 })
+    const sentId = currentId(d)
+    const sent = checkArgs(d)
+    d = applyEdit(undo(d), { type: 'remove', section: 'settings', index: 0 })
+    d = markSaved(d, sentId, sent)
+    expect(d.savedId).toBeNull()
+    // The undo of the skills removal is a change against the file now, so it is sent.
+    expect(checkArgs(d)).toEqual({ path: 'p', skills: [{ path: 'team/review', backend: 'codex' }], settings: [] })
   })
 
   it('bound replaces the generation every time (null unbinds); loaded keeps it, also when a clean draft starts afresh', () => {
@@ -209,7 +250,7 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
 
   it('markSaved makes that snapshot the file; applyPathMap rewrites the file too', () => {
     let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    d = markSaved(d, currentId(d))
+    d = markSaved(d, currentId(d), checkArgs(d))
     expect(d.file).toEqual(currentLists(d))
     d = applyEdit(d, { type: 'applyPathMap', map: { 'team/a.md': 'team/z.md' } })
     expect(d.file.instructions.map(x => x.path)).toEqual(['team/z.md', 'team/b.md'])

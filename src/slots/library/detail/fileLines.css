@@ -1,0 +1,13 @@
+/* C11 · R10: the file shown keeps its mark when the focus leaves the file list, drawn with the inactive fill until a row of the list
+   holds the focus again. Read from the focus itself, so a focused row the list loses (a rename, a refresh) cannot leave the fill active.
+   `:has(:focus)`, not `:focus-within`: jsdom's selector engine keeps the first answer of a `:focus-within` compound (measured), and the
+   tests match these selectors. */
+
+.library-detail-file[aria-selected='true'] {
+  background: var(--row-selected-inactive-bg);
+  font-weight: var(--row-selected-font-weight);
+}
+
+.library-detail-files:has(:focus) .library-detail-file[aria-selected='true'] {
+  background: var(--row-selected-bg);
+}

@@ -35,6 +35,7 @@ import { failureWhy } from './detailWords'
 import { FileBody } from './FileBody'
 import { countsNeedListing, selectionCounts, type SelectionKind } from './selectionCounts'
 import { useDetailRead } from './useDetailRead'
+import './fileLines.css'
 
 /** A toggle's list shows this many rows, then scrolls (PRD R15 — the number is main's). */
 export const TOGGLE_VISIBLE_ROWS = 7
@@ -406,7 +407,6 @@ function FileLines({
   onOpen: (row: SkillMemberRow) => void
 }) {
   const [active, setActive] = useState(() => Math.max(0, rows.findIndex(row => row.path === chosen)))
-  const [listFocused, setListFocused] = useState(false)
   const activeIndex = Math.min(active, rows.length - 1)
   const optionRefs = useRef<(HTMLLIElement | null)[]>([])
   const focusAt = (i: number) => {
@@ -427,14 +427,7 @@ function FileLines({
   }
   return (
     <>
-      <ul
-        role="listbox"
-        aria-label={t('libraryDetail.filesPending')}
-        onFocus={() => setListFocused(true)}
-        onBlur={e => {
-          if (!e.currentTarget.contains(e.relatedTarget)) setListFocused(false)
-        }}
-      >
+      <ul role="listbox" aria-label={t('libraryDetail.filesPending')} className="library-detail-files">
         {rows.map((row, i) => (
           <li
             key={row.path}
@@ -444,18 +437,8 @@ function FileLines({
             role="option"
             tabIndex={i === activeIndex ? 0 : -1}
             aria-selected={row.path === chosen}
-            className="cursor-default truncate px-1 hover:bg-[var(--row-hover-bg)]"
-            style={{
-              height: TOGGLE_ROW_PX,
-              lineHeight: `${TOGGLE_ROW_PX}px`,
-              // C11 · R10: the file shown stays marked when the focus leaves the list, with the inactive fill.
-              ...(row.path === chosen
-                ? {
-                    background: listFocused ? 'var(--row-selected-bg)' : 'var(--row-selected-inactive-bg)',
-                    fontWeight: 'var(--row-selected-font-weight)',
-                  }
-                : {}),
-            }}
+            className="library-detail-file cursor-default truncate px-1 hover:bg-[var(--row-hover-bg)]"
+            style={{ height: TOGGLE_ROW_PX, lineHeight: `${TOGGLE_ROW_PX}px` }}
             onClick={() => {
               setActive(i)
               onChoose(row.path)

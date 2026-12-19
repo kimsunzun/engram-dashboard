@@ -129,8 +129,12 @@ pub use secret::Secret;
 ///   with a v12 daemon: it still hands out a token for that set, which the new screen no longer sends back, so the empty set is
 ///   never recorded and X → none → X does not show X again. No reader of v12 is kept (ADR-0398 — v12 never shipped).
 ///
+/// - v14: `preset.save` keeps the entries it cannot model and takes each list as optional (ADR-0523), and the editor no longer asks
+///   before a save. Silent with a v13 daemon: a save that sends a list holding such an entry drops it there with nothing loud, the
+///   confirm that used to warn being gone. (A save that omits a list is refused loudly by a v13 daemon — not the reason.)
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
