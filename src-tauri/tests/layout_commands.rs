@@ -1061,7 +1061,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
     // 37: `libraryView.setLock` · the library view row's `locked` · `slot.focusLast`'s `prefer_unlocked` (ADR-0524).
     // 38: `libraryView.reveal`'s `preset` · the `libraryView.setLock` summary names `path` with locked=true (ADR-0524).
-    assert_eq!(CATALOG_VERSION, 38);
+    // 39: `libraryView.reveal` declares CONFLICT `library-locked` (ADR-0524).
+    assert_eq!(CATALOG_VERSION, 39);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -10118,7 +10119,8 @@ async fn set_lock_takes_the_shown_preset_refuses_nothing_to_lock_and_guards_a_na
 }
 
 // ADR-0524: the "N unsaved" row's one step — a preset reveal picks an unlocked library first and unlocks the one it picks only when
-//   every other open editor is locked; a refused reveal keeps the lock.
+//   every other open editor is locked; a refused reveal keeps the lock. A numbered one into an editor locked on another preset while
+//   another open editor is unlocked is CONFLICT library-locked — it would select the path but not show it.
 #[tokio::test]
 async fn a_preset_reveal_picks_an_unlocked_library_and_unlocks_only_with_every_other_locked() {
     let (world, queue, receiver) = queued();
@@ -10221,6 +10223,40 @@ async fn a_preset_reveal_picks_an_unlocked_library_and_unlocks_only_with_every_o
         "team/Q.yaml",
         "a refused reveal keeps the lock"
     );
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLock",
+        json!({ "number": other, "locked": false }),
+    )
+    .await;
+    let before = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.get",
+        json!({ "number": picked }),
+    )
+    .await;
+    let error = refused(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "number": picked, "path": "team/R.yaml", "preset": true }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    let args = error.args().expect("the lock travels in args");
+    assert_eq!(args["code"], "library-locked");
+    assert_eq!(args["number"], picked);
+    assert_eq!(args["locked"], "team/Q.yaml");
+    let after = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.get",
+        json!({ "number": picked }),
+    )
+    .await;
+    assert_eq!(after["state"], before["state"], "nothing changed");
 }
 
 // The saved view state's size cap and the open-folder cap answer CONFLICT with the limit in args — and change nothing.

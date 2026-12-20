@@ -91,13 +91,15 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 //   `libraryView.select` summary names the ⇐ source anew (ADR-0524).
 // Generation 38: `libraryView.reveal` gains `preset` (show a preset in an unlocked editor in one step) and the `libraryView.setLock`
 //   summary names `path` with locked=true as INVALID_ARGUMENT (ADR-0524).
+// Generation 39: `libraryView.reveal` declares CONFLICT `library-locked` for `preset` into a numbered editor locked on another preset
+//   while another open editor is unlocked (ADR-0524).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 38;
+    catalog_version: 39;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -1173,7 +1175,8 @@ declare_commands! {
     /// area. number omitted = the library area focused last (any window), else the first number not open, opened in the first empty area of main's
     /// visible tab. preset (true) = path is a preset to show in its editor: the selection's kinds become [preset], number omitted picks an area whose
     /// editor is not locked first, and with every other open area's editor locked the chosen one is unlocked — in the same step, so a refused reveal
-    /// keeps the lock. Answer = number · reused (false = the area was opened now) · window · window_id · view_id · slot_id · pending · state · layout.
+    /// keeps the lock; with number whose editor is locked on another preset while another open editor is not, CONFLICT library-locked (args code ·
+    /// number · locked), nothing changed. Answer = number · reused (false = the area was opened now) · window · window_id · view_id · slot_id · pending · state · layout.
     /// Errors: INVALID_ARGUMENT for a malformed path · CONFLICT if the number is not open and no empty area is left (libraryView.open with an area first),
     /// if the open tree folders would pass their cap (args field · limit) or the saved view state its size cap (args bytes · limit_bytes), or if no UI is
     /// open (nothing changed — window.showAll opens it).
@@ -2917,6 +2920,9 @@ fn view_error(error: ViewRefused) -> CommandError {
             let mut args = serde_json::Map::new();
             args.insert("code".to_string(), code.into());
             CommandError::invalid_argument(text).with_args(args)
+        }
+        ViewRefused::Held { text, args } => {
+            CommandError::of(ErrorCode::Conflict, text).with_args(args)
         }
     }
 }

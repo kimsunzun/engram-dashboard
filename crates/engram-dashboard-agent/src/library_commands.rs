@@ -4502,7 +4502,8 @@ mod tests {
         }
     }
 
-    /// ADR-0524 d5: `candidates.paths` holds at most a selection's 512 paths — 512 reach the port, one more is refused before it.
+    /// ADR-0524 d5: `candidates.paths` holds at most a selection's 512 paths — 512 reach the port, 513 are refused before it. The
+    /// counts are the wire contract, written out rather than taken from the constant.
     #[test]
     fn preset_check_candidate_paths_stop_at_the_selection_cap() {
         let paths = |n: usize| (0..n).map(|i| format!("m/s{i}")).collect::<Vec<_>>();
@@ -4511,7 +4512,7 @@ mod tests {
         call(
             &table(Vec::new(), Arc::clone(&library)),
             "preset.check",
-            json!({ "path": "p.yaml", "candidates": { "paths": paths(MAX_CANDIDATE_PATHS) } }),
+            json!({ "path": "p.yaml", "candidates": { "paths": paths(512) } }),
         )
         .expect("at the cap");
         assert_eq!(library.calls().len(), 1);
@@ -4519,7 +4520,7 @@ mod tests {
         let err = call(
             &table(Vec::new(), Arc::clone(&library)),
             "preset.check",
-            json!({ "path": "p.yaml", "candidates": { "paths": paths(MAX_CANDIDATE_PATHS + 1) } }),
+            json!({ "path": "p.yaml", "candidates": { "paths": paths(513) } }),
         )
         .expect_err("over the cap");
         assert_eq!(err.code(), ErrorCode::InvalidArgument);

@@ -222,6 +222,49 @@ describe('PresetEditor — the lock', () => {
     expect(release.mock.calls).toEqual([[ROOT], [ROOT]])
     expect(screen.queryByText(/its lock could not be released/)).toBeNull()
   })
+
+  it("an older release's late failure does not bring the warning back after a newer one went through", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answer(`preset.get ${ROOT}`, new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } }))
+    let failFirst!: (e: Error) => void
+    const release = vi.fn(
+      (_path: string): Promise<void> =>
+        new Promise((_resolve, reject) => {
+          failFirst = reject
+        }),
+    )
+    await mount({ lock: { locked: true, toggle: async () => {}, release } })
+    expect(release).toHaveBeenCalledTimes(1)
+    const first = failFirst
+    release.mockImplementation(async () => {})
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance()
+    expect(release).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      first(new Error('link lost'))
+    })
+    await advance()
+    expect(screen.queryByText(/its lock could not be released/)).toBeNull()
+  })
+
+  it('the warning goes when the preset reads again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answer(`preset.get ${ROOT}`, new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } }))
+    const release = vi.fn(async (_path: string): Promise<void> => {
+      throw new Error('link lost')
+    })
+    await mount({ lock: { locked: true, toggle: async () => {}, release } })
+    expect(screen.getByText('This preset is gone, but its lock could not be released: link lost')).toBeTruthy()
+    answer(`preset.get ${ROOT}`, ROOT_VIEW)
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await untilDrawn(advance)
+    expect(screen.queryByText(/its lock could not be released/)).toBeNull()
+    expect(release).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('PresetEditor — edits, undo / redo and [Save]', () => {

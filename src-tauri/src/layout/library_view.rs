@@ -401,11 +401,22 @@ pub enum ViewRefused {
     /// A write the held state gives nothing to act on (`INVALID_ARGUMENT` on the bus, `args.code` = `code`).
     #[error("{text}")]
     Coded { text: String, code: &'static str },
+    /// A well-formed write the held state stands against (`CONFLICT` on the bus) — `args` = its `code` and what holds it.
+    #[error("{text}")]
+    Held {
+        text: String,
+        args: serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 /// The code of `libraryView.setLock` locking an editor that shows no single preset.
 // ADR-0524
 pub const NOTHING_TO_LOCK: &str = "nothing-to-lock";
+
+/// The code of a `libraryView.reveal` `preset` into a numbered editor locked on another preset while another open editor is not
+/// locked — the path would be selected but the editor would not show it.
+// ADR-0524
+pub const LIBRARY_LOCKED: &str = "library-locked";
 
 fn refuse(text: impl Into<String>) -> ViewRefused {
     ViewRefused::Invalid(text.into())
@@ -886,7 +897,8 @@ impl ViewManager {
     /// selects it. The kinds are unknown to the shell, so the selection's kinds are emptied until the screen reports them — unless
     /// `preset`: the caller names `path` a preset, so the kinds become `preset` and its editor shows it, unlocked when no other
     /// open library area's editor is unlocked (every one locked — ADR-0524). Refused (`Full`) when the open folders would pass
-    /// [`MAX_PATHS`]; a refusal changes nothing, the lock included.
+    /// [`MAX_PATHS`], and (`Held`, [`LIBRARY_LOCKED`]) for `preset` when its editor is locked on another preset and is not
+    /// unlocked — it would not show `path`; a refusal changes nothing, the lock included.
     pub fn library_reveal_state(
         &mut self,
         number: u8,
@@ -903,6 +915,20 @@ impl ViewManager {
                 self.library_holder(other, None).is_some() && !self.library_locked(other)
             });
         self.change_view(number, |state, history| {
+            if let Some(held) = state.locked.as_ref().filter(|held| preset && !unlock && **held != path) {
+                return Err(ViewRefused::Held {
+                    text: format!(
+                        "Library {number}'s editor is locked on {held:?} while another open editor is not — unlock it first (libraryView.setLock) or reveal without number"
+                    ),
+                    args: [
+                        ("code".to_string(), LIBRARY_LOCKED.into()),
+                        ("number".to_string(), number.into()),
+                        ("locked".to_string(), held.clone().into()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                });
+            }
             for folder in &above {
                 if !state.expanded.contains(folder) {
                     state.expanded.push(folder.clone());
@@ -1420,11 +1446,24 @@ mod tests {
         assert_eq!(mgr.library_view(1).locked.as_deref(), Some("m/a.yaml"));
         lock_on(&mut mgr, 2, "m/c.yaml");
         mgr.library_set_lock(1, false, None).unwrap();
-        mgr.library_reveal_state(2, "m/d.yaml", true).unwrap();
+        mgr.library_reveal_state(2, "m/c.yaml", true).unwrap();
         assert_eq!(
             mgr.library_view(2).locked.as_deref(),
             Some("m/c.yaml"),
-            "another open editor is unlocked"
+            "the locked preset itself: shown, kept locked"
+        );
+        let before = mgr.library_view(2);
+        let refused = mgr.library_reveal_state(2, "m/d.yaml", true).unwrap_err();
+        let ViewRefused::Held { args, .. } = refused else {
+            panic!("{refused:?}")
+        };
+        assert_eq!(args["code"], LIBRARY_LOCKED);
+        assert_eq!(args["number"], 2);
+        assert_eq!(args["locked"], "m/c.yaml");
+        assert_eq!(
+            mgr.library_view(2),
+            before,
+            "another open editor is unlocked: refused, nothing changed"
         );
         mgr.library_set_lock(1, true, None).unwrap();
         mgr.library_reveal_state(2, "m/e.yaml", false).unwrap();

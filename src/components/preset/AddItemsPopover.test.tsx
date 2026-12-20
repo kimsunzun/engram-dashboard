@@ -446,7 +446,11 @@ describe('⇐ — add the selection of the library slot whose selection changed 
 
   // A new source is a new check, the same paths included (its number and stamp are the key): until its answer, ⇐ is off with its
   //   usual words — neither the old answer nor the old failure carries over through the debounce.
-  it('a new source with the same paths waits for its own answer and does not inherit a failed one', async () => {
+  // Another number, or the same number with a new stamp (its selection changed and came back between two checks).
+  it.each([
+    ['another number', [3, ['team/x'], ['skill'], 5] as SummaryRow],
+    ['the same number with a new stamp', [2, ['team/x'], ['skill'], 5] as SummaryRow],
+  ])('a new source with the same paths (%s) waits for its own answer and does not inherit a failed one', async (_name, next) => {
     let fail = true
     const answer = checkAnswer()
     answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
@@ -458,10 +462,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     await checked()
     expect(addSelected('skills').title).toBe('The selection could not be checked: its library folder cannot be read')
     fail = false
-    selectionNotice(5, [
-      [3, ['team/x'], ['skill'], 5],
-      [2, ['team/x'], ['skill'], 4],
-    ])
+    selectionNotice(5, next[0] === 2 ? [next] : [next, [2, ['team/x'], ['skill'], 4]])
     expect(addSelected('skills').disabled).toBe(true)
     expect(addSelected('skills').title).toBe('Add selected skill')
     await checked()
