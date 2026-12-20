@@ -16,6 +16,7 @@ import type { PresetGetOk } from '../../api/busTypes'
 import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
+import { untilDrawn } from './testing/untilDrawn'
 
 const ROOT = 'team/p.yaml'
 
@@ -101,7 +102,7 @@ async function mount(props: Partial<PresetEditorProps> = {}, beside: ReactNode =
       <PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />
     </LibraryQueryProvider>,
   )
-  await advance()
+  await untilDrawn(advance)
   return rendered
 }
 

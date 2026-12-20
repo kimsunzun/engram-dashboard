@@ -1,17 +1,20 @@
 // The close questions (ADR-0338 decision 10 · ADR-0525 · ui-rules R7): a person's tab ✕, slot close, or a pop-out's in-app title-bar ✕
 //   that closes a view of a dirty draft asks "Save changes to <name>?" [Save] [Don't save] [Cancel] inside that gesture, before the
 //   shell command — one question per draft, also when another view still shows it. [Save] asks the shell to save and goes on only when
-//   it saved and nothing changed meanwhile (`saved` with `same`); otherwise the view stays and shows why (failure-reporting rule a).
-//   [Don't save] reverts the draft. [Cancel] stops the close. Not asked: switching presets, bus · LLM · registry closes, the OS close
-//   and quitting (the draft stays, ● at the next look — T-217 (5)).
+//   it saved what the view showed (`saved` with `same`) or there was nothing to save; [Don't save] reverts the draft. When either
+//   does not go through, the question stays up with why (failure-reporting rule a) and the person answers again. [Cancel] stops the
+//   close. Not asked: switching presets, bus · LLM · registry closes, the OS close and quitting (the draft stays, ● at the next look
+//   — T-217 (5)).
 // The question is drawn by this window's `DraftQuestionHost`; one at a time — a new ask while one is open cancels it.
 // ADR-0338 decision 10 · ADR-0525 decision 4
 
 import { useSyncExternalStore } from 'react'
 
+import { t } from '../../i18n'
 import { pathKey, presetName } from '../../lib/libraryPath'
 import { viewsIn } from './draftViews'
 import type { PresetDraftBinding } from './presetDraftBinding'
+import { closeSaveText } from './presetWords'
 
 /** How the person answered: [Save] · [Don't save] · [Cancel] (Esc and the backdrop included). */
 export type CloseAnswer = 'save' | 'discard' | 'cancel'
@@ -20,7 +23,7 @@ export interface DraftQuestion {
   key: number
   /** The preset's shown name. */
   name: string
-  /** A line under the title — why the last answer did not go through. */
+  /** A line under the title, as shown — why the last answer did not go through. */
   failure: string | null
   answer: (answer: CloseAnswer) => void
 }
@@ -79,18 +82,29 @@ function dirtyDrafts(scope: CloseScope): PresetDraftBinding[] {
   return out
 }
 
-/** Asks for each draft in turn; `false` = stop the close (cancelled, or a save that did not go through — said in its view). */
+/** Asks for each draft in turn, again with why while an answer does not go through; `false` = [Cancel]. */
 async function askEach(drafts: PresetDraftBinding[]): Promise<boolean> {
   for (const view of drafts) {
-    const answer = await askDraftQuestion(view.path)
-    if (answer === 'cancel') return false
-    if (answer === 'save') {
-      const outcome = await view.save()
-      // ADR-0338 decision 7: only a save that wrote what is shown now closes the view.
-      if (outcome?.outcome !== 'saved' || !outcome.same) return false
-    } else if (!(await view.revert())) return false
+    let failure: string | null = null
+    do {
+      const answer = await askDraftQuestion(view.path, failure)
+      if (answer === 'cancel') return false
+      failure = answer === 'save' ? await saveLine(view) : await revertLine(view)
+    } while (failure !== null)
   }
   return true
+}
+
+/** [Save]: `null` = the close goes on, else the line saying why not. */
+async function saveLine(view: PresetDraftBinding): Promise<string | null> {
+  const saved = await view.save()
+  return saved.outcome !== undefined ? closeSaveText(saved.outcome) : t('presetEditor.saveFailed', { why: saved.failure })
+}
+
+/** [Don't save]: `null` = the close goes on, else the line saying why not. */
+async function revertLine(view: PresetDraftBinding): Promise<string | null> {
+  const why = await view.revert()
+  return why === null ? null : t('presetDrafts.revertFailed', { why })
 }
 
 /**

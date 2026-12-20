@@ -816,6 +816,11 @@ export const ko = {
     openFailed: '{path}을(를) 보여 주지 못했습니다: {why}',
     saveAllFailed: '모두 저장 실패: {why}',
     discardAllFailed: '모두 버리기 실패: {why}',
+    whyNotRead: '프리셋을 읽지 못했습니다({why})',
+    savedOlder: '저장했지만, 저장하는 동안 생긴 변경은 아직 저장되지 않았습니다',
+    revertFailed: '변경을 버리지 못했습니다: {why}',
+    cancelFailed: '종료를 취소하지 못했습니다: {why}',
+    notFollowed: '저장하지 않은 초안은 아직 옛 경로를 가리킵니다: {why}',
   },
   presetEditorB: {
     cardLabel: '{name} 세부 정보',

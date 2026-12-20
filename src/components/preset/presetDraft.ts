@@ -298,6 +298,22 @@ export function takeEntry(view: ViewDraft, entry: DraftSnapshot, keepLists = fal
   return entry.current === null || keepLists ? next : shown(next, listsFromWire(entry.current))
 }
 
+/**
+ * The view after an entry that replaces what it shows whatever its `rev` — a revert's answer: the shell's `current` becomes a new step
+ * when it differs from what is shown (an edit the shell never took goes with the revert).
+ */
+export function showEntry(view: ViewDraft, entry: DraftSnapshot): ViewDraft {
+  const next = {
+    ...view,
+    path: entry.path,
+    rev: Math.max(view.rev, entry.rev),
+    baseline: entry.baseline,
+    saving: entry.saving,
+    baselineUnknown: entry.baseline_unknown,
+  }
+  return entry.current === null ? next : shown(next, listsFromWire(entry.current))
+}
+
 /** Every snapshot of the history rewritten by a structural reply, and the key it moved to. The baseline comes with the shell's notice. */
 export function applyMap(view: ViewDraft, map: Pick<MapNotice, 'mapping' | 'removed' | 'moved'>): ViewDraft {
   const history = view.history.map(lists => mapLists(lists, map.mapping, map.removed))

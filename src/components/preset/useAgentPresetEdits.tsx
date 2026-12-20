@@ -15,7 +15,7 @@
 
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 
-import type { AgentPresetsOk, LibraryRelinkOk } from '../../api/busTypes'
+import type { AgentPresetsOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
 import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
@@ -23,7 +23,7 @@ import { reasonCode } from '../../lib/refusalCode'
 import { invalidateLibrary, putAgentPresetsView, refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { installLibraryViewStore, refreshLibraryViewStates } from '../../slots/library/libraryViewStore'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput } from './AddItemsPopover'
+import { sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput, type RelinkSent } from './AddItemsPopover'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AgentTargetEdits } from './AgentTargetEditor'
 import type { AddSelected } from './EditorSection'
@@ -402,9 +402,9 @@ export function useAgentPresetEdits({
       relink: (from, to, mounts) => {
         pressed()
         return enqueue(async () => {
-          let answer: LibraryRelinkOk
+          let sent: RelinkSent
           try {
-            answer = await sendRelink(from, to, mounts)
+            sent = await sendRelink(from, to, mounts)
           } catch (e) {
             stale.current = true
             void refreshAgentPresets(agentId)
@@ -419,7 +419,7 @@ export function useAgentPresetEdits({
             stale.current = true
             void refreshAgentPresets(agentId)
           }
-          return answer
+          return sent
         })
       },
     },

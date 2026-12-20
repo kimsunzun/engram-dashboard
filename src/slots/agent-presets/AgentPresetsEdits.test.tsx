@@ -35,6 +35,7 @@ globalThis.IntersectionObserver = class {
 } as unknown as typeof IntersectionObserver
 
 import { BusCommandError } from '../../api/agentClient'
+import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import type { AgentPresetsOk, LibraryListOk, PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { __resetRegistryForTest } from '../../commands/registry'
 import { RESULT_CLEAR_MS } from '../../components/preset/AddItemsPopover'
@@ -144,6 +145,8 @@ function pressRemove(name: string) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  // A relink's reply goes on to the shell's drafts (ADR-0525 decision 3).
+  installFakeDraftShell()
   __resetRegistryForTest()
   resetLibraryViewStoreForTest()
   Element.prototype.scrollIntoView = vi.fn()
@@ -196,6 +199,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  removeFakeDraftShell()
   clearLibraryQueriesForTest()
   resetAgentPresetsCollapseForTest()
   vi.useRealTimers()

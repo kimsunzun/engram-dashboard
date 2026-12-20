@@ -24,7 +24,7 @@ import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
 import { failureWhy } from '../../slots/library/detail/detailWords'
-import { onPresetReadStart, rereadPreset, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
+import { onPresetRead, rereadPreset, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
 import AgentTargetEditor, { type AgentTargetEdits } from './AgentTargetEditor'
 import { useDetailCard } from './DetailFlyout'
 import EditorSection from './EditorSection'
@@ -141,15 +141,22 @@ function conflictSection(row: ProblemRow, root: string, lists: DraftLists): Draf
 
 const HEAD_BUTTON = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
-/** The binding of this editor to the shell's draft of `path` — one per mount (Strict Mode's second run makes its own); `null` = none (read-only, or no daemon known yet). */
+/**
+ * The binding of this editor to the shell's draft of `path` — one per mount (Strict Mode's second run makes its own); `null` = none
+ * (read-only, or no daemon known yet). ADR-0525: each `preset.get` of `path` under its daemon goes to the binding with its own answer
+ * and the `rev` the binding held when it started (`beginRead` — only a read started after the open, never a cached answer); the
+ * watch starts with the binding, so the read its open asks for is heard.
+ */
 function useDraftBinding(daemonId: string | null, path: string, rootRef: RefObject<HTMLElement | null>): PresetDraftBinding | null {
   const [binding, setBinding] = useState<PresetDraftBinding | null>(null)
   useEffect(() => {
     if (daemonId === null) return
     const bound = new PresetDraftBinding(daemonId, path, { reread: () => void rereadPreset(path), element: () => rootRef.current })
+    const unwatch = onPresetRead((read, readDaemon) => (read === path && readDaemon === daemonId ? bound.beginRead() : null))
     bound.start()
     setBinding(bound)
     return () => {
+      unwatch()
       bound.stop()
       setBinding(current => (current === bound ? null : current))
     }
@@ -171,25 +178,6 @@ function PresetTargetEditor({
   // ADR-0525: the draft is the shell's, one per (daemon, preset) — a read-only preset has none.
   const binding = useDraftBinding(readOnly ? null : daemonId, path, rootRef)
   const bound = useSyncExternalStore(binding?.subscribe ?? NO_BINDING, () => binding?.getState() ?? null)
-  // Each answer of `preset.get` goes to the shell with the `rev` this view held when that read started — a read that started before a
-  //   save then cannot reset the newer baseline. A read that started before this view was bound passes 0, which never replaces a
-  //   loaded entry; reads of one path run one at a time (`libraryQueries`), so a start is consumed by the next answer.
-  const readStart = useRef<number | null>(null)
-  useEffect(
-    () =>
-      onPresetReadStart(read => {
-        if (read === path && readStart.current === null) readStart.current = binding?.rev ?? 0
-      }),
-    [path, binding],
-  )
-  useEffect(() => {
-    if (binding === null || get.data === undefined) return
-    const seenRev = readStart.current ?? 0
-    readStart.current = null
-    binding.refresh(listsOf(get.data), get.data.rev, seenRev)
-    // `dataUpdatedAt` marks each answer, also one equal to the last.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [get.dataUpdatedAt, binding])
 
   // The add routes' result line and the Graph failure go at the next edit (`usePresetAdding`, below).
   const [note, setNote] = useState<string | null>(null)

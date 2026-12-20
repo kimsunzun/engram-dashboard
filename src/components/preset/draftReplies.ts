@@ -1,8 +1,8 @@
 // A structural reply this window received, sent on to the shell's drafts (ADR-0525 decision 3 — amends ADR-0338 decision 8): every
 //   draft of the daemon, open or not, follows a `library.move` · `rename` · `relink` (and, when they come, `delete` and a `copy` that
 //   overwrote) — the shell rewrites their lists and keys, and every view's undo history follows the map (`draftViews`). The reply
-//   already went through, so a failure here is logged and the person's action stands: the drafts then keep the old paths, and a
-//   save of such a draft writes them back (the pre-ADR-0525 behaviour).
+//   already went through, so a failure here does not undo the person's action: it is answered to the caller, which tells the person
+//   who acted (failure-reporting rule a) — the drafts then keep the old paths, and a save of such a draft writes them back.
 // A move, delete or rename by the LLM or another app does not reach the drafts (T-217 (3) — known limit).
 // ADR-0525
 
@@ -11,6 +11,7 @@ import type { LibraryMoveOk, LibraryRelinkOk } from '../../api/busTypes'
 import { draftFailureText, type DraftMap } from '../../api/presetDrafts'
 import { escapeControls } from '../../lib/launchText'
 import { sendDraftMap } from './draftViews'
+import { draftRefusalText } from './presetWords'
 
 /** A move or rename reply as `draft_apply_map` rows: its pairs in order, `detached` removed, the files it rewrote, what it trashed. */
 export function moveReplyMap(reply: Pick<LibraryMoveOk, 'items' | 'mapping' | 'detached' | 'written'>): DraftMap {
@@ -29,15 +30,18 @@ export function relinkReplyMap(reply: Pick<LibraryRelinkOk, 'fixed' | 'written'>
 
 /**
  * Sends the rows `rows` builds from a reply to the drafts of `daemonId` — `null` = not known here yet, read from `library.status`.
- * Nothing is sent for a reply that changed nothing. Never rejects: a reply it cannot read is logged too.
+ * Nothing is sent for a reply that changed nothing. Resolves `null` once the drafts followed (or had nothing to follow), else why they
+ * did not — for the caller's result line. Never rejects.
  */
-export async function followReply(daemonId: string | null, rows: () => DraftMap): Promise<void> {
+export async function followReply(daemonId: string | null, rows: () => DraftMap): Promise<string | null> {
   try {
     const map = rows()
-    if (map.mapping.length === 0 && map.removed.length === 0 && map.written.length === 0 && map.trashed.length === 0) return
+    if (map.mapping.length === 0 && map.removed.length === 0 && map.written.length === 0 && map.trashed.length === 0) return null
     const id = daemonId ?? (await agentClient.busCommand('library.status', {})).daemon_id
     await sendDraftMap(id, map)
+    return null
   } catch (e) {
     console.error(`[draftReplies] draft_apply_map failed: ${escapeControls(draftFailureText(e))}`)
+    return draftRefusalText(e)
   }
 }

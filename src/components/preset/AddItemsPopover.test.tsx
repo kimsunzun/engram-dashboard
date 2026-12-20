@@ -35,6 +35,7 @@ import {
 import { RelinkButton, RESULT_CLEAR_MS, usePresetAdding } from './AddItemsPopover'
 import EditorSection from './EditorSection'
 import PresetEditor, { type SelectedRow } from './PresetEditor'
+import { untilDrawn } from './testing/untilDrawn'
 import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
 
@@ -424,6 +425,21 @@ describe('[Relink] — replace a not-found item', () => {
     expect(screen.getByRole('status').textContent).toBe('Relinked · found and relinked 2 more')
   })
 
+  it('a relink whose drafts could not follow says so on its result line — the relink stands', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answers.set('library.relink', relinked)
+    listRows = [searchRow('team/new/rules.md', 'Instruction')]
+    await mount({ start: lists({ instructions: [entry('team/old/rules.md'), entry('team/z.md')] }) })
+    drafts.refuseNext('draft_apply_map', 'invalid-argument', 'map refused')
+    fireEvent.click(screen.getByRole('button', { name: 'Relink team/old/rules.md' }))
+    await advance(SEARCH_DELAY_MS)
+    await advance()
+    fireEvent.click(option('rules.md'))
+    await advance()
+    expect(calls('library.relink')).toHaveLength(1)
+    expect(screen.getByRole('status').textContent).toBe('Relinked · found and relinked 2 more · Unsaved drafts still name the old paths: map refused')
+  })
+
   it('a warning line stays past RESULT_CLEAR_MS', async () => {
     answers.set('library.relink', { ...relinked, more: 0, skipped: [{ path: 'other', code: 'library-unavailable', args: {} }] })
     listRows = [searchRow('team/new/rules.md', 'Instruction')]
@@ -562,7 +578,7 @@ describe('wired into PresetEditor', () => {
         <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
-    await advance()
+    await untilDrawn(advance)
     expect(screen.getByRole('button', { name: 'Relink rules.md' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Add to Skills' }))
     await search('x')
@@ -584,7 +600,7 @@ describe('wired into PresetEditor', () => {
           <PresetEditor target={{ kind: 'preset', path: ROOT }} />
         </LibraryQueryProvider>,
       )
-      await advance()
+      await untilDrawn(advance)
       fireEvent.click(screen.getByRole('button', { name: 'Add to Skills' }))
       await search('x')
       fireEvent.click(option('x'))
@@ -611,7 +627,7 @@ describe('wired into PresetEditor', () => {
         <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
-    await advance()
+    await untilDrawn(advance)
     fireEvent.click(screen.getByRole('button', { name: 'Relink rules.md' }))
     await advance(SEARCH_DELAY_MS)
     await advance()
@@ -649,7 +665,7 @@ describe('wired into PresetEditor', () => {
         <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
-    await advance()
+    await untilDrawn(advance)
     const skills = () => within(screen.getByRole('list', { name: 'Skills' })).queryAllByRole('listitem').map(r => r.getAttribute('aria-label'))
     const fromLibrary = () => screen.getByRole('button', { name: 'Add selected skill' })
     fireEvent.click(fromLibrary())
@@ -682,7 +698,7 @@ describe('wired into PresetEditor', () => {
         <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
-    await advance()
+    await untilDrawn(advance)
     fireEvent.click(screen.getByRole('listitem', { name: 'gone.yaml' }))
     expect(screen.getByRole('listitem', { name: 'gone.yaml' }).getAttribute('data-expanded')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Relink gone.yaml' }))

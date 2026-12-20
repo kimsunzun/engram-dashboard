@@ -1,5 +1,6 @@
 // This window's preset draft views — the editors bound to the shell's drafts (`PresetDraftBinding`): the one listener of
-//   `preset-draft:updated` routes each notice to the views of its key, and a structural rewrite's map (`map`, also handed over from
+//   `preset-draft:updated` routes each notice to the views of its key (`deliverEntry`, also for an entry a command of this window
+//   answered outside an editor), and a structural rewrite's map (`map`, also handed over from
 //   the command's own answer by `sendDraftMap`) to every view of that daemon first — an undo history may hold a mapped path although
 //   its draft did not move, and a moved view must take its new key before the notice for that key is routed. Each view applies a map
 //   once per operation.
@@ -9,7 +10,15 @@
 
 import { useMemo, useSyncExternalStore } from 'react'
 
-import { EVT_DRAFT_UPDATED, presetDrafts, type ApplyMapAnswer, type DraftMap, type DraftNotice, type MapNotice } from '../../api/presetDrafts'
+import {
+  EVT_DRAFT_UPDATED,
+  presetDrafts,
+  type ApplyMapAnswer,
+  type DraftMap,
+  type DraftNotice,
+  type DraftSnapshot,
+  type MapNotice,
+} from '../../api/presetDrafts'
 import { pathKey } from '../../lib/libraryPath'
 import type { PresetDraftBinding } from './presetDraftBinding'
 import { useAllUnsaved, watchDrafts } from './draftSummary'
@@ -36,9 +45,17 @@ function onUpdated(raw: unknown): void {
     return
   }
   if (raw.map !== null) deliverMap(raw.daemon_id, raw.map)
-  const key = pathKey(raw.path)
+  deliverEntry(raw)
+}
+
+/**
+ * An entry for this window's views of its key — from a notice, or answered to a command this window sent outside an editor (the
+ * shell mirrors a command's entry to the sending window only when it holds a second view of the key).
+ */
+export function deliverEntry(entry: DraftSnapshot): void {
+  const key = pathKey(entry.path)
   for (const binding of [...bindings]) {
-    if (binding.daemonId === raw.daemon_id && pathKey(binding.path) === key) binding.receive(raw)
+    if (binding.daemonId === entry.daemon_id && pathKey(binding.path) === key) binding.receive(entry)
   }
 }
 

@@ -9,9 +9,9 @@ import { useViewStore } from '../../store/viewStore'
 import { beforeClosing, closeAsking, resetDraftQuestionForTest, tabCanvas } from './draftClose'
 import DraftQuestionHost from './DraftQuestionHost'
 import { sendDraftMap, useUnsavedTabs } from './draftViews'
-import { entryArgs, type DraftLists } from './presetDraft'
+import { entryArgs, shownLists, type DraftLists } from './presetDraft'
 import { PresetDraftBinding } from './presetDraftBinding'
-import QuitHeldQuestion from './QuitHeldQuestion'
+import QuitHeldQuestion, { HOLD_LIST_RETRY_MS } from './QuitHeldQuestion'
 
 const P = 'team/p.yaml'
 const Q = 'team/q.yaml'
@@ -66,16 +66,18 @@ describe('the close question (ADR-0338 decision 10)', () => {
     expect(beforeClosing(null)).toBe(true)
   })
 
-  it('asks once per dirty draft inside what closes, also when another view outside still shows it; [Cancel] stops the close', async () => {
+  it('asks once per dirty draft inside what closes — two views of one draft there are one question — also when a view outside still shows it; [Cancel] stops the close', async () => {
     render(<DraftQuestionHost />)
     const a = await view(P)
     const b = await view(P)
     const c = await view(Q)
+    const outside = await view(P)
     await edit(a.binding)
     await edit(c.binding)
+    await waitFor(() => expect(b.binding.dirty && outside.binding.dirty).toBe(true))
     const scope = document.createElement('div')
     document.body.append(scope)
-    scope.append(a.element, c.element)
+    scope.append(a.element, b.element, c.element)
     const go = beforeClosing(scope) as Promise<boolean>
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
     fireEvent.click(screen.getByTestId('draft-close-alternative'))
@@ -83,8 +85,8 @@ describe('the close question (ADR-0338 decision 10)', () => {
     fireEvent.click(screen.getByTestId('draft-close-cancel'))
     await expect(go).resolves.toBe(false)
     expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
-    // b, outside the scope, showed p too — it was asked about all the same (R7: no last-view exception).
-    expect(b.element.isConnected).toBe(true)
+    // `outside` showed p too — it was asked about all the same (R7: no last-view exception).
+    expect(outside.element.isConnected).toBe(true)
   })
 
   it('[Save] closes when the shell saved what was shown; [Don\'t save] reverts and closes', async () => {
@@ -99,7 +101,7 @@ describe('the close question (ADR-0338 decision 10)', () => {
     expect(a.binding.dirty).toBe(false)
   })
 
-  it('[Save] keeps the view open when another view edited during the save, and when the save failed — the failure shows in that view only', async () => {
+  it('[Save] keeps the question up with why when another view edited during the save, and when the save failed — the failure shows in that view only', async () => {
     render(<DraftQuestionHost />)
     const a = await view(P)
     const other = await view(P)
@@ -113,32 +115,81 @@ describe('the close question (ADR-0338 decision 10)', () => {
     other.binding.edit({ type: 'remove', section: 'skills', index: 0 })
     await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
     await act(async () => finish('r2'))
-    await expect(go).resolves.toBe(false)
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Saved, but the changes made during the save are not saved yet'))
 
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     shell.save = async () => {
       throw new Error('link lost')
     }
-    const again = beforeClosing(a.element) as Promise<boolean>
-    await waitFor(() => expect(dialog()).not.toBeNull())
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
-    await expect(again).resolves.toBe(false)
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure'),
+    )
     expect(a.binding.getState().saveFailure).toBe('the save may not have completed — save again to be sure')
     expect(other.binding.getState().saveFailure).toBeNull()
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await expect(go).resolves.toBe(false)
+  })
+
+  it('every [Save] that stops the close says why in the question — a save already out (busy), a change the shell refused — and nothing to save closes', async () => {
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    await edit(a.binding)
+    let finish: (rev: string) => void = () => {}
+    shell.save = () => new Promise(resolve => (finish = resolve))
+    const first = a.binding.save()
+    await waitFor(() => expect(shell.callsOf('draft_save')).toHaveLength(1))
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('draft-close-confirm'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: a save of this preset is under way'))
+    await act(async () => finish('r2'))
+    await first
+
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    shell.save = async () => 'r3'
+    shell.refuseNext('draft_write', 'invalid-argument', 'too many items', 2)
+    a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
+    await waitFor(() => expect(a.binding.getState().failure).toBe('too many items'))
+    fireEvent.click(screen.getByTestId('draft-close-confirm'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: too many items'))
+    expect(shell.callsOf('draft_save')).toHaveLength(1)
+
+    // Another view saved meanwhile: nothing left to save, and the close goes on.
+    const lists = shownLists(a.binding.getState().view)!
+    shell.entry('d', P)!.current = entryArgs(lists)
+    shell.entry('d', P)!.baseline = entryArgs(lists)
+    fireEvent.click(screen.getByTestId('draft-close-confirm'))
+    await expect(go).resolves.toBe(true)
   })
 })
 
 describe('a structural reply this window got', () => {
-  it('goes to the shell, and its map is applied here from the answer — before the notice', async () => {
+  // A folder prefix row: applied twice it would nest the folder twice.
+  const map = { mapping: [{ from: 'team', to: 'team/sub', exact: false }], removed: [], written: [], trashed: [] }
+  const history = (binding: PresetDraftBinding) => binding.getState().view.history.map(l => l.skills.map(s => s.path))
+
+  it('goes to the shell, and its map is applied here from the answer when the answer comes before the notice — once', async () => {
     const a = await view(P)
     await edit(a.binding)
-    const answer = await sendDraftMap('d', { mapping: [{ from: 'team/b', to: 'team/z', exact: true }], removed: [], written: [], trashed: [] })
-    expect(answer.map.mapping).toEqual([{ from: 'team/b', to: 'team/z', exact: true }])
-    const history = a.binding.getState().view.history.map(l => l.skills.map(s => s.path))
-    expect(history).toEqual([
-      ['team/a', 'team/z'],
-      ['team/z'],
-    ])
+    shell.holdEvents = true
+    const answer = await sendDraftMap('d', map)
+    expect(answer.map.mapping).toEqual(map.mapping)
+    expect(history(a.binding)).toEqual([['team/sub/a', 'team/sub/b'], ['team/sub/b']])
+    await act(async () => shell.releaseEvents())
+    expect(shell.sent.some(s => s.event === 'preset-draft:updated' && (s.payload as { map: unknown }).map !== null)).toBe(true)
+    expect(history(a.binding)).toEqual([['team/sub/a', 'team/sub/b'], ['team/sub/b']])
+  })
+
+  it('applies the map from the notice when the notice comes before the answer — and not again from the answer', async () => {
+    const a = await view(P)
+    await edit(a.binding)
+    const release = shell.holdAnswer('draft_apply_map')
+    const sent = sendDraftMap('d', map)
+    await waitFor(() => expect(history(a.binding)).toEqual([['team/sub/a', 'team/sub/b'], ['team/sub/b']]))
+    release()
+    await sent
+    expect(history(a.binding)).toEqual([['team/sub/a', 'team/sub/b'], ['team/sub/b']])
   })
 })
 
@@ -163,15 +214,76 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     expect(shell.callsOf('draft_quit_cancel')).toEqual([])
   })
 
-  it('[Cancel] ends that hold by its id', async () => {
+  it('[Cancel] ends that hold by its id — the question goes once the shell answered; a cancel that did not reach it stays with why', async () => {
     const a = await view(P)
     await edit(a.binding)
+    shell.quitHeld = hold()
     render(<QuitHeldQuestion />)
-    await act(async () => shell.emit('drafts:quit-held', hold()))
     await waitFor(() => expect(dialog()).not.toBeNull())
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    shell.refuseNext('draft_quit_cancel', 'ipc', 'the shell did not answer')
     fireEvent.click(screen.getByTestId('quit-held-cancel'))
-    await waitFor(() => expect(shell.callsOf('draft_quit_cancel')).toEqual([{ hold: 7 }]))
-    expect(dialog()).toBeNull()
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The quit could not be cancelled: the shell did not answer'))
+    expect(dialog()).not.toBeNull()
+    const release = shell.holdAnswer('draft_quit_cancel')
+    fireEvent.click(screen.getByTestId('quit-held-cancel'))
+    await waitFor(() => expect(shell.callsOf('draft_quit_cancel')).toEqual([{ hold: 7 }, { hold: 7 }]))
+    expect(dialog()).not.toBeNull()
+    release()
+    await waitFor(() => expect(dialog()).toBeNull())
+  })
+
+  it('asks from the hold at once while the first draft_list fails, and reads the list again until it reads', async () => {
+    // Dirty in the shell, with no view in this window: nothing here read the list before the hold.
+    shell.put('d', P, entryArgs(lists(['team/a'])), { baseline: entryArgs(lists(['team/a', 'team/b'])) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      shell.refuseNext('draft_list', 'ipc', 'no answer')
+      shell.quitHeld = hold()
+      render(<QuitHeldQuestion />)
+      const step = async (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+      for (let i = 0; i < 20 && dialog() === null; i++) await step()
+      expect(dialog()!.textContent).toContain('Save changes to p?')
+      expect(shell.callsOf('draft_list')).toHaveLength(1)
+      await step(HOLD_LIST_RETRY_MS - 1)
+      expect(shell.callsOf('draft_list')).toHaveLength(1)
+      await step(1)
+      expect(shell.callsOf('draft_list')).toHaveLength(2)
+      await step(HOLD_LIST_RETRY_MS)
+      expect(shell.callsOf('draft_list')).toHaveLength(2)
+      expect(dialog()!.textContent).toContain('Save changes to p?')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a [Save] that wrote an earlier snapshot keeps the question with why; [Don\'t save] reaches this window\'s view, which reads its preset again', async () => {
+    const reread = vi.fn()
+    const element = document.createElement('div')
+    document.body.append(element)
+    const a = new PresetDraftBinding('d', P, { reread, element: () => element })
+    a.start()
+    started.push(a)
+    await waitFor(() => expect(a.getState().open).toBe(true))
+    reread.mockClear()
+    await edit(a)
+    shell.quitHeld = hold()
+    let finish: (rev: string) => void = () => {}
+    shell.save = () => new Promise(resolve => (finish = resolve))
+    render(<QuitHeldQuestion />)
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('quit-held-confirm'))
+    await waitFor(() => expect(shell.entry('d', P)!.saving).toBe(true))
+    a.edit({ type: 'remove', section: 'skills', index: 0 })
+    await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
+    await act(async () => finish('r2'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Saved, but the changes made during the save are not saved yet'))
+    // The shell mirrors a revert to the window that sent it only when it holds a second view: the answer goes to this one.
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await waitFor(() => expect(dialog()).toBeNull())
+    expect(a.dirty).toBe(false)
+    expect(reread).toHaveBeenCalledTimes(1)
   })
 
   it('a draft still saving shows "still saving" with [Cancel] only; once its save settles still dirty, the question comes', async () => {
@@ -225,13 +337,20 @@ describe('the close gestures', () => {
     const controlWindow = vi.fn(async () => ({ close: null }))
     useViewStore.setState({ controlWindow } as never)
     const a = await view(P)
+    const b = await view(Q)
     await edit(a.binding)
+    await edit(b.binding)
     window.location.hash = '#/popup?window=slot-popup-1'
     try {
       const human = runAsHuman('window.close', { window: 'slot-popup-1' })
       await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to q?'))
+      expect(controlWindow).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('draft-close-confirm'))
       await human
+      expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
+      expect(shell.callsOf('draft_save')).toEqual([{ daemonId: 'd', path: Q }])
       expect(controlWindow).toHaveBeenCalledWith('slot-popup-1', 'close', false, 'user')
     } finally {
       window.location.hash = ''
@@ -243,18 +362,12 @@ describe('the close gestures', () => {
     expect(controlWindow).toHaveBeenCalledWith('main', 'close', false, 'user')
   })
 
-  it('a tab ✕ asks about the drafts its canvas shows; the dot marks that tab', async () => {
-    render(<DraftQuestionHost />)
+  // The tab ✕ itself goes through WindowLayout's click wiring (WindowLayout.test).
+  it('a tab with no canvas here closes without asking; the dot marks the tab showing the draft', async () => {
     const a = await view(P)
     await edit(a.binding)
     wrap(a.element, { 'data-testid': 'tab-canvas', 'data-view-id': 't1' })
     const close = vi.fn()
-    const asked = closeAsking(tabCanvas('t1'), close) as Promise<unknown>
-    await waitFor(() => expect(dialog()).not.toBeNull())
-    fireEvent.click(screen.getByTestId('draft-close-cancel'))
-    await asked
-    expect(close).not.toHaveBeenCalled()
-    // No canvas of that tab here: nothing to ask.
     closeAsking(tabCanvas('t9'), close)
     expect(close).toHaveBeenCalledTimes(1)
 

@@ -15,6 +15,7 @@ import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
+import { untilDrawn } from './testing/untilDrawn'
 import { tagMenuItems } from './TagChip'
 
 const ROOT = 'team/p.yaml'
@@ -85,7 +86,7 @@ async function mount(props: Partial<PresetEditorProps> = {}) {
       <PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />
     </LibraryQueryProvider>,
   )
-  await advance()
+  await untilDrawn(advance)
 }
 
 const chip = (name: string, tag: string) => within(row(name)).getByRole('button', { name: `Backend tag of ${name}: ${tag}` })

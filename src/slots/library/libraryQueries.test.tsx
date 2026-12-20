@@ -13,7 +13,7 @@ import {
   LibraryQueryProvider,
   putAgentPresetsView,
   rereadPreset,
-  onPresetReadStart,
+  onPresetRead,
   useAgentPresetsView,
   useLibraryFolders,
   useLibraryList,
@@ -153,9 +153,22 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
     expect(screen.getByTestId('none').getAttribute('data-pending')).toBe('true')
   })
 
-  it('onPresetReadStart hears each preset.get as it starts; rereadPreset reads that preset again', async () => {
-    const started: string[] = []
-    const release = onPresetReadStart(path => started.push(path))
+  it('onPresetRead hears each preset.get as it starts, keyed by the daemon, and tells that read its own answer or failure; rereadPreset reads it again', async () => {
+    let fail = false
+    busMock.busCommand.mockImplementation(async name => {
+      if (name === 'library.status') return { daemon_id: 'd' }
+      if (name === 'preset.get' && fail) throw new Error('link lost')
+      return { answered: name }
+    })
+    const heard: string[] = []
+    const release = onPresetRead((path, daemonId) => {
+      const read = `${path}@${daemonId}`
+      heard.push(`start ${read}`)
+      return {
+        done: answer => heard.push(`done ${read} ${JSON.stringify(answer)}`),
+        failed: error => heard.push(`failed ${read} ${(error as Error).message}`),
+      }
+    })
     function Get() {
       return <Show name="get" q={usePresetGet('team/p.yaml')} />
     }
@@ -164,18 +177,24 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
         <Get />
       </LibraryQueryProvider>,
     )
-    await waitFor(() => expect(screen.getByTestId('get').textContent).toBe('{"answered":"preset.get"}'))
-    expect(started).toEqual(['team/p.yaml'])
+    // ADR-0525: the read under the daemon `library.status` names is its own — one daemon's answer never stands for another's.
+    await waitFor(() => expect(heard).toContain('done team/p.yaml@d {"answered":"preset.get"}'))
+    heard.length = 0
+    fail = true
     await act(async () => {
       await rereadPreset('team/p.yaml')
     })
-    expect(calls('preset.get')).toHaveLength(2)
-    expect(started).toEqual(['team/p.yaml', 'team/p.yaml'])
+    expect(heard).toEqual(['start team/p.yaml@d', 'failed team/p.yaml@d link lost'])
+    fail = false
+    await act(async () => {
+      await rereadPreset('team/p.yaml')
+    })
+    expect(heard.slice(2)).toEqual(['start team/p.yaml@d', 'done team/p.yaml@d {"answered":"preset.get"}'])
     release()
     await act(async () => {
       await rereadPreset('team/p.yaml')
     })
-    expect(started).toHaveLength(2)
+    expect(heard).toHaveLength(4)
   })
 
   it('an agent.presets read out when an edit answer is put answers that view, never its own older one; the read after it shows its own', async () => {

@@ -284,9 +284,15 @@ export interface AgentAttach {
   /**
    * `library.relink` (`sendRelink`) — it re-points the agent's reference with every other one — queued at the pick after the agent's
    * edits before it, its mounts awaited in its turn, so an edit pressed after the pick waits for it and sees the agent as the relink
-   * left it (ADR-0503 d9). Resolves its answer; rejects with the mounts read's failure or the relink's refusal.
+   * left it (ADR-0503 d9). Resolves what `sendRelink` resolved; rejects with the mounts read's failure or the relink's refusal.
    */
-  relink: (from: string, to: string, generation: Promise<Generation>) => Promise<LibraryRelinkOk>
+  relink: (from: string, to: string, generation: Promise<Generation>) => Promise<RelinkSent>
+}
+
+/** A relink's answer, and why the shell's drafts did not follow it (`followReply`); `drafts` `null` = they did. */
+export interface RelinkSent {
+  answer: LibraryRelinkOk
+  drafts: string | null
 }
 
 /** The mounts as read when a relink popover opened: their `root_generation` and the daemon's id, or why they could not be read. */
@@ -298,12 +304,12 @@ export type Generation =
  * `library.relink` under the mounts read when the popover opened; rejects with that read's failure or the relink's refusal. The
  * shell's drafts of that daemon follow the reply before it resolves (ADR-0525 decision 3 — `followReply`), the open editor's included.
  */
-export async function sendRelink(from: string, to: string, generation: Promise<Generation>): Promise<LibraryRelinkOk> {
+export async function sendRelink(from: string, to: string, generation: Promise<Generation>): Promise<RelinkSent> {
   const mounts = await generation
   if (!mounts.ok) throw mounts.error
   const answer = await agentClient.busCommand('library.relink', { from, to, root_generation: mounts.generation })
-  await followReply(mounts.daemonId, () => relinkReplyMap(answer))
-  return answer
+  const drafts = await followReply(mounts.daemonId, () => relinkReplyMap(answer))
+  return { answer, drafts }
 }
 
 export type PresetAddingInput = {
@@ -557,13 +563,14 @@ export function usePresetAdding({
     focusBack(back)
     try {
       // An agent's relink is queued now, before its mounts are known — an edit pressed after the pick waits for it.
-      const answer = agent !== undefined ? await agent.relink(from, to, generation) : await sendRelink(from, to, generation)
+      const { answer, drafts } = agent !== undefined ? await agent.relink(from, to, generation) : await sendRelink(from, to, generation)
       if (answer.fixed.length > 0) onRelinked?.(new Map(answer.fixed.map(pair => [pair.from, pair.to])))
       const parts = [answer.more > 0 ? t('presetEditorC.relinkedMore', { n: String(answer.more) }) : t('presetEditorC.relinked')]
       if (answer.skipped.length === 1) parts.push(t('presetEditorC.relinkSkippedOne'))
       else if (answer.skipped.length > 1) parts.push(t('presetEditorC.relinkSkipped', { n: String(answer.skipped.length) }))
       if (answer.stopped) parts.push(t('presetEditorC.relinkStopped', { code: escapeControls(answer.stopped.code) }))
-      setResult({ warn: answer.skipped.length > 0 || Boolean(answer.stopped), text: parts.join(' · ') })
+      if (drafts !== null) parts.push(t('presetDrafts.notFollowed', { why: drafts }))
+      setResult({ warn: answer.skipped.length > 0 || Boolean(answer.stopped) || drafts !== null, text: parts.join(' · ') })
     } catch (e) {
       setResult({ warn: true, text: t('presetEditorC.relinkFailed', { why: refusalText(e) }) })
     }

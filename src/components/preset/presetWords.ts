@@ -85,6 +85,16 @@ export function saveOutcomeText(outcome: SaveOutcome): string | null {
   }
 }
 
+/**
+ * The line a close question shows after its [Save] when the close does not go on; `null` = it goes on — the shell saved what was
+ * shown, or there was nothing to save (ADR-0338 decision 7).
+ */
+export function closeSaveText(outcome: SaveOutcome): string | null {
+  if (outcome.outcome === 'saved') return outcome.same ? null : t('presetDrafts.savedOlder')
+  const why = saveOutcomeText(outcome)
+  return why === null ? null : t('presetEditor.saveFailed', { why })
+}
+
 /** Why a draft command was refused (`DraftRefusal`) or did not reach the shell. */
 export function draftRefusalText(e: unknown): string {
   const code = draftRefusalCode(e)

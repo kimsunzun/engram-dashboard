@@ -19,6 +19,7 @@ import { classSpecificity, selectionFills } from '../../styles/testing/selection
 import editorRowCss from './editorRow.css?raw'
 import editorRowSource from './EditorRow.tsx?raw'
 import PresetEditor, { PRESET_CHECK_DELAY_MS, ROW_FLASH_MS, validSelection, type PresetEditorProps } from './PresetEditor'
+import { untilDrawn } from './testing/untilDrawn'
 
 const ROOT = 'team/p.yaml'
 
@@ -100,8 +101,7 @@ async function mount(props: Partial<PresetEditorProps> = {}) {
       <PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />
     </LibraryQueryProvider>,
   )
-  await advance()
-  await advance()
+  await untilDrawn(advance)
   return rendered
 }
 
@@ -403,9 +403,10 @@ describe('PresetEditor — problems: the debounced check, the list, the marks', 
 describe('PresetEditor — rows: nested presets, selection and the card slot', () => {
   it('a preset row press expands it into a read-only list of what that preset holds; a second press folds it', async () => {
     await mount()
+    const before = calls('preset.get').length
     fireEvent.click(row('inner.yaml'))
     await advance()
-    expect(calls('preset.get').map(([, a]) => (a as { path: string }).path)).toEqual([ROOT, 'team/inner.yaml'])
+    expect(calls('preset.get').slice(before).map(([, a]) => (a as { path: string }).path)).toEqual(['team/inner.yaml'])
     const nested = screen.getByRole('list', { name: 'inner' })
     expect(within(nested).getAllByRole('listitem').map(li => li.getAttribute('aria-label'))).toEqual(['deep.yaml', 'x.md'])
     expect(within(nested).queryByRole('button', { name: /Remove/ })).toBeNull()
@@ -786,8 +787,7 @@ describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)'
         <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
-    await advance()
-    await advance()
+    await untilDrawn(advance, 2)
   }
 
   it('opens one view per editor and closes it when the editor goes', async () => {
@@ -906,15 +906,102 @@ describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)'
     expect(writes()[writes().length - 1].instructions).toEqual([{ path: 'team/sub/rules.md', backend: null }])
   })
 
-  it('a draft the shell no longer holds is opened and read again', async () => {
+  it('a draft the shell no longer holds is opened and read again, and the change it refused goes in', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await mount()
     shell.refuseNext('draft_write', 'draft-gone')
+    const reads = calls('preset.get').length
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    await advance()
+    for (let i = 0; i < 20 && shell.callsOf('draft_open').length < 2; i++) await advance()
+    await untilDrawn(advance)
     await advance()
     expect(shell.callsOf('draft_open')).toHaveLength(2)
+    const reopened = shell.calls.map(c => c.cmd).lastIndexOf('draft_open')
+    // Read again after the second open: a preset.get, and its answer handed to the shell.
+    expect(calls('preset.get').length).toBeGreaterThan(reads)
+    expect(shell.calls.slice(reopened).map(c => c.cmd)).toContain('draft_refresh')
+    expect((shell.entry('d', ROOT)!.current as { skills: { path: string }[] }).skills.map(s => s.path)).toEqual(['team/zeta'])
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // A read is the shell's only when it started after this view's open, and each answer goes with its own start.
+  it('a cached older answer is not the baseline of a freshly opened draft; the read after the open is', async () => {
+    const { unmount } = await mount()
+    unmount()
+    await advance()
+    expect(shell.entry('d', ROOT)).toBeUndefined()
+    // The file changed meanwhile, and its reads are slow.
+    const pending: ((v: unknown) => void)[] = []
+    answer(`preset.get ${ROOT}`, () => new Promise(resolve => pending.push(resolve)))
+    const before = shell.callsOf('draft_refresh').length
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+      </LibraryQueryProvider>,
+    )
+    for (let i = 0; i < 20 && shell.callsOf('draft_open').length < 2; i++) await advance()
+    await advance()
+    // The cached answer is drawn by the query, never handed to the new draft.
+    expect(shell.callsOf('draft_refresh').length).toBe(before)
+    const changed = { ...ROOT_VIEW, rev: 'r2', hooks: [] }
+    for (let i = 0; i < 20 && screen.queryByRole('list', { name: 'Hooks' })?.querySelector('[aria-label="hooky"]') !== null; i++) {
+      await act(async () => pending.splice(0).forEach(resolve => resolve(changed)))
+      await advance()
+    }
+    await untilDrawn(advance)
+    expect((shell.entry('d', ROOT)!.baseline as { hooks: unknown[] }).hooks).toEqual([])
+    expect(screen.queryByRole('listitem', { name: 'hooky' })).toBeNull()
+    expect(shell.callsOf('draft_refresh').slice(before).every(a => (a.file as { rev: string }).rev === 'r2')).toBe(true)
+  })
+
+  it('a failed read does not lend its start to a later read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await mount()
+    answer(`preset.get ${ROOT}`, new Error('link lost'))
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance()
+    // A save moves the baseline past that failed read's start.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
+    await advance()
+    fireEvent.click(saveButton())
+    await advance()
+    expect(unsaved()).toBeNull()
+    // The saved file, and an outside change to it: a clean draft takes it.
+    answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, rev: 'r3', skills: [{ path: 'team/zeta', backend: 'codex', line: 4 }], hooks: [] })
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance()
+    await advance()
+    expect(screen.queryByRole('listitem', { name: 'hooky' })).toBeNull()
+    expect(unsaved()).toBeNull()
+  })
+
+  // A preset read is the daemon's whose id `library.status` gave it.
+  it('after the daemon changes, the other daemon\'s cached answer never seeds the new daemon\'s draft', async () => {
+    await mount()
+    const pending: ((v: unknown) => void)[] = []
+    answer('library.status', { daemon_id: 'e', mounts: [], config: '', suggested_new: '', root_generation: 7 })
+    answer(`preset.get ${ROOT}`, () => new Promise(resolve => pending.push(resolve)))
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    for (let i = 0; i < 20 && !shell.callsOf('draft_open').some(a => a.daemonId === 'e'); i++) await advance()
+    await advance()
+    const refreshesOfE = () => shell.callsOf('draft_refresh').filter(a => a.daemonId === 'e')
+    expect(refreshesOfE()).toEqual([])
+    // Nor does the editor show what d said about the preset while e's read is out.
+    expect(screen.queryByText('Used by 2 agents')).toBeNull()
+    const ofE = preset(ROOT, { skills: [{ path: 'team/e-only', line: 1 }] })
+    for (let i = 0; i < 20 && screen.queryByRole('listitem', { name: 'e-only' }) === null; i++) {
+      await act(async () => pending.splice(0).forEach(resolve => resolve(ofE)))
+      await advance()
+    }
+    expect(screen.getByRole('listitem', { name: 'e-only' })).toBeTruthy()
+    expect(refreshesOfE().length).toBeGreaterThan(0)
+    expect(refreshesOfE().every(a => (a.file as { lists: { skills: { path: string }[] } }).lists.skills.map(s => s.path).join() === 'team/e-only')).toBe(true)
   })
 
   it('a read-only preset has no draft in the shell', async () => {

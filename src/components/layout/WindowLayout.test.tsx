@@ -1,5 +1,5 @@
 import { StrictMode, useEffect, useState } from 'react'
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ── listen mock: keep handlers per event name → the test emits directly ──
@@ -72,6 +72,11 @@ vi.mock('./ViewLayoutRenderer', async () => {
 
 vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.engram.test' }))
 
+import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
+import DraftQuestionHost from '../preset/DraftQuestionHost'
+import { resetDraftQuestionForTest } from '../preset/draftClose'
+import { entryArgs } from '../preset/presetDraft'
+import { PresetDraftBinding } from '../preset/presetDraftBinding'
 import '../../commands/tabCommands' // Registration of `window.close`, which 0-tab self-close calls (in production it is the contributions of `App.tsx`)
 import WindowLayout from './WindowLayout'
 import { __resetCanvasReportForTest } from './windowCanvasReport'
@@ -1280,6 +1285,46 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
     const closeBtns = screen.getAllByTestId('tab-close')
     fireEvent.click(closeBtns[0]) // v1 close
     expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' })
+  })
+
+  it('tab × of a tab showing an unsaved preset draft asks first (ADR-0338 decision 10): [Cancel] keeps the tab, [Don\'t save] closes it', async () => {
+    const drafts = installFakeDraftShell()
+    const skills = (paths: string[]) => ({ presets: [], instructions: [], skills: paths.map(path => ({ path, backend: null })), hooks: [], settings: [], folders: [] })
+    drafts.put('d', 'team/p.yaml', entryArgs(skills(['team/a', 'team/b'])))
+    let binding: PresetDraftBinding | null = null
+    try {
+      render(
+        <>
+          <WindowLayout label="main" />
+          <DraftQuestionHost />
+        </>,
+      )
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      const canvas = screen.getAllByTestId('tab-canvas').find(c => c.getAttribute('data-view-id') === 'v1')!
+      const editor = document.createElement('div')
+      canvas.append(editor)
+      const bound = new PresetDraftBinding('d', 'team/p.yaml', { reread: () => {}, element: () => editor })
+      binding = bound
+      bound.start()
+      await waitFor(() => expect(bound.getState().open).toBe(true))
+      bound.edit({ type: 'remove', section: 'skills', index: 0 })
+      await waitFor(() => expect(drafts.callsOf('draft_write')).toHaveLength(1))
+      const closeOf = (id: string) => within(screen.getAllByTestId('tab').find(t => t.getAttribute('data-view-id') === id)!).getByTestId('tab-close')
+      fireEvent.click(closeOf('v1'))
+      await waitFor(() => expect(screen.getByRole('alertdialog').textContent).toContain('Save changes to p?'))
+      fireEvent.click(screen.getByTestId('draft-close-cancel'))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
+      fireEvent.click(closeOf('v1'))
+      await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
+      fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' }))
+      expect(drafts.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: 'team/p.yaml' }])
+    } finally {
+      binding?.stop()
+      resetDraftQuestionForTest()
+      removeFakeDraftShell()
+    }
   })
 })
 

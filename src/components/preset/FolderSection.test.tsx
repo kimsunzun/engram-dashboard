@@ -17,6 +17,7 @@ import { __resetRegistryForTest } from '../../commands/registry'
 import { clearLibraryQueriesForTest, LibraryQueryProvider, usePresetPreviewFolder } from '../../slots/library/libraryQueries'
 import FolderSection, { refusalText, type FolderSectionProps } from './FolderSection'
 import PresetEditor from './PresetEditor'
+import { untilDrawn } from './testing/untilDrawn'
 import type { DraftEdit } from './presetDraft'
 
 function accepted(path: string): PresetPreviewFolderOk {
@@ -332,7 +333,7 @@ describe('FolderSection in PresetEditor', () => {
         <PresetEditor target={{ kind: 'preset', path: ROOT }} />
       </LibraryQueryProvider>,
     )
-    await flush()
+    await untilDrawn(flush)
     const section = screen.getByRole('region', { name: 'Folders' })
     expect(screen.queryByLabelText('Unsaved changes')).toBeNull()
     fireEvent.click(within(section).getByRole('button', { name: 'Add to Folders' }))
@@ -350,7 +351,7 @@ describe('FolderSection in PresetEditor', () => {
           <PresetEditor target={{ kind: 'preset', path: ROOT }} />
         </LibraryQueryProvider>,
       )
-      await flush()
+      await untilDrawn(flush)
       const section = screen.getByRole('region', { name: 'Folders' })
       fireEvent.click(within(section).getByRole('button', { name: 'Add to Folders' }))
       typeAndSubmit('e:/rules')
@@ -376,7 +377,7 @@ describe('FolderSection in PresetEditor', () => {
         <PresetEditor target={{ kind: 'preset', path: ROOT }} readOnly />
       </LibraryQueryProvider>,
     )
-    await flush()
+    await untilDrawn(flush)
     const section = screen.getByRole('region', { name: 'Folders' })
     expect(within(section).getAllByRole('listitem')).toHaveLength(1)
     expect(within(section).queryByRole('button', { name: 'Add to Folders' })).toBeNull()

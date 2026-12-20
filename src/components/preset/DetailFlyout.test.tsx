@@ -31,6 +31,7 @@ import { READ_SETTLE_MS } from '../../slots/library/detail/useDetailRead'
 import { refreshLibraryViewStates, resetLibraryViewStoreForTest } from '../../slots/library/libraryViewStore'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
+import { untilDrawn } from './testing/untilDrawn'
 
 const ROOT = 'team/p.yaml'
 
@@ -121,7 +122,7 @@ async function advance(ms = 0) {
 
 async function mount(props: Partial<PresetEditorProps> = {}, wrap: (editor: ReactNode) => ReactNode = e => e) {
   const rendered = render(<LibraryQueryProvider>{wrap(<PresetEditor target={{ kind: 'preset', path: ROOT }} {...props} />)}</LibraryQueryProvider>)
-  await advance()
+  await untilDrawn(advance)
   return rendered
 }
 

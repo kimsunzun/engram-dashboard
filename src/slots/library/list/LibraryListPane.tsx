@@ -439,7 +439,9 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     }
     if (!renaming) return
     renameItem(path, name, edit.generation, daemonId)
-      .then(renamed => {
+      .then(({ path: renamed, drafts }) => {
+        // ADR-0525 decision 3: the rename stands; the person who made it hears that the unsaved drafts kept the old path.
+        if (drafts !== null && mounted.current) setNotice(t('presetDrafts.notFollowed', { why: drafts }))
         knownKinds.current.set(renamed, selectionKind(edit.item))
         if (flow !== null && nameFlow.current === flow) nameFlow.current = null
         // Only where nothing newer took the focus or the selection — and not from a pane gone since (its refs are stale).

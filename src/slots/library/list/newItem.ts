@@ -46,11 +46,17 @@ function isNameExists(e: BusCommandError): boolean {
 
 /**
  * Renames the item at `path` to `name` and resolves its new path; `generation` as `createNewItem`'s — the one it was made under. The
- * drafts of daemon `daemonId` (`null` = not known yet) follow the reply before it resolves (ADR-0525 decision 3).
+ * drafts of daemon `daemonId` (`null` = not known yet) follow the reply before it resolves (ADR-0525 decision 3); `drafts` = why they
+ * did not, `null` = they did.
  */
-export async function renameItem(path: string, name: string, generation: bigint, daemonId: string | null): Promise<string> {
+export async function renameItem(
+  path: string,
+  name: string,
+  generation: bigint,
+  daemonId: string | null,
+): Promise<{ path: string; drafts: string | null }> {
   const answer = await agentClient.busCommand('library.rename', { path, name, root_generation: generation })
-  await followReply(daemonId, () => moveReplyMap(answer))
+  const drafts = await followReply(daemonId, () => moveReplyMap(answer))
   const parent = parentFolder(path)
-  return parent === null ? name : `${parent}/${name}`
+  return { path: parent === null ? name : `${parent}/${name}`, drafts }
 }

@@ -14,7 +14,7 @@ export default function DraftQuestionHost() {
       key={question.key}
       testId="draft-close"
       title={t('presetDrafts.closeTitle', { name: question.name })}
-      body={question.failure === null ? undefined : <span role="alert">{t('presetEditor.saveFailed', { why: question.failure })}</span>}
+      body={question.failure === null ? undefined : <span role="alert">{question.failure}</span>}
       confirmLabel={t('presetDrafts.closeSave')}
       alternativeLabel={t('presetDrafts.closeDontSave')}
       defaultAnswer="confirm"

@@ -1,7 +1,8 @@
 // Test only — a fake of the shell's preset draft store behind `DraftIpc` (`api/presetDrafts.ts`), one window ('main'): the entry
 //   rules the front relies on (open · refresh · write · close · save · revert · Save All · Discard All · apply_map · list · the quit
-//   hold) and the events (`preset-draft:updated` to the window only when it holds a second view of the key, or with a map;
-//   `drafts:changed` on a dirty / saving change). The save is the test's `save(path, fields)` — the fields that differ from the
+//   hold) and the events (`preset-draft:updated` to the window only when it holds a second view of the key, or with a map, or for
+//   Save All / Discard All, which no window sent; `drafts:changed` on a dirty / saving change). A test can hold the events
+//   (`holdEvents`) or a command's answer (`holdAnswer`) to order a notice against the answer. The save is the test's `save(path, fields)` — the fields that differ from the
 //   baseline, as the shell sends them; it resolves the file's new `rev`, and a thrown `BusCommandError`-like error is a refusal,
 //   anything else no answer. The canonical rules are `src-tauri/src/layout/preset_drafts/mod.rs`.
 
@@ -43,8 +44,13 @@ export interface FakeDraftShell extends DraftIpc {
   sent: { event: string; payload: unknown }[]
   /** The daemon's `preset.save`: resolves the file's new `rev`. */
   save: (path: string, fields: WireLists) => Promise<string>
-  /** Refuses the next invoke of `cmd` with `{code, message}`. */
-  refuseNext(cmd: string, code: string, message?: string): void
+  /** Refuses the next `times` invokes of `cmd` with `{code, message}`. */
+  refuseNext(cmd: string, code: string, message?: string, times?: number): void
+  /** Holds the answer of the next invoke of `cmd` (its work and events done) until the returned release is called. */
+  holdAnswer(cmd: string): () => void
+  /** Holds every event sent until `releaseEvents`. */
+  holdEvents: boolean
+  releaseEvents(): void
   /** Holds every `draft_write` until `releaseWrites`. */
   holdWrites: boolean
   releaseWrites(): void
@@ -83,8 +89,13 @@ function refusal(code: string, message = code): { code: string; message: string 
 
 export function createFakeDraftShell(): FakeDraftShell {
   const listeners = new Map<string, Set<(payload: unknown) => void>>()
-  const refusals = new Map<string, { code: string; message: string }>()
+  const refusals = new Map<string, { code: string; message: string; times: number }>()
   const heldWrites: Array<() => void> = []
+  const heldAnswers = new Map<string, Promise<void>>()
+  const heldEvents: Array<{ event: string; payload: unknown }> = []
+  const deliver = (event: string, payload: unknown) => {
+    for (const handler of [...(listeners.get(event) ?? [])]) handler(payload)
+  }
   let lastRev = 0
   let lastOp = 0
 
@@ -94,9 +105,19 @@ export function createFakeDraftShell(): FakeDraftShell {
     sent: [],
     save: async () => 'saved',
     holdWrites: false,
+    holdEvents: false,
     quitHeld: null,
-    refuseNext(cmd, code, message) {
-      refusals.set(cmd, refusal(code, message))
+    refuseNext(cmd, code, message, times = 1) {
+      refusals.set(cmd, { ...refusal(code, message), times })
+    },
+    holdAnswer(cmd) {
+      let release: () => void = () => {}
+      heldAnswers.set(cmd, new Promise<void>(go => (release = go)))
+      return () => release()
+    },
+    releaseEvents() {
+      shell.holdEvents = false
+      for (const { event, payload } of heldEvents.splice(0)) deliver(event, payload)
     },
     releaseWrites() {
       shell.holdWrites = false
@@ -104,7 +125,8 @@ export function createFakeDraftShell(): FakeDraftShell {
     },
     emit(event, payload) {
       shell.sent.push({ event, payload })
-      for (const handler of [...(listeners.get(event) ?? [])]) handler(payload)
+      if (shell.holdEvents) heldEvents.push({ event, payload })
+      else deliver(event, payload)
     },
     entry: (daemonId, path) => shell.entries.get(keyOf(daemonId, path)),
     put(daemonId, path, lists, over = {}) {
@@ -136,10 +158,17 @@ export function createFakeDraftShell(): FakeDraftShell {
       shell.calls.push({ cmd, args })
       const refused = refusals.get(cmd)
       if (refused) {
-        refusals.delete(cmd)
-        throw refused
+        refused.times -= 1
+        if (refused.times <= 0) refusals.delete(cmd)
+        throw refusal(refused.code, refused.message)
       }
-      return (await run(cmd, args)) as T
+      const answer = await run(cmd, args)
+      const held = heldAnswers.get(cmd)
+      if (held) {
+        heldAnswers.delete(cmd)
+        await held
+      }
+      return answer as T
     },
   }
 
@@ -164,7 +193,8 @@ export function createFakeDraftShell(): FakeDraftShell {
     if (e.views === 0 && !dirty(e) && !e.saving) shell.entries.delete(keyOf(e.daemonId, e.path))
   }
 
-  async function saveOne(e: FakeEntry): Promise<SaveAnswer> {
+  /** `fromWindow` = this window sent the save (`draft_save`); Save All comes from no window. */
+  async function saveOne(e: FakeEntry, fromWindow: boolean): Promise<SaveAnswer> {
     if (e.saving) return { path: e.path, outcome: { outcome: 'busy' }, entry: snapshot(e) }
     if (!dirty(e)) return { path: e.path, outcome: { outcome: 'clean' }, entry: snapshot(e) }
     const sent = e.current as WireLists
@@ -187,7 +217,7 @@ export function createFakeDraftShell(): FakeDraftShell {
       e.baselineAt = e.rev
       outcome = { outcome: 'saved', same: sameJson(e.current, sent) }
       changed(e, was)
-      mirror(e, true)
+      mirror(e, fromWindow)
     } catch (error) {
       const was: [boolean, boolean] = [dirty(e), e.saving]
       e.saving = false
@@ -203,13 +233,14 @@ export function createFakeDraftShell(): FakeDraftShell {
     return { path: e.path, outcome, entry: snapshot(e) }
   }
 
-  function revertOne(e: FakeEntry) {
+  /** `fromWindow` = this window sent the revert (`draft_revert`); Discard All comes from no window. */
+  function revertOne(e: FakeEntry, fromWindow: boolean) {
     const before: [boolean, boolean] = [dirty(e), e.saving]
     const reverted = dirty(e)
     if (reverted) {
       e.current = e.baseline
       e.rev = ++lastRev
-      mirror(e, true)
+      mirror(e, fromWindow)
       changed(e, before)
     }
     return { path: e.path, reverted, entry: snapshot(e) }
@@ -269,18 +300,18 @@ export function createFakeDraftShell(): FakeDraftShell {
         return null
       }
       case 'draft_save':
-        return saveOne(held(args))
+        return saveOne(held(args), true)
       case 'draft_revert':
-        return revertOne(held(args))
+        return revertOne(held(args), true)
       case 'draft_save_all': {
         const out: SaveAnswer[] = []
         for (const e of [...shell.entries.values()].filter(e => e.daemonId === args.daemonId && dirty(e)).sort((a, b) => (a.path < b.path ? -1 : 1))) {
-          out.push(await saveOne(e))
+          out.push(await saveOne(e, false))
         }
         return out
       }
       case 'draft_discard_all':
-        return [...shell.entries.values()].filter(e => e.daemonId === args.daemonId && dirty(e)).map(revertOne)
+        return [...shell.entries.values()].filter(e => e.daemonId === args.daemonId && dirty(e)).map(e => revertOne(e, false))
       case 'draft_apply_map': {
         const daemonId = String(args.daemonId)
         const mapping = args.mapping as MapRow[]

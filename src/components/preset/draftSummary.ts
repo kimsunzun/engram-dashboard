@@ -88,14 +88,17 @@ function listen(): void {
   })()
 }
 
-async function read(daemonId: string): Promise<void> {
+/** Reads `daemonId`'s list; `false` = the read failed (logged). */
+async function read(daemonId: string): Promise<boolean> {
   try {
     const list = await presetDrafts.list(daemonId)
     const rows: Record<string, UnsavedRow> = {}
     for (const row of list.drafts) rows[pathKey(row.path)] = { path: row.path, saving: row.saving }
     useStore.setState(s => ({ daemons: { ...s.daemons, [daemonId]: rows }, unwritten: list.unwritten, read: { ...s.read, [daemonId]: true } }))
+    return true
   } catch (e) {
     console.error(`[draftSummary] draft_list failed: ${escapeControls(draftFailureText(e))}`)
+    return false
   }
 }
 
@@ -105,6 +108,13 @@ export function watchDrafts(daemonId: string): void {
   if (watched.has(daemonId)) return
   watched.add(daemonId)
   void read(daemonId)
+}
+
+/** Keeps `daemonId`'s dirty drafts and reads its list now; `false` = that read failed — the caller may try again. */
+export function readDraftList(daemonId: string): Promise<boolean> {
+  listen()
+  watched.add(daemonId)
+  return read(daemonId)
 }
 
 /** Reads every watched daemon's list again (the library screens re-read — `invalidateLibrary`). */

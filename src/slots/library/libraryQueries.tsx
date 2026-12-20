@@ -117,28 +117,58 @@ export function useLibraryRead(path: string | null): LibraryQuery<LibraryReadOk>
 }
 
 /**
- * `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch.
+ * `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch. Keyed by
+ * the daemon `library.status` names too, so one daemon's answer never stands for another's (ADR-0525 — a draft is per daemon).
  */
 export function usePresetGet(path: string | null): DatedQuery<PresetGetOk> {
-  return dated(useQuery({ queryKey: presetKey(path), queryFn: () => readPreset(path ?? ''), enabled: path !== null }))
+  const daemonId = useDaemonId()
+  return dated(useQuery({ queryKey: presetKey(path, daemonId), queryFn: () => readPreset(path ?? '', daemonId), enabled: path !== null }))
 }
 
-function presetKey(path: string | null): unknown[] {
-  return [ROOT, 'preset', path]
+/** The connected daemon's id as `library.status` last said; `null` = not read yet. */
+function useDaemonId(): string | null {
+  return useLibraryStatus().data?.daemon_id ?? null
 }
 
-/** Told when a `preset.get` of a path starts — the preset editor hands each answer to the shell with what it held at that start. */
-const presetReadStarts = new Set<(path: string) => void>()
-
-/** Calls `listener` with the path of each `preset.get` this cache starts; answers the release. */
-export function onPresetReadStart(listener: (path: string) => void): () => void {
-  presetReadStarts.add(listener)
-  return () => presetReadStarts.delete(listener)
+function presetKey(path: string | null, daemonId: string | null): unknown[] {
+  return [ROOT, 'preset', path, daemonId]
 }
 
-function readPreset(path: string): Promise<PresetGetOk> {
-  for (const listener of presetReadStarts) listener(path)
-  return agentClient.busCommand('preset.get', { path })
+/** The end of one `preset.get` a watcher took on (`onPresetRead`): its answer or its failure. */
+export interface PresetReadEnd {
+  done(answer: PresetGetOk): void
+  failed(error: unknown): void
+}
+
+/** Told when a `preset.get` starts; answers what to tell at its end, `null` = nothing. */
+type PresetReadWatcher = (path: string, daemonId: string | null) => PresetReadEnd | null
+
+const presetReadWatchers = new Set<PresetReadWatcher>()
+
+/**
+ * Calls `watcher` with the path and the daemon (as keyed) of each `preset.get` this cache starts, and tells the end it answers that
+ * read's own answer or failure — the preset editor hands each answer to the shell with what it held at that start. Answers the release.
+ */
+export function onPresetRead(watcher: PresetReadWatcher): () => void {
+  presetReadWatchers.add(watcher)
+  return () => presetReadWatchers.delete(watcher)
+}
+
+async function readPreset(path: string, daemonId: string | null): Promise<PresetGetOk> {
+  const ends: PresetReadEnd[] = []
+  for (const watcher of presetReadWatchers) {
+    const end = watcher(path, daemonId)
+    if (end !== null) ends.push(end)
+  }
+  let answer: PresetGetOk
+  try {
+    answer = await agentClient.busCommand('preset.get', { path })
+  } catch (e) {
+    for (const end of ends) end.failed(e)
+    throw e
+  }
+  for (const end of ends) end.done(answer)
+  return answer
 }
 
 /**
@@ -147,7 +177,10 @@ function readPreset(path: string): Promise<PresetGetOk> {
  * a failure lands) — not on every render.
  */
 export function usePresetGets(paths: readonly string[]): ReadonlyMap<string, LibraryQuery<PresetGetOk>> {
-  const results = useQueries({ queries: paths.map(path => ({ queryKey: presetKey(path), queryFn: () => readPreset(path) })) })
+  const daemonId = useDaemonId()
+  const results = useQueries({
+    queries: paths.map(path => ({ queryKey: presetKey(path, daemonId), queryFn: () => readPreset(path, daemonId) })),
+  })
   const landed = results.map(q => `${q.dataUpdatedAt}:${q.errorUpdatedAt}:${q.fetchStatus}`).join('|')
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `landed` stands for `results`, a new array every render
   return useMemo(() => new Map(paths.map((path, i) => [path, view(results[i])])), [paths, landed])
@@ -311,12 +344,13 @@ export function invalidateLibrary(): Promise<void> {
   return libraryQueryClient.invalidateQueries({ queryKey: [ROOT] }, { cancelRefetch: false })
 }
 
-/** Re-reads one preset's `preset.get` (a revert, a draft opened again); a read already in flight gets one more after it. */
+/** Re-reads one preset's `preset.get` (a revert, a draft opened again), of every daemon; a read already in flight gets one more after it. */
 export function rereadPreset(path: string): Promise<void> {
-  const key = presetKey(path)
-  const query = libraryQueryClient.getQueryCache().find({ queryKey: key, exact: true })
-  if (query !== undefined && query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
-  return libraryQueryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false })
+  const key = [ROOT, 'preset', path]
+  for (const query of libraryQueryClient.getQueryCache().findAll({ queryKey: key })) {
+    if (query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
+  }
+  return libraryQueryClient.invalidateQueries({ queryKey: key }, { cancelRefetch: false })
 }
 
 /** Re-reads one agent's `agent.presets` and `agent.launchBlocks` after an edit of it; a read already in flight gets one more after it. */

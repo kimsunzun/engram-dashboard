@@ -871,6 +871,11 @@ export const en = {
     openFailed: 'Could not show {path}: {why}',
     saveAllFailed: 'Save All failed: {why}',
     discardAllFailed: 'Discard All failed: {why}',
+    whyNotRead: 'the preset could not be read ({why})',
+    savedOlder: 'Saved, but the changes made during the save are not saved yet',
+    revertFailed: 'The changes could not be discarded: {why}',
+    cancelFailed: 'The quit could not be cancelled: {why}',
+    notFollowed: 'Unsaved drafts still name the old paths: {why}',
   },
   presetEditorB: {
     cardLabel: 'Details of {name}',

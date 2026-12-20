@@ -542,6 +542,35 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
   })
 
+  it('a rename whose drafts could not follow tells the person who renamed — the rename stands', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const drafts = installFakeDraftShell()
+    try {
+      drafts.refuseNext('draft_apply_map', 'invalid-argument', 'map refused')
+      listAnswer = async () => answer([row('m/New markdown.md', 'Instruction')])
+      daemon.busCommand.mockImplementation(async (name, args) => {
+        if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+        if (name === 'library.newFile') return { path: 'm/New markdown (2).md' }
+        if (name === 'library.rename') {
+          return { items: [], mapping: [{ from: 'm/New markdown (2).md', to: 'm/notes.md', exact: true }], detached: [], written: [] }
+        }
+        return {}
+      })
+      const { actions } = renderPane()
+      await waitFor(() => expect(rowOf('m/New markdown.md')).toBeTruthy())
+      openNewMenu()
+      fireEvent.click(menuItem('markdown'))
+      const field = (await screen.findByRole('textbox', { name: 'Name' })) as HTMLInputElement
+      fireEvent.change(field, { target: { value: 'notes.md' } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      await waitFor(() => expect(actions.select).toHaveBeenLastCalledWith(['m/notes.md'], ['instruction']))
+      expect(drafts.callsOf('draft_apply_map')).toHaveLength(1)
+      expect(await screen.findByText('Unsaved drafts still name the old paths: map refused')).toBeTruthy()
+    } finally {
+      removeFakeDraftShell()
+    }
+  })
+
   it('Esc in the name field keeps the default name — no rename', async () => {
     let made = false
     listAnswer = async () => answer([], made ? [{ path: 'm/New folder', name: 'New folder' }] : [])
