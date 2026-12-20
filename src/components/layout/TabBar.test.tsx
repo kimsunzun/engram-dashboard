@@ -387,7 +387,7 @@ describe('TabBar', () => {
     expect(bar.onRename).not.toHaveBeenCalled()
   })
 
-  it('input keystrokes during edit do not leak outside (to global keybindings) (stopPropagation)', () => {
+  it('input keystrokes during edit stop at the input — a document keydown listener does not receive them (stopPropagation)', () => {
     renderBar('v1')
     const input = openEditForV1()
     const outside = vi.fn()

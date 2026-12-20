@@ -11,6 +11,7 @@ import type {
   WindowControlOutcome,
 } from '../api/layoutTypes'
 import { t } from '../i18n'
+import { registerDefaultKeybindings } from '../keymap/rows'
 import { matchDeclaredSpelling } from './enumArg'
 import { register } from './registry'
 import { readWindowLabelFromHash, useViewStore } from '../store/viewStore'
@@ -72,6 +73,7 @@ register({
   id: 'tab.switch',
   title: () => t('tab.switch'),
   category: 'tab',
+  requires: ['view'],
   run: args => {
     const view = args?.view
     if (typeof view !== 'string') throw new Error('[tab.switch] view (tab id) required')
@@ -97,7 +99,6 @@ register({
   id: 'tab.next',
   title: () => t('tab.next'),
   category: 'tab',
-  keybinding: 'Ctrl+Tab',
   // ★State exactly what changes when omitted★: a bus caller has no "own window"; the target is the destination window the shell picks (usually main), and resolveWindow's fallback reads that window's URL hash — so omitting means effectively main. This text is the LLM's only basis for passing window, so do not say "this window".
   help: {
     summary: "Moves that window's active tab to the next tab (does nothing when there is only one tab).",
@@ -120,10 +121,14 @@ register({
   },
 })
 
+// ★Ctrl+Tab (D-8, ADR-0057)★: a `global` default row, so it also switches tabs from a terminal or a text input (ADR-0505 decision 3).
+registerDefaultKeybindings([{ key: 'ctrl+tab', area: 'global', command: 'tab.next' }])
+
 register({
   id: 'tab.rename',
   title: () => t('tab.rename'),
   category: 'tab',
+  requires: ['view', 'name'],
   // ★rename (ADR-0057)★: one surface with human double-click inline edit (§5). An empty/blank name throws before invoke (same normalization as the TabBar boundary); view comes from the backend view_owner, so no window is needed.
   run: args => {
     const view = args?.view
@@ -292,6 +297,7 @@ register({
   id: 'layout.setSlotContent',
   title: () => t('slot.setContent'),
   category: 'layout',
+  requires: ['viewId', 'slotId', 'content'],
   // ★set_slot_content (ADR-0063)★: human right-click = one surface with the LLM (§5).
   run: args => {
     const viewId = args?.viewId
@@ -317,6 +323,7 @@ register({
   id: 'agent.spawnInto',
   title: () => t('agent.spawnInto'),
   category: 'agent',
+  requires: ['cwd'],
   // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Returns the new AgentId. Slot policy and failure visibility are the backend's.
   // ★FIX 5★: tab/slot get UUID validation before invoke (bad value → throw before the spawn).
   run: args => {

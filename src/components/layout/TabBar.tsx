@@ -374,7 +374,8 @@ export default function TabBar({
                     ref={inputRef}
                     onChange={e => setDraft(e.target.value)}
                     onKeyDown={e => {
-                      // ★Bubble block★: a key during editing must not leak into the global key bindings.
+                      // ★Bubble block★: a key during editing stops at the input, so a document-level listener does not see it. The keymap's window
+                      //   capture listener runs before this (`src/commands/keybindings.ts`), so keymap rows such as Ctrl+Tab still fire while renaming.
                       e.stopPropagation()
                       if (e.key === 'Enter') commitEdit(tab, true)
                       else if (e.key === 'Escape') cancelEdit()

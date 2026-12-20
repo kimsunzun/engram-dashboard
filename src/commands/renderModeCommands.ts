@@ -44,6 +44,7 @@ register({
   id: 'slot.renderMode.set',
   title: () => t('slot.renderModeSet'),
   category: 'slot',
+  requires: ['slotId', 'mode'],
   run: args => {
     const cmd = 'slot.renderMode.set'
     // Call the store *after* checking both arguments — so there is no partial application (only mode invalid but state already written).
@@ -57,6 +58,7 @@ register({
   id: 'slot.renderMode.clear',
   title: () => t('slot.renderModeClear'),
   category: 'slot',
+  requires: ['slotId'],
   run: args => {
     useViewStore.getState().clearRenderMode(requireSlotId(args, 'slot.renderMode.clear'))
   },
@@ -68,6 +70,7 @@ register({
   id: 'slot.domMode.enable',
   title: () => t('slot.domModeEnable'),
   category: 'slot',
+  requires: ['slotId'],
   run: args => {
     useViewStore.getState().enableDomMode(requireSlotId(args, 'slot.domMode.enable'))
   },
@@ -77,6 +80,7 @@ register({
   id: 'slot.domMode.disable',
   title: () => t('slot.domModeDisable'),
   category: 'slot',
+  requires: ['slotId'],
   run: args => {
     useViewStore.getState().disableDomMode(requireSlotId(args, 'slot.domMode.disable'))
   },
@@ -86,6 +90,7 @@ register({
   id: 'slot.domMode.toggle',
   title: () => t('slot.domModeToggle'),
   category: 'slot',
+  requires: ['slotId'],
   // ★The toggle decision is made by the store★ — reading the current value here and branching would make the registry a second state interpreter (ADR-0055); read-decide-write must finish inside one store action.
   run: args => {
     useViewStore.getState().toggleDomMode(requireSlotId(args, 'slot.domMode.toggle'))

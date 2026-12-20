@@ -12,6 +12,9 @@ import { useViewStore } from '../store/viewStore'
 import { register } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
+/** The argument names [`requireCoords`] throws without — declared as `requires` by its window-only users. */
+const SLOT_COORDS = ['viewId', 'slotId'] as const
+
 /** Backend-authoritative coordinates — every fill-op does setSlotContent/assign with these coordinates. */
 function requireCoords(
   args: { viewId?: unknown; slotId?: unknown } | undefined,
@@ -30,6 +33,9 @@ register({
   id: 'slot.fill.agentList',
   title: () => t('slot.fillAgentList'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // ADR-0063: setSlotContent → invoke(set_slot_content) → reflected by emit.
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.agentList')
@@ -41,6 +47,9 @@ register({
   id: 'slot.fill.usage',
   title: () => t('slot.fillUsage'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // Placed with both vendors on — turning one off is done by the popup's 「Show in slot」 row through `usageSlot.toggle*` (ADR-0258).
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.usage')
@@ -54,6 +63,9 @@ register({
   id: 'slot.fill.referenceGraph',
   title: () => t('slot.fillReferenceGraph'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   run: args => {
     const { viewId, slotId } = requireCoords(args, 'slot.fill.referenceGraph')
     return useViewStore.getState().setSlotContent(viewId, slotId, { type: 'reference_graph' })
@@ -64,6 +76,9 @@ register({
   id: 'slot.createAgentHere',
   title: () => t('agent.create'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // ★spawn + assign to this slot★ (ADR-0011 + ADR-0035): spawnAgent is daemon authority, assignAgent is layout authority
   //   invoke — the two authorities are separate. async — passes the Promise on so the caller (cdp/menu) can await it.
   run: async args => {
@@ -86,6 +101,9 @@ register({
   id: 'slot.assignRunningAgent',
   title: () => t('agent.monitor'),
   category: 'slot',
+  requires: SLOT_COORDS,
+  // ADR-0066: from a key, a frame that is not a content slot (the agent tree) is no target — the focused slot is used.
+  placesContent: true,
   // ★Placement target = the right-clicked slot (explicit)★ (ADR-0067): ctx.viewId/slotId are the coordinates of the right-clicked slot (focus-independent
   //   — focus-steal blocked at the source). Here it only opens the popup at those coordinates; the actual placement (assign_agent) is passed by the popup's
   //   on-select to viewStore.assignAgent (§5 single control surface — no separate placement state). Opening the popup itself
@@ -135,6 +153,7 @@ register({
   id: 'agent.kill',
   title: () => t('agent.kill'),
   category: 'agent',
+  requires: ['agentId'],
   // ADR-0011: the slot stays as is (layout unchanged) and only the agent is killed.
   //   agentId comes from the execution context (ctx) — the menu passes the slot's assigned agentId.
   run: args => {

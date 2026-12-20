@@ -68,6 +68,7 @@ register({
   id: 'agent.spawn',
   title: () => t('agent.spawn'),
   category: 'agent',
+  requires: ['cwd'],
   //   - parent is SIGNATURE-ONLY: nesting (spawning under a parent) is not supported yet — when set, an explicit throw (no silent
   //     ignoring, for LLM/cdp debugging). Wire it here when tree nesting is introduced.
   run: (args) => {
@@ -93,6 +94,7 @@ register({
   id: 'agent.rename',
   title: () => t('agent.rename'),
   category: 'agent',
+  requires: ['id'],
   // ADR-0061 enrichment (§5 LLM control): set/clear the agent (profile) display-name override.
   //   - name string → store the override. name null/empty string/unspecified → clear the override (back to the cwd basename derivation).
   //   Reflected through the ProfileListUpdated broadcast (no optimistic update). An unknown id is a backend Error. This is why rename is
@@ -126,10 +128,23 @@ async function withLeaseConflict<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * ADR-0237: the refusal of an Esc before the turn opens — the transport's `PtyError::Unsupported` "no turn to interrupt" (claude's
+ * `StdioTransport::interrupt` with its turn-open gate closed, codex's `CodexAppServerTransport::interrupt`), relayed as the daemon's
+ * error text `unsupported: <Transport>::interrupt (no turn to interrupt)`, an `Error` or a bare string depending on the carrier. A key
+ * run keeps it as a warn line; every other failure shows the band. Matched by text — the daemon gives it no code; if that wording
+ * changes, the refusal shows a band (visible, not lost).
+ */
+function isTurnNotOpenRefusal(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : null
+  return message !== null && /^unsupported: \w+::interrupt \(no turn to interrupt\)$/.test(message)
+}
+
 register({
   id: 'agent.cancelQueuedInput',
   title: () => t('agent.cancelQueuedInput'),
   category: 'agent',
+  requires: ['agentId', 'inputId'],
   // ★Do not attach `help`★ — the daemon already answers the same name on the bus (the declaration in `engram-dashboard-agent`). With help
   //   the shell puts this name into the window command registration bundle, and its name collision check refuses **the whole bundle**, so every
   //   command of this window drops off the bus. It is for inside the window only (✕ · `window.__engramCmd`).
@@ -152,6 +167,8 @@ register({
   id: 'agent.interrupt',
   title: () => t('agent.interrupt'),
   category: 'agent',
+  requires: ['agentId'],
+  quietKeyFailures: isTurnNotOpenRefusal,
   // ★Do not attach `help`★ — same reason as `agent.cancelQueuedInput` above (the daemon answers the same name on the bus).
   // ADR-0237: the chat area's Esc and the LLM shake the same handle. `requested` = the interrupt was sent — whether the turn actually stopped is told by the turn-end
   //   event (the same as the outcome word of the bus-side command with the same name).

@@ -50,6 +50,7 @@ function registerHumanOnly(
   id: string,
   title: () => string,
   daemon: PeerCommandName,
+  requires: readonly string[],
   build: (args: CommandArgs | undefined) => Record<string, unknown>,
   answered?: (answer: unknown, since: { broadcasts: number; drops: number }) => void,
 ): void {
@@ -58,6 +59,7 @@ function registerHumanOnly(
     title,
     category: 'peers',
     humanOnly: PEER_HUMAN_ONLY,
+    requires,
     run: async args => {
       const daemonArgs = build(args)
       const { broadcasts, drops } = usePeerStore.getState()
@@ -83,39 +85,39 @@ register({
   run: () => usePeerStore.getState().read(),
 })
 
-registerHumanOnly('peers.add', () => t('peers.add'), 'peer.add', args => {
+registerHumanOnly('peers.add', () => t('peers.add'), 'peer.add', ['id', 'name'], args => {
   const cmd = 'peers.add'
   const address = optStr(args, 'address', cmd)
   return { id: str(args, 'id', cmd), name: str(args, 'name', cmd), ...(address ? { address } : {}) }
 })
 
-registerHumanOnly('peers.rename', () => t('peers.rename'), 'peer.edit', args => {
+registerHumanOnly('peers.rename', () => t('peers.rename'), 'peer.edit', ['id', 'name'], args => {
   const cmd = 'peers.rename'
   return { id: str(args, 'id', cmd), new_name: str(args, 'name', cmd) }
 })
 
 // `none` clears the address (the daemon's word).
-registerHumanOnly('peers.setAddress', () => t('peers.editAddress'), 'peer.edit', args => {
+registerHumanOnly('peers.setAddress', () => t('peers.editAddress'), 'peer.edit', ['id'], args => {
   const cmd = 'peers.setAddress'
   return { id: str(args, 'id', cmd), address: optStr(args, 'address', cmd) ?? 'none' }
 })
 
 // `entry` = the token `peer.add` answered: the daemon removes the PC only while it is still that entry (the add dialog's [Cancel]). A
 //   given but blank entry is refused, never dropped — dropping it would make the call a plain remove of whatever entry is listed.
-registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', args => {
+registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', ['id'], args => {
   const cmd = 'peers.remove'
   const id = str(args, 'id', cmd)
   return args?.entry === undefined ? { id } : { id, entry: str(args, 'entry', cmd) }
 })
 
 // The adopt question's third answer is `startFresh` — `peer.approve --start_fresh true`, never a deny.
-registerHumanOnly('peers.approve', () => t('peers.approve'), 'peer.approve', args => {
+registerHumanOnly('peers.approve', () => t('peers.approve'), 'peer.approve', ['request'], args => {
   const cmd = 'peers.approve'
   const startFresh = optBool(args, 'startFresh', cmd)
   return { request: str(args, 'request', cmd), ...(startFresh ? { start_fresh: true } : {}) }
 })
 
-registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', args => {
+registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', ['request'], args => {
   const cmd = 'peers.deny'
   const stopAsking = optBool(args, 'stopAsking', cmd)
   return { request: str(args, 'request', cmd), ...(stopAsking ? { stop_asking: true } : {}) }
@@ -124,7 +126,7 @@ registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', args => {
 // Absent fields keep their value (the daemon merges); `port` takes a number or `default`, `relay` / `address_lookup` `default` or a
 //   URL, `lan_name` a name or `default` (the computer name). ADR-0463: `enabled` is the switch "Connect with other PCs", the other flags
 //   the four connection methods.
-registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork', args => {
+registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork', [], args => {
   const cmd = 'peers.setNetwork'
   const out: Record<string, unknown> = {}
   for (const key of ['port', 'relay', 'address_lookup', 'lan_name'] as const) {
@@ -145,6 +147,7 @@ registerHumanOnly(
   'peers.acceptNew',
   () => t('pcLink.allowNew'),
   'peer.acceptNew',
+  ['open'],
   args => {
     const open = optBool(args, 'open', 'peers.acceptNew')
     if (open === undefined) throw new Error('[peers.acceptNew] open required')
@@ -157,8 +160,8 @@ registerHumanOnly(
 )
 
 // Asks a listed PC's dialing to try now; no trust change — human-only here like every UI write (see the head).
-registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', args => ({
+registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', ['id'], args => ({
   id: str(args, 'id', 'peers.redial'),
 }))
 
-registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.regenerateKey', () => ({}))
+registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.regenerateKey', [], () => ({}))

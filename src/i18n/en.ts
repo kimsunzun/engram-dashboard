@@ -355,6 +355,24 @@ export const en = {
     statusCmd: 'Connection status',
     reconnectCmd: 'Reconnect',
   },
+  // The keymap (ADR-0505): the key-run failure band, the keybindings-file band and the window-only keymap command titles. What the
+  //   file sentences claim rests on the shell's contract (`src-tauri/bindings/KeybindingsFile.ts` · `KeybindingsSnapshot.ts`).
+  keybindings: {
+    popupClose: 'Close popup',
+    keyRunFailed: 'Shortcut {key} ({command}) failed: {error}',
+    dismissKeyRunFailed: 'Dismiss shortcut notice',
+    rowsSkipped:
+      'Some rows in keybindings.json were not applied ({count}). Ask an agent to check them with keybindings.list.',
+    fileNewer:
+      'keybindings.json was saved by a newer version of this app, so your shortcut changes are not applied. The file is left as is.',
+    // An "unusable file" is not only damage — do not name one cause.
+    fileUnusable:
+      'keybindings.json is unusable (damaged, unknown format or similar), so your shortcut changes are not applied. The next shortcut change made through the app keeps a copy of the file aside.',
+    fileOversized:
+      'keybindings.json is over the size limit, so your shortcut changes are not applied. Shrink or remove the file by hand.',
+    fileUnreadable: 'Could not read keybindings.json. Shortcut changes read from it earlier in this session stay applied.',
+    dismissFileNotice: 'Dismiss keybindings notice',
+  },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {
     pickAgentCwd: 'Select agent working directory',

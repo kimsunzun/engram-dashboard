@@ -260,6 +260,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           <div
             key={tab.id}
             data-testid="tab-canvas"
+            // ADR-0526: the keymap reads a slot frame's `viewId` from the nearest `[data-view-id]` above it (`src/keymap/areas.ts`).
             data-view-id={tab.id}
             // ★keep-alive★: overlay them with absolute positioning so a switch is a display toggle, not a remount (ADR-0056).
             style={{

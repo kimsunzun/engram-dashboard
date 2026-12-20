@@ -6,6 +6,7 @@ import { useThemeStore } from "./store/themeStore";
 import { useAgentStore } from "./store/agentStore";
 import { applyBootTheme } from "./theme/bootTheme";
 import { settingsClient } from "./api/settingsClient";
+import { keybindingsClient } from "./api/keybindingsClient";
 import { installChatStyleApplier } from "./store/chatStyleStore";
 import { installLanguageApplier } from "./i18n/languageSetting";
 
@@ -17,6 +18,8 @@ installChatStyleApplier();
 // ADR-0373: the setting `ui.language` switches this window's UI language live — same once-per-page rule as above.
 installLanguageApplier();
 settingsClient.install();
+// ADR-0527: the user's keybindings from the shell — same once-per-page rule; until the first snapshot only the default rows apply.
+keybindingsClient.install();
 
 // ★Always plant data-theme before the first paint★ — color tokens exist only inside `:root[data-theme='…']` in `styles/theme.css`
 // and have no fallback. While the attribute is absent `--text`·`--border` are entirely undefined, so index.css lays down only a dark background

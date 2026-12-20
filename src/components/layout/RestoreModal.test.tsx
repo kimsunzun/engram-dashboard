@@ -25,6 +25,7 @@ import { createRestoreClient, type RestoreStatusView } from '../../api/restoreCl
 import { deferred, fakeRestoreIpc, flush, view } from '../../api/testing/fakeRestoreIpc'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
+import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { setLanguage, t } from '../../i18n'
 import { MODAL_GUARD_MS } from '../ui/Modal'
 import { useModalLayer } from '../ui/modalStack'
@@ -67,6 +68,9 @@ beforeEach(() => {
   __resetRegistryForTest()
   shortcut = vi.fn<() => void>()
   register({ id: 'tab.next', title: () => 'next', run: shortcut })
+  // The Ctrl+Tab row `tabCommands.ts` contributes — that module is not loaded here.
+  __resetDefaultKeybindingsForTest()
+  registerDefaultKeybindings([{ key: 'ctrl+tab', area: 'global', command: 'tab.next' }])
   disposeKeys = installKeybindings()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })

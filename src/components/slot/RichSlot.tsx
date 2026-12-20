@@ -448,7 +448,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           send · IME · focus guard two sets and break the focus being typed in at the transition. The list likewise holds one child position via `{cond && …}`. */}
       <div className={showEmpty ? 'flex flex-none flex-col' : 'flex flex-none flex-col border-t border-border'}>
         {hasQueued && <QueuedInputList agentId={agentId} entries={queued} />}
-        {/* Input box — Enter sends / Shift+Enter newline. Focus guard: stopPropagation keeps keys from leaking to parent/global keybindings (same as the terminal slot's onData capture). */}
+        {/* Input box — Enter sends / Shift+Enter newline. stopPropagation keeps keys from reaching parent React handlers; the keymap's window capture listener runs before it, so keymap rows (Ctrl+Tab) still fire here. */}
         <div
           className={
             showEmpty

@@ -15,6 +15,7 @@ register({
   id: 'chat.toolGroup.setExpanded',
   title: () => t('chat.toolGroupSetExpanded'),
   category: 'chat',
+  requires: ['slotId', 'groupKey', 'expanded'],
   // Arguments = `{ slotId, groupKey, expanded }` · `groupKey` = the DOM `data-tool-group` value of the group root · return value = `{ expanded }`.
   run: args => {
     const cmd = 'chat.toolGroup.setExpanded'

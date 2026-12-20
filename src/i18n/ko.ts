@@ -317,6 +317,18 @@ export const ko = {
     statusCmd: '연결 상태',
     reconnectCmd: '다시 연결',
   },
+  keybindings: {
+    popupClose: '팝업 닫기',
+    keyRunFailed: '단축키 {key}({command}) 실행 실패: {error}',
+    dismissKeyRunFailed: '단축키 알림 닫기',
+    rowsSkipped: 'keybindings.json의 일부 줄이 적용되지 않았습니다({count}개). 에이전트에게 keybindings.list로 확인해 달라고 하세요.',
+    fileNewer: 'keybindings.json이 이 앱의 더 새 버전으로 저장되어 단축키 변경이 적용되지 않았습니다. 파일은 그대로 둡니다.',
+    fileUnusable:
+      'keybindings.json을 쓸 수 없어(손상, 알 수 없는 형식 등) 단축키 변경이 적용되지 않았습니다. 다음에 앱에서 단축키를 바꾸면 이 파일의 사본을 따로 보관합니다.',
+    fileOversized: 'keybindings.json이 크기 제한을 넘어 단축키 변경이 적용되지 않았습니다. 파일을 직접 줄이거나 지우세요.',
+    fileUnreadable: 'keybindings.json을 읽지 못했습니다. 이번 실행에서 앞서 읽은 단축키 변경은 그대로 적용됩니다.',
+    dismissFileNotice: '단축키 파일 알림 닫기',
+  },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {
     pickAgentCwd: '에이전트 작업 디렉토리 선택',

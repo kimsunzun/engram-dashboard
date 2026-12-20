@@ -1,0 +1,129 @@
+// The keymap's bands — key-run failures (one per key and command) and the keybindings-file band.
+
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { __resetRegistryForTest, register } from '../../commands/registry'
+import { setLanguage, t } from '../../i18n'
+import { __resetKeyFailuresForTest, reportKeyFailure } from '../../keymap/keyFailures'
+import { KeybindingsFileNotice, KeyFailureNotices } from './KeybindingNotices'
+import NoticeOverlay from './NoticeOverlay'
+
+function fakeClient(initial: KeybindingsSnapshot | null) {
+  let current = initial
+  const listeners = new Set<(s: KeybindingsSnapshot) => void>()
+  const client: KeybindingsClient = {
+    snapshot: () => current,
+    subscribe(l) {
+      listeners.add(l)
+      if (current) l(current)
+      return () => listeners.delete(l)
+    },
+    write: () => Promise.reject(new Error('unused')),
+    install: () => () => {},
+  }
+  return {
+    client,
+    set(s: KeybindingsSnapshot) {
+      current = s
+      for (const l of [...listeners]) l(s)
+    },
+  }
+}
+
+beforeEach(() => {
+  __resetRegistryForTest()
+  __resetKeyFailuresForTest()
+  register({ id: 'tab.next', title: () => t('tab.next'), run: () => {} })
+})
+
+afterEach(() => {
+  cleanup()
+  act(() => setLanguage('en'))
+})
+
+describe('KeyFailureNotices', () => {
+  it('one band per key and command, naming the key, the title and the error; a repeat updates it; ✕ closes it', () => {
+    render(<KeyFailureNotices />)
+    act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: 'first' }))
+    act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: 'second' }))
+    const bands = screen.getAllByRole('alert')
+    expect(bands).toHaveLength(1)
+    expect(bands[0].textContent).toContain(t('keybindings.keyRunFailed', { key: 'Ctrl+Tab', command: t('tab.next'), error: 'second' }))
+    fireEvent.click(screen.getByLabelText(t('keybindings.dismissKeyRunFailed')))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('switching ui.language with a band open redraws the sentence and the command title in the new language', () => {
+    act(() => setLanguage('en'))
+    render(<KeyFailureNotices />)
+    act(() => reportKeyFailure({ key: 'Ctrl+Tab', commandId: 'tab.next', message: 'boom' }))
+    const english = t('keybindings.keyRunFailed', { key: 'Ctrl+Tab', command: t('tab.next'), error: 'boom' })
+    expect(screen.getByRole('alert').firstElementChild?.textContent).toBe(english)
+    act(() => setLanguage('ko'))
+    const korean = t('keybindings.keyRunFailed', { key: 'Ctrl+Tab', command: t('tab.next'), error: 'boom' })
+    expect(korean).not.toBe(english)
+    expect(screen.getByRole('alert').firstElementChild?.textContent).toBe(korean)
+  })
+
+  it('NoticeOverlay renders it after its children, so a call site does not list it', () => {
+    render(<NoticeOverlay>{null}</NoticeOverlay>)
+    expect(screen.getByTestId('notice-stack').childElementCount).toBe(0)
+    act(() => reportKeyFailure({ key: 'F2', commandId: 'x', message: 'm' }))
+    expect(screen.getByTestId('notice-stack').contains(screen.getByRole('alert'))).toBe(true)
+    cleanup()
+    render(
+      <NoticeOverlay>
+        <div role="status">caller notice</div>
+      </NoticeOverlay>,
+    )
+    const rows = [...screen.getByTestId('notice-stack').children]
+    expect(rows.map(r => r.getAttribute('role'))).toEqual(['status', 'alert'])
+  })
+})
+
+describe('KeybindingsFileNotice', () => {
+  it('draws nothing for an ok or missing file without problems', () => {
+    const f = fakeClient({ rev: 0, file: 'missing', bindings: [] })
+    render(<KeybindingsFileNotice client={f.client} />)
+    expect(screen.queryByRole('status')).toBeNull()
+    act(() => f.set({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: 'tab.next' }] }))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('names the count of skipped rows and points to the agent', () => {
+    const f = fakeClient({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: 'gone' }, { key: 'a b', command: null }] })
+    render(<KeybindingsFileNotice client={f.client} />)
+    expect(screen.getByRole('status').firstElementChild?.textContent).toBe(t('keybindings.rowsSkipped', { count: '2' }))
+  })
+
+  it.each([
+    ['newer', 'keybindings.fileNewer'],
+    ['unusable', 'keybindings.fileUnusable'],
+    ['oversized', 'keybindings.fileOversized'],
+    ['unreadable', 'keybindings.fileUnreadable'],
+  ] as const)('file %s shows its sentence', (file, key) => {
+    render(<KeybindingsFileNotice client={fakeClient({ rev: 3, file, bindings: [] }).client} />)
+    expect(screen.getByRole('status').firstElementChild?.textContent).toBe(t(key))
+  })
+
+  it('switching ui.language with the band open redraws it in the new language', () => {
+    act(() => setLanguage('en'))
+    render(<KeybindingsFileNotice client={fakeClient({ rev: 3, file: 'newer', bindings: [] }).client} />)
+    const english = t('keybindings.fileNewer')
+    act(() => setLanguage('ko'))
+    expect(t('keybindings.fileNewer')).not.toBe(english)
+    expect(screen.getByRole('status').firstElementChild?.textContent).toBe(t('keybindings.fileNewer'))
+  })
+
+  it('closing hides it until the shell publishes another snapshot', () => {
+    const bad = [{ key: 'ctrl+tab', command: 'gone' }]
+    const f = fakeClient({ rev: 1, file: 'ok', bindings: bad })
+    render(<KeybindingsFileNotice client={f.client} />)
+    fireEvent.click(screen.getByLabelText(t('keybindings.dismissFileNotice')))
+    expect(screen.queryByRole('status')).toBeNull()
+    act(() => f.set({ rev: 2, file: 'ok', bindings: bad }))
+    expect(screen.getByRole('status')).not.toBeNull()
+  })
+})

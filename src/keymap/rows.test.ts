@@ -1,0 +1,128 @@
+// File rows judged by the frontend (ADR-0528) and the default rows entry (R2).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
+
+import { __resetRegistryForTest, register } from '../commands/registry'
+import {
+  __resetDefaultKeybindingsForTest,
+  defaultKeyRows,
+  judgeUserRows,
+  missingArguments,
+  registerDefaultKeybindings,
+  userRowsOf,
+} from './rows'
+
+describe('judgeUserRows', () => {
+  beforeEach(() => {
+    __resetRegistryForTest()
+    register({ id: 'tab.next', title: () => 'n', run: () => {} })
+    register({ id: 'tab.switch', title: () => 's', requires: ['view'], run: () => {} })
+    register({ id: 'slot.close', title: () => 'c', requires: ['viewId', 'slotId'], run: () => {} })
+    register({ id: 'bus.cmd', title: () => 'b', help: { summary: 's', effect: 'write', required: ['name'] }, run: () => {} })
+    register({ id: 'peers.trust', title: () => 't', humanOnly: 'a person approves trust', run: () => {} })
+  })
+
+  it('applies good rows in canonical form (omitted area = global, area by its table spelling)', () => {
+    const { rows, problems } = judgeUserRows([
+      { key: 'Control+Tab', command: 'tab.next' },
+      { key: 'ctrl+r', command: null, area: 'TERMINAL' },
+      { key: 'f2', command: 'tab.switch', area: 'global', args: { view: 'V' } },
+      { key: 'f3', command: 'slot.close', area: 'slot' },
+    ])
+    expect(problems).toEqual([])
+    expect(rows.map(r => [r.key, r.area, r.command, r.user])).toEqual([
+      ['ctrl+tab', 'global', 'tab.next', true],
+      ['ctrl+r', 'terminal', null, true],
+      ['f2', 'global', 'tab.switch', true],
+      ['f3', 'slot', 'slot.close', true],
+    ])
+    expect(rows[1].order).toBeGreaterThan(rows[0].order)
+  })
+
+  it('reports each kind of unusable row with its file index, and keeps applying the rest', () => {
+    const bad = [
+      'not an object',
+      { key: 'ctrl+k ctrl+s', command: 'tab.next' },
+      { key: 'ctrl+k', command: 'tab.next', area: 'chat>textInput' },
+      { key: 'ctrl+k', command: 'gone.id' },
+      { key: 'ctrl+k', command: 'peers.trust' },
+      { key: 'ctrl+k', command: 7 },
+      { key: 'ctrl+k', command: 'tab.next', args: [1] },
+      { key: 'ctrl+k', command: 'tab.switch' },
+      { key: 'ctrl+k', command: 'bus.cmd' },
+      { key: 'ctrl+j', command: 'tab.next' },
+    ]
+    const { rows, problems } = judgeUserRows(bad)
+    expect(problems.map(p => [p.index, p.reason])).toEqual([
+      [0, 'not_an_object'],
+      [1, 'malformed_key'],
+      [2, 'unknown_area'],
+      [3, 'unknown_command'],
+      [4, 'human_only'],
+      [5, 'bad_command'],
+      [6, 'bad_args'],
+      [7, 'missing_arguments'],
+      [8, 'missing_arguments'],
+    ])
+    expect(problems[1].message).toContain('not supported yet')
+    expect(problems[7].message).toContain('view')
+    expect(rows.map(r => r.key)).toEqual(['ctrl+j'])
+  })
+
+  it('target names a key press can give are never missing (slotId, viewId, agentId, window)', () => {
+    register({ id: 'needs.agent', title: () => 'x', requires: ['agentId', 'window'], run: () => {} })
+    expect(missingArguments('slot.close', undefined)).toEqual([])
+    expect(missingArguments('needs.agent', undefined)).toEqual([])
+    expect(missingArguments('tab.switch', { view: 'v' })).toEqual([])
+    expect(missingArguments('tab.switch', {})).toEqual(['view'])
+    // Own keys only — every object inherits `toString`.
+    register({ id: 'needs.toString', title: () => 'x', requires: ['toString'], run: () => {} })
+    expect(missingArguments('needs.toString', {})).toEqual(['toString'])
+  })
+
+  it('userRowsOf judges a snapshot once', () => {
+    const snap = { rev: 1, file: 'ok' as const, bindings: [{ key: 'x', command: 'gone' }] }
+    expect(userRowsOf(snap)).toBe(userRowsOf(snap))
+    expect(userRowsOf(null)).toEqual({ rows: [], problems: [] })
+  })
+})
+
+describe('registerDefaultKeybindings', () => {
+  afterEach(() => {
+    __resetDefaultKeybindingsForTest()
+    vi.restoreAllMocks()
+  })
+
+  it('canonicalizes keys and skips a malformed row with an error line', () => {
+    __resetDefaultKeybindingsForTest()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    registerDefaultKeybindings([
+      { key: 'Ctrl+Tab', area: 'global', command: 'tab.next' },
+      { key: 'ctrl+k ctrl+s', area: 'global', command: 'tab.next' },
+    ])
+    expect(defaultKeyRows().map(r => r.key)).toEqual(['ctrl+tab'])
+    expect(error).toHaveBeenCalledOnce()
+  })
+})
+
+describe('every default row names a registered command', () => {
+  it('after every owner module is loaded', async () => {
+    __resetRegistryForTest()
+    __resetDefaultKeybindingsForTest()
+    vi.resetModules()
+    // ADR-0064 §4: the manifest alone loads every owner module, the keymap's own rows (popup.close) included.
+    await import('../commands/contributions')
+    const registry = await import('../commands/registry')
+    const rows = await import('./rows')
+    const defaults = rows.defaultKeyRows()
+    expect(defaults.length).toBeGreaterThan(0)
+    expect(defaults.some(r => r.key === 'ctrl+tab' && r.area === 'global' && r.command === 'tab.next')).toBe(true)
+    expect(defaults.some(r => r.key === 'escape' && r.area === 'global' && r.command === 'popup.close')).toBe(true)
+    for (const row of defaults) {
+      if (row.command !== null) expect(registry.getCommand(row.command), row.command).toBeDefined()
+    }
+  })
+})

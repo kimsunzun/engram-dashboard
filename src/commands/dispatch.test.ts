@@ -3,11 +3,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { fireAndForget } from './dispatch'
-import { __resetRegistryForTest, register } from './registry'
+import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
+import { fireAndForget, runFromKey } from './dispatch'
+import { __resetRegistryForTest, register, type KeyContext } from './registry'
 
 beforeEach(() => {
   __resetRegistryForTest()
+  __resetKeyFailuresForTest()
 })
 
 afterEach(() => {
@@ -53,5 +55,68 @@ describe('fireAndForget (ADR-0055 fire-and-forget safety net)', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(warn).toHaveBeenCalled()
+  })
+})
+
+describe('runFromKey (key-run failure band — failure-reporting rule a)', () => {
+  const key = (over: Partial<KeyContext> = {}): KeyContext => ({
+    key: 'ctrl+k',
+    area: 'global',
+    args: {},
+    target: null,
+    areaElement: document,
+    repeat: false,
+    ...over,
+  })
+
+  it('passes the args with the human mark and the key context', () => {
+    const spy = vi.fn()
+    register({ id: 'x', title: () => 'x', run: spy })
+    const ctx = key()
+    runFromKey('x', { a: 1 }, ctx)
+    expect(spy).toHaveBeenCalledWith({ a: 1 }, { human: true, key: ctx })
+    expect(keyFailures()).toEqual([])
+  })
+
+  it('a synchronous throw shows a band holding the key label, the command id and the error, plus a warn line', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error('nope') } })
+    expect(() => runFromKey('boom', {}, key())).not.toThrow()
+    expect(keyFailures()).toEqual([expect.objectContaining({ key: 'Ctrl+K', commandId: 'boom', message: 'nope' })])
+    expect(warn).toHaveBeenCalled()
+  })
+
+  it('an async reject shows the band too', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    register({ id: 'later', title: () => 'Later', run: () => Promise.reject('refused') })
+    runFromKey('later', {}, key())
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()[0].message).toBe('refused')
+  })
+
+  it('one band per key and command: a repeat replaces its text; another key adds one', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let n = 0
+    register({ id: 'boom', title: () => 'Boom', run: () => { throw new Error(`n${++n}`) } })
+    runFromKey('boom', {}, key())
+    runFromKey('boom', {}, key({ repeat: true }))
+    expect(keyFailures().map(f => f.message)).toEqual(['n2'])
+    runFromKey('boom', {}, key({ key: 'f2' }))
+    expect(keyFailures().map(f => f.key)).toEqual(['Ctrl+K', 'F2'])
+  })
+
+  it('a failure the command declares expected (quietKeyFailures) keeps only the warn line; others still show', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    register({
+      id: 'agent.interrupt',
+      title: () => 'Interrupt',
+      quietKeyFailures: err => err === 'turn not opened',
+      run: args => Promise.reject(args?.why),
+    })
+    runFromKey('agent.interrupt', { why: 'turn not opened' }, key())
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(keyFailures()).toEqual([])
+    runFromKey('agent.interrupt', { why: 'agentId is empty' }, key())
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
   })
 })

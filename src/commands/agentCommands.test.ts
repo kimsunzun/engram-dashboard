@@ -34,7 +34,9 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
-import { fireAndForget } from './dispatch'
+import { fireAndForget, runFromKey } from './dispatch'
+import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
+import type { KeyContext } from './registry'
 import { buildSlotMenu } from './slotMenu'
 import { useAgentStore } from '../store/agentStore'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
@@ -527,5 +529,56 @@ describe('agent.interrupt — interrupting (ADR-0244)', () => {
   it("does not read a prototype name ('constructor') as interrupting", async () => {
     await run('agent.interrupt', { agentId: 'constructor' })
     expect(clientMock.interruptAgent).toHaveBeenCalledWith('constructor')
+  })
+})
+
+// ADR-0237 · TRD §4-5: from a key, the turn-not-open refusal keeps only its warn line; any other failure shows the key-run band.
+describe('agent.interrupt from a key — quietKeyFailures', () => {
+  const key = (args: Record<string, unknown>): KeyContext => ({
+    key: 'escape',
+    area: 'chat',
+    args,
+    target: null,
+    areaElement: document,
+    repeat: false,
+  })
+
+  beforeEach(() => {
+    __resetKeyFailuresForTest()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['claude, bare string', () => 'unsupported: StdioTransport::interrupt (no turn to interrupt)'],
+    ['codex, Error', () => new Error('unsupported: CodexAppServerTransport::interrupt (no turn to interrupt)')],
+  ])('the turn-not-open refusal (%s) is a warn line, no band', async (_label, refusal) => {
+    clientMock.interruptAgent.mockImplementation(async () => {
+      throw refusal()
+    })
+    runFromKey('agent.interrupt', { agentId: 'a1' }, key({ agentId: 'a1' }))
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
+    expect(keyFailures()).toEqual([])
+  })
+
+  it.each([
+    ['a terminal link that cannot interrupt', 'unsupported: PtyTransport::interrupt (terminal mode does not accept the interrupt command — the terminal takes keys directly)'],
+    ['a disconnect', 'connection lost'],
+    ['the input lease refusal', INPUT_LOCKED_REFUSAL],
+  ])('another refusal (%s) shows the band', async (_label, text) => {
+    clientMock.interruptAgent.mockImplementation(async () => {
+      throw text
+    })
+    runFromKey('agent.interrupt', { agentId: 'a1' }, key({ agentId: 'a1' }))
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+  })
+
+  it('a missing agentId (a global row pressed in the agent tree) shows the band', async () => {
+    runFromKey('agent.interrupt', {}, key({}))
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()).toEqual([expect.objectContaining({ commandId: 'agent.interrupt' })])
+    expect(keyFailures()[0].message).toContain('agentId')
   })
 })

@@ -1,5 +1,5 @@
 // ADR-0237: a pure predicate (zero DOM) deciding whether one key inside the chat area (RichSlot) means "interrupt the running turn". Canonical firing conditions = `docs/process/S21-chat-ux/trd.md` §3-2 — this file carries that list over as is.
-// When T-42 (shortcut system — on hold) sets up a keybinding table, the area condition (the `ctx` side) becomes the `when` of one line there. ★The predicate does not move over wholesale★ — `when` is a `() => boolean` that receives no event (`commands/registry.ts`) and the global listener skips the edit target (the input box), so the key-shape verdict (key · modifier · repeat · IME · `defaultPrevented` · target) stays in that table's matcher or the current local capture. The interrupt action lives in the command `agent.interrupt`, so nothing else carries over.
+// S68 (ADR-0505) replaces this file in its U5: the area condition becomes `agent.interrupt`'s `when(ctx)` (it receives the key context — `commands/registry.ts` `KeyContext`), and the key-shape verdict (key · modifier · repeat · IME) moves to the keymap's matcher (`src/keymap/keyEvent.ts`). Until then RichSlot's local capture still uses this predicate.
 
 /** Scope where Esc takes effect — `'slot'` = anywhere in the area (input box + conversation body) · `'input'` = only when the input box has focus. */
 export type InterruptEscScope = 'slot' | 'input'

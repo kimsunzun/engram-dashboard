@@ -160,7 +160,8 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       }}
       // ★Inline-edit keys (Enter commit / Escape cancel) are handled on this row div, not the input★: inside react-window virtualization a conditionally mounted <input>'s onKeyDown does not fire synthetic events — React 19 event delegation fails to attach a keydown
       //   listener to the re-mounted root from the 2nd time on (a react-window+jsdom interaction; click/blur/change are fine). This always-rendered row div registers keydown from the initial mount; input keys bubble here. Only while editing does stopPropagation
-      //   stop react-arborist key navigation and global keybindings from leaking (same as the TabBar bubble block).
+      //   stop react-arborist key navigation from eating typed keys (same as the TabBar bubble block). The keymap's window capture listener runs
+      //   before it, so keymap rows are unaffected (TRD S68 §9).
       onKeyDown={e => {
         if (editingId !== data.id) return
         e.stopPropagation()

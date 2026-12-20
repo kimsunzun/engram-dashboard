@@ -4,8 +4,9 @@
 // ★No optimistic update (ADR-0035)★: assignAgent only invokes assign_agent; the popup closes right after sending and the slot swap is drawn by the backend-authoritative layout:updated emit.
 // ★Single mount per window★: WindowLayout mounts one and it renders nothing when target is null (same fixed-overlay pattern as SlotContextMenu). ★Style = variables only★ (same discipline as AgentList — e-ink contrast, zero color literals).
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { pauseKeybindings } from '../../commands/keybindings'
 import { ScrollArea } from '../ui/scroll-area'
 import { useAgentStore } from '../../store/agentStore'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
@@ -37,6 +38,10 @@ export default function AgentMonitoringPicker() {
   useEffect(() => {
     setActiveIndex(0)
   }, [query])
+
+  // ADR-0484: the keymap is paused while the picker is open, as under `Modal` — its backdrop blocks the window, so a shortcut (Ctrl+Tab)
+  //   must not change the screen beneath it. Taken after commit, before paint; released on close and unmount.
+  useLayoutEffect(() => (target ? pauseKeybindings() : undefined), [target])
 
   // Close on Esc — attach the listener only while open (prevents leaks). Separate from the input keydown (also catches a global Esc outside the backdrop).
   useEffect(() => {

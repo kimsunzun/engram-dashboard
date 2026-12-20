@@ -75,7 +75,11 @@ function LayoutLeaf({
       className="engram-slot-frame"
       style={frameStyle}
       // Data attributes to identify the slot (a cdp eval counts slots from the DOM). Placed on the frame with the events: cdp recipes and tests fire events at [data-slot-id], and inner clicks bubble here.
+      // ADR-0526: `.engram-slot-frame[data-slot-id]` is also the keymap's `slot` area marker and its `slotId` (`src/keymap/areas.ts`).
       data-slot-id={node.id}
+      // ADR-0066: content-slot marker for the keymap (`keymap/areas.ts` `chainTargetArgs`) — a key-run command that places content
+      //   treats a frame without it (the agent tree) as no target, by the same classifier as the click gate below.
+      data-content-slot={isContentSlot(node.content) ? '1' : undefined}
       // ADR-0066: click-to-focus — clicking the slot pane focuses this slot. viewStore.focusSlot → invoke(focus_slot) → emit(layout:updated), a single control surface (human click = LLM = slot.focus, §5).
       //   ★No optimistic update★: the ring (isFocused) is updated only by the backend emit snapshot (authority = src-tauri, ADR-0035).
       //   ★Bubbling allowed (no stopPropagation/preventDefault)★: do not intercept inner interactions (terminal focus, AgentList buttons, etc.).

@@ -17,6 +17,7 @@ import './peerCommands'
 import './connectionCommands'
 import './referenceGraphCommands'
 import './settingsCommands'
+import '../keymap/coreBindings'
 
 import { validateSlotMenuContributions } from './slotMenu'
 

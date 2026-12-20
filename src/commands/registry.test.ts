@@ -62,12 +62,12 @@ describe('command registry (ADR-0055)', () => {
   })
 
   it('list: returns a metadata snapshot of the registered commands (excluding the run function)', () => {
-    register({ id: 'c1', title: () => 'C1', category: 'cat', keybinding: 'Ctrl+K', run: () => {} })
+    register({ id: 'c1', title: () => 'C1', category: 'cat', run: () => {} })
     register({ id: 'c2', title: () => 'C2', run: () => {} })
     const items = list()
     expect(items).toHaveLength(2)
     const c1 = items.find(i => i.id === 'c1')!
-    expect(c1).toEqual({ id: 'c1', title: 'C1', category: 'cat', keybinding: 'Ctrl+K' })
+    expect(c1).toEqual({ id: 'c1', title: 'C1', category: 'cat' })
     expect('run' in c1).toBe(false)
     const c2 = items.find(i => i.id === 'c2')!
     expect(c2.category).toBeUndefined()
@@ -192,5 +192,37 @@ describe('humanOnly gate', () => {
     const items = list()
     expect(items.find(i => i.id === 'closed.door')!.humanOnly).toBe('reason')
     expect(items.find(i => i.id === 'open.door')!.humanOnly).toBeUndefined()
+  })
+})
+
+// ── Key context — set by the human entry point for a key run, dropped by the LLM entry point (ADR-0505) ──
+describe('key context', () => {
+  const ctx = {
+    key: 'ctrl+tab',
+    area: 'global',
+    args: {},
+    target: null,
+    areaElement: document,
+    repeat: false,
+  }
+
+  it('runAsHuman with a key context passes it beside the human mark', () => {
+    const spy = vi.fn()
+    register({ id: 'k.door', title: () => 'k', run: spy })
+    runAsHuman('k.door', { a: 1 }, ctx)
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { human: true, key: ctx })
+  })
+
+  it('run drops a key context its caller claims', () => {
+    const spy = vi.fn()
+    register({ id: 'k.door', title: () => 'k', run: spy })
+    run('k.door', { a: 1 }, { key: ctx, requestId: 'r1' })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { requestId: 'r1' })
+  })
+
+  it('getCommand copies requires, so a consumer changing it does not change the registry', () => {
+    register({ id: 'r.door', title: () => 'r', requires: ['view'], run: () => {} })
+    ;(getCommand('r.door')!.requires as string[]).push('evil')
+    expect(getCommand('r.door')!.requires).toEqual(['view'])
   })
 })

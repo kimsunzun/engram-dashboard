@@ -1,9 +1,28 @@
 // ADR-0055 ★Not a state authority★: holds only discovery/routing/meta. A handler routes to an existing entry point (store action / existing invoke) — 0 new singletons · 0 new arg parsing, ADR-0035 layout authority kept.
 // Consumers (human clicks · global keydown · window.__engramCmd) all go through the single run(id, args, context?) (§5).
-// ★Stay DOM-free★: a pure Map, unit-tested headless (vitest); DOM/Tauri dependence lives in adapters (*Commands.ts) and the keybinding listener.
+// ★Stay DOM-free★: a pure Map, unit-tested headless (vitest); DOM/Tauri dependence lives in adapters (*Commands.ts) and the keymap (`src/keymap/`). DOM types appear only in [`KeyContext`]'s type.
 
 /** Each handler destructures only the keys it needs (no variadic arguments, ADR-0055). */
 export type CommandArgs = Record<string, unknown>
+
+/**
+ * What a key press tells the command it runs (ADR-0505): built by the keymap's resolver for the row that matched, read by
+ * [`Command.when`] and handed to the run through [`RunContext.key`].
+ */
+export interface KeyContext {
+  /** The canonical key string of the row that matched (e.g. `ctrl+tab`). */
+  key: string
+  /** The area value of the row that matched. */
+  area: string
+  /** The arguments the run receives — target arguments from the area chain (or the focused-slot fallback) with the row's `args` over them. */
+  args: CommandArgs
+  /** The keydown's target (the focused element). */
+  target: Element | null
+  /** The matched area's element; `global`'s is the document. */
+  areaElement: Element | Document
+  /** The keydown is a repeat (key held). */
+  repeat: boolean
+}
 
 /**
  * Who is asking, beside the arguments. `requestId` = the bus envelope's id when the call came through the bus bridge
@@ -18,6 +37,8 @@ export interface RunContext {
    * it on (`window.close` → the hide's `origin`, ADR-0456: only a person's hide may show the first-hide notice).
    */
   human?: true
+  /** Set by [`runAsHuman`] alone, for a key run ([`run`] drops it, as it drops `human`) — the key context the row matched with. */
+  key?: KeyContext
 }
 
 /**
@@ -70,14 +91,12 @@ export interface Command {
   title: () => string
   /** Category for grouping (palette sections, etc.). */
   category?: string
-  /** Default key combination hint (e.g. 'Ctrl+Shift+T'). Referenced by the keybinding consumer. */
-  keybinding?: string
   /** A description that makes it callable from outside (LLM · CLI). ★Omitted = runs only inside this window★ — the shell puts on the daemon registry only commands that have it (`offeredCommands` in `commands/viewCommandBridge.ts`). */
   help?: CommandHelp
   /**
    * ★If present, this command runs **only on the human path** — the value is the reason (carried as is in the rejection wording)★.
    *
-   * One registry entry **serves two consumers**: human clicks · keybindings (`dispatch.fireAndForget` → [`runAsHuman`]) and the LLM surface (`window.__engramCmd` · the bus bridge → [`run`]) — mostly an advantage (§5 「drive the same handle」),
+   * One registry entry **serves two consumers**: human clicks (`dispatch.fireAndForget` → [`runAsHuman`]) · keys (`dispatch.runFromKey` → [`runAsHuman`]) and the LLM surface (`window.__engramCmd` · the bus bridge → [`run`]) — mostly an advantage (§5 「drive the same handle」),
    * but an **action that must be open to only one of the two** makes that dual role a hole. The closing axis is **the caller, not an argument value**, so `when` cannot tell them apart (it is a UI context gate read only by the keybinding consumer; neither [`run`] nor [`runAsHuman`] reads it).
    *
    * ★Check before writing — this field is an exception to §5, and an exception needs a reason★: 「a UI the LLM cannot get past is in the way」 is **not** a reason (a defect to fix). A legitimate reason is 「a **policy decision** that a human must be there, whose canonical source lives elsewhere」.
@@ -88,8 +107,27 @@ export interface Command {
    * ★On a different axis from `help`★ — no `help` = **not advertised** on the daemon registry, and that does not block execution (the bus bridge's `settle` calls `run` as long as there is a name). Removing the advertisement is not closing it.
    */
   humanOnly?: string
-  /** Exposure/executability condition (a later when-context is outside the skeleton, ADR-0055). */
-  when?: () => boolean
+  /**
+   * The key gate (ADR-0055, ADR-0527): read only by the keymap, never by [`run`] or [`runAsHuman`] — an explicit call has already
+   * decided. False (or a throw) = the row is skipped and the next row, then outer areas, are tried; the key flows on if none applies.
+   */
+  when?: (ctx: KeyContext) => boolean
+  /**
+   * Argument names the run throws without, for a window-only command (no `help`; a bus command states them in `help.required`). The
+   * keymap reports a user row that neither its `args` nor a key press can fill (the target names `slotId`, `viewId`, `agentId`,
+   * `window`) instead of letting the key fail on every press.
+   */
+  requires?: readonly string[]
+  /**
+   * A key run's failure this command expects (ADR-0237): matched failures keep only the warn line; any other failure of a key run
+   * shows the key-run failure band (`dispatch.runFromKey`).
+   */
+  quietKeyFailures?: (err: unknown) => boolean
+  /**
+   * ADR-0066: this command places content in a slot — from a key, a frame that is not a content slot (the agent tree) is no target and
+   * the window's focused slot is used instead. Other slot commands take the frame the key was pressed in.
+   */
+  placesContent?: true
   /** Route to an existing store action/invoke. The return is passed through as is — some are Promises (e.g. layout createTab → Promise<id>), so cdp/call sites must be able to await. */
   run: (args?: CommandArgs, context?: RunContext) => unknown
 }
@@ -114,7 +152,7 @@ function resolve(id: string): Command {
 }
 
 /**
- * ★The entry point of the LLM surface★ — `window.__engramCmd.run` · the bus bridge (`viewCommandBridge`) · cdp eval come here; human clicks · keybindings go to [`runAsHuman`] (via `dispatch.fireAndForget`).
+ * ★The entry point of the LLM surface★ — `window.__engramCmd.run` · the bus bridge (`viewCommandBridge`) · cdp eval come here; human clicks and keys go to [`runAsHuman`] (via `dispatch.fireAndForget` and `dispatch.runFromKey`).
  * An unknown id clearly throws (a silent no-op makes LLM/cdp debugging hard). The handler return is returned as is → call sites can await a Promise.
  * ★`humanOnly` blocks only here★ — see that field's doc. The rejection is not silent (it throws carrying the reason), so the LLM does not read it as 「pressed, but nothing happened」 and circle the same spot.
  */
@@ -126,19 +164,20 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
     )
   }
   if (context === undefined) return cmd.run(args)
-  // ADR-0456: the human mark belongs to `runAsHuman` alone — a caller of this surface (`__engramCmd.run` passes its third argument
-  //   here) cannot claim it.
+  // ADR-0456: the human mark and the key context belong to `runAsHuman` alone — a caller of this surface (`__engramCmd.run` passes
+  //   its third argument here) cannot claim either.
   const passed: RunContext = { ...context }
   delete passed.human
+  delete passed.key
   return cmd.run(args, passed)
 }
 
 /**
- * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget`, the copy template, and the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx`); not passing the `humanOnly` gate is why it exists.
+ * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget` and, for keys, `dispatch.runFromKey`, the copy template, and the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx`); not passing the `humanOnly` gate is why it exists.
  * ★Do not expose this to `__engramCmd` (`store/eventBus.ts`) or the bus bridge (`commands/viewCommandBridge.ts`)★ — exposing it gives the gate of [`run`] a bypass. ★No gate measures that prohibition (call-site discipline)★ — `commands/registry.test.ts` only shows the two entry points behave differently.
  */
-export function runAsHuman(id: string, args?: CommandArgs): unknown {
-  return resolve(id).run(args, { human: true })
+export function runAsHuman(id: string, args?: CommandArgs, key?: KeyContext): unknown {
+  return resolve(id).run(args, key === undefined ? { human: true } : { human: true, key })
 }
 
 /**
@@ -168,11 +207,13 @@ function copyHelp(help: CommandHelp | undefined): CommandHelp | undefined {
  */
 export function getCommand(id: string): Command | undefined {
   const cmd = registry.get(id)
-  return cmd ? { ...cmd, help: copyHelp(cmd.help) } : undefined
+  return cmd
+    ? { ...cmd, help: copyHelp(cmd.help), ...(cmd.requires ? { requires: [...cmd.requires] } : {}) }
+    : undefined
 }
 
 /** A command as `list()` gives it — the title resolved to text. */
-type CommandSummary = Pick<Command, 'id' | 'category' | 'keybinding' | 'help' | 'humanOnly'> & { title: string }
+type CommandSummary = Pick<Command, 'id' | 'category' | 'help' | 'humanOnly'> & { title: string }
 
 /**
  * A meta snapshot of registered commands (for discovery — palette · LLM introspection). Titles are resolved at the call, in the current UI language (ADR-0373).
@@ -180,11 +221,10 @@ type CommandSummary = Pick<Command, 'id' | 'category' | 'keybinding' | 'help' | 
  */
 export function list(): CommandSummary[] {
   return Array.from(registry.values()).map(
-    ({ id, title, category, keybinding, help, humanOnly }) => ({
+    ({ id, title, category, help, humanOnly }) => ({
       id,
       title: title(),
       category,
-      keybinding,
       help: copyHelp(help),
       humanOnly,
     }),
