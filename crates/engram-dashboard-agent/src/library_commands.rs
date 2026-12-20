@@ -50,14 +50,16 @@ use crate::commands::{
     LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs,
     LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs,
     LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk,
-    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreOk, LibrarySkillMemberArgs,
-    LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk, LibraryStatusArgs,
-    LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow, MovePairRow, OpenTargetRow,
-    PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk,
-    PresetEntryArg, PresetGetArgs, PresetGetOk, PresetPreviewFolderArgs, PresetPreviewFolderOk,
-    PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk, PresetSaveArgs,
-    PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView, ProblemItemRow, ProblemRow,
-    RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow, UnavailableMountRow,
+    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
+    LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
+    LibraryStatusArgs, LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow, MovePairRow,
+    OpenTargetRow, PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs,
+    PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk, PresetPreviewFolderArgs,
+    PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk,
+    PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView,
+    ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow,
+    UnavailableMountRow,
 };
 use crate::commands::{
     AgentLaunchBlocksArgs, AgentLaunchBlocksOk, AgentNewAgentPresetArgs, AgentNewAgentPresetOk,
@@ -589,6 +591,19 @@ pub trait LibraryCommandHost: Send + Sync {
         keep_both: bool,
         root_generation: Option<u64>,
     ) -> Result<LibraryRestoreOk, PortRefusal>;
+    /// Copies the shipped original of the built-in file `path` back over it, the file there into the trash first.
+    // ADR-0515 decision 4
+    fn restore_default(
+        &self,
+        path: &str,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal>;
+    /// Copies back every shipped file missing from the built-in copy.
+    // ADR-0515 decision 4
+    fn restore_deleted_defaults(
+        &self,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal>;
     /// Removes for good the rows each of `bundles` lists (empty-all) and the rows `rows` (permanent delete); neither
     /// given refuses `InvalidArgument` `nothing-to-empty`. Who may call is the daemon's gate, not the port's.
     // ADR-0408
@@ -1233,6 +1248,24 @@ pub(crate) fn insert(
             blocking_handler(move |args: LibraryRestoreArgs| verb_restore(restore.as_ref(), args)),
         )
         .expect("could not plug library.restore into the table");
+    let restore_default = Arc::clone(&library);
+    table
+        .insert(
+            "library.restoreDefault",
+            blocking_handler(move |args: LibraryRestoreDefaultArgs| {
+                verb_restore_default(restore_default.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.restoreDefault into the table");
+    let restore_deleted = Arc::clone(&library);
+    table
+        .insert(
+            "library.restoreDeletedDefaults",
+            blocking_handler(move |args: LibraryRestoreDeletedDefaultsArgs| {
+                verb_restore_deleted_defaults(restore_deleted.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.restoreDeletedDefaults into the table");
     let empty_trash = library;
     table
         .insert(
@@ -2077,6 +2110,24 @@ fn verb_restore(
         .map_err(|refusal| refusal_error("library.restore", refusal))
 }
 
+fn verb_restore_default(
+    library: &dyn LibraryCommandHost,
+    args: LibraryRestoreDefaultArgs,
+) -> Result<LibraryRestoreDefaultOk, CommandError> {
+    library
+        .restore_default(&args.path, args.root_generation)
+        .map_err(|refusal| refusal_error("library.restoreDefault", refusal))
+}
+
+fn verb_restore_deleted_defaults(
+    library: &dyn LibraryCommandHost,
+    args: LibraryRestoreDeletedDefaultsArgs,
+) -> Result<LibraryRestoreDeletedDefaultsOk, CommandError> {
+    library
+        .restore_deleted_defaults(args.root_generation)
+        .map_err(|refusal| refusal_error("library.restoreDeletedDefaults", refusal))
+}
+
 fn verb_empty_trash(
     library: &dyn LibraryCommandHost,
     args: LibraryEmptyTrashArgs,
@@ -2792,6 +2843,25 @@ pub(crate) mod fake {
                 }),
             )
         }
+        fn restore_default(
+            &self,
+            path: &str,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+            self.answer(
+                "restore_default",
+                serde_json::json!({ "path": path, "root_generation": root_generation }),
+            )
+        }
+        fn restore_deleted_defaults(
+            &self,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+            self.answer(
+                "restore_deleted_defaults",
+                serde_json::json!({ "root_generation": root_generation }),
+            )
+        }
         fn empty_trash(
             &self,
             bundles: &[ListedBundleArg],
@@ -2962,11 +3032,11 @@ mod tests {
             "mounts": [
                 {
                     "name": "library", "path": "C:/lib", "default": true, "builtin": false, "writable": true,
-                    "state": "missing", "state_why": "the stat timed out",
+                    "state": "missing", "state_why": "the stat timed out", "deleted_defaults": null,
                 },
                 {
                     "name": "built-in", "path": "C:/dist/defaults", "default": false, "builtin": true, "writable": false,
-                    "state": "ok", "state_why": null,
+                    "state": "ok", "state_why": null, "deleted_defaults": 2,
                 },
             ],
             "config": "unsaved", "config_why": "the write failed",
@@ -3015,7 +3085,7 @@ mod tests {
     fn list_row(path: &str) -> Value {
         json!({
             "path": path, "kind": "Preset", "name": "p.yaml", "state": null, "references": 2,
-            "description": "d",
+            "description": "d", "default_state": "edited",
         })
     }
 
@@ -5101,6 +5171,20 @@ mod tests {
                 json!({ "items": [] }),
                 "restore",
                 json!({ "rows": [row.clone()], "keep_both": true, "root_generation": 2 }),
+            ),
+            (
+                "library.restoreDefault",
+                json!({ "path": "built-in/presets/default.yaml", "root_generation": 3 }),
+                json!({ "path": "built-in/presets/default.yaml", "trashed": row.clone(), "restored": true }),
+                "restore_default",
+                json!({ "path": "built-in/presets/default.yaml", "root_generation": 3 }),
+            ),
+            (
+                "library.restoreDeletedDefaults",
+                json!({}),
+                json!({ "restored": ["built-in/presets/default.yaml"], "skipped": [] }),
+                "restore_deleted_defaults",
+                json!({ "root_generation": null }),
             ),
             (
                 "library.emptyTrash",

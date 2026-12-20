@@ -58,7 +58,7 @@ const STATUS: LibraryStatusOk = {
   root_generation: 1n,
   mounts: [
     { name: 'm', path: 'C:/m', default: true, builtin: false, writable: true, state: 'ok' },
-    { name: 'built-in', path: 'C:/b', default: false, builtin: true, writable: false, state: 'ok' },
+    { name: 'built-in', path: 'C:/b', default: false, builtin: true, writable: true, state: 'ok' },
   ],
 }
 
@@ -602,17 +602,26 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
   })
 
-  it('New is disabled at the top and in the built-in mount; while searching the menu holds only Refresh', async () => {
+  it('New is disabled at the top and in a mount that is not writable, not in the built-in; while searching the menu holds only Refresh', async () => {
     const { rerender } = renderPane({ folder: null })
     const newRow = () => document.querySelector('[data-library-list-menu-container="new"] [role="menuitem"]')!
     fireEvent.contextMenu(body())
     expect(newRow().getAttribute('aria-disabled')).toBe('true')
     fireEvent.mouseDown(document.body)
+    // ADR-0520 decision 1: the built-in is written like any mount.
     rerender({ folder: 'built-in' })
+    fireEvent.contextMenu(body())
+    expect(newRow().getAttribute('aria-disabled')).toBeNull()
+    fireEvent.mouseDown(document.body)
+    const unwritable: LibraryPaneProps['status'] = {
+      ...STATUS_READ,
+      data: { ...STATUS, mounts: STATUS.mounts.map(m => (m.name === 'm' ? { ...m, writable: false } : m)) },
+    }
+    rerender({ folder: 'm' }, unwritable)
     fireEvent.contextMenu(body())
     expect(newRow().getAttribute('aria-disabled')).toBe('true')
     fireEvent.mouseDown(document.body)
-    rerender({ folder: 'm' })
+    rerender({ folder: 'm' }, STATUS_READ)
     fireEvent.contextMenu(body())
     expect(newRow().getAttribute('aria-disabled')).toBeNull()
     fireEvent.mouseDown(document.body)
@@ -639,6 +648,49 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
     expect(actions.select).toHaveBeenLastCalledWith(['m/sub'], ['folder'])
     fireEvent.click(menuItem('open'))
     expect(actions.navigate).toHaveBeenCalledWith('m/sub')
+  })
+})
+
+// ADR-0515 decision 4: an edited built-in file shows its name in the edited cue and offers "Restore default"; the built-in
+//   mount's row offers "Restore deleted defaults" while library.status counts missing shipped files — the LLM's commands.
+describe('LibraryListPane — the editable built-in', () => {
+  it('an edited built-in file has the edited cue and "Restore default"; an untouched one has neither', async () => {
+    listAnswer = async () =>
+      answer([
+        row('built-in/presets/default.yaml', 'Preset', { default_state: 'edited' }),
+        row('built-in/presets/other.yaml', 'Preset', { default_state: 'same' }),
+      ])
+    renderPane({ folder: 'built-in/presets' })
+    await waitFor(() => expect(rowOf('built-in/presets/default.yaml')).toBeTruthy())
+    expect(rowOf('built-in/presets/default.yaml').querySelector('[data-edited-default]')).not.toBeNull()
+    expect(rowOf('built-in/presets/other.yaml').querySelector('[data-edited-default]')).toBeNull()
+
+    fireEvent.contextMenu(rowOf('built-in/presets/other.yaml'))
+    expect(menuItem('restore-default')).toBeNull()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    fireEvent.contextMenu(rowOf('built-in/presets/default.yaml'))
+    fireEvent.click(menuItem('restore-default'))
+    await waitFor(() =>
+      expect(daemon.busCommand).toHaveBeenCalledWith('library.restoreDefault', { path: 'built-in/presets/default.yaml' }),
+    )
+  })
+
+  it('the built-in row offers "Restore deleted defaults" only while files Engram ships are missing', async () => {
+    listAnswer = async () => answer([], [{ path: 'built-in', name: 'built-in', state: 'ok' }])
+    const missing: LibraryPaneProps['status'] = {
+      ...STATUS_READ,
+      data: { ...STATUS, mounts: STATUS.mounts.map(m => (m.builtin ? { ...m, deleted_defaults: 2 } : m)) },
+    }
+    renderPane({ folder: null }, missing)
+    await waitFor(() => expect(rowOf('built-in')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('built-in'))
+    fireEvent.click(menuItem('restore-deleted-defaults'))
+    await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.restoreDeletedDefaults', {}))
+    cleanup()
+    renderPane({ folder: null })
+    await waitFor(() => expect(rowOf('built-in')).toBeTruthy())
+    fireEvent.contextMenu(rowOf('built-in'))
+    expect(menuItem('restore-deleted-defaults')).toBeNull()
   })
 })
 

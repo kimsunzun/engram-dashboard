@@ -21,6 +21,14 @@
 //!   written.
 //! - **The copy is a mount**: a copy file is read with the library's read cap ([`LIBRARY_READ_CAP`]), and nothing below
 //!   the copy folder is followed — a path through a link is left as it is (ADR-0365).
+//! - **Restore** ([`LibraryService::restore_default`] · [`LibraryService::restore_deleted_defaults`] — ADR-0515
+//!   decision 4): a library write like any other (one `Change` hold, the catalog and `LibraryChanged` follow): the
+//!   shipped bytes are read before the hold (std `fs`, as the sync reads them), written in the hold with the store's
+//!   atomic write, and recorded after it as Engram's (the record's own leaf mutex serializes those writes). The file a
+//!   `restoreDefault` replaces goes to the mount's `.trash` first unless it already holds the shipped bytes.
+//! - **What the screen reads** ([`default_state`] · [`deleted_defaults`]): the shipped digests are read at start
+//!   (what [`sync`] answers) and updated by a restore; a built-in item is compared by the digest its catalog item keeps
+//!   — no file is read under the library lock.
 //! - **Known limits** (T-222 — rare, nothing of the user's lost, or caused only by the user's own concurrent action):
 //!   - a sync stopped part-way is not repaired as one step — each file is whole and one equal to the shipped bytes is
 //!     recorded at the next start (rule 1);
@@ -30,7 +38,12 @@
 //!   - a reset whose fresh record could not be saved, stopped before its final save, leaves the old record: the files
 //!     not copied yet read as deleted at the next start;
 //!   - an edit saved, a file created or a link made between a file's read and its write (rule 5's replacement, rule 3's
-//!     copy) is overwritten or written through.
+//!     copy) is overwritten or written through;
+//!   - a `restoreDefault` stopped after the edited file went to `.trash` leaves the path missing until "Restore deleted
+//!     defaults" (the edit is in `.trash`);
+//!   - of a skill or hook folder only its marker and the members the catalog holds as items are compared
+//!     ([`default_state`]), and a shipped member that is no item counts as present while its folder item is
+//!     ([`deleted_defaults`]) — no shipped file is such a member today.
 // ADR-0361
 // ADR-0515
 // ADR-0520
@@ -39,16 +52,25 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use engram_dashboard_agent::launch::escape_controls;
+use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_base::file::{
     self, check_cap, copy_aside, write_atomic, Claim, Loaded, Parsed, Spec, WritePolicy,
 };
+use engram_dashboard_base::sync::lock;
+use engram_dashboard_platform::fs::{path_key, PathKey};
 use serde_json::{json, Map, Value};
 
-use crate::launch::sha256_hex;
-use crate::mounts::MountPath;
-use crate::store::{FsStore, LibraryStore, OS_HOOKS};
-use crate::LIBRARY_READ_CAP;
+use crate::catalog::{key, within, Catalog, Item, ItemKind};
+use crate::edit::{lib_path, LIBRARY_WRITE_FAILED};
+use crate::gate::Hold;
+use crate::launch::{sha256_hex, LIBRARY_READ_FAILED};
+use crate::mounts::{is_builtin, virtual_path, Mount, MountPath, BUILTIN_MOUNT};
+use crate::ops::{TrashAddress, Trashing};
+use crate::path::LibPath;
+use crate::store::{EntryKind, FsStore, LibraryStore, OS_HOOKS};
+use crate::{
+    refuse_unusable_now, LibraryRefusal, LibraryService, MountsNow, RefusalClass, LIBRARY_READ_CAP,
+};
 
 /// The digest record's file name, joined onto the daemon state folder (ADR-0264 decision 4: a file name one store uses
 /// belongs to that store).
@@ -63,6 +85,14 @@ const SPEC: Spec = Spec {
 
 /// The record's entries: path inside the mount → the digest Engram last put there, `None` = the user's file.
 type Entries = BTreeMap<String, Option<String>>;
+
+/// The shipped files' digests: path inside the shipped folder (= inside the mount) → the lowercase-hex SHA-256 of its
+/// bytes.
+pub type ShippedDigests = BTreeMap<String, String>;
+
+/// The code of a `restoreDefault` whose path is no shipped file's (`args` = `{path}`) — nothing to restore it from.
+// ADR-0515 decision 4
+pub const NO_SHIPPED_ORIGINAL: &str = "no-shipped-original";
 
 fn shape(_version: u64, doc: &Map<String, Value>) -> Result<(), String> {
     entries_of(doc).map(drop)
@@ -108,11 +138,14 @@ struct Shipped {
 /// 5. present and its digest is the one recorded → replaced by the shipped bytes, then recorded;
 /// 6. otherwise → kept (edited).
 ///
-/// No copy folder at all is a first copy of every shipped file under a fresh record. Never fails.
+/// No copy folder at all is a first copy of every shipped file under a fresh record. Never fails. Answers the digests
+/// of the shipped files it read (empty when none could be read) — the service's [`LibraryValues::shipped_digests`].
+///
+/// [`LibraryValues::shipped_digests`]: crate::LibraryValues::shipped_digests
 // ADR-0515 decision 3
 // ADR-0520 decision 5
-pub fn sync(shipped: Option<&Path>, copy: &Path, state_dir: &Path) {
-    sync_until(shipped, copy, state_dir, &mut || true);
+pub fn sync(shipped: Option<&Path>, copy: &Path, state_dir: &Path) -> ShippedDigests {
+    sync_until(shipped, copy, state_dir, &mut || true)
 }
 
 /// [`sync`], asking `go_on` after each shipped file: `false` stops it there, before the record is saved — the tests'
@@ -122,18 +155,19 @@ fn sync_until(
     copy: &Path,
     state_dir: &Path,
     go_on: &mut dyn FnMut() -> bool,
-) {
+) -> ShippedDigests {
     let Some(shipped) = shipped else {
         tracing::warn!("no shipped defaults folder; built-in copy not synced");
-        return;
+        return ShippedDigests::new();
     };
     let files = match shipped_files(shipped) {
         Ok(files) => files,
         Err(e) => {
             tracing::warn!(dir = ?shipped, "shipped defaults unreadable; built-in copy not synced: {e}");
-            return;
+            return ShippedDigests::new();
         }
     };
+    let digests = digests_of(&files);
     let record = state_dir.join(DIGEST_RECORD_FILE);
     let fresh = match std::fs::symlink_metadata(copy) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
@@ -159,7 +193,7 @@ fn sync_until(
         }
         (Loaded::Failed(e), _) => {
             tracing::warn!(path = ?record, "built-in digest record unreadable; built-in copy not synced: {e}");
-            return;
+            return digests;
         }
     };
     // A lost copy folder is a reset: its fresh record replaces the old one before the first copy, so the old tombstones
@@ -172,12 +206,20 @@ fn sync_until(
     for file in &files {
         sync_one(file, copy, &mut entries);
         if !go_on() {
-            return;
+            return digests;
         }
     }
     if entries != before {
         save(&record, &entries, claim);
     }
+    digests
+}
+
+fn digests_of(files: &[Shipped]) -> ShippedDigests {
+    files
+        .iter()
+        .map(|file| (file.path.clone(), file.digest.clone()))
+        .collect()
 }
 
 /// Applies the first matching rule of [`sync`] to `file`, updating its entry.
@@ -325,6 +367,472 @@ fn shipped_files(dir: &Path) -> io::Result<Vec<Shipped>> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// What a built-in item is beside its shipped original ([`default_state`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultState {
+    /// It differs from the shipped original — "Restore default" brings the original back.
+    Edited,
+    /// It holds the shipped original's bytes.
+    Same,
+}
+
+impl DefaultState {
+    /// The word the rows carry.
+    pub fn word(self) -> &'static str {
+        match self {
+            DefaultState::Edited => "edited",
+            DefaultState::Same => "same",
+        }
+    }
+}
+
+/// The path of `path` inside the built-in mount; `None` = not below the built-in's top.
+fn in_copy(path: &LibPath) -> Option<&str> {
+    let (mount, rest) = path.as_str().split_once('/')?;
+    is_builtin(mount).then_some(rest)
+}
+
+/// The shipped path the mount path `rest` names (by catalog key) and its digest.
+fn shipped_at<'s>(shipped: &'s ShippedDigests, rest: &str) -> Option<(&'s String, &'s String)> {
+    let want = path_key(Path::new(rest));
+    shipped
+        .iter()
+        .find(|(path, _)| path_key(Path::new(path.as_str())) == want)
+}
+
+/// The library path of the shipped path `path`.
+fn copy_path(path: &str) -> LibPath {
+    LibPath::parse(&format!("{BUILTIN_MOUNT}/{path}"))
+        .expect("a shipped path is a path in the mount")
+}
+
+/// `item` beside its shipped original, by digests only: a file by its own; a skill or hook folder edited when its marker
+/// or any shipped member the catalog holds as an item differs (module header: a member that is no item is not
+/// compared). `None` = no shipped original — not in the built-in, or nothing shipped at or below its path.
+// ADR-0515
+pub(crate) fn default_state(
+    shipped: &ShippedDigests,
+    catalog: &Catalog,
+    item: &Item,
+) -> Option<DefaultState> {
+    let rest = in_copy(&item.path)?;
+    let differs = match item.kind {
+        ItemKind::Skill | ItemKind::Hook => {
+            let mut members = shipped
+                .iter()
+                .map(|(path, digest)| (copy_path(path), digest))
+                .filter(|(path, _)| key(path) != key(&item.path) && within(path, Some(&item.path)))
+                .peekable();
+            members.peek()?;
+            members
+                .filter_map(|(path, digest)| {
+                    catalog.get(&key(&path)).map(|held| held.digest != *digest)
+                })
+                .fold(false, |any, differs| any || differs)
+        }
+        _ => *shipped_at(shipped, rest)?.1 != item.digest,
+    };
+    Some(match differs {
+        true => DefaultState::Edited,
+        false => DefaultState::Same,
+    })
+}
+
+/// How many shipped files are missing from the copy, judged from the catalog: a shipped path counts as there when the
+/// catalog holds an item at it or a skill or hook folder item above it (module header).
+// ADR-0520 decision 3
+pub(crate) fn deleted_defaults(shipped: &ShippedDigests, catalog: &Catalog) -> usize {
+    shipped
+        .keys()
+        .map(|path| copy_path(path))
+        .filter(|path| {
+            let held = |at: &LibPath| catalog.get(&key(at));
+            let in_folder_item =
+                std::iter::successors(path.parent(), LibPath::parent).any(|folder| {
+                    held(&folder)
+                        .is_some_and(|item| matches!(item.kind, ItemKind::Skill | ItemKind::Hook))
+                });
+            held(path).is_none() && !in_folder_item
+        })
+        .count()
+}
+
+/// The answer of [`LibraryService::restore_default`].
+#[derive(Debug)]
+pub struct RestoreDefaultAnswer {
+    /// The path restored, spelled as shipped.
+    pub path: String,
+    /// Where the entry it replaced went; `None` = nothing was there, or it already held the shipped bytes.
+    pub trashed: Option<TrashAddress>,
+    /// The shipped bytes were written; `false` = the file already held them and nothing was done.
+    pub restored: bool,
+}
+
+/// The answer of [`LibraryService::restore_deleted_defaults`].
+#[derive(Debug)]
+pub struct RestoreDeletedAnswer {
+    /// The paths copied back, in path order.
+    pub restored: Vec<String>,
+    /// The shipped files missing from the copy that were not copied back, each with why.
+    pub skipped: Vec<(String, Reason)>,
+}
+
+impl LibraryService {
+    /// Copies the shipped original of `path` back over it (module header): `path` must name a shipped file in the
+    /// mount `built-in` (else `NotFound` · [`NO_SHIPPED_ORIGINAL`]); the entry there, when it does not hold the shipped
+    /// bytes already, goes to the mount's `.trash` first, so the edit stays recoverable; then the shipped bytes are
+    /// written and recorded as Engram's.
+    ///
+    /// Refusals: no library path `InvalidArgument` · `item-path-invalid`; no shipped original `NotFound` ·
+    /// [`NO_SHIPPED_ORIGINAL`]; the shipped folder or file cannot be read, no first scan applied, or the built-in mount
+    /// cannot be used `Unavailable` · `library-unavailable`; a stale root generation `Conflict` ·
+    /// `root-generation-stale`; a link at or above the path `InvalidArgument` · `path-through-link`; the entry there
+    /// cannot be read `Unavailable` · `library-read-failed`; its trash step fails — that step's code (`trash-unusable`
+    /// …), nothing written; the write fails `Unavailable` · `library-write-failed` (`args.trashed` names where the
+    /// replaced entry went, if it went).
+    // ADR-0515 decision 4
+    // ADR-0520 decision 3
+    pub fn restore_default(
+        &self,
+        path: &str,
+        root_generation: Option<u64>,
+    ) -> Result<RestoreDefaultAnswer, LibraryRefusal> {
+        let given = lib_path(path)?;
+        let no_original = || {
+            LibraryRefusal::new(
+                RefusalClass::NotFound,
+                NO_SHIPPED_ORIGINAL,
+                json!({ "path": given.as_str() }),
+            )
+        };
+        let rest = in_copy(&given).ok_or_else(no_original)?;
+        let spelled = shipped_at(&lock(&self.shipped), rest)
+            .map(|(path, _)| path.clone())
+            .ok_or_else(no_original)?;
+        let bytes = self.read_shipped(&spelled)?;
+        let digest = sha256_hex(&bytes);
+        let path = copy_path(&spelled);
+        self.first_scan_join()
+            .map_err(LibraryRefusal::unavailable)?;
+        // ADR-0400 decision 6: nothing is written into a mount that cannot be read.
+        self.refuse_unusable_mount(&path)?;
+        let (trashed, restored) =
+            self.change_held_at(root_generation, true, |catalog, mounts, hold| {
+                let mut touched = Vec::new();
+                let answer = self.restore_default_in(
+                    &path,
+                    &bytes,
+                    &digest,
+                    catalog,
+                    mounts,
+                    hold,
+                    &mut touched,
+                );
+                (answer, touched)
+            })??;
+        if trashed.is_some() {
+            if let Some(folder) = self.values.builtin_dir.clone() {
+                self.exclude_trash(folder);
+            }
+        }
+        if restored {
+            self.record_restored(&[(spelled.clone(), digest.clone())]);
+        }
+        lock(&self.shipped).insert(spelled, digest);
+        tracing::info!(
+            path = path.as_str(),
+            restored,
+            trashed = trashed.is_some(),
+            "library default restored"
+        );
+        Ok(RestoreDefaultAnswer {
+            path: path.as_str().to_owned(),
+            trashed,
+            restored,
+        })
+    }
+
+    /// The body of [`LibraryService::restore_default`]'s hold: answers where the replaced entry went and whether the
+    /// shipped bytes were written.
+    #[allow(clippy::too_many_arguments)]
+    fn restore_default_in(
+        &self,
+        path: &LibPath,
+        bytes: &[u8],
+        digest: &str,
+        catalog: &mut Catalog,
+        mounts: &MountsNow,
+        hold: &Hold,
+        touched: &mut Vec<PathKey>,
+    ) -> Result<(Option<TrashAddress>, bool), LibraryRefusal> {
+        refuse_unusable_now(mounts, path)?;
+        let disk = self.admit(mounts, path)?;
+        let Some((mount, Some(rest))) = mounts.locate(path) else {
+            unreachable!("an admitted path of two names lies in a registered mount");
+        };
+        let read_failed = |e: io::Error| {
+            LibraryRefusal::new(
+                RefusalClass::Unavailable,
+                LIBRARY_READ_FAILED,
+                json!({ "path": path.as_str(), "why": e.to_string() }),
+            )
+        };
+        let present = match self.store.stat(&disk) {
+            Ok(EntryKind::File) => match self.store.read(&disk, LIBRARY_READ_CAP) {
+                Ok(current) if sha256_hex(&current) == digest => return Ok((None, false)),
+                Ok(_) => true,
+                // Longer than the read cap: no shipped file is.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => true,
+                Err(e) => return Err(read_failed(e)),
+            },
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(read_failed(e)),
+        };
+        let mut trashed = None;
+        if present {
+            let mut trashing = Trashing::new(hold);
+            let put = trashing.put(&*self.store, mount, &rest, &disk, path);
+            trashing.finish(&*self.store);
+            let (address, _) = put.map_err(|reason| LibraryRefusal::Refused {
+                class: RefusalClass::Unavailable,
+                reason,
+            })?;
+            touched.extend(catalog.remove_range(path, hold.seq()));
+            trashed = Some(address);
+        }
+        let written = self
+            .make_copy_parents(mount, &rest)
+            .and_then(|()| self.store.write_atomic(&disk, bytes));
+        if let Err(e) = written {
+            let trashed = trashed
+                .as_ref()
+                .map(|row| json!({ "mount": row.mount, "bundle": row.bundle, "path": row.path }));
+            return Err(LibraryRefusal::new(
+                RefusalClass::Unavailable,
+                LIBRARY_WRITE_FAILED,
+                json!({ "path": path.as_str(), "why": e.to_string(), "trashed": trashed }),
+            ));
+        }
+        self.reread_into(catalog, mount, &rest, hold, touched);
+        Ok((trashed, true))
+    }
+
+    /// Copies back every shipped file missing from the copy — deleted by the user (a tombstone) or never copied — and
+    /// records each as Engram's (module header); a file there, edited or not, is left as it is. Answers the paths copied
+    /// back and the missing ones that were not (a link on the way `path-through-link`, a stat or write failure).
+    ///
+    /// Refusals: no built-in mount, the shipped folder cannot be read, no first scan applied, or the built-in mount
+    /// cannot be used `Unavailable` · `library-unavailable`; a stale root generation `Conflict` ·
+    /// `root-generation-stale`.
+    // ADR-0515 decision 4
+    // ADR-0520 decisions 3 and 5
+    pub fn restore_deleted_defaults(
+        &self,
+        root_generation: Option<u64>,
+    ) -> Result<RestoreDeletedAnswer, LibraryRefusal> {
+        let unavailable = |why: String| LibraryRefusal::unavailable(why);
+        if self.values.builtin_dir.is_none() {
+            return Err(unavailable("there is no built-in mount".to_owned()));
+        }
+        let shipped_dir = self
+            .values
+            .shipped_dir
+            .as_deref()
+            .ok_or_else(|| unavailable("no shipped defaults folder is known".to_owned()))?;
+        let files = shipped_files(shipped_dir)
+            .map_err(|e| unavailable(format!("the shipped defaults cannot be read: {e}")))?;
+        *lock(&self.shipped) = digests_of(&files);
+        let top = LibPath::parse(BUILTIN_MOUNT).expect("the built-in's name is a library path");
+        self.first_scan_join()
+            .map_err(LibraryRefusal::unavailable)?;
+        // ADR-0400 decision 6: nothing is written into a mount that cannot be read.
+        self.refuse_unusable_mount(&top)?;
+        let answer = self.change_held_at(root_generation, false, |catalog, mounts, hold| {
+            let mut touched = Vec::new();
+            let answer = refuse_unusable_now(mounts, &top)
+                .map(|()| self.restore_missing_in(&files, catalog, mounts, hold, &mut touched));
+            (answer, touched)
+        })??;
+        let digests: Vec<(String, String)> = files
+            .iter()
+            .filter(|file| {
+                answer
+                    .restored
+                    .iter()
+                    .any(|path| *path == copy_path(&file.path).as_str())
+            })
+            .map(|file| (file.path.clone(), file.digest.clone()))
+            .collect();
+        self.record_restored(&digests);
+        tracing::info!(
+            restored = answer.restored.len(),
+            skipped = answer.skipped.len(),
+            "library deleted defaults restored"
+        );
+        Ok(answer)
+    }
+
+    /// The body of [`LibraryService::restore_deleted_defaults`]'s hold.
+    fn restore_missing_in(
+        &self,
+        files: &[Shipped],
+        catalog: &mut Catalog,
+        mounts: &MountsNow,
+        hold: &Hold,
+        touched: &mut Vec<PathKey>,
+    ) -> RestoreDeletedAnswer {
+        let mut answer = RestoreDeletedAnswer {
+            restored: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for file in files {
+            let path = copy_path(&file.path);
+            let skipped = |code: &str, why: String| {
+                (
+                    path.as_str().to_owned(),
+                    Reason {
+                        code: code.to_owned(),
+                        args: json!({ "path": path.as_str(), "why": why }),
+                        line: None,
+                    },
+                )
+            };
+            let disk = match self.admit(mounts, &path) {
+                Ok(disk) => disk,
+                Err(LibraryRefusal::Refused { reason, .. }) => {
+                    answer.skipped.push((path.as_str().to_owned(), reason));
+                    continue;
+                }
+                Err(LibraryRefusal::Store(e)) => {
+                    unreachable!("a link admission answers no store error: {e}")
+                }
+            };
+            match self.store.stat(&disk) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    answer
+                        .skipped
+                        .push(skipped(LIBRARY_READ_FAILED, e.to_string()));
+                    continue;
+                }
+            }
+            let Some((mount, Some(rest))) = mounts.locate(&path) else {
+                unreachable!("an admitted path of two names lies in a registered mount");
+            };
+            let written = self
+                .make_copy_parents(mount, &rest)
+                .and_then(|()| self.store.write_atomic(&disk, &file.bytes));
+            match written {
+                Ok(()) => {
+                    self.reread_into(catalog, mount, &rest, hold, touched);
+                    answer.restored.push(path.as_str().to_owned());
+                }
+                Err(e) => answer
+                    .skipped
+                    .push(skipped(LIBRARY_WRITE_FAILED, e.to_string())),
+            }
+        }
+        answer
+    }
+
+    /// The bytes of the shipped file `path` (a shipped path), read with the library's read cap; `Unavailable` ·
+    /// `library-unavailable` when no shipped folder is known or the file cannot be read.
+    fn read_shipped(&self, path: &str) -> Result<Vec<u8>, LibraryRefusal> {
+        let dir = self.values.shipped_dir.as_deref().ok_or_else(|| {
+            LibraryRefusal::unavailable("no shipped defaults folder is known".to_owned())
+        })?;
+        let file = MountPath::parse(path)
+            .expect("a shipped path is a path in the mount")
+            .to_path(dir);
+        FsStore.read(&file, LIBRARY_READ_CAP).map_err(|e| {
+            LibraryRefusal::unavailable(format!("the shipped original {path} cannot be read: {e}"))
+        })
+    }
+
+    /// Makes the missing folders above `rest` in `mount`, one name at a time (the link admission passed for the path);
+    /// a file where a folder goes is `NotADirectory`.
+    fn make_copy_parents(&self, mount: &Mount, rest: &MountPath) -> io::Result<()> {
+        let names: Vec<&str> = rest.as_str().split('/').collect();
+        for n in 1..names.len() {
+            let folder = MountPath::parse(&names[..n].join("/"))
+                .expect("a leading part of a mount path is one")
+                .to_path(&mount.folder);
+            match self.store.stat(&folder) {
+                Ok(EntryKind::Folder) => {}
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        format!("{} is not a folder", names[..n].join("/")),
+                    ))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    match self.store.create_dir(&folder) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-reads the restored file into the catalog; a failure is left to the next scan.
+    fn reread_into(
+        &self,
+        catalog: &mut Catalog,
+        mount: &Mount,
+        rest: &MountPath,
+        hold: &Hold,
+        touched: &mut Vec<PathKey>,
+    ) {
+        match self.reread_file(catalog, mount, rest, &|| hold.seq()) {
+            Ok(keys) => touched.extend(keys),
+            Err(e) => tracing::warn!(
+                path = virtual_path(&mount.name, Some(rest)).as_str(),
+                "library restore: file not re-read; the next scan does it: {e}"
+            ),
+        }
+    }
+
+    /// Records `restored` (shipped path, digest) as Engram's in the digest record, the record's leaf mutex held across
+    /// its read and write. A record that cannot be read, or a newer one, is left as it is (logged): each restored file
+    /// equals the shipped bytes, so the next start records it (rule 1).
+    fn record_restored(&self, restored: &[(String, String)]) {
+        if restored.is_empty() {
+            return;
+        }
+        let _serial = lock(&self.record_write);
+        let record = &self.digest_record;
+        let (mut entries, claim) = match file::load(record, &SPEC, OS_HOOKS) {
+            Loaded::Parsed(Parsed::Usable { doc, .. }) => (
+                entries_of(&doc).expect("the shape check read these entries"),
+                Claim::Adopted,
+            ),
+            Loaded::Missing => (Entries::new(), Claim::NotYet),
+            Loaded::Parsed(Parsed::Unusable(why)) => {
+                tracing::warn!(path = ?record, "built-in digest record corrupt; saved with the restored files only: {why}");
+                (Entries::new(), Claim::NotYet)
+            }
+            Loaded::Parsed(Parsed::Newer { found }) => {
+                tracing::warn!(path = ?record, found, "built-in digest record newer; restore not recorded");
+                return;
+            }
+            Loaded::Failed(e) => {
+                tracing::warn!(path = ?record, "built-in digest record unreadable; restore not recorded: {e}");
+                return;
+            }
+        };
+        for (path, digest) in restored {
+            entries.insert(path.clone(), Some(digest.clone()));
+        }
+        save(record, &entries, claim);
+    }
 }
 
 /// The built-in files the tests of other modules put in a built-in mount — the shape of the shipped ones.

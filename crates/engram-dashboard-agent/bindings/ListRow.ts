@@ -32,4 +32,9 @@ references: number,
  * An instruction's excerpt, a skill's description, the `description` of a hook's `hooks.json` or of a preset
  * or settings file; else empty.
  */
-description: string, };
+description: string, 
+/**
+ * A built-in item beside its shipped original: `edited` (it differs — `library.restoreDefault` brings the
+ * original back) | `same`; `null` = no shipped original (a user mount's item, or one Engram does not ship).
+ */
+default_state?: string | null, };

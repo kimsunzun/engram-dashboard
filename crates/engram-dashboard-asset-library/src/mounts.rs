@@ -98,6 +98,15 @@ impl MountName {
         Self(BUILTIN_MOUNT.to_owned())
     }
 
+    /// The name of a mount a trash row names — [`MountName::parse`], the built-in's reserved name accepted (its trash
+    /// is a mount's trash like any other — ADR-0520 decision 3).
+    pub fn of_trash_row(text: &str) -> Result<Self, MountNameError> {
+        match is_builtin(text) {
+            true => Ok(Self::builtin()),
+            false => Self::parse(text),
+        }
+    }
+
     /// The name the first start registers ([`FIRST_MOUNT`]).
     pub fn first() -> Self {
         Self(FIRST_MOUNT.to_owned())

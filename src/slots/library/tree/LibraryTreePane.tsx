@@ -33,6 +33,7 @@ import {
   relocateMount,
   removeMount,
   renameMount,
+  restoreDeletedDefaults,
   type RenameAsk,
 } from './mountActions'
 import { MountNamePrompt } from './MountNamePrompt'
@@ -173,7 +174,13 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       ]
     }
     if (mount.builtin) {
-      return [{ id: 'hide-builtin', label: t('libraryTree.hideBuiltin'), onSelect: () => shown(actions.setLayout({ show_builtin: false })) }]
+      const hide: ContextMenuItem = { id: 'hide-builtin', label: t('libraryTree.hideBuiltin'), onSelect: () => shown(actions.setLayout({ show_builtin: false })) }
+      // ADR-0515 decision 4: offered while `library.status` counts shipped files missing from the copy.
+      if ((mount.deleted_defaults ?? 0) === 0) return [hide]
+      return [
+        { id: 'restore-deleted-defaults', label: t('libraryTree.restoreDeletedDefaults'), onSelect: () => shown(restoreDeletedDefaults()) },
+        { ...hide, separatorBefore: true },
+      ]
     }
     const root: ContextMenuItem[] = [
       { id: 'change-folder', label: t('libraryMount.changeFolder'), onSelect: () => changeFolder(mount.name) },

@@ -199,6 +199,7 @@ fn resolve_builtin_dir(selector: Option<&str>, repo_root: &Path) -> PathBuf {
 fn library_start(data_dir: &Path) -> LibraryStart {
     LibraryStart {
         config: engram_dashboard_asset_library::config::load(&data_dir.join("state")),
+        shipped_digests: Default::default(),
         default_root: data_dir.join("default_library"),
         daemon_id: uuid::Uuid::new_v4().to_string(),
         root_generation_base: engram_dashboard_daemon::root_generation_base(),

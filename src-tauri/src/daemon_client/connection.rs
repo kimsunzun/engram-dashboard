@@ -184,13 +184,16 @@ pub const LAUNCH_CALLER_WAIT: Duration =
 /// listed here waits only the shared timeout — the first caller of a launch-class envelope must add it.
 // ADR-0369
 // ADR-0419
-pub const LAUNCH_CLASS_ENVELOPES: [&str; 6] = [
+pub const LAUNCH_CLASS_ENVELOPES: [&str; 8] = [
     "library.move",
     "library.rename",
     "library.copy",
     "library.delete",
     "library.restore",
     "library.emptyTrash",
+    // ADR-0515 decision 4: the screen's "Restore default" · "Restore deleted defaults".
+    "library.restoreDefault",
+    "library.restoreDeletedDefaults",
 ];
 
 /// The reply deadline `cmd` carries on the link: [`LAUNCH_CALLER_WAIT`] for a launch and for a bus envelope named in

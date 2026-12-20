@@ -43,7 +43,8 @@
 //! canonicalizes the mount's folder before it resolves anything below it — `detail.rs`, ADR-0492) — goes through
 //! [`folder::BoundedIo`], never under the library lock — except a rename's one bounded stat of a mount folder whose file
 //! reads as not found inside its hold (`rename::LibraryService::mount_gone`, ADR-0405 decision 3). The built-in copy's
-//! sync (`defaults.rs`, run by the daemon), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
+//! sync (`defaults.rs`, run by the daemon) and a restore's read of the shipped originals and of the digest record
+//! (`defaults.rs` — before and after its hold, never under the library lock), the launch folder (`prepare_in`, the sweep, `release`), `library.json` (`config.rs`), the
 //! folder a mount command's `create` or the first start creates, and the `.git/info/exclude` line of a mount's `.trash`
 //! ([`LibraryService::exclude_trash`] — a job of the service's spawner, holding no library lock) use std `fs`.
 //!
@@ -54,9 +55,9 @@
 //! only at the disk boundary, through `mounts.rs`, and a path whose first name names no registered mount reads as
 //! absent. The built-in mount `built-in` maps to the editable copy of the shipped originals, which the daemon syncs
 //! before [`LibraryService::new`] (`defaults.rs` — ADR-0515); it is in the mount table after the registered mounts,
-//! scanned into the catalog and read like any of them, never stored in `library.json`, and keeps its reserved name
-//! (ADR-0520 decision 1); a write into it refuses [`MOUNT_READ_ONLY`] (ADR-0400 decision 20). The paths other features
-//! look up there are [`path::WellKnown`]. A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
+//! scanned into the catalog, read and written like any of them — its own `.trash` included — and never stored in
+//! `library.json`; it keeps its reserved name, and a mount command naming it refuses [`MOUNT_RESERVED`] (ADR-0520
+//! decisions 1, 3 and 4). The paths other features look up there are [`path::WellKnown`]. A computation that resolves judges each mount it reaches on its own (`resolve.rs` ·
 //! `read_states` — ADR-0400 decision 19); what it stats or reads ahead of resolving follows references by the
 //! resolution's own tag rule (`resolve::TagRule`). The mount list is persisted in `library.json` (`config.rs` — ADR-0375 ·
 //! ADR-0376), read by the daemon before [`LibraryService::new`]; `new` does no disk work. The
@@ -292,9 +293,10 @@ pub const LISTING_UNANSWERED: &str = "the bounded listing gave no answer";
 // ADR-0377
 pub const ROOT_GENERATION_STALE: &str = "root-generation-stale";
 
-/// The code of a write into the built-in mount `built-in` — it is read-only (`args` = `{mount, path}`).
-// ADR-0400 decision 20
-pub const MOUNT_READ_ONLY: &str = "mount-read-only";
+/// The code of a mount command (remove, relocate, rename) naming the built-in mount `built-in` — its name is reserved
+/// and it stays mounted (`args` = `{mount}`, as given).
+// ADR-0520 decision 4
+pub const MOUNT_RESERVED: &str = "mount-reserved";
 
 /// The code of a write whose target is the virtual root or a mount's top — a path of one name, or none (`args` =
 /// `{path}`, absent for none): nothing is created at the top, and a mount's top changes only through the mount
@@ -440,6 +442,10 @@ pub struct LibraryValues {
     /// outside the library).
     // ADR-0515
     pub shipped_dir: Option<PathBuf>,
+    /// The shipped files' digests as `defaults::sync` read them at start — what a built-in item is compared with
+    /// (`default_state`, `deleted_defaults`); a restore updates the service's copy.
+    // ADR-0515
+    pub shipped_digests: defaults::ShippedDigests,
     /// The volatile launch folder — written by the launch materials (step-7 P9).
     pub launch_root: PathBuf,
     /// The home folder handed to the backend's native skill roots (step-7 P9).
@@ -483,6 +489,14 @@ pub struct LibraryService {
     /// no other lock.
     // ADR-0409 M12
     exclude: Arc<Mutex<()>>,
+    /// The shipped files' digests ([`LibraryValues::shipped_digests`], updated by a restore) — a leaf held for no IO,
+    /// taken under the library read lock by the rows that compare with it.
+    // ADR-0515
+    shipped: Mutex<defaults::ShippedDigests>,
+    /// The built-in copy's digest record, in the state folder `library.json` lives in (`defaults::DIGEST_RECORD_FILE`).
+    digest_record: PathBuf,
+    /// Serializes a restore's read and write of the digest record — a leaf, taken after the restore's hold.
+    record_write: Mutex<()>,
     /// How many mount-change takes found it held — tests observe a waiter.
     #[cfg(test)]
     mount_change_blocked: std::sync::atomic::AtomicUsize,
@@ -585,6 +599,10 @@ pub struct MountRow {
     pub builtin: bool,
     /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it).
     pub state: MountState,
+    /// The built-in only, when its state is `Ok`: how many shipped files are missing from the copy
+    /// (`defaults::deleted_defaults`); `None` = a user mount, or a built-in that cannot be read.
+    // ADR-0520 decision 3
+    pub deleted_defaults: Option<usize>,
 }
 
 /// What a mount command answers besides the status: what points at the mount's name from outside it.
@@ -778,6 +796,9 @@ pub struct ListRow {
     pub references: usize,
     /// An instruction's excerpt, a skill's description, a preset's or settings asset's `description`; else empty.
     pub description: String,
+    /// A built-in item beside its shipped original (`defaults::default_state`); `None` = no shipped original.
+    // ADR-0515
+    pub default_state: Option<defaults::DefaultState>,
 }
 
 /// The answer of [`LibraryService::refresh`] — over the folder asked for.
@@ -811,7 +832,7 @@ enum Observed {
 
 impl LibraryService {
     /// `io` bounds every folder operation outside the library and spawns the service's jobs (short merge jobs and the boot scan).
-    pub fn new(values: LibraryValues, store: Arc<dyn LibraryStore>, io: BoundedIo) -> Self {
+    pub fn new(mut values: LibraryValues, store: Arc<dyn LibraryStore>, io: BoundedIo) -> Self {
         let mut mounts = ConfigFile::initial_mounts(&values.config, &values.default_root);
         // ADR-0520 decision 1: the built-in mount is a mount like the registered ones, after them.
         if let Some(folder) = &values.builtin_dir {
@@ -821,6 +842,8 @@ impl LibraryService {
         }
         let gate = Arc::new(Gate::new(mounts, values.root_generation_base));
         let config = ConfigFile::new(&values.config);
+        let shipped = Mutex::new(std::mem::take(&mut values.shipped_digests));
+        let digest_record = values.config.state_dir().join(defaults::DIGEST_RECORD_FILE);
         LibraryService {
             values,
             store,
@@ -833,6 +856,9 @@ impl LibraryService {
             load_judged: Condvar::new(),
             profile_edit: OnceLock::new(),
             exclude: Arc::new(Mutex::new(())),
+            shipped,
+            digest_record,
+            record_write: Mutex::new(()),
             #[cfg(test)]
             mount_change_blocked: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -1566,15 +1592,29 @@ impl LibraryService {
             (mounts, self.gate.numbers().root)
         });
         let statuses = self.stat_mount_list(&self.io.begin_read(), &mounts);
+        // ADR-0520 decision 3: judged from the catalog — only once the built-in was walked and last seen usable.
+        let deleted_defaults = self.gate.with_read(|state| {
+            state
+                .mounts
+                .iter()
+                .find(|mount| mount.is_builtin())
+                .filter(|mount| state.seen(&mount.name).usable())
+                .map(|_| defaults::deleted_defaults(&lock(&self.shipped), &state.catalog))
+        });
         let rows: Vec<MountRow> = mounts
             .into_iter()
             .zip(statuses)
-            .map(|(mount, status)| MountRow {
-                name: mount.name.as_str().to_owned(),
-                default: !mount.is_builtin() && self.is_default_place(&mount.folder),
-                builtin: mount.is_builtin(),
-                folder: mount.folder,
-                state: MountState::of(&status),
+            .map(|(mount, status)| {
+                let state = MountState::of(&status);
+                MountRow {
+                    name: mount.name.as_str().to_owned(),
+                    default: !mount.is_builtin() && self.is_default_place(&mount.folder),
+                    builtin: mount.is_builtin(),
+                    deleted_defaults: deleted_defaults
+                        .filter(|_| mount.is_builtin() && state == MountState::Ok),
+                    folder: mount.folder,
+                    state,
+                }
             })
             .collect();
         let (_, config) = self.config.view();
@@ -1664,7 +1704,7 @@ impl LibraryService {
     /// mount-change mutex is held across the change and the save that follows it. Every hold is recomputed after the
     /// change ([`LibraryService::recompute_holds`]) and the mounts it released are walked after the save.
     ///
-    /// Refusals: the built-in `built-in` `Conflict` · [`MOUNT_READ_ONLY`]; another name the rules refuse `InvalidArgument`
+    /// Refusals: the built-in `built-in` `Conflict` · [`MOUNT_RESERVED`]; another name the rules refuse `InvalidArgument`
     /// · [`MOUNT_NAME_INVALID`]; a read-only `library.json` `Unavailable` · [`LIBRARY_CONFIG_READ_ONLY`]; a name not
     /// registered (outside that repeat) `NotFound` · [`MOUNT_NOT_FOUND`]; a save refused or failed after the change
     /// `Unavailable` · [`LIBRARY_CONFIG_WRITE_FAILED`]; the load-time judgement unfinished as for
@@ -1724,7 +1764,7 @@ impl LibraryService {
     /// Re-points the mount `mount` at the folder `path` under the same name (ADR-0400 decision 13), creating it first
     /// when `create`; references do not change. The order and the refusals are [`LibraryService::add_mount`]'s, except
     /// that the mount must be registered (`NotFound` · [`MOUNT_NOT_FOUND`]), the built-in `built-in` refuses `Conflict` ·
-    /// [`MOUNT_READ_ONLY`], the overlap is judged against every other mount, and the mount
+    /// [`MOUNT_RESERVED`], the overlap is judged against every other mount, and the mount
     /// already at that folder is a repeat (nothing changes but the save) unless it is held as overlapping another one
     /// at load — then it is judged and walked again. The relocated mount is walked and replaces its range; a mount held as
     /// recomputed after ([`LibraryService::recompute_holds`]), the mounts released walked after the save.
@@ -1780,11 +1820,15 @@ impl LibraryService {
         Ok(self.status())
     }
 
-    /// The mount name a remove, relocate or rename names: the built-in `built-in` refuses `Conflict` · [`MOUNT_READ_ONLY`]
-    /// (ADR-0400 decision 20), another name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`].
+    /// The mount name a remove, relocate or rename names: the built-in `built-in` refuses `Conflict` · [`MOUNT_RESERVED`]
+    /// (ADR-0520 decision 4), another name the rules refuse `InvalidArgument` · [`MOUNT_NAME_INVALID`].
     fn named_mount(&self, text: &str) -> Result<MountName, LibraryRefusal> {
         if is_builtin(text) {
-            return Err(mount_read_only(text));
+            return Err(LibraryRefusal::new(
+                RefusalClass::Conflict,
+                MOUNT_RESERVED,
+                json!({ "mount": escape_controls(text) }),
+            ));
         }
         MountName::parse(text).map_err(|why| mount_name_invalid(text, &why))
     }
@@ -2390,8 +2434,10 @@ impl LibraryService {
                 true => Some(file_target(item, &state.mounts).ok_or_else(not_found)?),
                 false => None,
             };
+            let mut row = row(item, references);
+            row.default_state = defaults::default_state(&lock(&self.shipped), catalog, item);
             let answer = ReadAnswer {
-                row: row(item, references),
+                row,
                 absolute,
                 presets_direct: names(direct),
                 presets_indirect: names(indirect),
@@ -2598,12 +2644,14 @@ impl LibraryService {
             }
         };
         // The references are counted only for the rows kept — each count reads the registry.
+        let shipped = lock(&self.shipped);
         let rows: Vec<ListRow> = items
             .into_iter()
             .map(|item| (item, row(item, 0)))
             .filter(|(_, row)| filter.keeps(row, query.as_deref()))
             .map(|(item, mut row)| {
                 row.references = reference_count(&state.catalog, &self.values.registry, &item.path);
+                row.default_state = defaults::default_state(&shipped, &state.catalog, item);
                 row
             })
             .collect();
@@ -2650,16 +2698,6 @@ impl LibraryService {
             unavailable,
         }
     }
-}
-
-/// The refusal of a write into the built-in mount — `Conflict` · [`MOUNT_READ_ONLY`] (`args` = `{mount, path}`).
-// ADR-0400 decision 20
-pub(crate) fn mount_read_only(path: &str) -> LibraryRefusal {
-    LibraryRefusal::new(
-        RefusalClass::Conflict,
-        MOUNT_READ_ONLY,
-        json!({ "mount": BUILTIN_MOUNT, "path": escape_controls(path) }),
-    )
 }
 
 /// The mode of an agent command (`command_field`). A command without one is `Terminal`, as the profile reads an
@@ -2964,6 +3002,7 @@ fn row(item: &Item, references: usize) -> ListRow {
         state: state_of(&item.content),
         references,
         description,
+        default_state: None,
     }
 }
 
@@ -3048,6 +3087,7 @@ fn through_link_row(path: &LibPath) -> ListRow {
         }),
         references: 0,
         description: String::new(),
+        default_state: None,
     }
 }
 
@@ -3606,6 +3646,7 @@ mod tests {
             root_generation_base: ROOT_BASE,
             builtin_dir: builtin_dir.map(Path::to_path_buf),
             shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -3685,6 +3726,7 @@ mod tests {
             root_generation_base: ROOT_BASE,
             builtin_dir: None,
             shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -6612,6 +6654,7 @@ mod tests {
                 root_generation_base: base,
                 builtin_dir: self.builtin.clone(),
                 shipped_dir: self.shipped.clone(),
+                shipped_digests: Default::default(),
                 launch_root: PathBuf::from("/launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -6674,6 +6717,7 @@ mod tests {
             folder: disk.at("copy"),
             default: false,
             builtin: true,
+            deleted_defaults: None,
             state: MountState::Ok,
         };
         let svc = disk.start();
@@ -6706,6 +6750,7 @@ mod tests {
                     folder: disk.at("lib"),
                     default: false,
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Missing {
                         why: "not a folder".to_owned()
                     },
@@ -6715,6 +6760,7 @@ mod tests {
                     folder: disk.at("library"),
                     default: true,
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Ok,
                 },
                 builtin,
@@ -7100,7 +7146,7 @@ mod tests {
         assert!(has(&svc, "team/x.md"));
     }
 
-    // ADR-0400 decisions 7 and 20
+    // ADR-0400 decision 7 · ADR-0520 decision 4
     #[test]
     fn remove_and_relocate_refuse_the_builtin_an_invalid_name_and_a_mount_not_registered() {
         let disk = OnDisk::new(&["library", "lib2"], "library", None);
@@ -7118,7 +7164,7 @@ mod tests {
             let (class, reason) = refused(answer.unwrap_err());
             assert_eq!(
                 (class, reason.code.as_str()),
-                (RefusalClass::Conflict, MOUNT_READ_ONLY)
+                (RefusalClass::Conflict, MOUNT_RESERVED)
             );
         }
         for answer in [
@@ -8254,10 +8300,10 @@ mod tests {
         );
     }
 
-    // ADR-0520 decision 1: the built-in's trash is not shown while its writes are refused — the view lists the
-    //   registered mounts only, whatever the built-in's `.trash` holds.
+    // ADR-0520 decision 3: the built-in has its own trash — the view lists it after the registered mounts, and emptying
+    //   reaches its rows.
     #[test]
-    fn the_trash_view_lists_the_registered_mounts_only() {
+    fn the_trash_view_lists_the_builtins_trash_and_emptying_reaches_it() {
         let disk = OnDisk::new(&["lib", "copy"], "library", None).with_builtin("copy");
         std::fs::write(disk.config_path(), disk.mounts_doc(&[("library", "lib")])).unwrap();
         disk.mem("copy")
@@ -8271,7 +8317,14 @@ mod tests {
             .iter()
             .map(|mount| mount.mount.as_str())
             .collect();
-        assert_eq!(names, ["library"]);
+        assert_eq!(names, ["library", "built-in"]);
+        let bundles = view.mounts[1].view.as_ref().unwrap();
+        assert_eq!(bundles.len(), 1, "{bundles:?}");
+
+        let answer = svc
+            .empty_trash(&[], &[trash_row("built-in", BUNDLE, "a.md")])
+            .unwrap();
+        assert_eq!(emptied(&answer), pairs(&[("a.md", "gone")]));
     }
 
     // ── emptying (ADR-0408 · ADR-0409 decisions 11 and 15) ──────────────────────────────────────────────────
@@ -8974,6 +9027,7 @@ mod tests {
                     folder: disk.at("default_library"),
                     default: true,
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Ok,
                 },],
                 ConfigHealth::Ok
@@ -9239,6 +9293,7 @@ mod tests {
                     folder: disk.at(root),
                     default: root == "library",
                     builtin: false,
+                    deleted_defaults: None,
                     state: MountState::Missing {
                         why: "missing".to_owned()
                     },
@@ -10166,7 +10221,7 @@ mod tests {
             let svc = started(disk.start());
             let root = svc.numbers().root;
             let cases = [
-                ("built-in", "x", RefusalClass::Conflict, MOUNT_READ_ONLY),
+                ("built-in", "x", RefusalClass::Conflict, MOUNT_RESERVED),
                 (
                     "team",
                     "built-in",
@@ -11790,6 +11845,7 @@ mod tests {
             root_generation_base: ROOT_BASE,
             builtin_dir: Some(PathBuf::from("/builtin")),
             shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: PathBuf::from("/launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -12756,10 +12812,10 @@ mod tests {
         );
     }
 
-    /// A library preset listing a built-in in its `presets` gets an edge to the built-in's node carrying
-    /// `builtin-in-library-preset`, as resolution refuses it.
+    /// ADR-0520 decision 2: a library preset listing a built-in preset in its `presets` gets a plain nesting edge to the
+    /// built-in's node — no problem on it.
     #[test]
-    fn a_built_in_in_a_library_presets_list_is_an_edge_carrying_builtin_in_library_preset() {
+    fn a_built_in_in_a_library_presets_list_is_a_plain_nesting_edge() {
         let ann = agent(&["library/P.yaml"]);
         let (svc, store) = graph_service(vec![ann.clone()], Arc::new(StatOps::default()));
         store.mem("/lib").file(
@@ -12771,13 +12827,7 @@ mod tests {
         assert!(node(&graph, "built-in/presets/default.yaml").builtin);
         assert_eq!(
             edges_of(&graph, "library/P.yaml", "built-in/presets/default.yaml"),
-            [(
-                Via::Nest,
-                None,
-                Some(resolve::BUILTIN_IN_LIBRARY_PRESET),
-                Some(&json!({ "path": "built-in/presets/default.yaml" })),
-                Some(4)
-            )]
+            [(Via::Nest, None, None, None, None)]
         );
     }
 

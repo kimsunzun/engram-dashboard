@@ -1,6 +1,7 @@
 // The Settings picker "Preset attached to new agents" (PRD R44 · SD5): a button showing the chosen preset by label — "None",
 //   "Default (built-in)" or a user preset's name, never a path — that opens a popup of None · Default (built-in) · a separator ·
-//   a search of presets (`SearchList`, built-ins left out: user presets come only as search results, at most 100 drawn). A
+//   a search of presets (`SearchList`, the default preset left out — it is pinned above; every other preset, a built-in one too,
+//   comes only as a search result, at most 100 drawn — ADR-0490). A
 //   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). Closing
 //   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
@@ -23,7 +24,6 @@ import { BUILT_IN_DEFAULT } from './agentTarget'
 import { failureText } from './presetWords'
 import SearchList from './SearchList'
 
-const BUILT_IN_PREFIX = 'built-in/'
 /** Search results drawn at most (PRD R44). */
 export const PICKER_RESULT_CAP = 100
 
@@ -182,7 +182,7 @@ function Popup({
       <SearchList
         kinds={['Preset']}
         label={t('presetEditorC.searchPresets')}
-        hide={row => row.path.startsWith(BUILT_IN_PREFIX)}
+        hide={row => row.path === BUILT_IN_DEFAULT}
         cap={PICKER_RESULT_CAP}
         onPick={row => onChoose(row.path)}
         onEscape={() => onClose('inside')}

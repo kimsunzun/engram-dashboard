@@ -10,7 +10,7 @@ import type { LibrarySortColumn } from '../libraryActions'
 type ListRow = LibraryListOk['rows'][number]
 type ListFolderRow = LibraryListOk['folders'][number]
 
-/** The reserved name of the built-in read-only mount (`BUILTIN_MOUNT` in the asset-library crate). */
+/** The reserved name of the built-in mount (`BUILTIN_MOUNT` in the asset-library crate). */
 export const BUILTIN_MOUNT = 'built-in'
 
 /** One drawn row — a plain folder (`ListFolderRow`, a mount at the top) or an item (`ListRow`). */
@@ -29,6 +29,8 @@ export interface ListItem {
   /** A mount's state at the top (`ok` | `missing` | `unreadable`) and its reason. */
   mountState: string | null
   mountWhy: string | null
+  /** A built-in item beside the file Engram ships (`ListRow.default_state`): `edited` | `same`; `null` = none shipped. */
+  defaultState: 'edited' | 'same' | null
 }
 
 /** The kinds "Filter" checks, in their fixed order — the shell's `FILTER_KINDS`. */
@@ -112,6 +114,7 @@ function folderItem(f: ListFolderRow): ListItem {
     problem: null,
     mountState: f.state ?? null,
     mountWhy: f.state_why ?? null,
+    defaultState: null,
   }
 }
 
@@ -127,6 +130,7 @@ function rowItem(r: ListRow): ListItem {
     problem: r.state ?? null,
     mountState: null,
     mountWhy: null,
+    defaultState: r.default_state === 'edited' || r.default_state === 'same' ? r.default_state : null,
   }
 }
 
@@ -256,5 +260,6 @@ export function newItemRow(path: string, kind: NewItemKind): ListItem {
     problem: null,
     mountState: null,
     mountWhy: null,
+    defaultState: null,
   }
 }

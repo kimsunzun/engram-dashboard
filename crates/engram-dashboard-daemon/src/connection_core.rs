@@ -4973,6 +4973,8 @@ mod tests {
                         "library.rename",
                         "library.renameMount",
                         "library.restore",
+                        "library.restoreDefault",
+                        "library.restoreDeletedDefaults",
                         "library.skillMember",
                         "library.skillMembers",
                         "library.status",

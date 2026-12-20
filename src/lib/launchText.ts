@@ -301,8 +301,6 @@ function reasonOf(row: ProblemRow): string {
       return t('launch.presetMultiDocument')
     case 'preset-cycle':
       return t('launch.presetCycle')
-    case 'builtin-in-library-preset':
-      return t('launch.builtinInLibraryPreset')
     case 'backend-tag-unknown': {
       const backend = text(args, 'backend')
       return backend === null ? t('launch.backendTagUnknownBare') : t('launch.backendTagUnknown', { backend })

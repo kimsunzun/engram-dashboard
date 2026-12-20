@@ -5,7 +5,7 @@
 // ADR-0400 · ADR-0405 · ADR-0407
 
 import { BusCommandError } from '../../../api/agentClient'
-import type { LibraryRefreshOk } from '../../../api/busTypes'
+import type { LibraryRefreshOk, LibraryRestoreDeletedDefaultsOk } from '../../../api/busTypes'
 import { agentClient } from '../../../api/clientFactory'
 import { t } from '../../../i18n'
 import { invalidateLibrary } from '../libraryQueries'
@@ -84,6 +84,11 @@ export function removeMount(mount: string): Promise<unknown> {
 /** `folder` = a mount or a folder in one; `null` = the whole library. */
 export function refreshLibrary(folder: string | null): Promise<LibraryRefreshOk> {
   return thenStale(agentClient.busCommand('library.refresh', { folder }))
+}
+
+/** "Restore deleted defaults" (ADR-0515 decision 4): every file Engram ships that is missing from `built-in` copied back. */
+export function restoreDeletedDefaults(): Promise<LibraryRestoreDeletedDefaultsOk> {
+  return thenStale(agentClient.busCommand('library.restoreDeletedDefaults', {}))
 }
 
 /** What a mount rename would do, as the daemon's plan names it (`library.renameMount` summary). */

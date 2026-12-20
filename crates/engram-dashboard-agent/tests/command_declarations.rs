@@ -10,8 +10,9 @@ use engram_dashboard_agent::commands::{
     LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs,
     LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs,
     LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
-    LibraryRestoreArgs, LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs,
-    PresetAddArgs, PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
+    LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDeletedDefaultsArgs,
+    LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs,
+    PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs, PresetPreviewFolderArgs,
     PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs, PresetSetBackendArgs, UsageGetArgs,
     UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
 };
@@ -68,6 +69,8 @@ fn declared_names_are_the_cli_verbs() {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
             "library.skillMember",
             "library.skillMembers",
             "library.status",
@@ -96,7 +99,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 32 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; two in v10 — `agent.setNewAgentPreset` · `agent.noticesShown`
+            == 34 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; four in v10 — `agent.setNewAgentPreset` · `agent.noticesShown`, `library.restoreDefault` · `restoreDeletedDefaults`
     );
 }
 
@@ -845,6 +848,16 @@ fn required_matches_what_deserialization_actually_demands() {
                 "rows": [{ "mount": "library", "bundle": "20261123T081500Z-abc123", "path": "a.md" }],
                 "keep_both": true, "root_generation": 3,
             }),
+        ),
+        (
+            "library.restoreDefault",
+            parses::<LibraryRestoreDefaultArgs>,
+            json!({ "path": "built-in/presets/default.yaml", "root_generation": 3 }),
+        ),
+        (
+            "library.restoreDeletedDefaults",
+            parses::<LibraryRestoreDeletedDefaultsArgs>,
+            json!({ "root_generation": 3 }),
         ),
         (
             "library.emptyTrash",

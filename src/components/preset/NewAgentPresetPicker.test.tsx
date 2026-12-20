@@ -118,8 +118,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).not.toContain('team/')
   })
 
-  it('the popup: None and Default (built-in) above a separator and a search; user presets only as results, built-ins left out', async () => {
-    rows = [preset('team/starter.yaml', 'For new agents'), preset('built-in/presets/default.yaml')]
+  it('the popup: None and Default (built-in) above a separator and a search; every other preset only as a result, the pinned Default left out', async () => {
+    rows = [preset('team/starter.yaml', 'For new agents'), preset('built-in/presets/default.yaml'), preset('built-in/presets/mine.yaml')]
     await mount()
     await openAndSearch('a')
     expect(calls('library.list').slice(-1)[0]).toEqual({ folder: null, query: 'a', kinds: ['Preset'] })
@@ -129,9 +129,11 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     // The separator comes between the pinned buttons and the search.
     expect(group.compareDocumentPosition(screen.getByRole('separator')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const options = screen.getAllByRole('option').map(o => o.textContent)
-    expect(options).toHaveLength(1)
-    expect(options[0]).toContain('starter.yaml')
-    expect(options[0]).toContain('For new agents')
+    expect(options).toHaveLength(2)
+    const starter = options.find(o => o?.includes('starter.yaml'))
+    expect(starter).toContain('For new agents')
+    // ADR-0490: a preset the user made in the built-in mount is an ordinary choice.
+    expect(options.some(o => o?.includes('mine.yaml'))).toBe(true)
     expect(pinned('Default (built-in)').getAttribute('aria-pressed')).toBe('true')
     expect(dialog.contains(group)).toBe(true)
   })

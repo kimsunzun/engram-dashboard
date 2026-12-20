@@ -50,8 +50,6 @@ export function failureText(e: unknown): string {
       return t('presetEditor.whyNotFound')
     case 'library-unavailable':
       return t('presetEditor.whyLibraryUnavailable')
-    case 'mount-read-only':
-      return t('presetEditor.whyReadOnly')
     case 'root-generation-stale':
       return t('presetEditor.whyGenerationStale')
     default:

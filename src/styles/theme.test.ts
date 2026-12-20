@@ -19,6 +19,8 @@ const S25_TOKENS = [
   '--cue-warning',
   '--cue-blocking',
   '--cue-unsaved',
+  '--cue-edited',
+  '--cue-edited-decoration',
 ]
 
 function declaredRowTokens(theme: string): string[] {
@@ -45,5 +47,7 @@ describe('S25 row-state tokens', () => {
     const eink = [...css.matchAll(/:root\[data-theme='e-ink'\]\s*\{([^}]*)\}/g)].map(m => m[1]).join(';')
     expect(eink).toMatch(/--row-selected-font-weight:\s*600/)
     expect(eink).toMatch(/--row-dimmed-font-style:\s*italic/)
+    // ADR-0515: an edited built-in file's name is marked by an underline there, not by colour alone.
+    expect(eink).toMatch(/--cue-edited-decoration:\s*underline/)
   })
 })

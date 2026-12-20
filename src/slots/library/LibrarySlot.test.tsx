@@ -460,7 +460,8 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
 
   it.each([
     ['one preset', ['team/p.yaml'], ['preset'], 'team/p.yaml', 'false'],
-    ['the built-in preset (read-only)', ['built-in/presets/default.yaml'], ['preset'], 'built-in/presets/default.yaml', 'true'],
+    // ADR-0520 decision 1: the built-in is written like any mount.
+    ['a built-in preset', ['built-in/presets/default.yaml'], ['preset'], 'built-in/presets/default.yaml', 'false'],
   ])('the right pane is the preset editor when the selection is %s', async (_what, selection, kinds, path, readOnly) => {
     await mount(notice(3, 'team', { state: { ...notice(3, 'team').state, selection, selection_kinds: kinds } }))
     const pane = screen.getByRole('region', { name: 'Details' })
@@ -468,6 +469,17 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     expect(editor.getAttribute('data-path')).toBe(path)
     expect(editor.getAttribute('data-read-only')).toBe(readOnly)
     expect(pane.querySelector('[data-testid="detail-pane"]')).toBeNull()
+  })
+
+  it('the preset editor is read-only in a mount library.status does not call writable', async () => {
+    daemon.busCommand.mockImplementation(async name =>
+      name === 'library.status'
+        ? { mounts: [{ name: 'team', path: 'C:/t', default: false, builtin: false, writable: false, state: 'ok' }] }
+        : {},
+    )
+    await mount(notice(3, 'team', { state: { ...notice(3, 'team').state, selection: ['team/p.yaml'], selection_kinds: ['preset'] } }))
+    const pane = screen.getByRole('region', { name: 'Details' })
+    await waitFor(() => expect(pane.querySelector('[data-testid="preset-editor"]')!.getAttribute('data-read-only')).toBe('true'))
   })
 
   it.each([

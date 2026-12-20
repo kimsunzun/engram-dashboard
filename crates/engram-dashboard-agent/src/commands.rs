@@ -83,7 +83,9 @@ declare_commands! {
     //   `attached` · `skipped`, and `agent.new`'s `presets` became exactly what is attached. And the roster reads
     //   `agent.rosterSummary` · `agent.launchBlocks` and the tag list `preset.backendTags`; `library.read` answers
     //   `new_agent_preset`, and the move, rename, relink, delete and mount-rename answers carry it when they changed it.
-    //   And the screen's acknowledgement `agent.noticesShown` (ADR-0491).
+    //   And the screen's acknowledgement `agent.noticesShown` (ADR-0491). And the editable built-in (ADR-0515 · ADR-0520):
+    //   `library.restoreDefault` · `library.restoreDeletedDefaults` are added, `library.list` / `library.read` rows gain
+    //   `default_state` and `library.status` rows `deleted_defaults`.
     // v8: `agent.resolve` added (ADR-0307 · TRD S28 §6).
     // v7: the answer of `agent.list` gained `store` — the state of the two registry stores (agents · presets) (ADR-0291 R17 · D6).
     // v6: `agent.interrupt` (ADR-0237) · `usage.get`·`usage.refresh` (TRD S21 usage-limit-slot §1-6) added; two branches each raised it to
@@ -328,6 +330,9 @@ declare_commands! {
         /// An instruction's excerpt, a skill's description, the `description` of a hook's `hooks.json` or of a preset
         /// or settings file; else empty.
         description: String,
+        /// A built-in item beside its shipped original: `edited` (it differs — `library.restoreDefault` brings the
+        /// original back) | `same`; `null` = no shipped original (a user mount's item, or one Engram does not ship).
+        default_state: Option<String>,
     }
 
     /// A library file's text as a detail read answers it (ADR-0492).
@@ -489,7 +494,7 @@ declare_commands! {
         /// The preset entry's backend tag; left out when the entry is common.
         backend: Option<String>,
         /// What the launch check says of this reference: `not-found` · `wrong-kind` · `preset-cycle` ·
-        /// `builtin-in-library-preset` · `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
+        /// `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
         /// line problem (`backend-tag-not-allowed` · `item-shape-invalid` · …).
         problem: Option<ReasonRow>,
     }
@@ -735,7 +740,7 @@ declare_commands! {
         /// Why the entry does not read — `not-found` (also for an item in a mount that is not there),
         /// `library-unavailable` `{mount, message}` (its mount cannot be read — the item was not looked up),
         /// `path-through-link`, the item's broken reason, a settings file's first refusal or a hook's
-        /// `hook-shape-invalid`, `wrong-kind`, `builtin-in-library-preset`, `preset-cycle`; `null` = it reads. What an
+        /// `hook-shape-invalid`, `wrong-kind`, `preset-cycle`; `null` = it reads. What an
         /// inner preset reaches is in `problems`.
         state: Option<ReasonRow>,
         /// A settings entry's top-level field names in file order (`kind` · `version` · `description` aside) — a backend's
@@ -828,9 +833,9 @@ declare_commands! {
         path: String,
         /// Its folder is the default place (saved as `default`).
         default: bool,
-        /// The built-in read-only mount `built-in`.
+        /// The built-in mount `built-in` (it cannot be removed, renamed or relocated).
         builtin: bool,
-        /// Library writes may go into it: `false` for the built-in, `true` for a user mount (a write can still be
+        /// Library writes may go into it: `true` for every mount, the built-in's included (a write can still be
         /// refused — by its state or by the disk).
         writable: bool,
         /// `ok` | `missing` (not there or not a folder — its items read as absent) | `unreadable` (there but cannot be
@@ -838,6 +843,10 @@ declare_commands! {
         state: String,
         /// Why `state` is not `ok`.
         state_why: Option<String>,
+        /// The built-in only, when it reads `ok`: how many files Engram ships are missing from its copy (deleted, or
+        /// never copied) — `library.restoreDeletedDefaults` copies them back; `null` = a user mount, or a built-in that
+        /// cannot be read.
+        deleted_defaults: Option<u32>,
     }
 
     /// What points at a mount's name from outside it: references in the preset files of the other mounts (each listed
@@ -1345,7 +1354,7 @@ declare_commands! {
     //   repeating the same call saves again — ADR-0381 · ADR-0400 decision 14).
 
     /// The library's mounts now, in order — each with its `name`, its folder `path`, `default` (at the default place),
-    /// `builtin` (the read-only mount `built-in`, always last) and `state` (+ `state_why`; checked now); `config`
+    /// `builtin` (the built-in mount `built-in`, always last) and `state` (+ `state_why`; checked now); `config`
     /// (library.json) = `ok` | `read_only` | `corrupt` | `unsaved` (+ `config_why`; `unsaved` = a mount change is live
     /// but not saved), `suggested_new` = the default place. `root_generation` = pass it to an edit, which then refuses
     /// if a mount changed since (CONFLICT `root-generation-stale`). CONFLICT `library-unavailable` only from a daemon
@@ -1398,7 +1407,7 @@ declare_commands! {
     /// Unregisters the mount `mount` — no file is touched, ever; adding it back restores every reference. Answers the
     /// status, `now_absent` — references that name it and now read as absent (a launch skips them with one notice) —
     /// and `outcome` = `removed`, or `saved_only` when the mount was already gone because an earlier removal's save
-    /// failed (only library.json was written). NOT_FOUND `mount-not-found`; CONFLICT `mount-read-only` (`built-in`) ·
+    /// failed (only library.json was written). NOT_FOUND `mount-not-found`; CONFLICT `mount-reserved` (`built-in`) ·
     /// `library-config-read-only` · `library-unavailable` (as `library.addMount`) · `library-config-write-failed`;
     /// INVALID_ARGUMENT `mount-name-invalid`.
     #[effect(Write)]
@@ -1421,7 +1430,7 @@ declare_commands! {
     /// Points the mount `mount` at the absolute folder `path` under the same name (`create` makes it first; no file is
     /// copied or moved; references do not change) and saves it in library.json; answers the status. Pointing it at the
     /// folder it already has only saves again. Refusals as `library.addMount` except `mount-name-taken`, judged against
-    /// every other mount, plus NOT_FOUND `mount-not-found` and CONFLICT `mount-read-only` (`built-in`).
+    /// every other mount, plus NOT_FOUND `mount-not-found` and CONFLICT `mount-reserved` (`built-in`).
     #[effect(Write)]
     #[since(9)]
     "library.relocateMount" => args LibraryRelocateMountArgs {
@@ -1462,7 +1471,7 @@ declare_commands! {
     /// that already named `to` (0 for a case-only rename where names ignore case). A `skipped` row whose path is a mount
     /// name: that mount was never walked, so what in it refers to `mount/…` is unknown. `git` is null when it could not
     /// be told. NOT_FOUND `mount-not-found`; CONFLICT `mount-unusable` (`{mount, state, why}` — the
-    /// mount cannot be read, so its own references could not be rewritten) · `mount-name-taken` · `mount-read-only`
+    /// mount cannot be read, so its own references could not be rewritten) · `mount-name-taken` · `mount-reserved`
     /// (`built-in`) · `library-config-read-only` · `library-unavailable` (as `library.addMount`; also when no first scan
     /// of the library could be applied, or a mount's folder — `mount` itself included — was lost during the rename:
     /// the old name stays, repeat after `library.status`) ·
@@ -1537,7 +1546,7 @@ declare_commands! {
     /// claims; a skill's `SKILL.md` matches only `SkillFile`, a hook's `hooks.json` only `HookFile`). A `folder` at or
     /// below a link answers one `path-through-link` row, which the filters do not apply to. Unspecified `folder` lists
     /// the mounts, each with
-    /// its `state` — the built-in read-only mount `built-in` among them; a `query` without `folder` searches the mounts
+    /// its `state` — the built-in mount `built-in` among them; a `query` without `folder` searches the mounts
     /// that can be read and names the others in `unavailable`. CONFLICT `library-unavailable` (with `mount`) when
     /// `folder` is in a
     /// mount that cannot be read.
@@ -1656,8 +1665,7 @@ declare_commands! {
     /// Creates folder `name` in `parent` (unspecified: INVALID_ARGUMENT `virtual-root-read-only` — nothing is created
     /// at the library's top; a mount's name alone is a parent like any folder); answers its path. CONFLICT
     /// `name-exists` (nothing replaced) · `library-unavailable` (with `mount` when the parent's mount cannot be read — nothing is written into
-    /// it) · `mount-read-only` (`{mount, path}` — the parent is in the built-in mount `built-in`) ·
-    /// `root-generation-stale` · `library-write-failed` (a retry after it may answer `name-exists` — the partial file
+    /// it) · `root-generation-stale` · `library-write-failed` (a retry after it may answer `name-exists` — the partial file
     /// or folder stays); NOT_FOUND `not-found` = the parent is missing.
     #[effect(Write)]
     #[since(9)]
@@ -1693,8 +1701,7 @@ declare_commands! {
     /// the pairs `fixed`, the files `written`, the files `skipped` with why, and `stopped` when an IO failure stopped
     /// it after a write (run the same relink again once it is cleared). NOT_FOUND `not-found` = `to` is not in the
     /// library; INVALID_ARGUMENT `relink-kind-mismatch` = `to` is of another kind than its references need; CONFLICT
-    /// `library-unavailable` (with `mount` when `to`'s mount cannot be read) · `mount-read-only` (`{mount, path}` —
-    /// `from` or `to` is in the built-in mount `built-in`) · `root-generation-stale`. A file in a
+    /// `library-unavailable` (with `mount` when `to`'s mount cannot be read) · `root-generation-stale`. A file in a
     /// mount that cannot be read is not rewritten: it is in `skipped` with `library-unavailable` and its `mount`. A
     /// `skipped` row whose `path` is a mount's name means that mount could not be read at all: references inside it
     /// may remain (`fixed` covers the mounts that were read) — run the same relink again once it is back.
@@ -1730,14 +1737,18 @@ declare_commands! {
     /// stays behind, the marker would take a keep-both name, or a `hooks.json` would land beside a `SKILL.md`): then
     /// nothing is applied and the answer is CONFLICT `hook-unconfirmed` when every folder referred to is a hook, else
     /// `skill-unconfirmed`, with `plan` (`presets`, `agents`), `plan_digest` and `forms` — repeat with `yes`
-    /// (references kept) or `yes` + `detach_refs` + that `plan_digest` (references removed). Answers one row per path in
+    /// (references kept) or `yes` + `detach_refs` + that `plan_digest` (references removed). Moving a well-known path
+    /// of `built-in` away (or a folder holding one) asks the same way while something keys on it — CONFLICT
+    /// `well-known-unconfirmed` (or the marker's code) with the plan's `default_slot` (agents whose Default slot is on),
+    /// `new_agent_preset_unset` and `roles` (`priming`, `default-settings` — they stop until restored); these are never
+    /// rewritten, so `yes` goes on. Answers one row per path in
     /// the order given (`items`), the old → new `mapping` the references followed (apply in order), the preset files
     /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, `detached`
     /// skill and hook folders, and `stopped` when the reference fix stopped part-way (the items stay moved;
     /// `library.relink` the old path once it is cleared). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
     /// library path or holds a dot or temp name) · `detach-refs-invalid` (`detach_refs` with no such marker or merge);
-    /// CONFLICT `mount-read-only` (`to_folder` in the built-in mount `built-in`) · `library-unavailable` ·
-    /// `skill-unconfirmed` · `hook-unconfirmed` · `root-generation-stale` (an unconfirmed or stale refusal met after
+    /// CONFLICT `library-unavailable` · `skill-unconfirmed` · `hook-unconfirmed` · `well-known-unconfirmed` ·
+    /// `root-generation-stale` (an unconfirmed or stale refusal met after
     /// copies across volumes also names them in `args.args.stagings`), or the
     /// agent store's refusal when it is read-only and agents would change. Can take long (a copy across volumes); after
     /// an answer that never came the outcome is unknown — do not repeat; read the destination after a pause.
@@ -1751,7 +1762,7 @@ declare_commands! {
         to_folder: String,
         /// Unspecified = a taken name is that item's conflict.
         on_conflict: Option<LibraryOnConflict>,
-        /// Confirms a `skill-unconfirmed` or `hook-unconfirmed` plan. Unspecified = false.
+        /// Confirms a `skill-unconfirmed`, `hook-unconfirmed` or `well-known-unconfirmed` plan. Unspecified = false.
         yes: Option<bool>,
         /// With `yes` and `plan_digest`: removes the references the plan named. Unspecified = false.
         detach_refs: Option<bool>,
@@ -1776,8 +1787,8 @@ declare_commands! {
     /// Renames the item `path` to `name` in its folder (a case-only rename too) — a move to a new name, answered as
     /// `library.move` answers (one row): a taken name is the row's `conflict` `name-exists` (nothing replaced), its own
     /// spelling is `skipped` `in-place`; references follow, and a referenced skill's `SKILL.md` or hook's `hooks.json`
-    /// renamed so its folder is no skill or hook asks first (`skill-unconfirmed` or `hook-unconfirmed`, as
-    /// `library.move`). Refusals as `library.move`, with `name` — not one valid name, or a dot or temp name:
+    /// renamed so its folder is no skill or hook, or a well-known path renamed, asks first (`skill-unconfirmed`,
+    /// `hook-unconfirmed` or `well-known-unconfirmed`, as `library.move`). Refusals as `library.move`, with `name` — not one valid name, or a dot or temp name:
     /// INVALID_ARGUMENT `item-path-invalid` — in place of `to_folder`.
     #[effect(Write)]
     #[since(9)]
@@ -1787,7 +1798,7 @@ declare_commands! {
         path: String,
         /// Its new name (one name, no folder).
         name: String,
-        /// Confirms a `skill-unconfirmed` or `hook-unconfirmed` plan. Unspecified = false.
+        /// Confirms a `skill-unconfirmed`, `hook-unconfirmed` or `well-known-unconfirmed` plan. Unspecified = false.
         yes: Option<bool>,
         /// With `yes` and `plan_digest`: removes the references the plan named. Unspecified = false.
         detach_refs: Option<bool>,
@@ -1815,7 +1826,7 @@ declare_commands! {
     /// in place; nothing refers to a copy, so no reference changes. Answers one row per path in the order given; a copy
     /// that failed part-way names its staging in `args` (`staging_row` — it went into the trash —, or `staging` ·
     /// `staging_disk` · `staging_kept` when it stayed). INVALID_ARGUMENT `item-path-invalid` (as `library.move`);
-    /// CONFLICT `mount-read-only` · `library-unavailable` · `root-generation-stale` (met after copying:
+    /// CONFLICT `library-unavailable` · `root-generation-stale` (met after copying:
     /// `args.args.stagings`). Can take long; after an answer that never came the outcome is unknown — do not repeat;
     /// read the destination after a pause.
     #[effect(Write)]
@@ -1838,7 +1849,10 @@ declare_commands! {
     /// shows it, `library.restore` brings rows back). When preset files or agents refer to what goes, the first call
     /// applies nothing and answers CONFLICT `delete-unconfirmed` with `plan` (`presets` — the preset files listing a
     /// deleted path —, `agents`), `plan_digest` and `forms`: repeat with `yes` (references kept — they read as not
-    /// found until a restore) or `yes` + `detach_refs` + that `plan_digest` (their lines and attachments removed). A plan
+    /// found until a restore) or `yes` + `detach_refs` + that `plan_digest` (their lines and attachments removed). A
+    /// well-known path of `built-in` that goes (or a folder holding one) adds `default_slot` (agents whose Default slot
+    /// is on), `new_agent_preset_unset` (the setting is not set, so it keeps meaning the default preset) and `roles`
+    /// (`priming`, `default-settings` — they stop until restored) to the plan; these are never rewritten. A plan
     /// that changed before the repeat answers the same CONFLICT with the fresh plan, nothing applied. Answers one row per
     /// path in the order given (`items`), and with `detach_refs` the paths `detached`, the preset files `written` and
     /// `skipped` with why, the `agents` changed and `stopped` when that fix stopped part-way (the items stay deleted).
@@ -1898,6 +1912,46 @@ declare_commands! {
         items: Vec<RestoreItemRow>,
     } errors [CONFLICT];
 
+    /// Copies the shipped original of a built-in file back over it: `path` must be a file Engram ships, at its path in
+    /// `built-in` (else NOT_FOUND `no-shipped-original`). The file there, when it differs, goes to the built-in's trash
+    /// first (`trashed` — `library.restore` that row to get the edit back); `restored` false = it already held the
+    /// original, nothing done. INVALID_ARGUMENT `item-path-invalid` · `path-through-link`; CONFLICT
+    /// `library-unavailable` (the shipped original cannot be read, or the built-in cannot be used) · `trash-unusable` ·
+    /// `root-generation-stale` · `library-read-failed` · `library-write-failed` (`args.trashed` names where the
+    /// replaced file went).
+    // ADR-0515 decision 4
+    #[effect(Write)]
+    #[since(10)]
+    #[deadline(Launch)]
+    "library.restoreDefault" => args LibraryRestoreDefaultArgs {
+        /// The built-in file, e.g. `built-in/presets/default.yaml`.
+        path: String,
+        /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
+        root_generation: Option<u64>,
+    } -> ok LibraryRestoreDefaultOk {
+        /// The file restored, spelled as shipped.
+        path: String,
+        /// Where the file it replaced went; `null` = nothing was there, or it already held the original.
+        trashed: Option<TrashAddressRow>,
+        restored: bool,
+    } errors [NOT_FOUND, CONFLICT];
+
+    /// Copies back every file Engram ships that is missing from `built-in` (deleted, or never copied); a file there,
+    /// edited or not, is left as it is. Answers the paths copied back (`restored`) and the missing ones that were not
+    /// (`skipped`, with why). CONFLICT `library-unavailable` (the shipped files cannot be read, or the built-in cannot
+    /// be used) · `root-generation-stale`.
+    // ADR-0515 decision 4
+    #[effect(Write)]
+    #[since(10)]
+    #[deadline(Launch)]
+    "library.restoreDeletedDefaults" => args LibraryRestoreDeletedDefaultsArgs {
+        /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
+        root_generation: Option<u64>,
+    } -> ok LibraryRestoreDeletedDefaultsOk {
+        restored: Vec<String>,
+        skipped: Vec<PathReasonRow>,
+    } errors [CONFLICT];
+
     // ADR-0322 decision 1
     // ADR-0326 decision 4
     // ADR-0408
@@ -1932,8 +1986,8 @@ declare_commands! {
     // A preset edit rewrites the whole file (hand-written comments and layout are not kept) and answers the preset as
     //   committed. A path that is not a library path is INVALID_ARGUMENT `item-path-invalid`; a file that is not a
     //   preset, INVALID_ARGUMENT `wrong-kind` or the reader's code; a preset in a mount that cannot be read, CONFLICT
-    //   `library-unavailable` with `mount` (ADR-0400 decision 6); a check or edit of a path in the built-in mount
-    //   `built-in`, CONFLICT `mount-read-only` with `mount` and `path` (ADR-0400 decision 20).
+    //   `library-unavailable` with `mount` (ADR-0400 decision 6). A preset in the built-in mount `built-in` is edited like
+    //   any other (ADR-0520 decision 1).
 
     /// A preset's entries with their state (a settings entry also with its file's backend fields, `fields`), its folder
     /// entries, the conflicts and problems a launch of it alone would meet, its edition `rev` and how many agents attach it. `path` = a library path or `built-in/presets/default.yaml`. NOT_FOUND
@@ -1965,8 +2019,7 @@ declare_commands! {
     /// conflicts and problems a launch of it would meet, and `save_refuses` = a save of this draft would be refused
     /// (each mismatch is a `broken` problem with `args` `{path, list}`). A list omitted = the file's list stays, judged
     /// as it is.
-    /// CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read) · `mount-read-only` (a
-    /// path in the built-in mount `built-in`).
+    /// CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read).
     #[effect(Read)]
     #[since(9)]
     "preset.check" => args PresetCheckArgs {
@@ -1991,7 +2044,7 @@ declare_commands! {
     /// after the `after` entry (else at the end). Applies what it can: each item it cannot add is in `skipped` with why
     /// (`not-found`, `wrong-kind`, `already-present`, `preset-cycle`, a backend word it does not take …). A bad folder
     /// refuses the whole call, INVALID_ARGUMENT `preset-folders-refused` naming each. NOT_FOUND `not-found` = no such
-    /// preset file; CONFLICT `library-unavailable` · `mount-read-only` · `root-generation-stale` ·
+    /// preset file; CONFLICT `library-unavailable` · `root-generation-stale` ·
     /// `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
@@ -2013,7 +2066,7 @@ declare_commands! {
 
     /// Removes `items` (every entry of each, in every list) or `folders` — one of the two; removing what is not there
     /// changes nothing. Answers the preset after the change. NOT_FOUND `not-found` = no such preset file; CONFLICT
-    /// `library-unavailable` · `mount-read-only` · `root-generation-stale` · `library-write-failed`.
+    /// `library-unavailable` · `root-generation-stale` · `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
     "preset.remove" => args PresetRemoveArgs {
@@ -2043,7 +2096,7 @@ declare_commands! {
     /// INVALID_ARGUMENT) in `order` — every entry `preset.get` shows in it, each once (a duplicate as often as it is
     /// listed), else INVALID_ARGUMENT `reorder-order-mismatch` with the expected order in `args`. `base_rev` = the `rev` you
     /// read; CONFLICT `rev-mismatch` = the file changed since (read it again). NOT_FOUND `not-found`; CONFLICT
-    /// `library-unavailable` · `mount-read-only` · `root-generation-stale` · `library-write-failed`.
+    /// `library-unavailable` · `root-generation-stale` · `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
     "preset.reorder" => args PresetReorderArgs {
@@ -2075,7 +2128,7 @@ declare_commands! {
     /// Sets the backend of `items` in instructions, skills and hooks (`backend` unspecified = every backend). Applies
     /// what it can: an item the preset does not list, or lists only in presets or settings, is in `skipped`. An unknown
     /// backend word refuses the whole call, INVALID_ARGUMENT `backend-tag-unknown`. NOT_FOUND `not-found`; CONFLICT
-    /// `library-unavailable` · `mount-read-only` · `root-generation-stale` · `library-write-failed`.
+    /// `library-unavailable` · `root-generation-stale` · `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
     "preset.setBackend" => args PresetSetBackendArgs {
@@ -2095,7 +2148,7 @@ declare_commands! {
     /// end goes to the end. Any mismatch (not a path, an unknown backend word, one item twice in a list, an item of
     /// another kind, a cycle, a relative folder …) refuses the whole save, INVALID_ARGUMENT `preset-save-refused`
     /// listing each. A missing item is allowed. `base_rev` (optional) = the `rev` you read; CONFLICT `rev-mismatch` = the file changed since.
-    /// NOT_FOUND `not-found`; CONFLICT `library-unavailable` · `mount-read-only` · `root-generation-stale` ·
+    /// NOT_FOUND `not-found`; CONFLICT `library-unavailable` · `root-generation-stale` ·
     /// `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
@@ -4938,6 +4991,8 @@ mod tests {
                 "library.rename",
                 "library.renameMount",
                 "library.restore",
+                "library.restoreDefault",
+                "library.restoreDeletedDefaults",
                 "library.skillMember",
                 "library.skillMembers",
                 "library.status",
@@ -4957,8 +5012,8 @@ mod tests {
         assert_eq!(names.len(), COMMAND_SPECS.len());
     }
 
-    /// ADR-0369 · ADR-0419: `agent.spawn` launches and the six library file writes can outlast the ordinary wait (a
-    /// copy across volumes, emptying a large trash), so a shell-socket seat takes the launch bound and the CLI waits by
+    /// ADR-0369 · ADR-0419 · ADR-0515: `agent.spawn` launches and the library file writes — the two restores of the
+    /// built-in among them — can outlast the ordinary wait (a copy across volumes, emptying a large trash), so a shell-socket seat takes the launch bound and the CLI waits by
     /// the launch budget; every other verb here — `library.listTrash` among them — keeps the shared waits.
     #[test]
     fn only_agent_spawn_and_the_library_file_writes_are_declared_with_the_launch_deadline() {
@@ -4977,7 +5032,9 @@ mod tests {
                 "library.emptyTrash",
                 "library.move",
                 "library.rename",
-                "library.restore"
+                "library.restore",
+                "library.restoreDefault",
+                "library.restoreDeletedDefaults"
             ]
         );
     }

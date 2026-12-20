@@ -53,7 +53,7 @@ use crate::folder::FolderStatus;
 use crate::format::read::{ITEM_PATH_INVALID, WRONG_KIND};
 use crate::format::{conflict_key, ListName, PresetDoc};
 use crate::gate::NOT_FOUND;
-use crate::mounts::{in_builtin, MountName, Mounts};
+use crate::mounts::{MountName, Mounts};
 use crate::path::{AssetRef, FolderRef, LibPath, PathError, PresetItem, WellKnown};
 use crate::validate::check_skill;
 use crate::LIBRARY_UNAVAILABLE;
@@ -61,10 +61,6 @@ use crate::LIBRARY_UNAVAILABLE;
 /// The code of a preset reached again while it is being expanded (`args` = `{path}`).
 // TRD S25 step-7 B8
 pub const PRESET_CYCLE: &str = "preset-cycle";
-
-/// The code of a preset of the built-in mount listed in the `presets` of a preset outside it (`args` = `{path}`).
-// TRD S25 step-7 B8
-pub const BUILTIN_IN_LIBRARY_PRESET: &str = "builtin-in-library-preset";
 
 /// The code of a loaded skill whose name the agent's backend refuses (`args` = `{name}`).
 // TRD S25 step-7 B8
@@ -108,7 +104,7 @@ pub const NOT_REGISTERED: &str = "not registered";
 /// agent, the attached preset) down to the one that lists the item — empty for an attached preset itself. A conflict
 /// carries every skill involved with its own chain. `reason.line` is a line of the referencing preset (`via.last()`; a row
 /// for an attached preset itself has `None`) for a row about a reference — `not-found`, `wrong-kind`, `preset-cycle`,
-/// `builtin-in-library-preset`, `path-through-link`, a folder entry — and a line of the item's own file for a row about
+/// `path-through-link`, a folder entry — and a line of the item's own file for a row about
 /// its content when the content gives one (line problems, `yaml-syntax`, settings refusals, skill format). Rows
 /// with no line: skill-name checks and conflicts, block ④ (`args` = `{mount, message}`, one per mount), an unparsed
 /// attached path.
@@ -548,8 +544,6 @@ enum MountUse {
 /// A preset being expanded.
 struct Frame<'l> {
     key: RefKey,
-    /// A preset outside the built-in mount (its `presets` may not list one in it).
-    library: bool,
     doc: &'l PresetDoc,
     /// The next entry of `doc.presets` to expand.
     next: usize,
@@ -608,16 +602,8 @@ impl<'l> Walk<'l> {
             match doc.presets.get(top.next) {
                 Some(entry) => {
                     top.next += 1;
-                    let (via, library) = (top.via.clone(), top.library);
-                    let AssetRef::Library(path) = &entry.target;
-                    if library && in_builtin(path) {
-                        let spelling = entry.target.spelling();
-                        let args = json!({ "path": spelling });
-                        let refused = reason(BUILTIN_IN_LIBRARY_PRESET, args, Some(entry.line));
-                        self.broken(spelling, &via, refused);
-                    } else if let Some(frame) =
-                        self.open(&entry.target, Some(entry.line), &via, &stack)
-                    {
+                    let via = top.via.clone();
+                    if let Some(frame) = self.open(&entry.target, Some(entry.line), &via, &stack) {
                         stack.push(frame);
                     }
                 }
@@ -656,10 +642,8 @@ impl<'l> Walk<'l> {
         }
         let mut chain = via.to_vec();
         chain.push(spelling);
-        let AssetRef::Library(at_path) = at;
         Some(Frame {
             key: at_key,
-            library: !in_builtin(at_path),
             doc,
             next: 0,
             via: chain,
@@ -1511,33 +1495,25 @@ mod tests {
         assert_eq!(why.line, None);
     }
 
+    // ADR-0520 decision 2: a preset under `built-in` is an ordinary preset — a library preset may list the default
+    //   preset, and the expansion keeps it once, at its first place.
     #[test]
-    fn a_builtin_in_a_library_presets_presets_is_broken_but_an_agent_may_attach_it() {
+    fn a_library_preset_may_list_the_default_preset_and_it_expands_once() {
         let lib = library(&[(
             "P.yaml",
             &preset("presets:\n  - built-in/presets/default.yaml\n"),
         )]);
         let lib = with_builtin(lib, &FILES);
-        let resolution = run(&lib, &agent("claude", J, &["library/P.yaml"]));
+        let mut target = agent("claude", J, &["library/P.yaml"]);
+        target.default_preset = true;
+        let resolution = run(&lib, &target);
+        assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
+        assert!(resolution.priming.is_some());
         assert_eq!(
-            resolution.problems,
-            [BlockReason::Broken {
-                item: "built-in/presets/default.yaml".to_owned(),
-                via: via(&["library/P.yaml"]),
-                reason: reason(
-                    BUILTIN_IN_LIBRARY_PRESET,
-                    json!({ "path": "built-in/presets/default.yaml" }),
-                    Some(4)
-                ),
-            }]
+            resolution.raw_settings.len(),
+            1,
+            "the default settings once"
         );
-        assert_eq!(resolution.priming, None);
-        let attached = run(
-            &lib,
-            &agent("claude", J, &["built-in/presets/default.yaml"]),
-        );
-        assert!(attached.problems.is_empty(), "{:?}", attached.problems);
-        assert!(attached.priming.is_some());
     }
 
     // ── built-ins (well-known paths — ADR-0520 decisions 2 and 6) ─────────────────────────────────────────

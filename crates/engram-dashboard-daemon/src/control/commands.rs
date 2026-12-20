@@ -19,10 +19,10 @@ use engram_dashboard_agent::commands::{
     LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk,
     LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
     LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
-    LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk, PresetCheckOk,
-    PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView, ProblemRow,
-    RefreshErrorRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
-    INPUT_AFFECTING, SHELL_ONLY,
+    LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk,
+    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
+    PresetSetBackendOk, PresetView, ProblemRow, RefreshErrorRow, RosterChanged, TrashAddressRow,
+    UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
@@ -487,6 +487,19 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryRestoreOk, PortRefusal> {
         Self::refused()
     }
+    fn restore_default(
+        &self,
+        _path: &str,
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_deleted_defaults(
+        &self,
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+        Self::refused()
+    }
     fn empty_trash(
         &self,
         _bundles: &[ListedBundleArg],
@@ -857,7 +870,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 48] = [
+        const BUS_ONLY: [&str; 50] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -892,6 +905,8 @@ mod tests {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
             "library.skillMember",
             "library.skillMembers",
             "library.status",
@@ -2469,6 +2484,19 @@ mod tests {
             root_generation: Option<u64>,
         ) -> Result<LibraryRestoreOk, PortRefusal> {
             NoLibrary.restore(rows, keep_both, root_generation)
+        }
+        fn restore_default(
+            &self,
+            path: &str,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+            NoLibrary.restore_default(path, root_generation)
+        }
+        fn restore_deleted_defaults(
+            &self,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+            NoLibrary.restore_deleted_defaults(root_generation)
         }
         fn empty_trash(
             &self,

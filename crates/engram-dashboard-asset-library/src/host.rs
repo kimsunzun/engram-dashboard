@@ -39,14 +39,15 @@ use engram_dashboard_agent::commands::{
     FolderRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk,
     LibraryCopyOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind,
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
-    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk,
-    LibrarySkillMemberOk, LibrarySkillMembersOk, LibraryStatusOk, ListFolderRow, ListedBundleArg,
-    MountStatusRow, MountTrashRow, MoveItemRow, MovePairRow, OpenTargetRow, PathReasonRow,
-    PointingRow, PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
-    PresetSection, PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
-    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow,
-    RelinkPairRow, RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow,
-    TrashProblemRow, TrashViewRow, UnavailableMountRow,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibrarySkillMemberOk, LibrarySkillMembersOk,
+    LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow,
+    MovePairRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk, PresetCheckOk,
+    PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk,
+    PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow, PreviewSkillNameRow,
+    PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow, RelinkPairRow, RestoreItemRow,
+    SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow, TrashViewRow,
+    UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
@@ -581,6 +582,38 @@ impl LibraryCommandHost for LibraryService {
             .map_err(port)
     }
 
+    // ADR-0515 decision 4
+    fn restore_default(
+        &self,
+        path: &str,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        LibraryService::restore_default(self, path, root_generation)
+            .map(|answer| LibraryRestoreDefaultOk {
+                path: answer.path,
+                trashed: answer.trashed.map(address_row),
+                restored: answer.restored,
+            })
+            .map_err(port)
+    }
+
+    // ADR-0515 decision 4
+    fn restore_deleted_defaults(
+        &self,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+        LibraryService::restore_deleted_defaults(self, root_generation)
+            .map(|answer| LibraryRestoreDeletedDefaultsOk {
+                restored: answer.restored,
+                skipped: answer
+                    .skipped
+                    .into_iter()
+                    .map(|(path, reason)| path_reason(path, reason))
+                    .collect(),
+            })
+            .map_err(port)
+    }
+
     fn empty_trash(
         &self,
         bundles: &[ListedBundleArg],
@@ -670,10 +703,11 @@ fn status_ok(status: LibraryStatus) -> LibraryStatusOk {
                     path: mount.folder.display().to_string(),
                     default: mount.default,
                     builtin: mount.builtin,
-                    // ADR-0400 decisions 20 and 21: the built-in is read-only, a user mount has no read-only flag.
-                    writable: !mount.builtin,
+                    // ADR-0520 decision 1: the built-in is written like a user mount; no mount is read-only.
+                    writable: true,
                     state: state.unwrap_or_default(),
                     state_why,
+                    deleted_defaults: mount.deleted_defaults.map(count),
                 }
             })
             .collect(),
@@ -1592,6 +1626,7 @@ fn list_row(row: ListRow) -> declared::ListRow {
         state: row.state.map(reason_row),
         references: count(row.references),
         description: row.description,
+        default_state: row.default_state.map(|state| state.word().to_owned()),
     }
 }
 
@@ -1761,6 +1796,7 @@ mod tests {
                 root_generation_base: 7,
                 builtin_dir: default_preset.map(|_| base.join("builtin")),
                 shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -1892,6 +1928,7 @@ mod tests {
             writable: true,
             state: "ok".to_owned(),
             state_why: None,
+            deleted_defaults: None,
         };
         assert_eq!(
             out,
@@ -2583,6 +2620,7 @@ mod tests {
             folder: PathBuf::from(format!("C:/{name}")),
             default: name == "a",
             builtin: name == "built-in",
+            deleted_defaults: None,
             state,
         };
         let status = |config: ConfigHealth| LibraryStatus {
@@ -2645,7 +2683,7 @@ mod tests {
                     "missing",
                     Some("not a folder")
                 ),
-                ("built-in", "C:/built-in", false, true, false, "ok", None),
+                ("built-in", "C:/built-in", false, true, true, "ok", None),
             ]
         );
         assert_eq!(
@@ -2967,72 +3005,48 @@ mod tests {
         );
     }
 
-    /// ADR-0400 decision 20: nothing is written into the built-in mount — a preset edit or check of a built-in or any
-    /// other path under `built-in`, a create in it, a relink to or from it refuse `Conflict` · `mount-read-only`
-    /// `{mount, path}`, nothing done; a write whose target is `built-in` alone is still the top of a mount (decision 5).
+    /// ADR-0520 decision 1: the built-in mount is written like a user mount — a preset edit of a built-in preset, a
+    /// create in it and a relink to a path in it go through; a write whose target is `built-in` alone is still the top
+    /// of a mount (ADR-0400 decision 5).
     #[test]
-    fn every_write_into_the_builtin_mount_refuses_mount_read_only() {
-        let (w, _) = preset_world();
+    fn writes_into_the_builtin_mount_go_through_as_in_a_user_mount() {
+        let w = World::with_default_preset(Vec::new(), "kind: preset\nversion: 1\n");
+        w.put(
+            "p.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/old.md\n",
+        );
         let port = w.port();
-        let items = PresetEntries::Items(strings(&["library/rules/a.md"]));
-        let cases: Vec<(&str, (PortClass, Reason))> = vec![
-            (
-                "check",
-                refused(port.preset_check("built-in/presets/default.yaml", &empty_draft())),
-            ),
-            (
-                "save",
-                refused(port.preset_save("Built-In/default", &empty_draft(), None, None)),
-            ),
-            (
-                "add",
-                refused(port.preset_add("built-in/settings/x.yaml", &items, None, None, None)),
-            ),
-            (
-                "reorder",
-                refused(port.preset_reorder(
-                    "built-in/presets/default.yaml",
-                    PresetSection::Presets,
-                    &[],
-                    "r",
-                    None,
-                )),
-            ),
-            (
-                "newFolder",
-                refused(port.new_folder(Some("built-in"), "x", None)),
-            ),
-            (
-                "newFile",
-                refused(port.new_file(
-                    Some("built-in/settings"),
-                    "x",
-                    LibraryNewFileKind::Markdown,
-                    None,
-                )),
-            ),
-            (
-                "relink to",
-                refused(port.relink("library/p.yaml", "built-in/instructions/priming.md", None)),
-            ),
-        ];
-        for (what, (class, reason)) in cases {
-            assert_eq!(
-                (class, reason.code.as_str(), &reason.args["mount"]),
-                (
-                    PortClass::Conflict,
-                    crate::MOUNT_READ_ONLY,
-                    &json!("built-in")
-                ),
-                "{what}"
-            );
-        }
+        let added = port
+            .preset_add(
+                "built-in/presets/default.yaml",
+                &PresetEntries::Items(strings(&["library/p.yaml"])),
+                None,
+                None,
+                None,
+            )
+            .expect("add");
+        assert_eq!(added.applied, ["library/p.yaml"]);
+        assert!(
+            fs::read_to_string(w.base.join("builtin").join("presets").join("default.yaml"))
+                .unwrap()
+                .contains("library/p.yaml")
+        );
+        let folder = port
+            .new_folder(Some("built-in"), "notes", None)
+            .expect("newFolder");
+        assert_eq!(folder, "built-in/notes");
+        let file = port
+            .new_file(Some(&folder), "x", LibraryNewFileKind::Markdown, None)
+            .expect("newFile");
+        assert_eq!(file, "built-in/notes/x.md");
+        assert!(w.base.join("builtin").join("notes").join("x.md").is_file());
+        let relinked = port.relink("library/old.md", &file, None).expect("relink");
+        assert_eq!(relinked.written, ["library/p.yaml"]);
         let (class, reason) = refused(port.preset_save("built-in", &empty_draft(), None, None));
         assert_eq!(
             (class, reason.code.as_str()),
             (PortClass::InvalidArgument, crate::VIRTUAL_ROOT_READ_ONLY)
         );
-        assert!(!w.base.join("built-in").exists(), "nothing created");
     }
 
     /// `preset.add` items applies what it can and answers the skips with their full reason beside `item`, and the

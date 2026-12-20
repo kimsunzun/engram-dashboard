@@ -47,6 +47,10 @@ import type {
   LibraryRenameMountArgs,
   LibraryRenameMountOk,
   LibraryRestoreArgs,
+  LibraryRestoreDefaultArgs,
+  LibraryRestoreDefaultOk,
+  LibraryRestoreDeletedDefaultsArgs,
+  LibraryRestoreDeletedDefaultsOk,
   LibraryRestoreOk,
   LibrarySkillMemberArgs,
   LibrarySkillMemberOk,
@@ -157,6 +161,8 @@ export interface BusCommands {
   'library.rename': { args: LibraryRenameArgs; ok: LibraryRenameOk }
   'library.renameMount': { args: LibraryRenameMountArgs; ok: LibraryRenameMountOk }
   'library.restore': { args: LibraryRestoreArgs; ok: LibraryRestoreOk }
+  'library.restoreDefault': { args: LibraryRestoreDefaultArgs; ok: LibraryRestoreDefaultOk }
+  'library.restoreDeletedDefaults': { args: LibraryRestoreDeletedDefaultsArgs; ok: LibraryRestoreDeletedDefaultsOk }
   'library.skillMember': { args: LibrarySkillMemberArgs; ok: LibrarySkillMemberOk }
   'library.skillMembers': { args: LibrarySkillMembersArgs; ok: LibrarySkillMembersOk }
   'library.status': { args: LibraryStatusArgs; ok: LibraryStatusOk }

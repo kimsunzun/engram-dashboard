@@ -9,8 +9,8 @@
 //! - **One node per path**, by catalog key. A skill or hook is one node at its folder: its marker file and the
 //!   instructions inside it are folded into that node (its `rev` covers them) unless something refers to one directly —
 //!   then that file is a node of its own, the marker file of kind [`NodeKind::Unknown`] with a `wrong-kind` edge.
-//! - **The launch check's codes, with no agent context.** An edge carries `not-found` · `wrong-kind` · `preset-cycle` ·
-//!   `builtin-in-library-preset` (a folder entry that does not normalize: `folder-path-relative`; an attached path that
+//! - **The launch check's codes, with no agent context.** An edge carries `not-found` · `wrong-kind` · `preset-cycle`
+//!   (a folder entry that does not normalize: `folder-path-relative`; an attached path that
 //!   does not parse: `item-path-invalid`; the reader's line problem of a preset entry — on the entry's edge when the
 //!   launch check and the cycle walk put none there, or, for an entry the reader could not model, on an edge to a node
 //!   of its own); a node carries its file's own error (the `library.list` row's state) or — in a mount that cannot
@@ -44,7 +44,7 @@ use crate::gate::MountState;
 use crate::launch::sha256_hex;
 use crate::mounts::in_builtin;
 use crate::path::{AssetRef, FolderRef, LibPath, WellKnown};
-use crate::resolve::{BUILTIN_IN_LIBRARY_PRESET, NOT_REGISTERED, PRESET_CYCLE};
+use crate::resolve::{NOT_REGISTERED, PRESET_CYCLE};
 use crate::store::ContentTag;
 use crate::{
     mount_unavailable, row, unavailable_mounts, LibraryRefusal, LibraryService, RefusalClass,
@@ -262,7 +262,7 @@ impl<'s> Builder<'s> {
                 if !judge {
                     self.unjudged.insert(index);
                 }
-                self.preset_edges(&from, doc, !in_builtin(&item.path), judge);
+                self.preset_edges(&from, doc, judge);
             }
         }
         self.mark_cycles(&attached);
@@ -580,41 +580,19 @@ impl<'s> Builder<'s> {
         )
     }
 
-    /// The edges of preset `from`'s lists — `library` = a preset outside the built-in mount (a preset of that mount in
-    /// its `presets` is [`BUILTIN_IN_LIBRARY_PRESET`], as resolution refuses it). Each line problem of the reader is the problem of its
+    /// The edges of preset `from`'s lists. Each line problem of the reader is the problem of its
     /// entry's edge when that edge has none of its own (a launch-check code on the target or `preset-cycle` comes
     /// first), or — an entry the reader could not model — an edge to a node of its own. `judge` = false (a preset of
     /// a mount that cannot be read): its modelled entries are edges with no problem, its line problems nothing.
-    fn preset_edges(&mut self, from: &str, doc: &PresetDoc, library: bool, judge: bool) {
+    fn preset_edges(&mut self, from: &str, doc: &PresetDoc, judge: bool) {
         let judged = |problem: Option<Reason>| problem.filter(|_| judge);
         let mut entry_edges: HashMap<(ListName, u32), usize> = HashMap::new();
         for entry in &doc.presets {
             let line = Some(entry.line);
             let met = (entry.target.spelling(), line);
-            let AssetRef::Library(target_path) = &entry.target;
-            let edge = match &entry.target {
-                target if library && in_builtin(target_path) => {
-                    let (to, _) = self.target(target, ListName::Presets, line);
-                    let problem = Reason {
-                        code: BUILTIN_IN_LIBRARY_PRESET.to_owned(),
-                        args: json!({ "path": entry.target.spelling() }),
-                        line,
-                    };
-                    self.edge(
-                        from,
-                        to,
-                        Via::Nest,
-                        entry.backend.clone(),
-                        judged(Some(problem)),
-                        met,
-                    )
-                }
-                target => {
-                    let (to, problem) = self.target(target, ListName::Presets, line);
-                    let problem = judged(problem);
-                    self.edge(from, to, Via::Nest, entry.backend.clone(), problem, met)
-                }
-            };
+            let (to, problem) = self.target(&entry.target, ListName::Presets, line);
+            let problem = judged(problem);
+            let edge = self.edge(from, to, Via::Nest, entry.backend.clone(), problem, met);
             if let Some(origin) = entry.origin {
                 entry_edges.insert((ListName::Presets, origin.index), edge);
             }

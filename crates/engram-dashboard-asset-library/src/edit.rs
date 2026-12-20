@@ -22,8 +22,7 @@
 //! ## Refusals every edit can answer
 //!
 //! A path of one name (a mount's top, or a name at the virtual root) `InvalidArgument` · `virtual-root-read-only`,
-//! before anything else about the target (ADR-0400 decision 5); a path in the built-in mount `built-in` `Conflict` ·
-//! `mount-read-only` (ADR-0400 decision 20); no first scan applied `Unavailable` ·
+//! before anything else about the target (ADR-0400 decision 5); no first scan applied `Unavailable` ·
 //! `library-unavailable`; the preset's mount cannot be read `Unavailable` · `library-unavailable` `{mount, message}`
 //! (ADR-0400 decision 6); a stale root generation `Conflict` · `root-generation-stale`; a dot or temp name below the
 //! mount's top `InvalidArgument` · `item-path-invalid`; a name that is not `.yaml` / `.yml` `InvalidArgument` ·
@@ -66,19 +65,19 @@ use crate::format::{
 };
 use crate::gate::{State, NOT_FOUND};
 use crate::launch::{sha256_hex, FolderReads, LIBRARY_READ_FAILED};
-use crate::mounts::{admits_inside, in_builtin, Mounts};
+use crate::mounts::{admits_inside, Mounts};
 use crate::path::{AssetRef, FolderRef, LibPath, PresetItem};
 use crate::refs::referrers_of;
 use crate::resolve::{
     ref_key, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Problem, RefKey,
-    Resolution, RootState, Target, BUILTIN_IN_LIBRARY_PRESET, FOLDER_NOT_FOUND,
-    FOLDER_PATH_CLI_UNSAFE, FOLDER_UNREADABLE, PRESET_CYCLE,
+    Resolution, RootState, Target, FOLDER_NOT_FOUND, FOLDER_PATH_CLI_UNSAFE, FOLDER_UNREADABLE,
+    PRESET_CYCLE,
 };
 use crate::store::ContentTag;
 use crate::{
-    link_verdict, mount_read_only, read_states, refuse_unusable_now, virtual_root_read_only,
-    LibraryRefusal, LibraryService, MountsNow, RefusalClass, Want, LIBRARY_READ_CAP,
-    LIBRARY_UNAVAILABLE, PATH_THROUGH_LINK, STAT_UNANSWERED,
+    link_verdict, read_states, refuse_unusable_now, virtual_root_read_only, LibraryRefusal,
+    LibraryService, MountsNow, RefusalClass, Want, LIBRARY_READ_CAP, LIBRARY_UNAVAILABLE,
+    PATH_THROUGH_LINK, STAT_UNANSWERED,
 };
 
 /// The code of a `baseRev` that is not the `rev` of the bytes read inside the change (`args` = `{rev}`, the current
@@ -221,7 +220,7 @@ pub struct PresetRow {
     pub line: u32,
     /// The entry's own state: `not-found` (an absent or unregistered mount's item included), [`LIBRARY_UNAVAILABLE`]
     /// `{mount, message}` (its mount cannot be read — not looked up), [`PATH_THROUGH_LINK`], the item's broken reason,
-    /// a settings asset's first refusal or a hook's `hook-shape-invalid`, `wrong-kind`, `builtin-in-library-preset`,
+    /// a settings asset's first refusal or a hook's `hook-shape-invalid`, `wrong-kind`,
     /// `preset-cycle` (it lists itself); `None` = it reads. What an inner preset reaches is in the view's problem rows.
     pub state: Option<Reason>,
     /// A settings entry's top-level field names in file order (`kind` · `version` · `description` aside) — a backend's
@@ -1204,8 +1203,8 @@ impl LibraryService {
     }
 
     /// Link admission for a new way into the catalog, answering `path`'s disk path in its mount's folder: `path` must
-    /// lie below a mount's top (a path of one name `InvalidArgument` · `virtual-root-read-only`, judged first), lie
-    /// outside the built-in mount (else `Conflict` · `mount-read-only`), pass [`admits_inside`] (else
+    /// lie below a mount's top (a path of one name `InvalidArgument` · `virtual-root-read-only`, judged first), pass
+    /// [`admits_inside`] (else
     /// `InvalidArgument` · `item-path-invalid`), lie in a registered mount (else `NotFound` · `not-found`), and lie
     /// below no link inside the mount (else `InvalidArgument` · [`PATH_THROUGH_LINK`]; a probe
     /// error `Unavailable` · `library-read-failed`). A name that is missing or under a file passes: nothing below it
@@ -1214,23 +1213,6 @@ impl LibraryService {
     // ADR-0365
     // ADR-0400
     pub(crate) fn admit(&self, mounts: &Mounts, path: &LibPath) -> Result<PathBuf, LibraryRefusal> {
-        if path.parent().is_none() {
-            return Err(virtual_root_read_only(Some(path)));
-        }
-        if in_builtin(path) {
-            return Err(mount_read_only(path.as_str()));
-        }
-        self.admit_read(mounts, path)
-    }
-
-    /// [`LibraryService::admit`] for a path that is only read — a copy's source: the same rules, a path in the built-in
-    /// mount included.
-    // ADR-0365
-    pub(crate) fn admit_read(
-        &self,
-        mounts: &Mounts,
-        path: &LibPath,
-    ) -> Result<PathBuf, LibraryRefusal> {
         if path.parent().is_none() {
             return Err(virtual_root_read_only(Some(path)));
         }
@@ -1388,7 +1370,7 @@ impl LibraryService {
     }
 
     /// Why `target` (tagged `backend`) cannot be listed in `list` of library preset `own` — an unallowed or unknown tag,
-    /// a preset of the built-in mount in the `presets` of a preset outside it, an item of another kind, a preset that reaches `own` (or is `own`); `None` = it fits. A
+    /// an item of another kind, a preset that reaches `own` (or is `own`); `None` = it fits. A
     /// target the lookup does not hold fits (a missing line is legal content).
     fn mismatch(
         &self,
@@ -1406,10 +1388,6 @@ impl LibraryService {
             if self.values.backends.for_word(word).is_none() {
                 return Some(BACKEND_TAG_UNKNOWN);
             }
-        }
-        let AssetRef::Library(target_path) = target;
-        if list == ListName::Presets && in_builtin(target_path) && !in_builtin(own) {
-            return Some(BUILTIN_IN_LIBRARY_PRESET);
         }
         if let Looked::Present(view) = lookup.item(target) {
             if list_of(view.kind) != Some(list) {
@@ -2010,10 +1988,6 @@ fn row_state(
         if ref_key(&item.target) == ref_key(own) {
             return reason(PRESET_CYCLE, json!({ "path": path }));
         }
-        let (AssetRef::Library(own_path), AssetRef::Library(target)) = (own, &item.target);
-        if !in_builtin(own_path) && in_builtin(target) {
-            return reason(BUILTIN_IN_LIBRARY_PRESET, json!({ "path": path }));
-        }
     }
     let AssetRef::Library(at) = &item.target;
     match states.of(at) {
@@ -2077,14 +2051,9 @@ pub(crate) fn parse_ref(text: &str) -> Result<AssetRef, Reason> {
 }
 
 /// A library path spelling a write may target, or `InvalidArgument` · `item-path-invalid` (`args` = `{path, why}`). A
-/// path inside the built-in mount refuses `Conflict` · `mount-read-only`; `built-in` alone passes, and the caller
-/// refuses it as any mount's top (ADR-0400 decision 5).
-// ADR-0400 decision 20
+/// mount's top passes, and the caller refuses it (ADR-0400 decision 5).
 pub(crate) fn lib_path(text: &str) -> Result<LibPath, LibraryRefusal> {
     match parse_ref(text) {
-        Ok(AssetRef::Library(path)) if in_builtin(&path) && path.parent().is_some() => {
-            Err(mount_read_only(path.as_str()))
-        }
         Ok(AssetRef::Library(path)) => Ok(path),
         Err(reason) => Err(invalid(reason)),
     }
@@ -2548,6 +2517,7 @@ mod tests {
             root_generation_base: 7,
             builtin_dir: builtin.then(|| base.join("builtin")),
             shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: base.join("launch"),
             home: None,
             env: Arc::new(|_| None),
@@ -3126,7 +3096,6 @@ mod tests {
         assert_eq!(
             listed,
             [
-                ("presets", BUILTIN_IN_LIBRARY_PRESET),
                 ("presets", PRESET_CYCLE),
                 ("presets", BACKEND_TAG_NOT_ALLOWED),
                 ("instructions", ITEM_PATH_INVALID),

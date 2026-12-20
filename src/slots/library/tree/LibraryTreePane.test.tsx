@@ -33,7 +33,7 @@ import type { MountStatusRow } from './treeModel'
 function mount(name: string, extra: Partial<MountStatusRow> = {}): MountStatusRow {
   return { name, path: `C:/lib/${name}`, default: false, builtin: false, writable: true, state: 'ok', ...extra }
 }
-const builtin = mount('built-in', { builtin: true, writable: false, path: 'C:/app/built-in' })
+const builtin = mount('built-in', { builtin: true, writable: true, path: 'C:/app/built-in' })
 
 function statusOf(mounts: MountStatusRow[]): LibraryQuery<LibraryStatusOk> {
   return {
@@ -324,6 +324,15 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     expect(menuIds()).toEqual(['hide-builtin'])
     fireEvent.click(menuItem('hide-builtin')!)
     expect(actions.setLayout).toHaveBeenCalledWith({ show_builtin: false })
+  })
+
+  // ADR-0515 decision 4: the built-in row offers "Restore deleted defaults" while library.status counts missing shipped files.
+  it('the built-in offers Restore deleted defaults above Hide built-in while shipped files are missing', async () => {
+    await shown(viewOf(), [mount('team'), { ...builtin, deleted_defaults: 1 }], 'team')
+    fireEvent.contextMenu(row('built-in'))
+    expect(menuIds()).toEqual(['restore-deleted-defaults', 'hide-builtin'])
+    fireEvent.click(menuItem('restore-deleted-defaults')!)
+    await waitFor(() => expect(busCalls('library.restoreDeletedDefaults')).toEqual([{}]))
   })
 
   it("a folder row's Refresh refreshes that folder", async () => {

@@ -2263,6 +2263,7 @@ mod tests {
                 root_generation_base: 7,
                 builtin_dir: setup.priming.map(|_| base.join("builtin")),
                 shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: Some(base.join("home")),
                 env: Arc::new(|_| None),

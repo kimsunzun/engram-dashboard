@@ -75,6 +75,7 @@ use data_dir::{ensure_data_dir_writable, DataLayout};
 use engram_dashboard_agent::usage::{OsProbeSpawner, ProbeSpawner, UsageProbe};
 use engram_dashboard_asset_library::backends::AgentBackends;
 use engram_dashboard_asset_library::config::LibraryConfig;
+use engram_dashboard_asset_library::defaults::ShippedDigests;
 use engram_dashboard_asset_library::folder::{
     BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP,
 };
@@ -265,9 +266,14 @@ fn build_daemon_wiring(
     //   sync never blocks the start (ADR-0361 decision 2).
     let builtin_copy = layout.builtin_copy_dir();
     let shipped = data_dir::find_builtin_dir();
-    engram_dashboard_asset_library::defaults::sync(shipped.as_deref(), &builtin_copy, &state_dir);
+    let shipped_digests = engram_dashboard_asset_library::defaults::sync(
+        shipped.as_deref(),
+        &builtin_copy,
+        &state_dir,
+    );
     let start = LibraryStart {
         config: engram_dashboard_asset_library::config::load(&state_dir),
+        shipped_digests,
         default_root: layout.default_library_root(),
         daemon_id: identity::load_or_create(&state_dir),
         root_generation_base: root_generation_base(),
@@ -318,12 +324,14 @@ struct LaunchInputs {
     start: LibraryStart,
 }
 
-/// The mount setting, the default place, the identity and the root generation base a library service starts with
-/// ([`LibraryValues::config`] · [`LibraryValues::default_root`] · [`LibraryValues::daemon_id`] ·
-/// [`LibraryValues::root_generation_base`]).
+/// The mount setting, the shipped digests, the default place, the identity and the root generation base a library service
+/// starts with ([`LibraryValues::config`] · [`LibraryValues::shipped_digests`] · [`LibraryValues::default_root`] ·
+/// [`LibraryValues::daemon_id`] · [`LibraryValues::root_generation_base`]).
 pub struct LibraryStart {
     /// `asset_library::config::load` over the daemon state folder — read before the service is built.
     pub config: LibraryConfig,
+    /// What `asset_library::defaults::sync` answered over the same state folder — the shipped files' digests.
+    pub shipped_digests: ShippedDigests,
     /// `DataLayout::default_library_root`.
     pub default_root: PathBuf,
     /// `identity::load_or_create`.
@@ -378,6 +386,7 @@ pub fn build_library_service(
             root_generation_base: start.root_generation_base,
             builtin_dir,
             shipped_dir,
+            shipped_digests: start.shipped_digests,
             launch_root,
             home: host.home,
             env: host.env,
@@ -1792,6 +1801,7 @@ mod tests {
                 default: true,
                 builtin: false,
                 state: MountState::Ok,
+                deleted_defaults: None,
             })
         );
         assert_eq!(

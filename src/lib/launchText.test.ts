@@ -64,7 +64,6 @@ const BLOCK_CODES = [
   'item-path-invalid',
   'preset-multi-document',
   'preset-cycle',
-  'builtin-in-library-preset',
   'backend-tag-unknown',
   'backend-tag-not-allowed',
   'folder-path-relative',

@@ -39,12 +39,12 @@ use crate::catalog::{
 use crate::edit::{dot_or_temp, lib_path, not_found, LIBRARY_WRITE_FAILED};
 use crate::format::read::ITEM_PATH_INVALID;
 use crate::launch::LIBRARY_READ_FAILED;
-use crate::mounts::{admits_inside, in_builtin, Mount, MountPath, Mounts};
+use crate::mounts::{admits_inside, Mount, MountPath, Mounts};
 use crate::path::LibPath;
 use crate::store::{ContentTag, EntryKind, ScanEntry, ScanListing};
 use crate::{
-    mount_read_only, refuse_unusable_now, stale_root_generation, virtual_root_read_only,
-    LibraryRefusal, LibraryService, RefusalClass, ROOT_GENERATION_STALE,
+    refuse_unusable_now, stale_root_generation, virtual_root_read_only, LibraryRefusal,
+    LibraryService, RefusalClass, ROOT_GENERATION_STALE,
 };
 
 /// The code of a create whose name is already taken (`args` = `{path}`); nothing is replaced.
@@ -98,7 +98,7 @@ impl LibraryService {
     /// Refusals, nothing created: no folder (the virtual root) `InvalidArgument` · `virtual-root-read-only`; a folder
     /// that is not a library path, a name that is not one path segment, a dot or temp name, a name ending in the other
     /// kinds' extension, a hook name other than `hooks.json`, or a hook in a mount's top or in a skill folder
-    /// `InvalidArgument` · `item-path-invalid`; a folder in the built-in mount `Conflict` · `mount-read-only`; no first
+    /// `InvalidArgument` · `item-path-invalid`; no first
     /// scan applied `Unavailable` · `library-unavailable`; the new path's mount cannot be read `Unavailable` ·
     /// `library-unavailable` `{mount, message}`; a stale root generation `Conflict` · `root-generation-stale`; the
     /// parent at or below a link `InvalidArgument` · `path-through-link` (a probe error, or a hook folder that cannot
@@ -130,10 +130,6 @@ impl LibraryService {
         hook: bool,
         root_generation: Option<u64>,
     ) -> Result<LibPath, LibraryRefusal> {
-        // ADR-0400 decision 20: nothing is created in the built-in mount.
-        if in_builtin(path) {
-            return Err(mount_read_only(path.as_str()));
-        }
         if !admits_inside(path) {
             return Err(dot_or_temp(path));
         }
@@ -649,6 +645,7 @@ mod tests {
                 root_generation_base: 7,
                 builtin_dir: None,
                 shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),

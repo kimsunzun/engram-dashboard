@@ -13,11 +13,11 @@ path: string,
  */
 default: boolean, 
 /**
- * The built-in read-only mount `built-in`.
+ * The built-in mount `built-in` (it cannot be removed, renamed or relocated).
  */
 builtin: boolean, 
 /**
- * Library writes may go into it: `false` for the built-in, `true` for a user mount (a write can still be
+ * Library writes may go into it: `true` for every mount, the built-in's included (a write can still be
  * refused — by its state or by the disk).
  */
 writable: boolean, 
@@ -29,4 +29,10 @@ state: string,
 /**
  * Why `state` is not `ok`.
  */
-state_why?: string | null, };
+state_why?: string | null, 
+/**
+ * The built-in only, when it reads `ok`: how many files Engram ships are missing from its copy (deleted, or
+ * never copied) — `library.restoreDeletedDefaults` copies them back; `null` = a user mount, or a built-in that
+ * cannot be read.
+ */
+deleted_defaults?: number | null, };

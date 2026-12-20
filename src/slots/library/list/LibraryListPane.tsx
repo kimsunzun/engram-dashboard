@@ -24,6 +24,7 @@ import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
 import { attachListKeys, registerListCommands } from './listCommands'
 import {
+  BUILTIN_MOUNT,
   doubleClickAction,
   FILTER_KINDS,
   filterWireKinds,
@@ -40,6 +41,7 @@ import {
 } from './listRows'
 import ListTable from './ListTable'
 import { createNewItem, renameItem } from './newItem'
+import { restoreDeletedDefaults } from '../tree/mountActions'
 import './libraryList.css'
 
 // T-110: the ⟳ delay — a read answered sooner shows no cue.
@@ -455,8 +457,9 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   finishEditNow.current = finishEdit
 
   /**
-   * "New ▸" making its item in `target`. Nothing is made at the library's top (`virtual-root-read-only`) or in a read-only mount
-   * (`mount-read-only`); hooks.json is left out at a mount's top (PRD R17) and disabled where one is refused or already there.
+   * "New ▸" making its item in `target`. Nothing is made at the library's top (`virtual-root-read-only`) or in a mount whose
+   * `library.status` row is not `writable`; hooks.json is left out at a mount's top (PRD R17) and disabled where one is refused or
+   * already there.
    */
   const newMenu = (target: string | null, hookTaken: boolean): ContextMenuItem => {
     const mount = target?.split('/')[0]
@@ -482,6 +485,26 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
 
   const refreshItem: ContextMenuItem = { id: 'refresh', label: t('libraryList.refresh'), separatorBefore: true, onSelect: refresh }
 
+  // ADR-0515 decision 4: the two ways back to the files Engram ships — the same bus commands the LLM calls.
+  const restoreDefault = (item: ListItem) => {
+    setNotice(null)
+    agentClient
+      .busCommand('library.restoreDefault', { path: item.path })
+      .then(() => invalidateLibrary())
+      .catch((e: unknown) => {
+        console.error(`[LibraryListPane] library.restoreDefault failed: ${String(e)}`)
+        setNotice(t('libraryList.restoreDefaultFailed', { name: item.name, err: e instanceof Error ? e.message : String(e) }))
+      })
+  }
+  const restoreDeleted = () => {
+    setNotice(null)
+    restoreDeletedDefaults().catch((e: unknown) => {
+      console.error(`[LibraryListPane] library.restoreDeletedDefaults failed: ${String(e)}`)
+      setNotice(t('libraryList.restoreDeletedFailed', { err: e instanceof Error ? e.message : String(e) }))
+    })
+  }
+  const deletedDefaults = status.data?.mounts.find(m => m.builtin)?.deleted_defaults ?? 0
+
   const openBackgroundMenu = (at: ContextMenuPlace) => {
     setMenu({
       at,
@@ -506,6 +529,9 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
           : newMenu(folder, hookTakenHere),
       )
     }
+    if (mountRow && item.path === BUILTIN_MOUNT && deletedDefaults > 0) {
+      rows.push({ id: 'restore-deleted-defaults', label: t('libraryList.restoreDeletedDefaults'), onSelect: restoreDeleted })
+    }
     // The research order (`docs/research/tree-context-menu-order-2026-12-06.md`): the references group sits after create and
     //   transfer, before modify and Refresh.
     if (isGraphItemKind(item.kind)) {
@@ -521,6 +547,15 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
             setNotice(graphFailureText(target, item.name, e, err => (err instanceof Error ? err.message : String(err))))
           })
         },
+      })
+    }
+    // A modify action: after the references group, before Refresh.
+    if (item.defaultState === 'edited') {
+      rows.push({
+        id: 'restore-default',
+        label: t('libraryList.restoreDefault'),
+        separatorBefore: rows.length > 0,
+        onSelect: () => restoreDefault(item),
       })
     }
     rows.push({ ...refreshItem, separatorBefore: rows.length > 0 })

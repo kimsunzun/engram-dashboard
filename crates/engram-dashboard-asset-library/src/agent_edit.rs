@@ -1272,6 +1272,7 @@ mod tests {
                 root_generation_base: 7,
                 builtin_dir: builtin.then(|| base.join("builtin")),
                 shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),

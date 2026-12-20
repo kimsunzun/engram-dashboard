@@ -14,10 +14,10 @@ use engram_dashboard_agent::commands::{
     make_table, AgentBackend, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat,
     LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
-    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
-    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PresetView, ProblemRow, RosterChanged, TrashAddressRow, UsageCommandHost,
-    UsageVendorRow,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
+    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk,
+    PresetView, ProblemRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -2021,6 +2021,19 @@ impl LibraryCommandHost for NoLibrary {
         _: bool,
         _: Option<u64>,
     ) -> Result<LibraryRestoreOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_default(
+        &self,
+        _: &str,
+        _: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_deleted_defaults(
+        &self,
+        _: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
         Self::refused()
     }
     fn empty_trash(

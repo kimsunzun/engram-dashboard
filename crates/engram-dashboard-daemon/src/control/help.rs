@@ -850,8 +850,8 @@ mod tests {
             .collect();
         assert_eq!(
             names.len(),
-            34,
-            "21 library, 9 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
+            36,
+            "23 library, 9 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
         );
         for name in SHELL_ONLY {
             assert!(
@@ -942,8 +942,8 @@ mod tests {
     }
 
     /// The library screen teaches the mounts as a caller needs them: paths start with a mount name, the built-in is
-    /// `built-in/…` (never the refused `engram:/…` as a usable spelling, nor `engram/…` — ADR-0489), the top holds only
-    /// the mounts, a row's `writable`, and
+    /// `built-in/…` (never the refused `engram:/…` as a usable spelling, nor `engram/…` — ADR-0489) and editable but
+    /// reserved as a mount (ADR-0520), the top holds only the mounts, a row's `writable`, the well-known-path plan, and
     /// `library.status` and the four mount commands by name. For a rename it teaches the two calls — the first answers
     /// `mount-rename-unconfirmed` with the plan in `args.args`, the repeat carries `--yes true`, `root_generation`
     /// and `plan_digest` —, what the plan keys mean (`git`, `unread` with `paths` null, `agents`, whole-file
@@ -983,7 +983,14 @@ mod tests {
             "built-in/instructions/priming.md",
             "built-in/settings/default.yaml",
             "the old spelling engram:/… is refused",
-            "writable false",
+            "writable true = Engram may write into it",
+            "CONFLICT mount-reserved",
+            "well-known-unconfirmed",
+            "library.restoreDefault --path <built-in file>",
+            "library.restoreDeletedDefaults",
+            "no-shipped-original",
+            "default_state (edited · same; null = Engram does not ship it)",
+            "deleted_defaults",
             "--kind <Markdown|Settings|Preset|Hook>",
             "Hook: --name hooks.json in a folder below a mount's top; it holds {\"hooks\": {}}",
             "a folder holding SKILL.md, or another name is INVALID_ARGUMENT item-path-invalid",

@@ -368,9 +368,6 @@ function Boundary({
   )
 }
 
-/** The built-in mount — its presets open read-only (the daemon refuses an edit or a check there, ADR-0400 decision 20). */
-const BUILT_IN_PREFIX = 'built-in/'
-
 /**
  * The right pane's one swap point: the preset editor when the selection is one preset (`selection_kinds` = `['preset']`, one
  * path), else the detail pane. A reveal leaves the kinds empty, so a revealed preset shows its detail until it is selected. The
@@ -380,7 +377,10 @@ function RightPane(props: LibraryPaneProps) {
   const { selection, selection_kinds: kinds } = props.view
   if (selection.length === 1 && kinds.length === 1 && kinds[0] === 'preset') {
     const path = selection[0]
-    return <PresetEditor key={path} target={{ kind: 'preset', path }} readOnly={path.startsWith(BUILT_IN_PREFIX)} />
+    // ADR-0520 decision 1: the editor is read-only only in a mount `library.status` says Engram does not write into.
+    const mount = path.split('/')[0]
+    const writable = props.status.data?.mounts.find(m => m.name === mount)?.writable ?? true
+    return <PresetEditor key={path} target={{ kind: 'preset', path }} readOnly={!writable} />
   }
   return <LibraryDetailPane {...props} />
 }

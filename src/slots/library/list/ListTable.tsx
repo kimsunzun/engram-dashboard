@@ -199,7 +199,13 @@ function Row(props: ListTableProps & { item: ListItem; top: number; columns: str
           />
         ) : (
           // whitespace-pre keeps a name's own spaces; cut with an ellipsis, the whole name stays in the tooltip.
-          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre" title={item.name}>
+          // ADR-0515: an edited built-in file shows its name in the edited cue, the tooltip saying so.
+          <span
+            className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+            title={item.defaultState === 'edited' ? `${item.name} — ${t('libraryList.editedDefault')}` : item.name}
+            data-edited-default={item.defaultState === 'edited' ? '' : undefined}
+            style={item.defaultState === 'edited' ? { color: 'var(--cue-edited)', textDecoration: 'var(--cue-edited-decoration)' } : undefined}
+          >
             <Highlighted text={item.name} query={query} />
           </span>
         )}

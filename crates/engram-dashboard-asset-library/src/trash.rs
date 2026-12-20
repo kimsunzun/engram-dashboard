@@ -91,7 +91,7 @@ use crate::edit::LIBRARY_WRITE_FAILED;
 use crate::folder::{FolderStatus, NOT_CHECKED};
 use crate::gate::NOT_FOUND;
 use crate::launch::LIBRARY_READ_FAILED;
-use crate::mounts::{is_builtin, virtual_path, Mount, MountName, MountPath, Mounts};
+use crate::mounts::{virtual_path, Mount, MountName, MountPath, Mounts};
 use crate::ops::{address_json, reason, TrashAddress, INSIDE_ROOT};
 use crate::path::LibPath;
 use crate::store::{EntryKind, LibraryStore, NameWalk, TrashBundle, OS_HOOKS, TRASH_DIR};
@@ -1121,7 +1121,8 @@ pub(crate) fn below(path: &MountPath, folder: &MountPath) -> bool {
             .all(|(a, b)| path_key(Path::new(a)) == path_key(Path::new(b)))
 }
 
-/// The whole trash view: every registered mount in list order, with its bundles or why its trash could not be read.
+/// The whole trash view: every mount in list order (the built-in last), with its bundles or why its trash could not be
+/// read.
 #[derive(Debug)]
 pub struct TrashListing {
     pub mounts: Vec<MountTrash>,
@@ -1145,9 +1146,8 @@ impl MountTrash {
 }
 
 impl LibraryService {
-    /// The trash view (`library.listTrash` material — ADR-0409 M15): every registered mount's bundles (the built-in's
-    /// trash is not shown yet — its writes are still refused, ADR-0520 decision 1), read from disk with
-    /// no library lock and no ticket. The mount list is read once in a brief read lock; each mount's `.trash` is read
+    /// The trash view (`library.listTrash` material — ADR-0409 M15): every mount's bundles, the built-in's included
+    /// (ADR-0520 decision 3), read from disk with no library lock and no ticket. The mount list is read once in a brief read lock; each mount's `.trash` is read
     /// by [`view_mount`] on a bounded job ([`BoundedIo::run_all`]) on one read budget ([`crate::folder::IO_LIMIT`]),
     /// so a mount that does not answer is named, not waited for. A mount held as overlapping another (ADR-0400 decision
     /// 10 — delete and restore refuse it) is named and never read; so is every mount while the load-time overlap check
@@ -1160,7 +1160,7 @@ impl LibraryService {
         let judged = self.judge_at_load(&read);
         let mounts: Vec<Mount> = self
             .gate
-            .with_read(|state| state.mounts.registered().cloned().collect());
+            .with_read(|state| state.mounts.iter().cloned().collect());
         // ADR-0400 decision 10: a held mount (or every mount, before the judgement) is never read.
         let held: Vec<Option<String>> = mounts
             .iter()
@@ -1404,9 +1404,8 @@ impl LibraryService {
             let ours: Vec<usize> = (first..groups.len())
                 .filter(|&at| path_key(Path::new(&groups[at].mount)) == key)
                 .collect();
-            let mount = MountName::parse(&groups[first].mount)
+            let mount = MountName::of_trash_row(&groups[first].mount)
                 .ok()
-                .filter(|name| !is_builtin(name.as_str()))
                 .and_then(|name| mounts.get(name.as_str()).cloned());
             let untouched = match &mount {
                 None => None,

@@ -1321,6 +1321,8 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
             "library.skillMember",
             "library.skillMembers",
             "library.status",

@@ -102,6 +102,14 @@ pub struct LibraryConfig {
     load: Load,
 }
 
+impl LibraryConfig {
+    /// The daemon state folder it lives in — the folder the daemon syncs the built-in copy's digest record in too
+    /// (`defaults::sync`'s `state_dir`).
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Load {
     /// Never written — the first-start step is due.

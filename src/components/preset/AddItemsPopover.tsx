@@ -99,8 +99,6 @@ function refusalText(e: unknown): string {
       return t('presetEditorC.whyKindMismatch')
     case 'library-unavailable':
       return t('presetEditorC.whyLibraryUnavailable')
-    case 'mount-read-only':
-      return t('presetEditorC.whyReadOnly')
     case 'root-generation-stale':
       return t('presetEditorC.whyStale')
     default:

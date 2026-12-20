@@ -6,7 +6,7 @@
 // Edits change only the in-memory draft (`presetDraft`); [Save] writes it with one `preset.save` (`useSavePreset`). An unsaved
 //   draft is judged by a debounced `preset.check` — the problem list, the row marks and the conflict lines follow it; a clean
 //   draft shows what `preset.get` said about the file. The draft goes when the editor unmounts (hold 23: no draft file, no prompt).
-// `readOnly` (a built-in preset): no edits, no buttons and no `preset.check` (the daemon refuses a check of the built-in mount).
+// `readOnly` (a preset in a mount whose `library.status` row is not `writable`): no edits, no buttons and no `preset.check`.
 // An expanded preset row lists what that preset holds, read-only and flat, its own preset rows expandable in turn (SD34 — `EditorRows`).
 // The root carries `data-focus-scope="preset-editor"`: the presetEditor.* key commands act on the editor holding the focus.
 

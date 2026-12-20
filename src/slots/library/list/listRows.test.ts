@@ -143,6 +143,7 @@ describe('row helpers', () => {
     problem: null,
     mountState: null,
     mountWhy: null,
+    defaultState: null,
     ...extra,
   })
 
