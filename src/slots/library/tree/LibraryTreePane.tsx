@@ -275,11 +275,15 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       </div>
       {alert !== null && (
         // The detail (each path and why) is in the text itself, not a tooltip — a keyboard user reads it too, as in the list's notice.
-        <div role="alert" className="flex shrink-0 items-start gap-1 py-0.5" style={{ color: 'var(--cue-warning)' }}>
-          <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{alert.detail === undefined ? alert.text : `${alert.text}\n${alert.detail}`}</span>
-          <IconButton label={t('libraryTree.dismiss')} onClick={() => setAlert(null)}>
-            <X size={12} aria-hidden="true" />
-          </IconButton>
+        // Bounded, with its own scroll a keyboard can reach (as the list's notice box): unbounded, many rows squeezed the tree below
+        //   it to no height in a short slot.
+        <div data-library-tree-alert="" tabIndex={0} className="max-h-[40%] shrink-0 overflow-y-auto">
+          <div role="alert" className="flex items-start gap-1 py-0.5" style={{ color: 'var(--cue-warning)' }}>
+            <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{alert.detail === undefined ? alert.text : `${alert.text}\n${alert.detail}`}</span>
+            <IconButton label={t('libraryTree.dismiss')} onClick={() => setAlert(null)}>
+              <X size={12} aria-hidden="true" />
+            </IconButton>
+          </div>
         </div>
       )}
       {headOpen && (

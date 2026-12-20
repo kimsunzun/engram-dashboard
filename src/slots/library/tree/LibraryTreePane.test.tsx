@@ -361,6 +361,10 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     // In the visible text, not only a tooltip: a keyboard user reads which file and why.
     expect(alert.textContent).toContain('built-in/presets/default.yaml: name-exists — a folder')
     expect(alert.getAttribute('title')).toBeNull()
+    // Many rows never take the tree's height: the alert sits in a bounded box with its own scroll, reachable by keyboard.
+    const box = alert.closest<HTMLElement>('[data-library-tree-alert]')!
+    expect(box.className.split(' ')).toEqual(expect.arrayContaining(['max-h-[40%]', 'overflow-y-auto', 'shrink-0']))
+    expect(box.tabIndex).toBe(0)
   })
 
   it("a folder row's Refresh refreshes that folder", async () => {
