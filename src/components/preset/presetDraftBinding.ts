@@ -22,6 +22,13 @@
 // - A notice that arrives before this view's draft_open answer is dropped (two views overlapping; the person's own overlap).
 // - A failed event-listener registration leaves that window's mirror / summary stale until another surface subscribes.
 // - Row selection / expansion / focus are not remapped in other views after a structural rewrite.
+// - An edit whose write the shell refuses while the editor is being torn down (a preset switch) is logged, not kept.
+// - A failed first draft_open leaves the editor empty until it is shown again; a read answered by a daemon the link has just
+//   switched to, before library.status names it, is taken as the old daemon's.
+// - A Revert answer that lands after a newer mirrored edit from another view shows the reverted lists until the next notice.
+// - In the quit question, a draft_list answer older than the person's last answer can bring a resolved draft back (Cancel and
+//   quit again clears it); a hold whose key an earlier list omitted waits for the list before showing Cancel.
+// - [Save] in a close question that finds the draft already clean closes (nothing is left unsaved).
 // ADR-0525 · ADR-0522 · ADR-0338 decision 7
 
 import {
