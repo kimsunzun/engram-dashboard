@@ -914,6 +914,8 @@ impl ViewManager {
             && !others.any(|other| {
                 self.library_holder(other, None).is_some() && !self.library_locked(other)
             });
+        // Known limit: the lock and the path compare as spelled, so after a case-only rename of the locked preset a numbered
+        // reveal in the catalog's new spelling is refused (library-locked) — rare, and the caller sees the refusal.
         self.change_view(number, |state, history| {
             if let Some(held) = state.locked.as_ref().filter(|held| preset && !unlock && **held != path) {
                 return Err(ViewRefused::Held {
