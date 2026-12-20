@@ -1052,6 +1052,9 @@ describe('LibraryListPane — review round 1', () => {
       renderPane({ folder: null })
       fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
       const box = (await screen.findByText('team was not searched (missing)')).closest('[data-library-list-notices]') as HTMLElement
+      // That line can be drawn from the kept answer of the unsearched folder before the search's own read is sent (a passive
+      //   effect): wait for it, so the only read the F5 below starts is its re-read.
+      await waitFor(() => expect(listCalls()).toContainEqual({ folder: null, query: 'x', kinds: null }))
       // The refresh succeeds (no notice); the re-read after it is refused.
       listAnswer = async () => {
         throw new BusCommandError({ code: 'CONFLICT', message: 'mount m cannot be read', args: { code: 'library-unavailable' } })
