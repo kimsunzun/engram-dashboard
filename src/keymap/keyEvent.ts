@@ -107,7 +107,7 @@ const NAMED_BY_CODE = new Map<string, string>([
   ['ArrowRight', 'right'],
 ])
 
-/** A single letter of a script other than Latin (Hangul ㅛ, Cyrillic й) — its keydown also means the physical letter. */
+/** A single letter of a script other than Latin (Hangul ㅛ, Cyrillic й) — its keydown also means the physical letter. (hangul-ok) */
 function isNonLatinLetter(produced: string): boolean {
   return [...produced].length === 1 && /^\p{L}$/u.test(produced) && !/^\p{Script=Latin}$/u.test(produced)
 }
@@ -156,7 +156,7 @@ function keysFromEvent(e: KeyEventLike): string[] {
   }
   const named = NAMED_BY_KEY.get(produced) ?? functionKey(produced)
   if (named !== undefined) return [named]
-  // Only a non-Latin letter (Hangul ㅛ on KeyY) also means its physical letter; a Latin letter outside a–z (AltGr ą, é) is text.
+  // Only a non-Latin letter (Hangul ㅛ on KeyY) also means its physical letter; a Latin letter outside a–z (AltGr ą, é) is text. (hangul-ok)
   if (isNonLatinLetter(produced)) {
     const physical = /^Key([A-Z])$/.exec(e.code)
     if (physical) return [physical[1].toLowerCase()]

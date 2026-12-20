@@ -34,8 +34,8 @@ describe('classifyKeydown — candidates', () => {
     expect(candidates(ev({ key: 'f', code: 'KeyY', ctrlKey: true }))).toEqual(['ctrl+f'])
   })
 
-  it('KeyY with Hangul ㅛ matches the physical letter (ctrl+shift+y in 한글 mode)', () => {
-    expect(candidates(ev({ key: 'ㅛ', code: 'KeyY', keyCode: 89, ctrlKey: true, shiftKey: true }))).toEqual(['ctrl+shift+y'])
+  it('KeyY with Hangul ㅛ matches the physical letter (ctrl+shift+y in 한글 mode)', () => { // hangul-ok — the Korean IME case
+    expect(candidates(ev({ key: 'ㅛ', code: 'KeyY', keyCode: 89, ctrlKey: true, shiftKey: true }))).toEqual(['ctrl+shift+y']) // hangul-ok
   })
 
   it('shift+1 comes from the physical code, not the produced "!"', () => {
