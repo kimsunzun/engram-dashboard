@@ -1,7 +1,7 @@
 # ADR-0520: The built-in mount works like any user mount for edit, new, rename, move and delete, with its own trash
 
-- Status: Accepted (2026-12-17, basis: user decision 「일단 A 디폴트? 편집은 어차피 되돌리기 있으니깐 기존 로직하고 동일하게 가면 될듯.」)
-- Related: Amends ADR-0400 (decision 20 refused names and no trash) · ADR-0515 (originals in `defaults`, editable copy in `<data>\built-in`, digest record) · ADR-0361 (`builtin-unavailable`) · PRD R43 · SD35 · TRD `docs/process/S25-preset-library/trd.md` §5-4 step 11a (6)
+- Status: Accepted (2026-12-17, basis: user decision 「일단 A 디폴트? 편집은 어차피 되돌리기 있으니깐 기존 로직하고 동일하게 가면 될듯.」) · partly replaced by ADR-0532 (The well-known paths)
+- Related: Amends ADR-0400 (decision 20 refused names and no trash) · ADR-0515 (originals in `defaults`, editable copy in `<data>\built-in`, digest record) · ADR-0361 (`builtin-unavailable`) · PRD R43 · SD35 · TRD `docs/process/S25-preset-library/trd.md` §5-4 step 11a (6) · Amended by ADR-0532 (The well-known paths)
 
 ## Context
 PRD R43 · SD35 made the built-in editable, with edit · move · rename · delete · new working in it "like in any folder". ADR-0515 settled the layout (shipped originals in `defaults`, one editable copy registered as the mount `built-in`). While building step 11a (6) the coder stopped: today the built-in is a closed view of three ids (`AssetRef::BuiltIn`, `builtin.rs`), not scanned into `Catalog`; `AssetRef::parse` refuses any other name under it and the mount has no `.trash` (ADR-0400 decision 20). Full folder parity touches about 20 sites in 9 files (Catalog scan, path parsing, trash, mount listing and virtual rows, reference graph, ops). The user was shown two options: A — the built-in works exactly like a user mount; B — keep the closed view and allow content edits only (no structural operations, which conflicts with R43). The user chose A, citing that edits can be restored anyway.
