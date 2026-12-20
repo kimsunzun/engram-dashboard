@@ -729,13 +729,20 @@ impl LinkClient {
             return Err(failed(NOT_CONNECTED.to_owned()));
         };
         require_live(peer.peer_state()).map_err(failed)?;
-        if on.is_some_and(|on| peer.generation().0 != on) {
+        // Read once: the pin check, the wait for the open and the write all use this one value — a second read could see the
+        //   next connection (the peer outlives reconnects).
+        let bound = peer.generation();
+        if on.is_some_and(|on| bound.0 != on) {
             return Err(PinnedFailure::LinkChanged);
         }
-        let generation = self
-            .opened_generation(&peer, closes)
-            .await
-            .map_err(failed)?;
+        let generation = match self.opened_generation(&peer, bound, closes).await {
+            Ok(generation) => generation,
+            // A bound call whose connection ended while it waited was not sent: the connection changed.
+            Err(_) if on.is_some() && peer.generation() != bound => {
+                return Err(PinnedFailure::LinkChanged)
+            }
+            Err(text) => return Err(failed(text)),
+        };
         if matches!(cmd, AgentCommand::RefreshUsageLimits { .. }) {
             self.write_refresh_subscribe(&peer, generation)
                 .map_err(failed)?;
@@ -830,15 +837,16 @@ impl LinkClient {
         UsageNudger(self.cmd_tx.downgrade())
     }
 
-    /// The generation of `peer`'s live connection once the actor opened it; the generation a caller writes on.
+    /// `bound` (the generation of `peer`'s live connection, read once by the caller) once the actor opened it; the generation a
+    /// caller writes on.
     ///
     /// ★Bound to the connection live at the call★ (ADR-0195): waits while the actor has not opened it yet (routing trails the peer), bounded by the request timeout, and never moves on to a later connection (it may be another daemon). `closes` = the close epoch read on entry. `Err` = the text for a command that never went out: a close came ([`NOT_CONNECTED`]), the connection ended while waiting ([`UNSENT_ON_DISCONNECT`]), the actor is gone ([`CHANNEL_GONE`]), or it did not open in time (a text with [`SEND_FAILED_PREFIX`]).
     async fn opened_generation(
         &self,
         peer: &Peer<ShellWire>,
+        bound: Generation,
         closes: u64,
     ) -> Result<Generation, String> {
-        let bound = peer.generation();
         // Both receivers before the first check, so a change after it wakes the wait.
         let mut state = peer.state();
         let mut opened = self.opened_rx.clone();

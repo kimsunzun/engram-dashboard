@@ -2145,3 +2145,163 @@ fn a_read_view_projects_onto_the_stored_shape() {
         "an empty stored list equals only an empty read"
     );
 }
+
+// ── Review round 2 ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_draft_renamed_back_takes_its_old_file_as_its_backup_again() {
+    let r = rig();
+    let to = "lib/presets/b.yaml";
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    r.drafts.checkpoint(true);
+    r.disk
+        .fail_names
+        .lock()
+        .unwrap()
+        .insert(name_of(&key_for(D, to)));
+    apply(&r, vec![row(P, to, true)], &[], &[], &[]);
+    r.drafts.checkpoint(true);
+    r.disk.fail_names.lock().unwrap().clear();
+    apply(&r, vec![row(to, P, true)], &[], &[], &[]);
+    r.drafts.write(MAIN, D, P, skills(&["lib/s3"])).unwrap();
+    r.drafts.checkpoint(true);
+    assert_eq!(
+        r.disk.file(D, P).unwrap().current,
+        skills(&["lib/s3"]),
+        "written over in place"
+    );
+    assert!(!r.drafts.list(D).unwrap().unwritten);
+    assert_eq!(r.disk.names(), [name_of(&key_for(D, P))]);
+}
+
+#[test]
+fn a_draft_opened_while_its_file_was_unreadable_is_restored_into_once_readable() {
+    let r = rig();
+    let name = name_of(&key_for(D, P));
+    r.disk.put(&draft_file(D, P, 7, &["lib/kept"], &["lib/s1"]));
+    r.disk.unreadable.lock().unwrap().insert(name.clone());
+    let opened = r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    assert!(!opened.dirty);
+    r.disk.unreadable.lock().unwrap().clear();
+    r.events.take();
+    let listed: Vec<String> = r
+        .drafts
+        .list(D)
+        .unwrap()
+        .drafts
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    assert_eq!(listed, [P], "the backup is back");
+    let told = r.events.updated();
+    assert_eq!(told[0].0, [MAIN], "its view is told");
+    assert_eq!(current_skills(&told[0].1.entry), ["lib/kept"]);
+    assert!(
+        told[0].1.entry.rev > opened.rev,
+        "above what the view holds"
+    );
+    r.drafts.checkpoint(true);
+    assert!(r.disk.attempts().contains(&name), "its own file again");
+}
+
+#[test]
+fn a_draft_edited_while_its_file_was_unreadable_keeps_the_file_apart() {
+    let r = rig();
+    let name = name_of(&key_for(D, P));
+    let kept = draft_file(D, P, 7, &["lib/kept"], &["lib/s1"]);
+    r.disk.put(&kept);
+    r.disk.unreadable.lock().unwrap().insert(name.clone());
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/new"])).unwrap();
+    r.drafts.write(MAIN, D, P, skills(&["lib/s1"])).unwrap();
+    r.disk.unreadable.lock().unwrap().clear();
+    r.drafts.checkpoint(true);
+    assert_eq!(
+        current_skills(&r.snapshot(P)),
+        ["lib/s1"],
+        "not restored into an edited draft"
+    );
+    assert_eq!(r.disk.file(D, P), Some(kept));
+}
+
+#[test]
+fn the_quit_waits_for_a_save_in_flight_before_judging_the_files() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    let answer_save = r.daemon.hold_next_save();
+    let drafts = r.drafts.clone();
+    let saving = rt.spawn(async move { drafts.save(Some(MAIN), D, P).await });
+    rt.block_on(r.daemon.sent.notified());
+    let drafts = r.drafts.clone();
+    let quitting = std::thread::spawn(move || drafts.hold_quit());
+    // The quit is waiting while the save is out; the save answers and the quit judges after it.
+    while !sync::lock(&r.drafts.state).quit.waiting_for_saves {
+        assert!(
+            !quitting.is_finished(),
+            "the quit judged with a save still out"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        r.disk.attempts().is_empty(),
+        "nothing written before the save settled"
+    );
+    answer_save.send(Ok("r2".to_owned())).unwrap();
+    rt.block_on(saving).unwrap().unwrap();
+    assert_eq!(quitting.join().unwrap(), Ok(()));
+    assert!(
+        r.disk.names().is_empty(),
+        "no stale dirty file is left for the next start"
+    );
+}
+
+#[test]
+fn a_chained_move_tells_each_key_its_final_state_once() {
+    let r = rig();
+    let (a, b, c) = ("lib/a.yaml", "lib/b.yaml", "lib/c.yaml");
+    for path in [a, b] {
+        r.loaded(MAIN, path, skills(&["lib/s1"]), "r1");
+        r.drafts.write(MAIN, D, path, skills(&[path])).unwrap();
+    }
+    r.events.take();
+    apply(&r, vec![row(b, c, true), row(a, b, true)], &[], &[], &[]);
+    let changed: Vec<(String, bool)> = r
+        .events
+        .take()
+        .into_iter()
+        .filter_map(|heard| match heard {
+            Heard::Changed(change) => Some((change.path, change.dirty)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changed,
+        [(a.to_owned(), false), (c.to_owned(), true)],
+        "b stays dirty throughout: no clear of b after its new draft came"
+    );
+}
+
+#[test]
+fn an_object_row_without_a_string_path_is_refused() {
+    let r = rig();
+    r.drafts.open(MAIN, D, P).unwrap();
+    let refused = r
+        .drafts
+        .refresh(
+            MAIN,
+            D,
+            P,
+            0,
+            obj(json!({ "skills": [{ "backend": null }] })),
+            "r1".into(),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, INVALID_ARGUMENT);
+}

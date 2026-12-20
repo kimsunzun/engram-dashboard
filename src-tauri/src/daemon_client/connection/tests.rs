@@ -2863,6 +2863,53 @@ async fn a_waiting_command_woken_only_after_the_next_connection_opened_fails_and
     assert_eq!(h.labels(&endpoint, 1).await, [m]);
 }
 
+// ADR-0525 decision 2: a round trip bound to a generation carries that one value through its wait for the open — when that
+//   connection ends and the next opens, the call is refused as a changed link and writes nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::await_holding_lock)] // Holding the usage lock is the device: it stops the actor in its `LinkUp` step.
+async fn a_bound_round_trip_waiting_for_its_open_is_refused_when_the_next_connection_opens() {
+    let h = Harness::new(live());
+    let connect = h.connect();
+    let (old, _) = h.next_link().await;
+    let usage = h.client.usage_interest().lock();
+    old.push(hello());
+    wait_for("the peer is live", || {
+        h.peer_state() == Some(PeerState::Live)
+    })
+    .await;
+    let live = h
+        .link()
+        .registry
+        .get(h.link().key.peer_id())
+        .expect("the peer")
+        .generation();
+    let mut call = Box::pin(h.link().send_command_on(list(), Some(live.0)));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(
+        call.as_mut().poll(&mut cx).is_pending(),
+        "waits for its connection to open"
+    );
+
+    old.close();
+    drop(usage);
+    joined("connect", connect).await.expect("connected");
+    h.advance_until("the redial", || h.net.open_endpoints() > 0)
+        .await;
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("the next connection opened", || {
+        published(h.link()).is_some_and(|opened| opened.generation > live)
+    })
+    .await;
+
+    assert!(matches!(
+        call.as_mut().poll(&mut cx),
+        Poll::Ready(Err(PinnedFailure::LinkChanged))
+    ));
+    let m = marker(&h.client);
+    assert_eq!(h.labels(&endpoint, 1).await, [m]);
+}
+
 // The gate's pending list is bounded at the caller, as the old command channel was; on `LinkUp` the pending ones go
 // out in the order sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

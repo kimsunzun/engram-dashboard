@@ -34,6 +34,9 @@
 //!   answers for it in the main window ([`PresetDrafts::hold_quit`]). Each hold has an id: once every held draft is clean or gone
 //!   the quit goes on by itself (writing again first), and [Cancel] ends only the hold it names.
 //! - The invokes answer [`DraftRefusal`], not the bus's `CommandError` — they are screen only, never bus commands.
+//! - **Known limits:** a draft file that stays unreadable keeps its daemon's restore incomplete for the session (its drafts are
+//!   not written: ⚠, and quit asks); a draft near the size caps that a structural rewrite grows past them can be written but is
+//!   not restored at the next start; of two files of one key (an old name and the current one) the first read wins.
 //! - Undo is not here — each editor keeps its own (ui-rules R6). The LLM cannot reach a person's draft (G52 — invoke-only).
 // ADR-0522 · ADR-0525 · ADR-0338 decisions 2 · 7 · 8 · 10
 
@@ -76,6 +79,8 @@ const MAX_MAP_PATHS: usize = 65_536;
 const MAX_REV: u64 = 1 << 52;
 /// The quit's final writes run at most this often for drafts that changed while they wrote.
 const QUIT_WRITE_ROUNDS: usize = 3;
+/// How long the quit waits for saves in flight to settle — the daemon link's request timeout (`daemon_client` `REQUEST_TIMEOUT`).
+const QUIT_SAVE_WAIT: Duration = Duration::from_secs(30);
 /// `preset.save`'s argument names that are not lists — never a draft field.
 const RESERVED_FIELDS: [&str; 3] = ["path", "base_rev", "root_generation"];
 /// `DiskState::written` of a file whose content is not known (revs start at 1).
@@ -412,6 +417,10 @@ struct Entry {
     rewrites: u64,
     views: BTreeMap<String, u32>,
     disk: DiskState,
+    /// A view wrote lists to it — a draft file found later is then kept apart instead of restored into it.
+    edited: bool,
+    /// It came from a draft file — a second file of its key is not restored over it.
+    restored: bool,
 }
 
 impl Entry {
@@ -517,6 +526,8 @@ struct QuitState {
     resuming: Option<u64>,
     /// The final writes passed: the store takes no more changes.
     closing: bool,
+    /// The quit is waiting for saves in flight to settle.
+    waiting_for_saves: bool,
 }
 
 #[derive(Default)]
@@ -570,6 +581,8 @@ impl Drafts {
                 written,
                 ..DiskState::default()
             },
+            edited: false,
+            restored: false,
         }
     }
 
@@ -738,6 +751,8 @@ pub struct PresetDrafts {
     clock: Clock,
     /// Wakes the checkpoint loop after a change.
     wake: tokio::sync::Notify,
+    /// Signalled whenever a save settles — the quit waits on it.
+    saves_settled: std::sync::Condvar,
 }
 
 // ── Admission ─────────────────────────────────────────────────────────────────────────────────
@@ -791,7 +806,7 @@ fn address(daemon_id: &str, path: &str) -> Result<(String, String), DraftRefusal
     Ok((check_daemon_id(daemon_id)?, check_path("path", path)?))
 }
 
-/// A list object: lists only (arrays of strings or objects whose `path` is a string), none named as a `preset.save` argument,
+/// A list object: lists only (arrays of strings or of objects carrying a string `path`), none named as a `preset.save` argument,
 /// sizes capped.
 // The shell knows no list name (ADR-0270 · TRD M93); refusing the non-list argument names keeps a draft from steering the save.
 fn admit_lists(field: &str, lists: &Map<String, Value>) -> Result<(), DraftRefusal> {
@@ -811,7 +826,7 @@ fn admit_lists(field: &str, lists: &Map<String, Value>) -> Result<(), DraftRefus
         }
         let well_formed = items.iter().all(|item| match item {
             Value::String(_) => true,
-            Value::Object(fields) => fields.get("path").is_none_or(Value::is_string),
+            Value::Object(fields) => fields.get("path").is_some_and(Value::is_string),
             _ => false,
         });
         if !well_formed {
@@ -858,6 +873,7 @@ impl PresetDrafts {
             disk,
             clock,
             wake: tokio::sync::Notify::new(),
+            saves_settled: std::sync::Condvar::new(),
         }
     }
 
@@ -958,14 +974,51 @@ impl PresetDrafts {
                 s.protected.remove(&name);
                 let key = key_for(daemon_id, &path);
                 let proper = name_of(&key) == name;
-                // A draft made while this file could not be read: the file is kept, and that draft does not write over it.
-                if s.entries.contains_key(&key) {
-                    s.protected.insert(name);
-                    continue;
-                }
                 s.last_rev = s.last_rev.max(draft.rev);
+                if let Some(entry) = s.entries.get_mut(&key) {
+                    if entry.restored {
+                        // A second file of one key (an old name and the current one): the first read wins; this file is the
+                        //   draft's to write over or remove once its own file holds it.
+                        if proper {
+                            entry.disk.written = Some(UNKNOWN_FILE);
+                        } else {
+                            entry.disk.superseded.push(name);
+                        }
+                        entry.schedule(now);
+                        continue;
+                    }
+                    if entry.edited || entry.saving || entry.dirty() {
+                        // A draft edited while this file could not be read: the file is kept, and that draft does not write
+                        //   over it.
+                        s.protected.insert(name);
+                        continue;
+                    }
+                }
                 if draft.current == draft.baseline {
                     s.orphan_name(name, now);
+                    continue;
+                }
+                if s.entries.contains_key(&key) {
+                    // Opened while this file could not be read and untouched since: the draft is restored into that entry,
+                    //   its views kept and told.
+                    let rev = bump(&mut s.last_rev);
+                    let entry = s.entries.get_mut(&key).expect("checked above");
+                    let before = entry.state();
+                    entry.lists = Some(Lists {
+                        current: draft.current,
+                        baseline: draft.baseline,
+                    });
+                    entry.base_rev = draft.base_rev;
+                    entry.baseline_unknown = draft.baseline_unknown;
+                    entry.baseline_at = rev;
+                    entry.restored = true;
+                    entry.disk.written = proper.then_some(UNKNOWN_FILE);
+                    if !proper {
+                        entry.disk.superseded.push(name);
+                    }
+                    entry.changed_at(rev, now);
+                    mirror(&key, entry, None, &mut out);
+                    note_state(&key, before, entry, &mut out);
                     continue;
                 }
                 let id = bump(&mut s.last_id);
@@ -984,6 +1037,8 @@ impl PresetDrafts {
                     rewrite_at: None,
                     rewrites: 0,
                     views: BTreeMap::new(),
+                    edited: false,
+                    restored: true,
                     disk: DiskState {
                         written: proper.then_some(draft.rev),
                         // Under an old name: it stays until the draft's own file is written.
@@ -1135,6 +1190,7 @@ impl PresetDrafts {
             })?;
             if lists.current != current {
                 lists.current = current;
+                entry.edited = true;
                 let rev = bump(last_rev);
                 entry.changed_at(rev, now);
                 mirror(&key, entry, Some(window), &mut out);
@@ -1556,6 +1612,7 @@ impl PresetDrafts {
                 }
             }
         };
+        self.saves_settled.notify_all();
         self.emit(out);
         answer
     }
@@ -1654,6 +1711,9 @@ impl PresetDrafts {
             s.refuse_if_closing()?;
             let op = bump(&mut s.last_op);
 
+            // Every key this operation touched, with the spellings it had and its state before — told once, at the end.
+            let mut affected: BTreeMap<PathKey, (Vec<String>, (bool, bool))> = BTreeMap::new();
+
             // 1. The displaced drafts go first, so a draft moving onto their key keeps it.
             let mut displaced: Vec<(String, Vec<String>)> = Vec::new();
             for key in s.daemon_keys(&daemon_id) {
@@ -1662,21 +1722,28 @@ impl PresetDrafts {
                     .any(|gone| within(&s.entries[&key].path, gone))
                 {
                     let entry = s.entries.remove(&key).expect("listed above");
-                    out.push(changed_event(&daemon_id, &entry.path, (false, false)));
+                    affected
+                        .entry(key.1.clone())
+                        .or_insert_with(|| (Vec::new(), entry.state()))
+                        .0
+                        .push(entry.path.clone());
                     displaced.push((entry.path.clone(), entry.views.keys().cloned().collect()));
                     s.drop_files(&key, entry, now);
                 }
             }
 
             // 2. The lists, in place.
-            let mut before: BTreeMap<Key, (bool, bool)> = BTreeMap::new();
             let mut movers: BTreeMap<Key, String> = BTreeMap::new();
             {
                 let Drafts {
                     entries, last_rev, ..
                 } = &mut *s;
                 for (key, entry) in entries.iter_mut().filter(|(key, _)| key.0 == daemon_id) {
-                    before.insert(key.clone(), entry.state());
+                    affected
+                        .entry(key.1.clone())
+                        .or_insert_with(|| (Vec::new(), entry.state()))
+                        .0
+                        .push(entry.path.clone());
                     let new_path = rewrite::mapped(&mapping, &entry.path);
                     let mut changed = false;
                     let mut baseline_changed = false;
@@ -1765,6 +1832,12 @@ impl PresetDrafts {
                 if new != old && s.orphans.remove(&name_of(&new)) {
                     entry.disk.written = Some(UNKNOWN_FILE);
                 }
+                // Back at a name it held before (a rename back): that earlier file is its own slot again, written over in place.
+                let own = name_of(&new);
+                if let Some(at) = entry.disk.superseded.iter().position(|name| *name == own) {
+                    entry.disk.superseded.remove(at);
+                    entry.disk.written = Some(UNKNOWN_FILE);
+                }
                 entry.disk.first_pending = None;
                 entry.schedule(now);
                 // The old file goes once the new one is written — both in the next checkpoint.
@@ -1772,20 +1845,35 @@ impl PresetDrafts {
                     entry.disk.due = Some(now);
                 }
                 entry.rewrites += 1;
-                out.push(changed_event(&daemon_id, &from, (false, false)));
-                out.push(changed_event(&daemon_id, &entry.path, entry.state()));
-                before.remove(&old);
+                affected
+                    .entry(new.1.clone())
+                    .or_insert_with(|| (Vec::new(), (false, false)));
                 moved.push(MovedKey {
                     from,
                     to: entry.path.clone(),
                 });
                 s.entries.insert(new, entry);
             }
-            for (key, was) in &before {
-                if let Some(entry) = s.entries.get(key) {
-                    note_state(key, *was, entry, &mut out);
+            // `drafts:changed` once per touched key, in its final state: the clears first (a key left empty, a spelling no longer
+            //   used), then the keys that hold a draft — so a chain (B → C, A → B) never ends on a clear of B.
+            let mut finals = Vec::new();
+            for (path_identity, (spellings, was)) in affected {
+                let key = (daemon_id.clone(), path_identity);
+                let now_held = s.entries.get(&key);
+                for spelling in &spellings {
+                    if now_held.is_none_or(|entry| entry.path != *spelling) && was != (false, false)
+                    {
+                        out.push(changed_event(&daemon_id, spelling, (false, false)));
+                    }
+                }
+                if let Some(entry) = now_held {
+                    let respelled = !spellings.contains(&entry.path);
+                    if entry.state() != was || respelled {
+                        finals.push(changed_event(&daemon_id, &entry.path, entry.state()));
+                    }
                 }
             }
+            out.extend(finals);
 
             // 5. Every view of this daemon hears the map — an undo stack may hold a mapped path although its draft did not move.
             let map = MapNotice {
@@ -2129,15 +2217,32 @@ impl PresetDrafts {
     pub fn hold_quit(&self) -> Result<(), QuitHeld> {
         let mut drafts = Vec::new();
         for _ in 0..QUIT_WRITE_ROUNDS {
+            // A save in flight changes the baseline when it answers — judged after it, or its draft's file goes stale.
+            let saves_settled = self.wait_for_saves();
             self.checkpoint(true);
             let mut s = sync::lock(&self.state);
-            let unsettled = s.unsettled();
-            if unsettled.is_empty() {
+            let mut unsettled = s.unsettled();
+            let saving: Vec<DraftAddress> = s
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.saving)
+                .map(|(key, entry)| DraftAddress {
+                    daemon_id: key.0.clone(),
+                    path: entry.path.clone(),
+                })
+                .collect();
+            if unsettled.is_empty() && saving.is_empty() {
                 s.quit = QuitState {
                     closing: true,
                     ..QuitState::default()
                 };
                 return Ok(());
+            }
+            for draft in saving {
+                if !unsettled.iter().any(|(held, _)| *held == draft) {
+                    // Still saving after the wait: held like a failed write.
+                    unsettled.push((draft, !saves_settled));
+                }
             }
             let failed = unsettled.iter().any(|(_, failed)| *failed);
             drafts = unsettled.into_iter().map(|(draft, _)| draft).collect();
@@ -2155,6 +2260,24 @@ impl PresetDrafts {
         };
         self.events.quit_held(&held);
         Err(held)
+    }
+
+    /// Waits until no save is in flight, at most [`QUIT_SAVE_WAIT`] (real time — the daemon answers in it); `false` = one is still out.
+    fn wait_for_saves(&self) -> bool {
+        let deadline = Instant::now() + QUIT_SAVE_WAIT;
+        let mut s = sync::lock(&self.state);
+        let mut settled = true;
+        while s.entries.values().any(|entry| entry.saving) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                settled = false;
+                break;
+            }
+            s.quit.waiting_for_saves = true;
+            s = sync::wait_timeout(&self.saves_settled, s, left).0;
+        }
+        s.quit.waiting_for_saves = false;
+        settled
     }
 
     /// The quit hold in force, if any — the main window reads it when it mounts after the event.

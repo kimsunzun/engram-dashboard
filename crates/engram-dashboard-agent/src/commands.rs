@@ -2161,6 +2161,8 @@ declare_commands! {
     /// `library-write-failed`.
     #[effect(Write)]
     #[since(9)]
+    // A non-list argument added here must be added to the shell's `RESERVED_FIELDS` too (`src-tauri/src/layout/preset_drafts`),
+    //   or a draft field could carry it into the save.
     "preset.save" => args PresetSaveArgs {
         path: String,
         /// Each list omitted = the file's list stays as it is.
