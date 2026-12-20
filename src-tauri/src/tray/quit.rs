@@ -4,7 +4,10 @@
 //! failed write is logged and does not stop the quit) → today's [`actions::quit_app`] on the main thread. Cancel → nothing; the
 //! check is not saved. With `app.quit` hidden, Quit runs at once.
 //! Reached only from the tray menu — Quit stays off the LLM surface (ADR-0451); the hidden set is reachable through `settings.*`.
+//! A quit that [`actions::quit_app`] holds for unwritten preset drafts keeps `asking` set ([`hold`]) until the person answers in
+//! the main window; [Cancel] there clears it ([`rearm`]), so the next Quit asks again.
 // ADR-0456 decisions 1–4 · T-212, ADR-0513
+// ADR-0338 decision 10
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,6 +111,24 @@ fn confirm_and_quit(ports: &dyn QuitPorts) -> bool {
             false
         }
     }
+}
+
+/// A quit held for unwritten drafts (`commands::preset_drafts::quit_held_by_drafts`): Quit clicks are ignored until it is answered.
+pub(crate) fn hold() {
+    hold_flag(&ASKING);
+}
+
+fn hold_flag(asking: &AtomicBool) {
+    asking.store(true, Ordering::Release);
+}
+
+/// The held quit was cancelled — the next Quit click asks again.
+pub(crate) fn rearm() {
+    rearm_flag(&ASKING);
+}
+
+fn rearm_flag(asking: &AtomicBool) {
+    asking.store(false, Ordering::Release);
 }
 
 /// The tray's Quit item — on the main thread.
@@ -341,6 +362,26 @@ mod tests {
         assert!(ask_then_quit(&FakePorts::answering(true, false), &asking));
         assert_eq!(quit_click(true, &asking), QuitClick::Ignored);
         assert_eq!(quit_click(false, &asking), QuitClick::Ignored);
+    }
+
+    // ADR-0338 decision 10: a quit held for drafts ignores clicks; its [Cancel] makes the next Quit ask again.
+    #[test]
+    fn a_held_quit_cancelled_asks_again_on_the_next_quit() {
+        let asking = AtomicBool::new(false);
+        assert_eq!(quit_click(true, &asking), QuitClick::Ask);
+        assert!(ask_then_quit(&FakePorts::answering(true, false), &asking));
+        hold_flag(&asking);
+        assert_eq!(quit_click(true, &asking), QuitClick::Ignored, "held");
+        rearm_flag(&asking);
+        assert_eq!(quit_click(true, &asking), QuitClick::Ask);
+
+        // With the confirmation hidden the click quits at once; the hold still ignores clicks until [Cancel].
+        let asking = AtomicBool::new(false);
+        assert_eq!(quit_click(false, &asking), QuitClick::Now);
+        hold_flag(&asking);
+        assert_eq!(quit_click(false, &asking), QuitClick::Ignored, "held");
+        rearm_flag(&asking);
+        assert_eq!(quit_click(true, &asking), QuitClick::Ask);
     }
 
     #[test]

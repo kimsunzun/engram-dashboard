@@ -366,6 +366,30 @@ pub fn run() {
                         }),
                     ));
                     app.manage(launch_blocks.clone());
+                    // ADR-0525: the preset edit drafts — one store for every window's invokes, the tray quit and the `Destroyed` arm;
+                    //   it saves over this client and keeps its files in the shell state folder.
+                    let drafts = std::sync::Arc::new(crate::layout::preset_drafts::PresetDrafts::new(
+                        std::sync::Arc::new(crate::commands::preset_drafts::DaemonDrafts {
+                            client: client.clone(),
+                        }),
+                        std::sync::Arc::new(crate::commands::preset_drafts::TauriDraftEvents {
+                            app: app.handle().clone(),
+                        }),
+                        std::sync::Arc::new(crate::layout::preset_drafts::DirDisk::new(
+                            crate::discovery::DataLayout::resolve()
+                                .shell_state_dir()
+                                .join("drafts"),
+                        )),
+                        std::sync::Arc::new(std::time::Instant::now),
+                    ));
+                    app.manage(drafts.clone());
+                    tauri::async_runtime::spawn(drafts.clone().run_checkpoints());
+                    tauri::async_runtime::spawn(
+                        crate::commands::preset_drafts::follow_daemon_identity(
+                            drafts,
+                            client.subscribe_status(),
+                        ),
+                    );
                     // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
                     // ★The order is the contract★: the table's spawn port holds this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
                     // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
@@ -526,6 +550,8 @@ pub fn run() {
                     }
                     // A gone block window leaves its agent's ledger entry, so the next show opens a new one (`crate::launch_block`).
                     crate::commands::launch_block::on_window_destroyed(window.app_handle(), &label);
+                    // A gone window's preset draft views go with it (`crate::layout::preset_drafts`) — main's too, after Close windows.
+                    crate::commands::preset_drafts::on_window_destroyed(window.app_handle(), &label);
                     // Prewarm pool: a pool window is removed and rebuilt, and an adopted window waiting to be shown completes that rebuild (same completion as the handed-over show and the safety deadline — once per label). (TRD S21-slot-docking §3-9)
                     crate::commands::spare::on_spare_window_destroyed(window.app_handle(), &label);
                 }
@@ -636,6 +662,21 @@ pub fn run() {
             commands::launch_block::show_launch_blocked,
             commands::launch_block::launch_blocked_view,
             commands::launch_block::close_launch_blocked,
+            // ADR-0525: the preset edit drafts — screen only, not bus commands (the LLM cannot reach a person's draft, G52).
+            commands::preset_drafts::draft_open,
+            commands::preset_drafts::draft_refresh,
+            commands::preset_drafts::draft_write,
+            commands::preset_drafts::draft_close,
+            commands::preset_drafts::draft_save,
+            commands::preset_drafts::draft_revert,
+            commands::preset_drafts::draft_save_all,
+            commands::preset_drafts::draft_discard_all,
+            commands::preset_drafts::draft_apply_map,
+            commands::preset_drafts::draft_forget,
+            commands::preset_drafts::draft_list,
+            // The quit held for unwritten drafts — its read and its [Cancel] (it goes on by itself once answered; no invoke quits).
+            commands::preset_drafts::draft_quit_held,
+            commands::preset_drafts::draft_quit_cancel,
             commands::agent_spawn,
             commands::agent_kill,
             commands::agent_interrupt,

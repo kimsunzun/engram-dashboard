@@ -1,0 +1,360 @@
+//! The Tauri side of the preset edit drafts (`crate::layout::preset_drafts` — the rules live there): the webview invokes (screen
+//! only — not bus commands, so the LLM cannot reach a person's draft, G52), the daemon requests over the shell's own connection
+//! (the path `commands::launch_block` reads with), the events, the daemon identity read on each connect and the quit's hold.
+// ADR-0525 · ADR-0338 decisions 2 · 10
+
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+use crate::daemon_client::protocol_state;
+use crate::daemon_client::{ConnectionState, ConnectionStatus, DaemonClient};
+use crate::launch_block::SourceRefusal;
+use crate::layout::preset_drafts::{
+    ApplyMapAnswer, DaemonFailure, DraftDaemon, DraftEvents, DraftList, DraftNotice, DraftRefusal,
+    DraftSnapshot, DraftsChanged, DraftsUnwritten, ForgetAnswer, MapRow, PresetDrafts, QuitHeld,
+    RefreshAnswer, RevertAnswer, SaveAnswer,
+};
+use crate::layout::MAIN_WINDOW_LABEL;
+
+/// Shell → each window holding a view of the draft: the whole entry (and a structural rewrite's map).
+pub const EVT_DRAFT_UPDATED: &str = "preset-draft:updated";
+/// Shell → every window: one draft's `dirty` · `saving`.
+pub const EVT_DRAFTS_CHANGED: &str = "drafts:changed";
+/// Shell → every window: drafts could not be written to disk, or can again.
+pub const EVT_DRAFTS_UNWRITTEN: &str = "drafts:unwritten";
+/// Shell → main: the quit waits on drafts whose final write failed.
+pub const EVT_DRAFTS_QUIT_HELD: &str = "drafts:quit-held";
+
+// ── Daemon ────────────────────────────────────────────────────────────────────────────────────
+
+pub(crate) struct DaemonDrafts {
+    pub(crate) client: Arc<DaemonClient>,
+}
+
+impl DaemonDrafts {
+    async fn request(&self, name: &str, args: Value) -> Result<Value, DaemonFailure> {
+        let cmd = protocol_state::daemon_command(name, args)
+            .map_err(|e| DaemonFailure::NoAnswer(e.to_string()))?;
+        crate::commands::launch_block::daemon_answer(
+            self.client.send_command_with_origin(cmd).await,
+        )
+        .map_err(|refusal| match refusal {
+            SourceRefusal::Refused {
+                code,
+                message,
+                args,
+            } => DaemonFailure::Refused {
+                code,
+                message,
+                args,
+            },
+            // Not sent, no answer, or an answer that could not be read — for a save the outcome is unknown either way.
+            SourceRefusal::Unreachable(why) | SourceRefusal::Unreadable(why) => {
+                DaemonFailure::NoAnswer(why)
+            }
+        })
+    }
+}
+
+fn answer_object(value: Value, name: &str) -> Result<Map<String, Value>, DaemonFailure> {
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(DaemonFailure::NoAnswer(format!(
+            "{name} answered no object"
+        ))),
+    }
+}
+
+fn answer_text(map: &Map<String, Value>, field: &str, name: &str) -> Result<String, DaemonFailure> {
+    map.get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| DaemonFailure::NoAnswer(format!("{name} answered no {field}")))
+}
+
+// Reads only `daemon_id` (`library.status`), `rev` (`preset.save`) and the lists the draft stores (`preset.get`); the producer is
+//   the agent crate's `LibraryStatusOk` · `PresetSaveOk` · `PresetGetOk`. The shell does not depend on that crate (ADR-0270), so a
+//   renamed field there compiles and its answers read as no answer here.
+impl DraftDaemon for DaemonDrafts {
+    fn daemon_id(&self) -> BoxFuture<'_, Result<String, DaemonFailure>> {
+        Box::pin(async move {
+            let status = answer_object(
+                self.request("library.status", json!({})).await?,
+                "library.status",
+            )?;
+            answer_text(&status, "daemon_id", "library.status")
+        })
+    }
+
+    fn preset_get<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<Map<String, Value>, DaemonFailure>> {
+        Box::pin(async move {
+            answer_object(
+                self.request("preset.get", json!({ "path": path })).await?,
+                "preset.get",
+            )
+        })
+    }
+
+    fn preset_save(
+        &self,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'_, Result<String, DaemonFailure>> {
+        Box::pin(async move {
+            let saved = answer_object(
+                self.request("preset.save", Value::Object(args)).await?,
+                "preset.save",
+            )?;
+            answer_text(&saved, "rev", "preset.save")
+        })
+    }
+}
+
+/// Follows the daemon link: each new link reads the connected daemon's id, a lost one forgets it. Runs for the app's life.
+pub(crate) async fn follow_daemon_identity(
+    drafts: Arc<PresetDrafts>,
+    mut status: tokio::sync::watch::Receiver<ConnectionStatus>,
+) {
+    let mut connected = false;
+    loop {
+        let now_connected = status.borrow_and_update().state == ConnectionState::Connected;
+        if now_connected != connected {
+            connected = now_connected;
+            if connected {
+                drafts.link_up().await;
+            } else {
+                drafts.link_down();
+            }
+        }
+        if status.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+// ── Events ────────────────────────────────────────────────────────────────────────────────────
+
+pub(crate) struct TauriDraftEvents {
+    pub(crate) app: AppHandle,
+}
+
+impl DraftEvents for TauriDraftEvents {
+    fn updated(&self, windows: &[String], notice: &DraftNotice) {
+        for window in windows {
+            if let Err(e) = self.app.emit_to(window.as_str(), EVT_DRAFT_UPDATED, notice) {
+                tracing::warn!(window = %window, "{EVT_DRAFT_UPDATED} emit failed: {e}");
+            }
+        }
+    }
+
+    fn changed(&self, change: &DraftsChanged) {
+        if let Err(e) = self.app.emit(EVT_DRAFTS_CHANGED, change) {
+            tracing::warn!("{EVT_DRAFTS_CHANGED} emit failed: {e}");
+        }
+    }
+
+    fn unwritten(&self, notice: &DraftsUnwritten) {
+        if let Err(e) = self.app.emit(EVT_DRAFTS_UNWRITTEN, notice) {
+            tracing::warn!("{EVT_DRAFTS_UNWRITTEN} emit failed: {e}");
+        }
+    }
+
+    fn quit_held(&self, held: &QuitHeld) {
+        if let Err(e) = self
+            .app
+            .emit_to(MAIN_WINDOW_LABEL, EVT_DRAFTS_QUIT_HELD, held)
+        {
+            tracing::warn!("{EVT_DRAFTS_QUIT_HELD} emit failed: {e}");
+        }
+    }
+
+    fn quit_unblocked(&self) {
+        tracing::info!("[tray] held quit answered; quitting");
+        let app = self.app.clone();
+        if let Err(e) = self
+            .app
+            .run_on_main_thread(move || crate::tray::actions::quit_app(&app))
+        {
+            tracing::error!("[tray] held quit could not reach the main thread; not quitting: {e}");
+            crate::tray::quit::rearm();
+        }
+    }
+}
+
+/// The `Destroyed` arm's part (`lib.rs`): a gone window's views go with it.
+pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
+    if let Some(drafts) = app.try_state::<Arc<PresetDrafts>>() {
+        drafts.window_destroyed(label);
+    }
+}
+
+// ── Quit ──────────────────────────────────────────────────────────────────────────────────────
+
+/// Tray Quit's step before the daemon is stopped: the final draft writes. `true` = held — main comes forward and asks about
+/// the drafts that could not be written; the quit goes on once each is answered ([`TauriDraftEvents::quit_unblocked`]).
+// ADR-0338 decision 10
+pub(crate) fn quit_held_by_drafts(app: &AppHandle) -> bool {
+    let Some(drafts) = app.try_state::<Arc<PresetDrafts>>() else {
+        return false;
+    };
+    match drafts.hold_quit() {
+        Ok(()) => false,
+        Err(held) => {
+            tracing::warn!(
+                drafts = held.drafts.len(),
+                "[tray] quit held: draft files not written"
+            );
+            crate::tray::quit::hold();
+            crate::tray::actions::show_main_ui(
+                app,
+                crate::layout::window_ctl::Activation::TrayClick,
+            );
+            true
+        }
+    }
+}
+
+// ── Webview invokes ───────────────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn draft_open(
+    window: WebviewWindow,
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    path: String,
+) -> Result<DraftSnapshot, DraftRefusal> {
+    drafts.open(window.label(), &daemon_id, &path)
+}
+
+/// What a view read: the lists in the stored shape and the file's `rev`.
+#[derive(Deserialize)]
+pub struct RefreshFile {
+    lists: Map<String, Value>,
+    rev: String,
+}
+
+#[tauri::command]
+pub async fn draft_refresh(
+    window: WebviewWindow,
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    path: String,
+    seen_rev: u64,
+    file: RefreshFile,
+) -> Result<RefreshAnswer, DraftRefusal> {
+    drafts.refresh(
+        window.label(),
+        &daemon_id,
+        &path,
+        seen_rev,
+        file.lists,
+        file.rev,
+    )
+}
+
+#[tauri::command]
+pub async fn draft_write(
+    window: WebviewWindow,
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    path: String,
+    current: Map<String, Value>,
+) -> Result<u64, DraftRefusal> {
+    drafts.write(window.label(), &daemon_id, &path, current)
+}
+
+#[tauri::command]
+pub async fn draft_close(
+    window: WebviewWindow,
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    path: String,
+) -> Result<(), DraftRefusal> {
+    drafts.close(window.label(), &daemon_id, &path)
+}
+
+#[tauri::command]
+pub async fn draft_save(
+    window: WebviewWindow,
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    path: String,
+) -> Result<SaveAnswer, DraftRefusal> {
+    drafts.save(Some(window.label()), &daemon_id, &path).await
+}
+
+#[tauri::command]
+pub async fn draft_revert(
+    window: WebviewWindow,
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    path: String,
+) -> Result<RevertAnswer, DraftRefusal> {
+    drafts.revert(Some(window.label()), &daemon_id, &path)
+}
+
+#[tauri::command]
+pub async fn draft_save_all(
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+) -> Result<Vec<SaveAnswer>, DraftRefusal> {
+    drafts.save_all(&daemon_id).await
+}
+
+#[tauri::command]
+pub async fn draft_discard_all(
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+) -> Result<Vec<RevertAnswer>, DraftRefusal> {
+    drafts.discard_all(&daemon_id)
+}
+
+#[tauri::command]
+pub async fn draft_apply_map(
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    mapping: Vec<MapRow>,
+    removed: Vec<String>,
+    written: Vec<String>,
+    trashed: Vec<String>,
+) -> Result<ApplyMapAnswer, DraftRefusal> {
+    drafts.apply_map(&daemon_id, mapping, removed, written, trashed)
+}
+
+#[tauri::command]
+pub async fn draft_forget(
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+    paths: Vec<String>,
+) -> Result<ForgetAnswer, DraftRefusal> {
+    drafts.forget(&daemon_id, paths)
+}
+
+#[tauri::command]
+pub async fn draft_list(
+    drafts: State<'_, Arc<PresetDrafts>>,
+    daemon_id: String,
+) -> Result<DraftList, DraftRefusal> {
+    drafts.list(&daemon_id)
+}
+
+/// The quit hold in force — main reads it on mount, since a UI built by the hold misses the event.
+#[tauri::command]
+pub fn draft_quit_held(drafts: State<'_, Arc<PresetDrafts>>) -> Option<QuitHeld> {
+    drafts.quit_held()
+}
+
+/// [Cancel] in the held quit: the quit stops and tray Quit asks again next time. There is no "go on" invoke — the quit goes on by
+/// itself once every held draft is answered (ADR-0451: no page starts a quit).
+#[tauri::command]
+pub fn draft_quit_cancel(drafts: State<'_, Arc<PresetDrafts>>) {
+    drafts.cancel_quit();
+    crate::tray::quit::rearm();
+    tracing::info!("[tray] held quit cancelled");
+}

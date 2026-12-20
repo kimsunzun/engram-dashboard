@@ -13,6 +13,8 @@ pub mod local_os;
 // ADR-0468: the webview's read of the last relayed peer state.
 pub mod peer_state;
 pub mod popout;
+// ADR-0525: the preset edit drafts' invokes, daemon requests, events and quit hold (`crate::layout::preset_drafts`).
+pub mod preset_drafts;
 // `referenceGraph.show`'s shell side — viewer registration, touches, pending requests, opening a viewer (ADR-0427).
 pub mod reference_graph;
 pub mod settings;
