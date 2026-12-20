@@ -40,7 +40,11 @@
 //! - **Known limits:** a draft file that stays unreadable keeps its daemon's restore incomplete for the session (its drafts are
 //!   not written: ⚠, and quit asks); a draft near the size caps that a structural rewrite grows past them can be written but is
 //!   not restored at the next start; of two files of one key (an old name and the current one) the first read wins; a draft
-//!   file that could not be read when a restored draft was moved over its preset may be written over by that draft once it reads.
+//!   file that could not be read when a restored draft was moved over its preset may be written over by that draft once it reads;
+//!   a tray Quit during the person's own saves can wait unasked longer than [`QUIT_SAVE_WAIT`] (Save All keeps settling and
+//!   renewing the hold) or ask later than at once about a draft that is both saving and failed to back up — nothing is lost and
+//!   the person sees the saves (user standard 2026-12-20); a [Don't save] answered while that draft's save is still out can be
+//!   undone by the save's answer and asked again.
 //! - Undo is not here — each editor keeps its own (ui-rules R6). The LLM cannot reach a person's draft (G52 — invoke-only).
 // ADR-0522 · ADR-0525 · ADR-0338 decisions 2 · 7 · 8 · 10
 
