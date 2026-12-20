@@ -428,6 +428,14 @@ fn outcome(answer: &SaveAnswer) -> &SaveOutcome {
     &answer.outcome
 }
 
+/// The hold a quit asks about.
+fn asked(step: QuitStep) -> QuitHeld {
+    match step {
+        QuitStep::Held(held) => held,
+        other => panic!("the quit was not held asking: {other:?}"),
+    }
+}
+
 fn draft_file(
     daemon_id: &str,
     path: &str,
@@ -1535,7 +1543,7 @@ fn quit_writes_every_pending_draft_at_once() {
     let r = rig();
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
-    assert_eq!(r.drafts.hold_quit(), Ok(()));
+    assert_eq!(r.drafts.hold_quit(), QuitStep::Go);
     assert_eq!(r.disk.file(D, P).unwrap().current, skills(&["lib/s2"]));
     assert_eq!(r.drafts.quit_held(), None);
 }
@@ -1587,12 +1595,13 @@ fn a_failed_final_write_holds_the_quit_and_a_failed_save_there_keeps_it_held() {
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
     r.disk.fail_writes.store(true, Ordering::SeqCst);
-    let held = r.drafts.hold_quit().unwrap_err();
+    let held = asked(r.drafts.hold_quit());
     assert_eq!(
         held.drafts,
-        [DraftAddress {
+        [HeldDraft {
             daemon_id: D.into(),
             path: P.into(),
+            saving: false,
         }]
     );
     assert!(r.events.take().contains(&Heard::QuitHeld(held.clone())));
@@ -1615,7 +1624,7 @@ fn a_failed_final_write_holds_the_quit_and_a_failed_save_there_keeps_it_held() {
     assert_eq!(r.drafts.quit_held(), None);
     assert!(r.drafts.take_resume(held.hold));
     assert!(!r.drafts.take_resume(held.hold), "once");
-    assert_eq!(r.drafts.hold_quit(), Ok(()));
+    assert_eq!(r.drafts.hold_quit(), QuitStep::Go);
 }
 
 #[test]
@@ -1626,7 +1635,7 @@ fn a_held_quit_goes_on_only_once_every_held_draft_is_answered() {
         r.drafts.write(MAIN, D, path, skills(&["lib/s2"])).unwrap();
     }
     r.disk.fail_writes.store(true, Ordering::SeqCst);
-    let held = r.drafts.hold_quit().unwrap_err();
+    let held = asked(r.drafts.hold_quit());
     assert_eq!(held.drafts.len(), 2, "both pending drafts are named");
     r.events.take();
     r.drafts.revert(Some(MAIN), D, "lib/a.yaml").unwrap();
@@ -1649,7 +1658,7 @@ fn cancel_ends_only_the_hold_it_names_and_stops_a_posted_quit() {
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
     r.disk.fail_writes.store(true, Ordering::SeqCst);
-    let first = r.drafts.hold_quit().unwrap_err();
+    let first = asked(r.drafts.hold_quit());
     assert!(
         !r.drafts.cancel_quit(first.hold + 1),
         "another hold's [Cancel]"
@@ -1662,7 +1671,7 @@ fn cancel_ends_only_the_hold_it_names_and_stops_a_posted_quit() {
     assert_eq!(r.drafts.quit_held(), None);
 
     // The answers release the hold and post its quit; a [Cancel] that arrives before the posted quit runs stops it.
-    let second = r.drafts.hold_quit().unwrap_err();
+    let second = asked(r.drafts.hold_quit());
     assert!(second.hold > first.hold);
     r.events.take();
     r.drafts.revert(Some(MAIN), D, P).unwrap();
@@ -1689,7 +1698,7 @@ fn a_change_landing_during_the_final_write_is_written_before_the_quit_goes_on() 
     *r.disk.during_write.lock().unwrap() = Some(Box::new(move || {
         drafts.write(MAIN, D, P, skills(&["lib/late"])).unwrap();
     }));
-    assert_eq!(r.drafts.hold_quit(), Ok(()));
+    assert_eq!(r.drafts.hold_quit(), QuitStep::Go);
     assert_eq!(r.disk.file(D, P).unwrap().current, skills(&["lib/late"]));
     assert_eq!(
         r.disk.file(D, "lib/b.yaml").unwrap().current,
@@ -1746,7 +1755,7 @@ fn the_quit_removes_a_file_left_by_a_draft_turned_clean_during_its_write() {
     *r.disk.during_write.lock().unwrap() = Some(Box::new(move || {
         drafts.revert(Some(MAIN), D, P).unwrap();
     }));
-    assert_eq!(r.drafts.hold_quit(), Ok(()));
+    assert_eq!(r.drafts.hold_quit(), QuitStep::Go);
     assert!(r.disk.names().is_empty());
 }
 
@@ -2225,8 +2234,10 @@ fn a_draft_edited_while_its_file_was_unreadable_keeps_the_file_apart() {
     assert_eq!(r.disk.file(D, P), Some(kept));
 }
 
+// FIX 2 (r3): the quit never waits on the main thread for a save — the hold is unasked while the save is out, and the quit
+//   runs again (judging the files after the save) once it settles.
 #[test]
-fn the_quit_waits_for_a_save_in_flight_before_judging_the_files() {
+fn the_quit_waits_for_a_save_in_flight_unasked_and_runs_again_once_it_settles() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -2239,27 +2250,181 @@ fn the_quit_waits_for_a_save_in_flight_before_judging_the_files() {
     let drafts = r.drafts.clone();
     let saving = rt.spawn(async move { drafts.save(Some(MAIN), D, P).await });
     rt.block_on(r.daemon.sent.notified());
-    let drafts = r.drafts.clone();
-    let quitting = std::thread::spawn(move || drafts.hold_quit());
-    // The quit is waiting while the save is out; the save answers and the quit judges after it.
-    while !sync::lock(&r.drafts.state).quit.waiting_for_saves {
-        assert!(
-            !quitting.is_finished(),
-            "the quit judged with a save still out"
-        );
-        std::thread::yield_now();
-    }
+    r.events.take();
+
+    // Answers at once with the save still out: nothing asked, nothing released, the store still open.
+    let QuitStep::Waiting(hold) = r.drafts.hold_quit() else {
+        panic!("a save in flight keeps the quit unasked");
+    };
+    assert_eq!(r.drafts.quit_held(), None, "not asked");
+    assert!(r
+        .events
+        .take()
+        .iter()
+        .all(|heard| !matches!(heard, Heard::QuitHeld(_) | Heard::QuitUnblocked(_))));
     assert!(
-        r.disk.attempts().is_empty(),
-        "nothing written before the save settled"
+        !r.drafts.take_resume(hold),
+        "not released while the save is out"
     );
+
     answer_save.send(Ok("r2".to_owned())).unwrap();
     rt.block_on(saving).unwrap().unwrap();
-    assert_eq!(quitting.join().unwrap(), Ok(()));
+    assert_eq!(
+        r.events.unblocked(),
+        [hold],
+        "the settled save releases the hold"
+    );
+    assert!(r.drafts.take_resume(hold));
+    assert_eq!(r.drafts.hold_quit(), QuitStep::Go);
     assert!(
         r.disk.names().is_empty(),
         "no stale dirty file is left for the next start"
     );
+}
+
+/// A rig on tokio's paused clock — the store's clock follows it, so `QUIT_SAVE_WAIT` passes in virtual time.
+fn paused_rig() -> Rig {
+    let base = Instant::now();
+    let start = tokio::time::Instant::now();
+    rig_with(
+        Arc::new(move || base + (tokio::time::Instant::now() - start)),
+        Arc::new(Mutex::new(base)),
+    )
+}
+
+// FIX 2 (r3): a save still out at the wait limit is asked about as still saving; [Don't save] while it is out does not release
+//   the hold — only the save settling with the draft clean does.
+#[tokio::test(start_paused = true)]
+async fn a_save_still_out_at_the_wait_limit_is_asked_about_as_still_saving() {
+    let r = paused_rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    let answer_save = r.daemon.hold_next_save();
+    let drafts = r.drafts.clone();
+    let saving = tokio::spawn(async move { drafts.save(Some(MAIN), D, P).await });
+    r.daemon.sent.notified().await;
+    let QuitStep::Waiting(hold) = r.drafts.hold_quit() else {
+        panic!("a save in flight keeps the quit unasked");
+    };
+    r.events.take();
+    let drafts = r.drafts.clone();
+    let waiting = tokio::spawn(async move { drafts.wait_out_saves(hold).await });
+
+    tokio::time::sleep(QUIT_SAVE_WAIT - Duration::from_millis(1)).await;
+    assert!(r.events.unblocked().is_empty(), "the wait has not run out");
+    waiting.await.unwrap();
+    assert_eq!(
+        r.events.unblocked(),
+        [hold],
+        "the wait ran out: the quit runs again"
+    );
+    assert!(r.drafts.take_resume(hold));
+    let held = asked(r.drafts.hold_quit());
+    assert_eq!(
+        held.drafts,
+        [HeldDraft {
+            daemon_id: D.into(),
+            path: P.into(),
+            saving: true,
+        }]
+    );
+    assert!(r.events.take().contains(&Heard::QuitHeld(held.clone())));
+    assert_eq!(r.drafts.quit_held(), Some(held.clone()));
+
+    // [Don't save] while the save is out: clean, but still saving — the hold stays.
+    r.drafts.revert(Some(MAIN), D, P).unwrap();
+    assert!(r.events.unblocked().is_empty(), "still saving");
+    assert_eq!(r.drafts.quit_held(), Some(held.clone()));
+
+    answer_save
+        .send(Err(DaemonFailure::NoAnswer("timed out".into())))
+        .unwrap();
+    saving.await.unwrap().unwrap();
+    assert_eq!(r.events.unblocked(), [held.hold], "settled and clean");
+}
+
+// FIX 2 (r3): [Cancel] ends a wait for saves, and so does a newer hold; neither lets the ended hold's quit go on.
+#[tokio::test(start_paused = true)]
+async fn cancel_or_a_newer_hold_ends_a_wait_for_saves() {
+    let r = paused_rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    let answer_save = r.daemon.hold_next_save();
+    let drafts = r.drafts.clone();
+    let saving = tokio::spawn(async move { drafts.save(Some(MAIN), D, P).await });
+    r.daemon.sent.notified().await;
+
+    let QuitStep::Waiting(first) = r.drafts.hold_quit() else {
+        panic!("a save in flight keeps the quit unasked");
+    };
+    let drafts = r.drafts.clone();
+    let waiting = tokio::spawn(async move { drafts.wait_out_saves(first).await });
+    let QuitStep::Waiting(second) = r.drafts.hold_quit() else {
+        panic!("still waiting");
+    };
+    waiting.await.unwrap();
+    assert!(second > first);
+
+    let drafts = r.drafts.clone();
+    let waiting = tokio::spawn(async move { drafts.wait_out_saves(second).await });
+    assert!(r.drafts.cancel_quit(second));
+    waiting.await.unwrap();
+    // Neither wait ends in its quit: not at the limit, nor when the save settles.
+    tokio::time::sleep(QUIT_SAVE_WAIT).await;
+    answer_save.send(Ok("r2".to_owned())).unwrap();
+    saving.await.unwrap().unwrap();
+    assert!(r.events.unblocked().is_empty());
+    assert!(!r.drafts.take_resume(first) && !r.drafts.take_resume(second));
+    assert_eq!(r.drafts.quit_held(), None);
+}
+
+// FIX 2 (r3): a failed backup is asked about at once, with a draft still saving listed as saving beside it.
+#[test]
+fn a_failed_backup_is_asked_at_once_beside_a_draft_still_saving() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rig();
+    let (a, b) = ("lib/a.yaml", "lib/b.yaml");
+    for path in [a, b] {
+        r.loaded(MAIN, path, skills(&["lib/s1"]), "r1");
+        r.drafts.write(MAIN, D, path, skills(&["lib/s2"])).unwrap();
+    }
+    let answer_save = r.daemon.hold_next_save();
+    let drafts = r.drafts.clone();
+    let saving = rt.spawn(async move { drafts.save(Some(MAIN), D, a).await });
+    rt.block_on(r.daemon.sent.notified());
+    r.disk
+        .fail_names
+        .lock()
+        .unwrap()
+        .insert(name_of(&key_for(D, b)));
+
+    let held = asked(r.drafts.hold_quit());
+    assert_eq!(
+        held.drafts,
+        [
+            HeldDraft {
+                daemon_id: D.into(),
+                path: a.into(),
+                saving: true,
+            },
+            HeldDraft {
+                daemon_id: D.into(),
+                path: b.into(),
+                saving: false,
+            },
+        ]
+    );
+    // The save settling clean leaves the other draft held.
+    r.events.take();
+    answer_save.send(Ok("r2".to_owned())).unwrap();
+    rt.block_on(saving).unwrap().unwrap();
+    assert!(r.events.unblocked().is_empty(), "b is still unanswered");
+    r.drafts.revert(Some(MAIN), D, b).unwrap();
+    assert_eq!(r.events.unblocked(), [held.hold]);
 }
 
 #[test]

@@ -30,13 +30,17 @@
 //!   the next command while the folder or a file cannot be read, and until then that daemon's drafts are not written; a file that
 //!   cannot be read or admitted is never written over or removed. Another daemon's files stay on disk unshown.
 //! - **Quit** (tray) writes every pending draft before the daemon is stopped, again (bounded) for a draft that changed while it
-//!   wrote, and then closes the store to further changes; a dirty draft still not on disk holds the quit until the person
-//!   answers for it in the main window ([`PresetDrafts::hold_quit`]). Each hold has an id: once every held draft is clean or gone
-//!   the quit goes on by itself (writing again first), and [Cancel] ends only the hold it names.
+//!   wrote, and then closes the store to further changes ([`PresetDrafts::hold_quit`] — it never waits; it runs on the main
+//!   thread). A dirty draft still not on disk holds the quit until the person answers for it in the main window. A save in flight
+//!   holds it unasked until the saves settle (the quit then runs again) or [`QUIT_SAVE_WAIT`] passes (it then asks, the draft
+//!   marked `saving`) — the wait runs off the main thread ([`PresetDrafts::wait_out_saves`]). Each hold has an id: an asked hold
+//!   goes on by itself (writing again first) only once every held draft is clean or gone and none is saving; [Cancel] ends only
+//!   the hold it names, and a newer hold ends the wait of an older one.
 //! - The invokes answer [`DraftRefusal`], not the bus's `CommandError` — they are screen only, never bus commands.
 //! - **Known limits:** a draft file that stays unreadable keeps its daemon's restore incomplete for the session (its drafts are
 //!   not written: ⚠, and quit asks); a draft near the size caps that a structural rewrite grows past them can be written but is
-//!   not restored at the next start; of two files of one key (an old name and the current one) the first read wins.
+//!   not restored at the next start; of two files of one key (an old name and the current one) the first read wins; a draft
+//!   file that could not be read when a restored draft was moved over its preset may be written over by that draft once it reads.
 //! - Undo is not here — each editor keeps its own (ui-rules R6). The LLM cannot reach a person's draft (G52 — invoke-only).
 // ADR-0522 · ADR-0525 · ADR-0338 decisions 2 · 7 · 8 · 10
 
@@ -79,7 +83,8 @@ const MAX_MAP_PATHS: usize = 65_536;
 const MAX_REV: u64 = 1 << 52;
 /// The quit's final writes run at most this often for drafts that changed while they wrote.
 const QUIT_WRITE_ROUNDS: usize = 3;
-/// How long the quit waits for saves in flight to settle — the daemon link's request timeout (`daemon_client` `REQUEST_TIMEOUT`).
+/// How long the quit waits, unasked, for saves in flight to settle — the daemon link's request timeout (`daemon_client`
+/// `REQUEST_TIMEOUT`).
 const QUIT_SAVE_WAIT: Duration = Duration::from_secs(30);
 /// `preset.save`'s argument names that are not lists — never a draft field.
 const RESERVED_FIELDS: [&str; 3] = ["path", "base_rev", "root_generation"];
@@ -209,14 +214,36 @@ pub struct DraftAddress {
     pub path: String,
 }
 
-/// `drafts:quit-held` — the main window: the quit waits on these drafts, whose final write failed.
+/// `drafts:quit-held` — the main window: the quit waits on these drafts — their final write failed, or a save of them is out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 pub struct QuitHeld {
     /// This hold — [Cancel] names it, so it cannot end a later one.
     #[ts(type = "number")]
     pub hold: u64,
-    pub drafts: Vec<DraftAddress>,
+    pub drafts: Vec<HeldDraft>,
+}
+
+/// One draft a quit hold waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct HeldDraft {
+    pub daemon_id: String,
+    pub path: String,
+    /// A save of it was still out when the hold was made ("still saving"); `false` = its file could not be written. As of the
+    /// hold — the live `saving` comes with `drafts:changed`.
+    pub saving: bool,
+}
+
+/// What [`PresetDrafts::hold_quit`] decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuitStep {
+    /// Every dirty draft is on disk and no save is out; the store is closed — the quit goes on.
+    Go,
+    /// Only saves in flight keep the quit: this hold waits for them unasked ([`PresetDrafts::wait_out_saves`]).
+    Waiting(u64),
+    /// The person is asked about these drafts (`drafts:quit-held` went out).
+    Held(QuitHeld),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -362,8 +389,8 @@ pub trait DraftEvents: Send + Sync {
     fn changed(&self, change: &DraftsChanged);
     fn unwritten(&self, notice: &DraftsUnwritten);
     fn quit_held(&self, held: &QuitHeld);
-    /// Every draft of hold `hold` is answered (saved, reverted or gone) — the quit goes on unless [Cancel] names this hold first
-    /// ([`PresetDrafts::take_resume`]).
+    /// Hold `hold` ended — its drafts answered (saved, reverted or gone), or, unasked, its saves settled or its wait ran out: the
+    /// quit runs again unless [Cancel] names this hold first ([`PresetDrafts::take_resume`]).
     fn quit_unblocked(&self, hold: u64);
 }
 
@@ -519,15 +546,23 @@ struct Connected {
     id: Option<(u64, String)>,
 }
 
+struct Hold {
+    held: QuitHeld,
+    /// The person is asked; `false` = only saves in flight keep it, waited for unasked.
+    asked: bool,
+    since: Instant,
+}
+
 #[derive(Default)]
 struct QuitState {
-    held: Option<QuitHeld>,
-    /// The hold whose drafts were all answered — its quit is posted and goes on unless [Cancel] names it first.
+    hold: Option<Hold>,
+    /// The hold that ended (answered, or its saves settled or overdue) — its quit is posted and runs again unless [Cancel] names
+    /// it first.
     resuming: Option<u64>,
+    /// The wait for saves in flight ran out: the next run of the quit asks about drafts still saving at once.
+    saves_overdue: bool,
     /// The final writes passed: the store takes no more changes.
     closing: bool,
-    /// The quit is waiting for saves in flight to settle.
-    waiting_for_saves: bool,
 }
 
 #[derive(Default)]
@@ -751,8 +786,8 @@ pub struct PresetDrafts {
     clock: Clock,
     /// Wakes the checkpoint loop after a change.
     wake: tokio::sync::Notify,
-    /// Signalled whenever a save settles — the quit waits on it.
-    saves_settled: std::sync::Condvar,
+    /// Wakes the quit's wait for saves ([`Self::wait_out_saves`]) when the hold in force ends or changes.
+    quit_changed: tokio::sync::Notify,
 }
 
 // ── Admission ─────────────────────────────────────────────────────────────────────────────────
@@ -873,7 +908,7 @@ impl PresetDrafts {
             disk,
             clock,
             wake: tokio::sync::Notify::new(),
-            saves_settled: std::sync::Condvar::new(),
+            quit_changed: tokio::sync::Notify::new(),
         }
     }
 
@@ -904,6 +939,7 @@ impl PresetDrafts {
             self.events.unwritten(&DraftsUnwritten { failed });
         }
         if let Some(hold) = resume {
+            self.quit_changed.notify_waiters();
             self.events.quit_unblocked(hold);
         }
         self.wake.notify_one();
@@ -1612,7 +1648,6 @@ impl PresetDrafts {
                 }
             }
         };
-        self.saves_settled.notify_all();
         self.emit(out);
         answer
     }
@@ -2210,79 +2245,120 @@ impl PresetDrafts {
     // ── Quit ─────────────────────────────────────────────────────────────────────────────────
 
     /// The quit's final write, before the daemon is stopped: every pending draft is written, again (at most [`QUIT_WRITE_ROUNDS`])
-    /// while a draft changed during the writes. `Ok` = every dirty draft is on disk, decided under the store lock together with
-    /// closing the store, so no change lands between the check and the exit. `Err` = the quit waits — the main window asks about
-    /// each listed draft (`drafts:quit-held`, also read by [`Self::quit_held`]).
+    /// while a draft changed during the writes. It never waits — it runs on the main thread.
+    /// - [`QuitStep::Go`]: every dirty draft is on disk and no save is out — decided under the store lock together with closing
+    ///   the store, so no change lands between the check and the exit.
+    /// - [`QuitStep::Waiting`]: only saves in flight keep it. The hold is not asked about: it ends when they settle (the quit then
+    ///   runs again — a save changes the baseline when it answers, so its draft is judged after it), or [`Self::wait_out_saves`]
+    ///   finds them still out at [`QUIT_SAVE_WAIT`] and the quit runs again and asks.
+    /// - [`QuitStep::Held`]: a dirty draft could not be written (or the wait ran out) — the main window asks about each listed
+    ///   draft (`drafts:quit-held`, also read by [`Self::quit_held`]); a draft still saving is listed with `saving`.
     // ADR-0338 decision 10: back up, else ask (the VS Code rule) — quitting never asks while the writes succeed.
-    pub fn hold_quit(&self) -> Result<(), QuitHeld> {
-        let mut drafts = Vec::new();
-        for _ in 0..QUIT_WRITE_ROUNDS {
-            // A save in flight changes the baseline when it answers — judged after it, or its draft's file goes stale.
-            let saves_settled = self.wait_for_saves();
+    pub fn hold_quit(&self) -> QuitStep {
+        let mut rounds = 0;
+        let (held, asked) = loop {
+            rounds += 1;
             self.checkpoint(true);
             let mut s = sync::lock(&self.state);
-            let mut unsettled = s.unsettled();
-            let saving: Vec<DraftAddress> = s
+            let drafts: Vec<HeldDraft> = s
                 .entries
                 .iter()
-                .filter(|(_, entry)| entry.saving)
-                .map(|(key, entry)| DraftAddress {
+                .filter(|(_, entry)| entry.saving || !entry.durable())
+                .map(|(key, entry)| HeldDraft {
                     daemon_id: key.0.clone(),
                     path: entry.path.clone(),
+                    saving: entry.saving,
                 })
                 .collect();
-            if unsettled.is_empty() && saving.is_empty() {
+            if drafts.is_empty() {
                 s.quit = QuitState {
                     closing: true,
                     ..QuitState::default()
                 };
-                return Ok(());
+                return QuitStep::Go;
             }
-            for draft in saving {
-                if !unsettled.iter().any(|(held, _)| *held == draft) {
-                    // Still saving after the wait: held like a failed write.
-                    unsettled.push((draft, !saves_settled));
-                }
+            // Another round helps only a draft that changed while it was written — not a failed write or a save in flight.
+            let failed = s
+                .entries
+                .values()
+                .any(|entry| !entry.durable() && entry.disk.failed);
+            if !failed && drafts.iter().any(|draft| !draft.saving) && rounds < QUIT_WRITE_ROUNDS {
+                continue;
             }
-            let failed = unsettled.iter().any(|(_, failed)| *failed);
-            drafts = unsettled.into_iter().map(|(draft, _)| draft).collect();
-            if failed {
-                break;
-            }
-        }
-        let held = {
-            let mut s = sync::lock(&self.state);
-            let hold = bump(&mut s.last_hold);
-            let held = QuitHeld { hold, drafts };
-            s.quit.held = Some(held.clone());
+            // Judged and held under one lock: a save settling after this ends the hold through `answered_quit`.
+            let asked = std::mem::take(&mut s.quit.saves_overdue)
+                || drafts.iter().any(|draft| !draft.saving);
+            let held = QuitHeld {
+                hold: bump(&mut s.last_hold),
+                drafts,
+            };
+            s.quit.hold = Some(Hold {
+                held: held.clone(),
+                asked,
+                since: self.now(),
+            });
             s.quit.resuming = None;
-            held
+            break (held, asked);
         };
-        self.events.quit_held(&held);
-        Err(held)
-    }
-
-    /// Waits until no save is in flight, at most [`QUIT_SAVE_WAIT`] (real time — the daemon answers in it); `false` = one is still out.
-    fn wait_for_saves(&self) -> bool {
-        let deadline = Instant::now() + QUIT_SAVE_WAIT;
-        let mut s = sync::lock(&self.state);
-        let mut settled = true;
-        while s.entries.values().any(|entry| entry.saving) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                settled = false;
-                break;
-            }
-            s.quit.waiting_for_saves = true;
-            s = sync::wait_timeout(&self.saves_settled, s, left).0;
+        // A wait of an earlier hold ends.
+        self.quit_changed.notify_waiters();
+        if asked {
+            self.events.quit_held(&held);
+            QuitStep::Held(held)
+        } else {
+            QuitStep::Waiting(held.hold)
         }
-        s.quit.waiting_for_saves = false;
-        settled
     }
 
-    /// The quit hold in force, if any — the main window reads it when it mounts after the event.
+    /// The wait of unasked hold `hold` for its saves — off the main thread. It ends with the hold (its saves settled, [Cancel], or
+    /// a newer hold); still in force [`QUIT_SAVE_WAIT`] after the hold was made, the hold ends and its quit runs again, asking about
+    /// the drafts still saving.
+    pub async fn wait_out_saves(&self, hold: u64) {
+        loop {
+            let changed = self.quit_changed.notified();
+            tokio::pin!(changed);
+            // Registered before the look below, so an end between the look and the wait is not missed.
+            changed.as_mut().enable();
+            let left = {
+                let mut s = sync::lock(&self.state);
+                let Some(since) = s
+                    .quit
+                    .hold
+                    .as_ref()
+                    .filter(|held| held.held.hold == hold && !held.asked)
+                    .map(|held| held.since)
+                else {
+                    return;
+                };
+                let left = (since + QUIT_SAVE_WAIT).saturating_duration_since(self.now());
+                if left.is_zero() {
+                    s.quit.hold = None;
+                    s.quit.resuming = Some(hold);
+                    s.quit.saves_overdue = true;
+                    break;
+                }
+                left
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(left) => {}
+                _ = &mut changed => {}
+            }
+        }
+        tracing::info!(
+            hold,
+            "draft saves still out at the quit's wait limit; the quit asks"
+        );
+        self.events.quit_unblocked(hold);
+    }
+
+    /// The quit hold the person is asked about, if any — the main window reads it when it mounts after the event.
     pub fn quit_held(&self) -> Option<QuitHeld> {
-        sync::lock(&self.state).quit.held.clone()
+        sync::lock(&self.state)
+            .quit
+            .hold
+            .as_ref()
+            .filter(|held| held.asked)
+            .map(|held| held.held.clone())
     }
 
     /// The posted quit of hold `hold` may go on: `true` once, and only when [Cancel] did not name it first.
@@ -2295,35 +2371,53 @@ impl PresetDrafts {
         false
     }
 
-    /// [Cancel] for hold `hold`: `true` = that hold (or its posted quit) ended here; a stale or repeated one changes nothing.
+    /// [Cancel] for hold `hold`: `true` = that hold (its wait included) or its posted quit ended here; a stale or repeated one
+    /// changes nothing.
     pub fn cancel_quit(&self, hold: u64) -> bool {
-        let mut s = sync::lock(&self.state);
-        if s.quit.held.as_ref().is_some_and(|held| held.hold == hold) {
-            s.quit.held = None;
-            return true;
+        let cancelled = {
+            let mut s = sync::lock(&self.state);
+            let cancelled = if s
+                .quit
+                .hold
+                .as_ref()
+                .is_some_and(|held| held.held.hold == hold)
+            {
+                s.quit.hold = None;
+                true
+            } else if s.quit.resuming == Some(hold) {
+                s.quit.resuming = None;
+                true
+            } else {
+                false
+            };
+            if cancelled {
+                s.quit.saves_overdue = false;
+            }
+            cancelled
+        };
+        if cancelled {
+            self.quit_changed.notify_waiters();
         }
-        if s.quit.resuming == Some(hold) {
-            s.quit.resuming = None;
-            return true;
-        }
-        false
+        cancelled
     }
 }
 
-/// The held quit's drafts are all clean or gone: the hold ends and its quit is posted — once.
-// ADR-0451: no page resumes a quit — the person's answers ([Save] · [Don't save]) end the hold through the store itself.
+/// The hold in force is answered: it ends and its quit is posted — once. An asked hold needs every held draft clean or gone and
+/// none saving; an unasked one (only saves were out) needs its saves settled — the quit then judges the drafts again.
+// ADR-0451: no page resumes a quit — the person's answers ([Save] · [Don't save]) and the saves settling end the hold through
+//   the store itself.
 fn answered_quit(s: &mut Drafts) -> Option<u64> {
-    let held = s.quit.held.as_ref()?;
-    let answered = held.drafts.iter().all(|draft| {
+    let hold = s.quit.hold.as_ref()?;
+    let answered = hold.held.drafts.iter().all(|draft| {
         s.entries
             .get(&key_for(&draft.daemon_id, &draft.path))
-            .is_none_or(|entry| !entry.dirty())
+            .is_none_or(|entry| !entry.saving && (!hold.asked || !entry.dirty()))
     });
     if !answered {
         return None;
     }
-    let hold = held.hold;
-    s.quit.held = None;
+    let hold = hold.held.hold;
+    s.quit.hold = None;
     s.quit.resuming = Some(hold);
     Some(hold)
 }

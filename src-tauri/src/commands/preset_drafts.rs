@@ -16,7 +16,7 @@ use crate::launch_block::SourceRefusal;
 use crate::layout::preset_drafts::{
     ApplyMapAnswer, DaemonFailure, DraftDaemon, DraftEvents, DraftList, DraftNotice, DraftRefusal,
     DraftSnapshot, DraftsChanged, DraftsUnwritten, ForgetAnswer, MapRow, PresetDrafts, QuitHeld,
-    RefreshAnswer, RevertAnswer, SaveAnswer,
+    QuitStep, RefreshAnswer, RevertAnswer, SaveAnswer,
 };
 use crate::layout::MAIN_WINDOW_LABEL;
 
@@ -26,7 +26,7 @@ pub const EVT_DRAFT_UPDATED: &str = "preset-draft:updated";
 pub const EVT_DRAFTS_CHANGED: &str = "drafts:changed";
 /// Shell → every window: drafts could not be written to disk, or can again.
 pub const EVT_DRAFTS_UNWRITTEN: &str = "drafts:unwritten";
-/// Shell → main: the quit waits on drafts whose final write failed.
+/// Shell → main: the quit waits on drafts whose final write failed or whose save is still out.
 pub const EVT_DRAFTS_QUIT_HELD: &str = "drafts:quit-held";
 
 // ── Daemon ────────────────────────────────────────────────────────────────────────────────────
@@ -185,9 +185,9 @@ impl DraftEvents for TauriDraftEvents {
         }
     }
 
-    // The quit runs only if [Cancel] did not name this hold while the callback waited for the main thread (`take_resume`).
+    // The quit runs again only if [Cancel] did not name this hold while the callback waited for the main thread (`take_resume`).
     fn quit_unblocked(&self, hold: u64) {
-        tracing::info!(hold, "[tray] held quit answered; quitting");
+        tracing::info!(hold, "[tray] quit hold ended; the quit runs again");
         let app = self.app.clone();
         let posted = self.app.run_on_main_thread(move || {
             let go_on = app
@@ -215,24 +215,32 @@ pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
 
 // ── Quit ──────────────────────────────────────────────────────────────────────────────────────
 
-/// Tray Quit's step before the daemon is stopped: the final draft writes. `true` = held — main comes forward and asks about
-/// the drafts that could not be written; the quit goes on once each is answered ([`TauriDraftEvents::quit_unblocked`]).
+/// Tray Quit's step before the daemon is stopped: the final draft writes, on the main thread without waiting. `true` = held —
+/// either main comes forward and asks about the drafts that could not be written (or are still saving), or saves in flight are
+/// waited for on the async runtime, unasked; the quit runs again once the hold ends ([`TauriDraftEvents::quit_unblocked`]).
 // ADR-0338 decision 10
 pub(crate) fn quit_held_by_drafts(app: &AppHandle) -> bool {
     let Some(drafts) = app.try_state::<Arc<PresetDrafts>>() else {
         return false;
     };
     match drafts.hold_quit() {
-        Ok(()) => false,
-        Err(held) => {
+        QuitStep::Go => false,
+        QuitStep::Held(held) => {
             tracing::warn!(
                 drafts = held.drafts.len(),
-                "[tray] quit held: draft files not written"
+                saving = held.drafts.iter().filter(|draft| draft.saving).count(),
+                "[tray] quit held: draft files not written or saves still out"
             );
             crate::tray::actions::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
             );
+            true
+        }
+        QuitStep::Waiting(hold) => {
+            tracing::info!(hold, "[tray] quit waits for draft saves in flight");
+            let drafts = drafts.inner().clone();
+            tauri::async_runtime::spawn(async move { drafts.wait_out_saves(hold).await });
             true
         }
     }
@@ -362,7 +370,7 @@ pub async fn draft_list(
     drafts.list(&daemon_id)
 }
 
-/// The quit hold in force — main reads it on mount, since a UI built by the hold misses the event.
+/// The quit hold the person is asked about — main reads it on mount, since a UI built by the hold misses the event.
 #[tauri::command]
 pub fn draft_quit_held(drafts: State<'_, Arc<PresetDrafts>>) -> Option<QuitHeld> {
     drafts.quit_held()

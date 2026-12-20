@@ -474,7 +474,7 @@ pub(crate) fn for_each_ui_window<'a>(
     }
 }
 
-// Quit the whole app — write the preset drafts (a failed write holds the quit here, ADR-0338 decision 10 — `commands::preset_drafts::quit_held_by_drafts`), set the UI exiting flag, end the daemon this app started, then exit whatever the outcome (ADR-0026 · ADR-0445): close the launch admission, wait for a launch call in flight (no cutoff), end a spawned daemon that has not published, then stop the published one on the one stop path's `Exit` plan — at most 4 s on this thread, with the identity-checked kill at its bound on Windows (unix never kills; a daemon that does not stop outlives the app there — ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is nothing to end, only the exit (R10).
+// Quit the whole app — write the preset drafts (a failed write or a save in flight holds the quit here, ADR-0338 decision 10 — `commands::preset_drafts::quit_held_by_drafts`), set the UI exiting flag, end the daemon this app started, then exit whatever the outcome (ADR-0026 · ADR-0445): close the launch admission, wait for a launch call in flight (no cutoff), end a spawned daemon that has not published, then stop the published one on the one stop path's `Exit` plan — at most 4 s on this thread, with the identity-checked kill at its bound on Windows (unix never kills; a daemon that does not stop outlives the app there — ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is nothing to end, only the exit (R10).
 pub fn quit_app(app: &AppHandle) {
     let ui = app.try_state::<Arc<UiHost>>();
     let client = app.try_state::<Arc<DaemonClient>>();
@@ -499,7 +499,7 @@ pub fn quit_app(app: &AppHandle) {
 #[derive(Debug, PartialEq, Eq)]
 struct DraftsHeld;
 
-// The order of [`quit_app`] before its exit: the final draft writes (a failure holds the quit — nothing after them runs), the exiting flag, then the spawned, unpublished daemon, then the daemon stop.
+// The order of [`quit_app`] before its exit: the final draft writes (a failure or a save in flight holds the quit — nothing after them runs), the exiting flag, then the spawned, unpublished daemon, then the daemon stop.
 // ADR-0443 decision 9: a relaunch's `WM_COPYDATA` (a cross-process sent message) and a queued tray click are dispatched before tao's posted `RequestExit` that `app.exit(0)` sends — a flag set only at `ExitRequested` would let them start a UI build during quit.
 // ADR-0338 decision 10: the drafts are written before the daemon is stopped — the close question's [Save] needs the daemon.
 // A held quit keeps further Quit clicks ignored (`hold_clicks`) until the person answers it or cancels.

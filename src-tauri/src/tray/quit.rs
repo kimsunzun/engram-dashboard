@@ -4,8 +4,8 @@
 //! failed write is logged and does not stop the quit) → today's [`actions::quit_app`] on the main thread. Cancel → nothing; the
 //! check is not saved. With `app.quit` hidden, Quit runs at once.
 //! Reached only from the tray menu — Quit stays off the LLM surface (ADR-0451); the hidden set is reachable through `settings.*`.
-//! A quit that [`actions::quit_app`] holds for unwritten preset drafts keeps `asking` set ([`hold`]) until the person answers in
-//! the main window; [Cancel] there clears it ([`rearm`]), so the next Quit asks again.
+//! A quit that [`actions::quit_app`] holds for preset drafts (unwritten, or saves still out) keeps `asking` set ([`hold`]) until
+//! the hold ends and the quit runs again; [Cancel] in the main window clears it ([`rearm`]), so the next Quit asks again.
 // ADR-0456 decisions 1–4 · T-212, ADR-0513
 // ADR-0338 decision 10
 
@@ -113,7 +113,7 @@ fn confirm_and_quit(ports: &dyn QuitPorts) -> bool {
     }
 }
 
-/// A quit held for unwritten drafts (`commands::preset_drafts::quit_held_by_drafts`): Quit clicks are ignored until it is answered.
+/// A quit held for drafts (`commands::preset_drafts::quit_held_by_drafts`): Quit clicks are ignored until it ends.
 pub(crate) fn hold() {
     hold_flag(&ASKING);
 }
