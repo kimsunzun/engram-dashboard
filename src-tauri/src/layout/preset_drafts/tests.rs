@@ -1,7 +1,7 @@
-//! The draft store's rules over fake ports — a fake daemon (`preset.save` seam), an event recorder, a disk that can fail and a
-//! manual clock.
+//! The draft store's rules over fake ports — a fake daemon (`preset.save` seam, with connection generations), an event recorder, a
+//! disk that can fail (and run a step in the middle of a write) and a manual clock.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 use super::*;
 
 const D: &str = "daemon-1";
+const D2: &str = "daemon-2";
 const P: &str = "lib/presets/a.yaml";
 const MAIN: &str = "main";
 const POP: &str = "slot-popup-1";
@@ -21,6 +22,10 @@ const POP: &str = "slot-popup-1";
 struct FakeDaemon {
     id: Mutex<Result<String, DaemonFailure>>,
     id_reads: Mutex<u32>,
+    /// The generation of the live connection.
+    link: Mutex<u64>,
+    /// Runs inside the next id read, before it answers — a reconnect in the middle of it.
+    during_id_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     get: Mutex<Result<Map<String, Value>, DaemonFailure>>,
     gets: Mutex<Vec<String>>,
     saves: Mutex<Vec<Map<String, Value>>>,
@@ -36,6 +41,8 @@ impl Default for FakeDaemon {
         FakeDaemon {
             id: Mutex::new(Ok(D.to_owned())),
             id_reads: Mutex::new(0),
+            link: Mutex::new(1),
+            during_id_read: Mutex::new(None),
             get: Mutex::new(Err(DaemonFailure::NoAnswer("no get answer set".to_owned()))),
             gets: Mutex::new(Vec::new()),
             saves: Mutex::new(Vec::new()),
@@ -56,28 +63,52 @@ impl FakeDaemon {
         *self.held.lock().unwrap() = Some(rx);
         tx
     }
+
+    /// A new connection, to the daemon `id`.
+    fn reconnect(&self, id: &str) -> u64 {
+        *self.id.lock().unwrap() = Ok(id.to_owned());
+        let mut link = self.link.lock().unwrap();
+        *link += 1;
+        *link
+    }
+
+    fn live(&self) -> u64 {
+        *self.link.lock().unwrap()
+    }
 }
 
 impl DraftDaemon for FakeDaemon {
-    fn daemon_id(&self) -> BoxFuture<'_, Result<String, DaemonFailure>> {
+    fn daemon_id(&self) -> BoxFuture<'_, Result<(u64, String), DaemonFailure>> {
         *self.id_reads.lock().unwrap() += 1;
-        let id = self.id.lock().unwrap().clone();
-        Box::pin(async move { id })
+        let answer = self.id.lock().unwrap().clone().map(|id| (self.live(), id));
+        if let Some(step) = self.during_id_read.lock().unwrap().take() {
+            step();
+        }
+        Box::pin(async move { answer })
     }
 
     fn preset_get<'a>(
         &'a self,
+        link: u64,
         path: &'a str,
     ) -> BoxFuture<'a, Result<Map<String, Value>, DaemonFailure>> {
-        self.gets.lock().unwrap().push(path.to_owned());
-        let answer = self.get.lock().unwrap().clone();
+        let answer = if link == self.live() {
+            self.gets.lock().unwrap().push(path.to_owned());
+            self.get.lock().unwrap().clone()
+        } else {
+            Err(DaemonFailure::LinkChanged)
+        };
         Box::pin(async move { answer })
     }
 
     fn preset_save(
         &self,
+        link: u64,
         args: Map<String, Value>,
     ) -> BoxFuture<'_, Result<String, DaemonFailure>> {
+        if link != self.live() {
+            return Box::pin(async { Err(DaemonFailure::LinkChanged) });
+        }
         let n = {
             let mut saves = self.saves.lock().unwrap();
             saves.push(args);
@@ -108,7 +139,7 @@ enum Heard {
     Changed(DraftsChanged),
     Unwritten(bool),
     QuitHeld(QuitHeld),
-    QuitUnblocked,
+    QuitUnblocked(u64),
 }
 
 #[derive(Default)]
@@ -125,6 +156,16 @@ impl FakeEvents {
             .into_iter()
             .filter_map(|heard| match heard {
                 Heard::Updated(windows, notice) => Some((windows, notice)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn unblocked(&self) -> Vec<u64> {
+        self.take()
+            .into_iter()
+            .filter_map(|heard| match heard {
+                Heard::QuitUnblocked(hold) => Some(hold),
                 _ => None,
             })
             .collect()
@@ -147,23 +188,36 @@ impl DraftEvents for FakeEvents {
     fn quit_held(&self, held: &QuitHeld) {
         self.0.lock().unwrap().push(Heard::QuitHeld(held.clone()));
     }
-    fn quit_unblocked(&self) {
-        self.0.lock().unwrap().push(Heard::QuitUnblocked);
+    fn quit_unblocked(&self, hold: u64) {
+        self.0.lock().unwrap().push(Heard::QuitUnblocked(hold));
     }
 }
+
+type Step = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct FakeDisk {
     files: Mutex<BTreeMap<String, String>>,
     fail_writes: AtomicBool,
+    /// Names whose writes fail.
+    fail_names: Mutex<BTreeSet<String>>,
     fail_removes: AtomicBool,
+    fail_folder: AtomicBool,
+    /// Names whose read fails.
+    unreadable: Mutex<BTreeSet<String>>,
+    /// Every write tried, by name, with the clock reading when it ran.
+    attempts: Mutex<Vec<(String, Instant)>>,
+    /// The clock the attempts are stamped with.
+    clock: Mutex<Option<Clock>>,
+    /// Runs inside the next write, before it lands — a command arriving during the file I/O.
+    during_write: Mutex<Option<Step>>,
 }
 
 impl FakeDisk {
     fn file(&self, daemon_id: &str, path: &str) -> Option<disk::DraftFile> {
         let files = self.files.lock().unwrap();
         files
-            .get(&file_name(daemon_id, path))
+            .get(&name_of(&key_for(daemon_id, path)))
             .map(|text| disk::decode(text).expect("a file the store wrote reads back"))
     }
 
@@ -172,16 +226,40 @@ impl FakeDisk {
     }
 
     fn put(&self, file: &disk::DraftFile) {
-        self.files.lock().unwrap().insert(
-            file_name(&file.daemon_id, &file.path),
-            String::from_utf8(disk::encode(file)).unwrap(),
-        );
+        self.put_as(name_of(&key_for(&file.daemon_id, &file.path)), file);
+    }
+
+    fn put_as(&self, name: String, file: &disk::DraftFile) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(name, String::from_utf8(disk::encode(file)).unwrap());
+    }
+
+    fn attempts(&self) -> Vec<String> {
+        self.attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 }
 
 impl DraftDisk for FakeDisk {
     fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        if self.fail_writes.load(Ordering::SeqCst) {
+        let at = self
+            .clock
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or_else(Instant::now, |clock| clock());
+        self.attempts.lock().unwrap().push((name.to_owned(), at));
+        if let Some(step) = self.during_write.lock().unwrap().take() {
+            step();
+        }
+        if self.fail_writes.load(Ordering::SeqCst) || self.fail_names.lock().unwrap().contains(name)
+        {
             return Err(io::Error::other("disk full"));
         }
         self.files
@@ -200,12 +278,23 @@ impl DraftDisk for FakeDisk {
     }
 
     fn read_all(&self) -> io::Result<Vec<(String, io::Result<String>)>> {
+        if self.fail_folder.load(Ordering::SeqCst) {
+            return Err(io::Error::other("folder locked"));
+        }
+        let unreadable = self.unreadable.lock().unwrap().clone();
         Ok(self
             .files
             .lock()
             .unwrap()
             .iter()
-            .map(|(name, text)| (name.clone(), Ok(text.clone())))
+            .map(|(name, text)| {
+                let text = if unreadable.contains(name) {
+                    Err(io::Error::other("file locked"))
+                } else {
+                    Ok(text.clone())
+                };
+                (name.clone(), text)
+            })
             .collect())
     }
 }
@@ -219,16 +308,21 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let clock_now = now.clone();
+    rig_with(Arc::new(move || *clock_now.lock().unwrap()), now)
+}
+
+fn rig_with(clock: Clock, now: Arc<Mutex<Instant>>) -> Rig {
     let daemon = Arc::new(FakeDaemon::default());
     let events = Arc::new(FakeEvents::default());
     let disk = Arc::new(FakeDisk::default());
-    let now = Arc::new(Mutex::new(Instant::now()));
-    let clock_now = now.clone();
+    *disk.clock.lock().unwrap() = Some(clock.clone());
     let drafts = Arc::new(PresetDrafts::new(
         daemon.clone(),
         events.clone(),
         disk.clone(),
-        Arc::new(move || *clock_now.lock().unwrap()),
+        clock,
     ));
     Rig {
         drafts,
@@ -256,18 +350,40 @@ impl Rig {
         lists: Map<String, Value>,
         file_rev: &str,
     ) -> DraftSnapshot {
-        let opened = self.drafts.open(window, D, path).unwrap();
+        self.loaded_of(D, window, path, lists, file_rev)
+    }
+
+    fn loaded_of(
+        &self,
+        daemon_id: &str,
+        window: &str,
+        path: &str,
+        lists: Map<String, Value>,
+        file_rev: &str,
+    ) -> DraftSnapshot {
+        let opened = self.drafts.open(window, daemon_id, path).unwrap();
         self.drafts
-            .refresh(window, D, path, opened.rev, lists, file_rev.to_owned())
+            .refresh(
+                window,
+                daemon_id,
+                path,
+                opened.rev,
+                lists,
+                file_rev.to_owned(),
+            )
             .unwrap()
             .entry
     }
 
+    /// The entry, read through a probe view that is counted and closed again; `None` = no draft is held.
     fn snapshot(&self, path: &str) -> DraftSnapshot {
-        // A second view counted and gone again — reads the entry without changing it.
         let snapshot = self.drafts.open("probe", D, path).unwrap();
         self.drafts.close("probe", D, path).unwrap();
         snapshot
+    }
+
+    fn held(&self, path: &str) -> bool {
+        self.snapshot(path).current.is_some()
     }
 }
 
@@ -312,6 +428,25 @@ fn outcome(answer: &SaveAnswer) -> &SaveOutcome {
     &answer.outcome
 }
 
+fn draft_file(
+    daemon_id: &str,
+    path: &str,
+    rev: u64,
+    current: &[&str],
+    baseline: &[&str],
+) -> disk::DraftFile {
+    disk::DraftFile {
+        version: 1,
+        daemon_id: daemon_id.into(),
+        path: path.into(),
+        rev,
+        current: skills(current),
+        baseline: skills(baseline),
+        base_rev: Some("r1".into()),
+        baseline_unknown: false,
+    }
+}
+
 // ── Views, refresh and the mirror ───────────────────────────────────────────────────────────────
 
 #[test]
@@ -319,20 +454,20 @@ fn open_registers_a_view_and_refresh_does_not() {
     let r = rig();
     let opened = r.drafts.open(MAIN, D, P).unwrap();
     assert_eq!(opened.current, None, "a new entry is not loaded");
+    r.loaded(POP, P, skills(&["lib/s1"]), "r1");
+    r.events.take();
+    // MAIN's open alone registered its view: an edit from POP reaches it.
+    r.drafts.write(POP, D, P, skills(&["lib/s2"])).unwrap();
+    assert_eq!(r.events.updated()[0].0, [MAIN]);
+    // Refreshes add no view: after MAIN's one close, MAIN no longer hears POP's edits.
     for _ in 0..2 {
         r.drafts
             .refresh(MAIN, D, P, opened.rev, skills(&["lib/s1"]), "r1".into())
             .unwrap();
     }
     r.drafts.close(MAIN, D, P).unwrap();
-    let after = r
-        .drafts
-        .refresh(MAIN, D, P, opened.rev, skills(&["lib/s1"]), "r1".into());
-    assert_eq!(
-        after.unwrap_err().code,
-        DRAFT_GONE,
-        "one open, one close: the clean entry went"
-    );
+    r.drafts.write(POP, D, P, skills(&["lib/s3"])).unwrap();
+    assert!(r.events.updated().is_empty());
 }
 
 #[tokio::test]
@@ -579,7 +714,7 @@ async fn no_answer_sets_baseline_unknown_and_the_next_save_sends_every_field() {
 async fn daemon_changed_is_refused_before_sending() {
     let r = rig();
     *r.daemon.id.lock().unwrap() = Ok("daemon-2".into());
-    r.drafts.link_up().await;
+    r.drafts.link_up(r.daemon.live()).await;
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
     let answer = r.drafts.save(Some(MAIN), D, P).await.unwrap();
@@ -602,7 +737,7 @@ async fn daemon_changed_is_refused_before_sending() {
 async fn an_unknown_connected_id_is_read_again_at_the_save_and_refused_only_when_that_read_fails() {
     let r = rig();
     *r.daemon.id.lock().unwrap() = Err(DaemonFailure::NoAnswer("down".into()));
-    r.drafts.link_up().await;
+    r.drafts.link_up(r.daemon.live()).await;
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
     let refused = r.drafts.save(Some(MAIN), D, P).await.unwrap();
@@ -625,7 +760,7 @@ async fn an_unknown_connected_id_is_read_again_at_the_save_and_refused_only_when
 #[tokio::test]
 async fn a_lost_link_forgets_the_connected_id() {
     let r = rig();
-    r.drafts.link_up().await;
+    r.drafts.link_up(r.daemon.live()).await;
     r.drafts.link_down();
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
@@ -797,10 +932,19 @@ fn discard_all_reverts_every_dirty_draft_of_that_daemon() {
         r.loaded(MAIN, path, skills(&["lib/s1"]), "r1");
         r.drafts.write(MAIN, D, path, skills(&["lib/s2"])).unwrap();
     }
+    r.loaded_of(D2, MAIN, "lib/a.yaml", skills(&["lib/s1"]), "r1");
+    r.drafts
+        .write(MAIN, D2, "lib/a.yaml", skills(&["lib/s2"]))
+        .unwrap();
     let answers = r.drafts.discard_all(D).unwrap();
     assert_eq!(answers.len(), 2);
     assert!(r.drafts.list(D).unwrap().drafts.is_empty());
     assert_eq!(current_skills(&r.snapshot("lib/a.yaml")), ["lib/s1"]);
+    assert_eq!(
+        r.drafts.list(D2).unwrap().drafts.len(),
+        1,
+        "another daemon's draft stays"
+    );
 }
 
 // ── Structural replies ────────────────────────────────────────────────────────────────────────
@@ -1123,6 +1267,8 @@ fn the_map_reaches_every_view_of_that_daemon_and_the_sender_gets_it_in_the_answe
     let other = "lib/presets/o.yaml";
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.loaded(POP, other, skills(&["lib/unrelated"]), "r1");
+    // A view of another daemon's draft hears nothing of this daemon's map.
+    r.loaded_of(D2, "slot-popup-2", P, skills(&["lib/s1"]), "r1");
     r.events.take();
     let answer = apply(&r, vec![row("lib/s1", "lib/s2", true)], &[], &[], &[]);
     assert_eq!(answer.map.mapping, [row("lib/s1", "lib/s2", true)]);
@@ -1256,6 +1402,8 @@ fn forget_drops_drafts_at_or_under_the_paths_with_their_files_and_keeps_the_rest
     assert_eq!(answer.forgotten, ["lib/del/a.yaml", "lib/del/sub/b.yaml"]);
     r.drafts.checkpoint(false);
     assert!(r.disk.file(D, "lib/del/a.yaml").is_none());
+    assert!(r.disk.file(D, "lib/del/sub/b.yaml").is_none());
+    assert!(r.disk.file(D, kept).is_some());
     let listed: Vec<String> = r
         .drafts
         .list(D)
@@ -1410,7 +1558,9 @@ fn a_failed_write_keeps_the_draft_and_raises_unwritten_until_a_write_succeeds() 
         "tried again at the tick"
     );
     r.advance(CHECKPOINT_MAX_INTERVAL);
+    let tried = r.disk.attempts().len();
     r.drafts.checkpoint(false);
+    assert_eq!(r.disk.attempts().len(), tried + 1, "the retry ran");
     assert!(
         r.events.take().is_empty(),
         "one signal while it keeps failing"
@@ -1437,13 +1587,14 @@ fn a_failed_final_write_holds_the_quit_and_a_failed_save_there_keeps_it_held() {
     r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
     r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
     r.disk.fail_writes.store(true, Ordering::SeqCst);
-    let held = QuitHeld {
-        drafts: vec![DraftAddress {
+    let held = r.drafts.hold_quit().unwrap_err();
+    assert_eq!(
+        held.drafts,
+        [DraftAddress {
             daemon_id: D.into(),
             path: P.into(),
-        }],
-    };
-    assert_eq!(r.drafts.hold_quit(), Err(held.clone()));
+        }]
+    );
     assert!(r.events.take().contains(&Heard::QuitHeld(held.clone())));
     assert_eq!(r.drafts.quit_held(), Some(held.clone()));
 
@@ -1455,52 +1606,515 @@ fn a_failed_final_write_holds_the_quit_and_a_failed_save_there_keeps_it_held() {
         .push_back(Err(DaemonFailure::NoAnswer("link lost".into())));
     let failed = r.drafts.save(Some(MAIN), D, P).await_now().unwrap();
     assert!(matches!(outcome(&failed), SaveOutcome::NoAnswer { .. }));
-    assert!(!r.events.take().contains(&Heard::QuitUnblocked));
-    assert_eq!(r.drafts.quit_held(), Some(held));
+    assert!(r.events.unblocked().is_empty());
+    assert_eq!(r.drafts.quit_held(), Some(held.clone()));
 
-    // Saved: the quit goes on by itself, and its final write has nothing left to hold it.
+    // Saved: the quit of this hold goes on, once, and its final write has nothing left to hold it.
     r.drafts.save(Some(MAIN), D, P).await_now().unwrap();
-    assert!(r.events.take().contains(&Heard::QuitUnblocked));
+    assert_eq!(r.events.unblocked(), [held.hold]);
     assert_eq!(r.drafts.quit_held(), None);
+    assert!(r.drafts.take_resume(held.hold));
+    assert!(!r.drafts.take_resume(held.hold), "once");
     assert_eq!(r.drafts.hold_quit(), Ok(()));
 }
 
 #[test]
-fn a_held_quit_goes_on_only_once_every_held_draft_is_answered_and_cancel_ends_it() {
+fn a_held_quit_goes_on_only_once_every_held_draft_is_answered() {
     let r = rig();
     for path in ["lib/a.yaml", "lib/b.yaml"] {
         r.loaded(MAIN, path, skills(&["lib/s1"]), "r1");
         r.drafts.write(MAIN, D, path, skills(&["lib/s2"])).unwrap();
     }
     r.disk.fail_writes.store(true, Ordering::SeqCst);
-    assert_eq!(r.drafts.hold_quit().unwrap_err().drafts.len(), 2);
+    let held = r.drafts.hold_quit().unwrap_err();
+    assert_eq!(held.drafts.len(), 2, "both pending drafts are named");
     r.events.take();
     r.drafts.revert(Some(MAIN), D, "lib/a.yaml").unwrap();
     assert!(
-        !r.events.take().contains(&Heard::QuitUnblocked),
+        r.events.unblocked().is_empty(),
         "one draft still unanswered"
     );
     r.drafts.forget(D, vec!["lib/b.yaml".into()]).unwrap();
-    assert_eq!(
-        r.events
-            .take()
-            .iter()
-            .filter(|heard| **heard == Heard::QuitUnblocked)
-            .count(),
-        1
-    );
+    assert_eq!(r.events.unblocked(), [held.hold]);
     r.drafts
         .write(MAIN, D, "lib/a.yaml", skills(&["lib/s3"]))
         .unwrap();
-    assert!(!r.events.take().contains(&Heard::QuitUnblocked), "once");
+    assert!(r.events.unblocked().is_empty(), "once");
+}
 
-    // [Cancel]: the hold ends without the quit.
-    assert!(r.drafts.hold_quit().is_err());
-    r.events.take();
-    r.drafts.cancel_quit();
+// ADR-0451: [Cancel] ends only the hold it names; one that comes after the answers stops the quit already posted.
+#[test]
+fn cancel_ends_only_the_hold_it_names_and_stops_a_posted_quit() {
+    let r = rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    r.disk.fail_writes.store(true, Ordering::SeqCst);
+    let first = r.drafts.hold_quit().unwrap_err();
+    assert!(
+        !r.drafts.cancel_quit(first.hold + 1),
+        "another hold's [Cancel]"
+    );
+    assert!(r.drafts.cancel_quit(first.hold));
+    assert!(
+        !r.drafts.cancel_quit(first.hold),
+        "a repeated [Cancel] changes nothing"
+    );
     assert_eq!(r.drafts.quit_held(), None);
+
+    // The answers release the hold and post its quit; a [Cancel] that arrives before the posted quit runs stops it.
+    let second = r.drafts.hold_quit().unwrap_err();
+    assert!(second.hold > first.hold);
+    r.events.take();
+    r.drafts.revert(Some(MAIN), D, P).unwrap();
+    assert_eq!(r.events.unblocked(), [second.hold]);
+    assert!(r.drafts.cancel_quit(second.hold));
+    assert!(
+        !r.drafts.take_resume(second.hold),
+        "the posted quit does not go on"
+    );
+}
+
+// ADR-0338 decision 10: a change that lands while the final writes run is written too before the quit goes on, and the store
+//   takes no change after that.
+#[test]
+fn a_change_landing_during_the_final_write_is_written_before_the_quit_goes_on() {
+    let r = rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.loaded(MAIN, "lib/b.yaml", skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    r.drafts
+        .write(MAIN, D, "lib/b.yaml", skills(&["lib/b2"]))
+        .unwrap();
+    let drafts = r.drafts.clone();
+    *r.disk.during_write.lock().unwrap() = Some(Box::new(move || {
+        drafts.write(MAIN, D, P, skills(&["lib/late"])).unwrap();
+    }));
+    assert_eq!(r.drafts.hold_quit(), Ok(()));
+    assert_eq!(r.disk.file(D, P).unwrap().current, skills(&["lib/late"]));
+    assert_eq!(
+        r.disk.file(D, "lib/b.yaml").unwrap().current,
+        skills(&["lib/b2"])
+    );
+    let refused = r
+        .drafts
+        .write(MAIN, D, P, skills(&["lib/after"]))
+        .unwrap_err();
+    assert_eq!(refused.code, QUITTING);
+}
+
+// ── The fix round's regressions ────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_draft_turned_clean_during_its_first_write_loses_that_file() {
+    for back_to_baseline in [false, true] {
+        let r = rig();
+        r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+        r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+        let drafts = r.drafts.clone();
+        *r.disk.during_write.lock().unwrap() = Some(Box::new(move || {
+            if back_to_baseline {
+                drafts.write(MAIN, D, P, skills(&["lib/s1"])).unwrap();
+            } else {
+                drafts.revert(Some(MAIN), D, P).unwrap();
+            }
+        }));
+        r.advance(CHECKPOINT_DELAY);
+        r.drafts.checkpoint(false);
+        assert!(
+            r.disk.file(D, P).is_some(),
+            "the write landed after the revert"
+        );
+        let due = r
+            .drafts
+            .next_checkpoint()
+            .expect("its removal is scheduled");
+        r.advance(due - r.at());
+        r.drafts.checkpoint(false);
+        assert!(
+            r.disk.names().is_empty(),
+            "back_to_baseline {back_to_baseline}"
+        );
+    }
+}
+
+#[test]
+fn the_quit_removes_a_file_left_by_a_draft_turned_clean_during_its_write() {
+    let r = rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    let drafts = r.drafts.clone();
+    *r.disk.during_write.lock().unwrap() = Some(Box::new(move || {
+        drafts.revert(Some(MAIN), D, P).unwrap();
+    }));
+    assert_eq!(r.drafts.hold_quit(), Ok(()));
+    assert!(r.disk.names().is_empty());
+}
+
+#[tokio::test]
+async fn an_identity_read_across_a_reconnect_is_not_used() {
+    let r = rig();
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    let (drafts, daemon) = (r.drafts.clone(), r.daemon.clone());
+    *r.daemon.during_id_read.lock().unwrap() = Some(Box::new(move || {
+        daemon.reconnect(D2);
+        drafts.link_down();
+    }));
+    let answer = r.drafts.save(Some(MAIN), D, P).await.unwrap();
+    assert_eq!(outcome(&answer), &SaveOutcome::LinkChanged);
+    assert!(r.daemon.saves().is_empty());
+    assert!(answer.entry.unwrap().dirty);
+}
+
+#[tokio::test]
+async fn a_reconnect_between_the_check_and_the_send_refuses_the_save() {
+    let r = rig();
+    r.drafts.link_up(r.daemon.live()).await;
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    // The watch never showed the drop: the store still holds the old connection's id.
+    r.daemon.reconnect(D2);
+    let answer = r.drafts.save(Some(MAIN), D, P).await.unwrap();
+    assert_eq!(outcome(&answer), &SaveOutcome::LinkChanged);
+    assert!(
+        r.daemon.saves().is_empty(),
+        "nothing reached the new daemon"
+    );
+    assert!(!answer.entry.unwrap().baseline_unknown, "nothing was sent");
+    // The stale id is gone: the next save reads the connected daemon and refuses.
+    let again = r.drafts.save(Some(MAIN), D, P).await.unwrap();
+    assert_eq!(
+        outcome(&again),
+        &SaveOutcome::DaemonChanged {
+            connected: D2.into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_viewless_check_read_on_a_replaced_connection_refuses_the_save() {
+    let r = rig();
+    r.drafts.link_up(r.daemon.live()).await;
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    r.drafts.close(MAIN, D, P).unwrap();
+    r.daemon.reconnect(D);
+    let answers = r.drafts.save_all(D).await.unwrap();
+    assert_eq!(outcome(&answers[0]), &SaveOutcome::LinkChanged);
+    assert!(r.daemon.gets.lock().unwrap().is_empty());
+    assert!(r.daemon.saves().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_up_read_answered_on_another_connection_is_not_kept() {
+    let r = rig();
+    let first = r.daemon.live();
+    r.daemon.reconnect(D);
+    r.drafts.link_up(first).await;
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    r.drafts.save(Some(MAIN), D, P).await.unwrap();
+    assert_eq!(
+        *r.daemon.id_reads.lock().unwrap(),
+        2,
+        "the save read the id again"
+    );
+}
+
+#[test]
+fn a_moved_drafts_old_file_stays_until_its_new_file_is_written() {
+    let r = rig();
+    let to = "lib/presets/b.yaml";
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    r.drafts.checkpoint(true);
+    r.disk
+        .fail_names
+        .lock()
+        .unwrap()
+        .insert(name_of(&key_for(D, to)));
+    apply(&r, vec![row(P, to, true)], &[], &[], &[]);
+    r.drafts.checkpoint(true);
+    assert!(r.disk.file(D, to).is_none());
+    assert_eq!(
+        r.disk.file(D, P).unwrap().current,
+        skills(&["lib/s2"]),
+        "the only backup is kept"
+    );
+    r.disk.fail_names.lock().unwrap().clear();
+    r.drafts.checkpoint(true);
+    assert!(r.disk.file(D, P).is_none());
+    assert_eq!(r.disk.file(D, to).unwrap().path, to);
+}
+
+#[test]
+fn a_restored_file_under_an_old_name_stays_until_the_proper_one_is_written() {
+    let r = rig();
+    r.disk.put_as(
+        "0000000000000000.json".into(),
+        &draft_file(D, P, 7, &["lib/s2"], &["lib/s1"]),
+    );
+    r.disk
+        .fail_names
+        .lock()
+        .unwrap()
+        .insert(name_of(&key_for(D, P)));
+    assert_eq!(r.drafts.list(D).unwrap().drafts.len(), 1);
+    r.drafts.checkpoint(true);
+    assert_eq!(r.disk.names(), ["0000000000000000.json"]);
+    r.disk.fail_names.lock().unwrap().clear();
+    r.drafts.checkpoint(true);
+    assert_eq!(r.disk.names(), [name_of(&key_for(D, P))]);
+}
+
+#[test]
+fn a_failed_folder_read_is_tried_again_on_the_next_command() {
+    let r = rig();
+    r.disk.put(&draft_file(D, P, 7, &["lib/s2"], &["lib/s1"]));
+    r.disk.fail_folder.store(true, Ordering::SeqCst);
+    assert!(r.drafts.list(D).unwrap().drafts.is_empty());
+    r.disk.fail_folder.store(false, Ordering::SeqCst);
+    let listed: Vec<String> = r
+        .drafts
+        .list(D)
+        .unwrap()
+        .drafts
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    assert_eq!(listed, [P]);
+}
+
+#[test]
+fn a_draft_made_while_its_file_was_unreadable_does_not_write_over_it() {
+    let r = rig();
+    let kept = draft_file(D, P, 7, &["lib/kept"], &["lib/s1"]);
+    r.disk.put(&kept);
+    let name = name_of(&key_for(D, P));
+    r.disk.unreadable.lock().unwrap().insert(name.clone());
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/new"])).unwrap();
+    r.drafts.checkpoint(true);
+    assert!(!r.disk.attempts().contains(&name));
+    assert!(r.drafts.list(D).unwrap().unwritten, "shown, not silent");
+    // Readable again: the file is still left alone — the draft made meanwhile does not replace it.
+    r.disk.unreadable.lock().unwrap().clear();
+    r.drafts.checkpoint(true);
+    assert!(!r.disk.attempts().contains(&name));
+    assert_eq!(r.disk.file(D, P), Some(kept));
+}
+
+#[test]
+fn a_file_of_a_newer_version_or_out_of_range_is_left_on_disk_and_not_written_over() {
+    for (text, why) in [
+        (r#"{"version":99}"#.to_owned(), "newer"),
+        (
+            String::from_utf8(disk::encode(&draft_file(
+                D,
+                P,
+                MAX_REV + 1,
+                &["lib/s2"],
+                &["lib/s1"],
+            )))
+            .unwrap(),
+            "rev out of range",
+        ),
+    ] {
+        let r = rig();
+        let name = name_of(&key_for(D, P));
+        r.disk
+            .files
+            .lock()
+            .unwrap()
+            .insert(name.clone(), text.clone());
+        r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+        r.drafts.write(MAIN, D, P, skills(&["lib/new"])).unwrap();
+        r.drafts.checkpoint(true);
+        assert!(!r.disk.attempts().contains(&name), "{why}");
+        assert_eq!(r.disk.files.lock().unwrap()[&name], text, "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_restored_file_with_a_bad_path_is_left_on_disk_and_save_all_goes_on() {
+    let r = rig();
+    r.disk.put_as(
+        "bad.json".into(),
+        &draft_file(D, "lib/../x.yaml", 3, &["lib/s2"], &["lib/s1"]),
+    );
+    r.disk.put(&draft_file(D, P, 4, &["lib/s2"], &["lib/s1"]));
+    *r.daemon.get.lock().unwrap() = Ok(obj(json!({ "rev": "r1", "skills": [] })));
+    let listed: Vec<String> = r
+        .drafts
+        .list(D)
+        .unwrap()
+        .drafts
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    assert_eq!(listed, [P]);
+    let answers = r.drafts.save_all(D).await.unwrap();
+    assert_eq!(outcome(&answers[0]), &SaveOutcome::Saved { same: true });
+    r.drafts.checkpoint(true);
+    assert!(r.disk.names().contains(&"bad.json".to_owned()));
+}
+
+#[test]
+fn an_unrelated_successful_write_does_not_clear_the_warning() {
+    let r = rig();
+    for path in ["lib/a.yaml", "lib/b.yaml"] {
+        r.loaded(MAIN, path, skills(&["lib/s1"]), "r1");
+        r.drafts.write(MAIN, D, path, skills(&["lib/s2"])).unwrap();
+    }
+    r.disk
+        .fail_names
+        .lock()
+        .unwrap()
+        .insert(name_of(&key_for(D, "lib/a.yaml")));
+    r.drafts.checkpoint(true);
+    assert!(r.disk.file(D, "lib/b.yaml").is_some());
+    assert!(r.drafts.list(D).unwrap().unwritten);
+    r.drafts
+        .write(MAIN, D, "lib/b.yaml", skills(&["lib/b3"]))
+        .unwrap();
+    r.drafts.checkpoint(true);
+    assert!(
+        r.drafts.list(D).unwrap().unwritten,
+        "a's draft still has no file"
+    );
+    r.events.take();
     r.drafts.revert(Some(MAIN), D, "lib/a.yaml").unwrap();
-    assert!(!r.events.take().contains(&Heard::QuitUnblocked));
+    assert!(
+        !r.drafts.list(D).unwrap().unwritten,
+        "nothing unwritten is left"
+    );
+    assert!(r.events.take().contains(&Heard::Unwritten(false)));
+}
+
+#[tokio::test]
+async fn a_viewless_draft_that_turns_clean_goes() {
+    for how in ["discard", "save"] {
+        let r = rig();
+        r.disk.put(&draft_file(D, P, 7, &["lib/s2"], &["lib/s1"]));
+        *r.daemon.get.lock().unwrap() = Ok(obj(json!({ "rev": "r1", "skills": [] })));
+        assert_eq!(r.drafts.list(D).unwrap().drafts.len(), 1);
+        match how {
+            "discard" => {
+                r.drafts.discard_all(D).unwrap();
+            }
+            _ => {
+                r.drafts.save_all(D).await.unwrap();
+            }
+        }
+        assert!(!r.held(P), "{how}: the entry went");
+        r.drafts.checkpoint(true);
+        assert!(r.disk.names().is_empty(), "{how}: with its file");
+    }
+}
+
+#[test]
+fn two_spellings_of_one_preset_are_one_draft_where_the_platform_folds_case() {
+    let r = rig();
+    let upper = "lib/presets/A.yaml";
+    r.loaded(MAIN, P, skills(&["lib/s1"]), "r1");
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    let other = r.drafts.open(POP, D, upper).unwrap();
+    if path_key(upper) == path_key(P) {
+        assert_eq!(other.path, P, "the first spelling is kept");
+        assert_eq!(current_skills(&other), ["lib/s2"]);
+    } else {
+        assert_eq!(other.current, None, "case-sensitive: another preset");
+    }
+}
+
+#[test]
+fn a_chained_move_keeps_both_drafts() {
+    let r = rig();
+    let (a, b, c) = ("lib/a.yaml", "lib/b.yaml", "lib/c.yaml");
+    r.loaded(MAIN, a, skills(&["lib/from-a"]), "r1");
+    r.loaded(MAIN, b, skills(&["lib/from-b"]), "r1");
+    let answer = apply(&r, vec![row(b, c, true), row(a, b, true)], &[], &[], &[]);
+    assert!(answer.stranded.is_empty());
+    assert_eq!(current_skills(&r.snapshot(c)), ["lib/from-b"]);
+    assert_eq!(current_skills(&r.snapshot(b)), ["lib/from-a"]);
+    assert!(!r.held(a));
+}
+
+#[test]
+fn a_draft_holds_lists_only_and_sizes_are_capped() {
+    let r = rig();
+    r.drafts.open(MAIN, D, P).unwrap();
+    for bad in [
+        obj(json!({ "path": [] })),
+        obj(json!({ "base_rev": [] })),
+        obj(json!({ "skills": "lib/s" })),
+        obj(json!({ "skills": [1] })),
+        obj(json!({ "skills": [{ "path": 1 }] })),
+        obj(json!({ "skills": vec![json!("lib/s"); MAX_LIST_ITEMS + 1] })),
+    ] {
+        let refused = r
+            .drafts
+            .refresh(MAIN, D, P, 0, bad.clone(), "r1".into())
+            .unwrap_err();
+        assert_eq!(refused.code, INVALID_ARGUMENT, "{bad:?}");
+    }
+    let long_rev = "r".repeat(MAX_FILE_REV_CHARS + 1);
+    assert_eq!(
+        r.drafts
+            .refresh(MAIN, D, P, 0, skills(&[]), long_rev)
+            .unwrap_err()
+            .code,
+        INVALID_ARGUMENT
+    );
+    let too_many = vec!["lib/x".to_owned(); MAX_MAP_PATHS + 1];
+    assert_eq!(
+        r.drafts
+            .apply_map(D, vec![], too_many, vec![], vec![])
+            .unwrap_err()
+            .code,
+        INVALID_ARGUMENT
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_checkpoint_loop_writes_at_the_delay_and_a_change_moves_it() {
+    let base = Instant::now();
+    let start = tokio::time::Instant::now();
+    let clock: Clock = Arc::new(move || base + (tokio::time::Instant::now() - start));
+    let r = rig_with(clock.clone(), Arc::new(Mutex::new(base)));
+    tokio::spawn(r.drafts.clone().run_checkpoints());
+    let opened = r.drafts.open(MAIN, D, P).unwrap();
+    r.drafts
+        .refresh(MAIN, D, P, opened.rev, skills(&["lib/s1"]), "r1".into())
+        .unwrap();
+    let (wrote, mut writes) = tokio::sync::mpsc::unbounded_channel();
+    let arm = |r: &Rig| {
+        let wrote = wrote.clone();
+        *r.disk.during_write.lock().unwrap() = Some(Box::new(move || {
+            wrote.send(()).unwrap();
+        }));
+    };
+
+    arm(&r);
+    let first = clock();
+    r.drafts.write(MAIN, D, P, skills(&["lib/s2"])).unwrap();
+    writes.recv().await.unwrap();
+    assert_eq!(
+        r.disk.attempts.lock().unwrap()[0].1,
+        first + CHECKPOINT_DELAY
+    );
+
+    // A change before the next write is due moves it to a delay after that change.
+    arm(&r);
+    r.drafts.write(MAIN, D, P, skills(&["lib/s3"])).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let last = clock();
+    r.drafts.write(MAIN, D, P, skills(&["lib/s4"])).unwrap();
+    writes.recv().await.unwrap();
+    assert_eq!(
+        r.disk.attempts.lock().unwrap()[1].1,
+        last + CHECKPOINT_DELAY
+    );
 }
 
 // ── Pure parts ────────────────────────────────────────────────────────────────────────────────

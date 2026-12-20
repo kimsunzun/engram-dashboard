@@ -3,4 +3,4 @@
 /**
  * What one save did.
  */
-export type SaveOutcome = { "outcome": "saved", same: boolean, } | { "outcome": "clean" } | { "outcome": "busy" } | { "outcome": "refused", code: string, message: string, args: Record<string, unknown> | null, } | { "outcome": "no-answer", message: string, } | { "outcome": "daemon-changed", connected: string, } | { "outcome": "daemon-unknown", message: string, } | { "outcome": "changed-meanwhile", file_rev: string, } | { "outcome": "read-failed", message: string, } | { "outcome": "gone" };
+export type SaveOutcome = { "outcome": "saved", same: boolean, } | { "outcome": "clean" } | { "outcome": "busy" } | { "outcome": "refused", code: string, message: string, args: Record<string, unknown> | null, } | { "outcome": "no-answer", message: string, } | { "outcome": "daemon-changed", connected: string, } | { "outcome": "daemon-unknown", message: string, } | { "outcome": "link-changed" } | { "outcome": "changed-meanwhile", file_rev: string, } | { "outcome": "read-failed", message: string, } | { "outcome": "gone" };

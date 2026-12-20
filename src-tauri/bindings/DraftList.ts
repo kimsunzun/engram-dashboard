@@ -6,6 +6,6 @@ import type { DraftListRow } from "./DraftListRow";
  */
 export type DraftList = { drafts: Array<DraftListRow>, 
 /**
- * Drafts could not be written to disk (the last write failed).
+ * Drafts could not be written to disk — a dirty draft whose last write failed or could not be tried.
  */
 unwritten: boolean, };

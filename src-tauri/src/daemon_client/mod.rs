@@ -46,7 +46,7 @@ use engram_dashboard_transport::SystemClock;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-pub use connection::{HandshakeError, StartAttempt};
+pub use connection::{HandshakeError, PinnedFailure, StartAttempt};
 pub use connection::{
     LAUNCH_CALLER_WAIT, LAUNCH_CLASS_ENVELOPES, LAUNCH_MARGIN_SECS, LAUNCH_REPLY_BOUND_SECS,
 };
@@ -565,6 +565,27 @@ impl DaemonClient {
         cmd: AgentCommand,
     ) -> Result<AgentEvent, protocol_state::CommandFailure> {
         self.link.send_command(cmd).await
+    }
+
+    /// [`Self::send_command_with_origin`] bound to the connection of generation `on` (`None` = the one live now); a call whose
+    /// connection is no longer the live one is refused before anything is written. Answers the generation it went out on.
+    /// Contract: `LinkClient::send_command_on`.
+    pub async fn send_command_on(
+        &self,
+        cmd: AgentCommand,
+        on: Option<u64>,
+    ) -> Result<(u64, AgentEvent), PinnedFailure> {
+        self.link.send_command_on(cmd, on).await
+    }
+
+    /// The generation of the opened daemon connection; `None` = none is open. Contract: `LinkClient::opened_generation_now`.
+    pub fn opened_generation(&self) -> Option<u64> {
+        self.link.opened_generation_now()
+    }
+
+    /// Changes whenever the opened connection changes ([`Self::opened_generation`]).
+    pub fn subscribe_opened(&self) -> watch::Receiver<()> {
+        self.link.opened_watch()
     }
 
     /// [`Self::send_command_with_origin`], running `on_sent` once as the command is handed to the connection — after any wait

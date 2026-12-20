@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::daemon_client::protocol_state;
-use crate::daemon_client::{ConnectionState, ConnectionStatus, DaemonClient};
+use crate::daemon_client::{DaemonClient, PinnedFailure};
 use crate::launch_block::SourceRefusal;
 use crate::layout::preset_drafts::{
     ApplyMapAnswer, DaemonFailure, DraftDaemon, DraftEvents, DraftList, DraftNotice, DraftRefusal,
@@ -36,27 +36,39 @@ pub(crate) struct DaemonDrafts {
 }
 
 impl DaemonDrafts {
-    async fn request(&self, name: &str, args: Value) -> Result<Value, DaemonFailure> {
+    /// One request bound to connection `on` (`None` = the live one); answers its value and the generation it went out on.
+    async fn request(
+        &self,
+        on: Option<u64>,
+        name: &str,
+        args: Value,
+    ) -> Result<(u64, Value), DaemonFailure> {
         let cmd = protocol_state::daemon_command(name, args)
             .map_err(|e| DaemonFailure::NoAnswer(e.to_string()))?;
-        crate::commands::launch_block::daemon_answer(
-            self.client.send_command_with_origin(cmd).await,
-        )
-        .map_err(|refusal| match refusal {
-            SourceRefusal::Refused {
-                code,
-                message,
-                args,
-            } => DaemonFailure::Refused {
-                code,
-                message,
-                args,
-            },
-            // Not sent, no answer, or an answer that could not be read — for a save the outcome is unknown either way.
-            SourceRefusal::Unreachable(why) | SourceRefusal::Unreadable(why) => {
-                DaemonFailure::NoAnswer(why)
-            }
-        })
+        let (link, reply) = match self.client.send_command_on(cmd, on).await {
+            Ok((link, event)) => (link, Ok(event)),
+            Err(PinnedFailure::LinkChanged) => return Err(DaemonFailure::LinkChanged),
+            Err(PinnedFailure::Failed(failure)) => (0, Err(failure)),
+        };
+        let value =
+            crate::commands::launch_block::daemon_answer(reply).map_err(
+                |refusal| match refusal {
+                    SourceRefusal::Refused {
+                        code,
+                        message,
+                        args,
+                    } => DaemonFailure::Refused {
+                        code,
+                        message,
+                        args,
+                    },
+                    // Not sent, no answer, or an answer that could not be read — for a save the outcome is unknown either way.
+                    SourceRefusal::Unreachable(why) | SourceRefusal::Unreadable(why) => {
+                        DaemonFailure::NoAnswer(why)
+                    }
+                },
+            )?;
+        Ok((link, value))
     }
 }
 
@@ -80,59 +92,58 @@ fn answer_text(map: &Map<String, Value>, field: &str, name: &str) -> Result<Stri
 //   the agent crate's `LibraryStatusOk` · `PresetSaveOk` · `PresetGetOk`. The shell does not depend on that crate (ADR-0270), so a
 //   renamed field there compiles and its answers read as no answer here.
 impl DraftDaemon for DaemonDrafts {
-    fn daemon_id(&self) -> BoxFuture<'_, Result<String, DaemonFailure>> {
+    fn daemon_id(&self) -> BoxFuture<'_, Result<(u64, String), DaemonFailure>> {
         Box::pin(async move {
-            let status = answer_object(
-                self.request("library.status", json!({})).await?,
-                "library.status",
-            )?;
-            answer_text(&status, "daemon_id", "library.status")
+            let (link, status) = self.request(None, "library.status", json!({})).await?;
+            let status = answer_object(status, "library.status")?;
+            Ok((link, answer_text(&status, "daemon_id", "library.status")?))
         })
     }
 
     fn preset_get<'a>(
         &'a self,
+        link: u64,
         path: &'a str,
     ) -> BoxFuture<'a, Result<Map<String, Value>, DaemonFailure>> {
         Box::pin(async move {
-            answer_object(
-                self.request("preset.get", json!({ "path": path })).await?,
-                "preset.get",
-            )
+            let (_, read) = self
+                .request(Some(link), "preset.get", json!({ "path": path }))
+                .await?;
+            answer_object(read, "preset.get")
         })
     }
 
     fn preset_save(
         &self,
+        link: u64,
         args: Map<String, Value>,
     ) -> BoxFuture<'_, Result<String, DaemonFailure>> {
         Box::pin(async move {
-            let saved = answer_object(
-                self.request("preset.save", Value::Object(args)).await?,
-                "preset.save",
-            )?;
-            answer_text(&saved, "rev", "preset.save")
+            let (_, saved) = self
+                .request(Some(link), "preset.save", Value::Object(args))
+                .await?;
+            answer_text(&answer_object(saved, "preset.save")?, "rev", "preset.save")
         })
     }
 }
 
-/// Follows the daemon link: each new link reads the connected daemon's id, a lost one forgets it. Runs for the app's life.
-pub(crate) async fn follow_daemon_identity(
-    drafts: Arc<PresetDrafts>,
-    mut status: tokio::sync::watch::Receiver<ConnectionStatus>,
-) {
-    let mut connected = false;
+/// Follows the daemon connection: each newly opened one (by generation — a drop and a reconnect between two looks count too)
+/// reads the connected daemon's id, and none open forgets it. Runs for the app's life.
+// ADR-0525 decision 2
+pub(crate) async fn follow_daemon_identity(drafts: Arc<PresetDrafts>, client: Arc<DaemonClient>) {
+    let mut opened = client.subscribe_opened();
+    let mut seen: Option<u64> = None;
     loop {
-        let now_connected = status.borrow_and_update().state == ConnectionState::Connected;
-        if now_connected != connected {
-            connected = now_connected;
-            if connected {
-                drafts.link_up().await;
-            } else {
-                drafts.link_down();
+        opened.borrow_and_update();
+        let now = client.opened_generation();
+        if now != seen {
+            seen = now;
+            match now {
+                Some(link) => drafts.link_up(link).await,
+                None => drafts.link_down(),
             }
         }
-        if status.changed().await.is_err() {
+        if opened.changed().await.is_err() {
             return;
         }
     }
@@ -174,13 +185,21 @@ impl DraftEvents for TauriDraftEvents {
         }
     }
 
-    fn quit_unblocked(&self) {
-        tracing::info!("[tray] held quit answered; quitting");
+    // The quit runs only if [Cancel] did not name this hold while the callback waited for the main thread (`take_resume`).
+    fn quit_unblocked(&self, hold: u64) {
+        tracing::info!(hold, "[tray] held quit answered; quitting");
         let app = self.app.clone();
-        if let Err(e) = self
-            .app
-            .run_on_main_thread(move || crate::tray::actions::quit_app(&app))
-        {
+        let posted = self.app.run_on_main_thread(move || {
+            let go_on = app
+                .try_state::<Arc<PresetDrafts>>()
+                .is_some_and(|drafts| drafts.take_resume(hold));
+            if go_on {
+                crate::tray::actions::quit_app(&app);
+            } else {
+                tracing::info!(hold, "[tray] held quit cancelled before it went on");
+            }
+        });
+        if let Err(e) = posted {
             tracing::error!("[tray] held quit could not reach the main thread; not quitting: {e}");
             crate::tray::quit::rearm();
         }
@@ -210,7 +229,6 @@ pub(crate) fn quit_held_by_drafts(app: &AppHandle) -> bool {
                 drafts = held.drafts.len(),
                 "[tray] quit held: draft files not written"
             );
-            crate::tray::quit::hold();
             crate::tray::actions::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
@@ -350,11 +368,15 @@ pub fn draft_quit_held(drafts: State<'_, Arc<PresetDrafts>>) -> Option<QuitHeld>
     drafts.quit_held()
 }
 
-/// [Cancel] in the held quit: the quit stops and tray Quit asks again next time. There is no "go on" invoke — the quit goes on by
-/// itself once every held draft is answered (ADR-0451: no page starts a quit).
+/// [Cancel] in the held quit `hold`: that hold (or its quit already posted) ends and tray Quit asks again next time; a stale or
+/// repeated [Cancel] changes nothing (`false`). There is no "go on" invoke — the quit goes on by itself once every held draft is
+/// answered (ADR-0451: no page starts a quit).
 #[tauri::command]
-pub fn draft_quit_cancel(drafts: State<'_, Arc<PresetDrafts>>) {
-    drafts.cancel_quit();
-    crate::tray::quit::rearm();
-    tracing::info!("[tray] held quit cancelled");
+pub fn draft_quit_cancel(drafts: State<'_, Arc<PresetDrafts>>, hold: u64) -> bool {
+    let cancelled = drafts.cancel_quit(hold);
+    if cancelled {
+        crate::tray::quit::rearm();
+        tracing::info!(hold, "[tray] held quit cancelled");
+    }
+    cancelled
 }

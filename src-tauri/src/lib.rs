@@ -387,7 +387,7 @@ pub fn run() {
                     tauri::async_runtime::spawn(
                         crate::commands::preset_drafts::follow_daemon_identity(
                             drafts,
-                            client.subscribe_status(),
+                            client.clone(),
                         ),
                     );
                     // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
@@ -515,7 +515,7 @@ pub fn run() {
                         }
                     }
                 }
-                // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the spare line run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
+                // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the three lines after it (launch-block, preset-draft view and spare cleanup) run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
                     crate::tray::actions::note_shown(window.app_handle(), &label, false);

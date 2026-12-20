@@ -4,4 +4,8 @@ import type { DraftAddress } from "./DraftAddress";
 /**
  * `drafts:quit-held` — the main window: the quit waits on these drafts, whose final write failed.
  */
-export type QuitHeld = { drafts: Array<DraftAddress>, };
+export type QuitHeld = { 
+/**
+ * This hold — [Cancel] names it, so it cannot end a later one.
+ */
+hold: number, drafts: Array<DraftAddress>, };

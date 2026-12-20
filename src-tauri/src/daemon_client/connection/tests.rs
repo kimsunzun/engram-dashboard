@@ -2979,6 +2979,73 @@ async fn a_pending_fire_and_forget_of_a_lost_connection_does_not_hold_back_the_n
     assert!(pending(&h.link().gate).is_empty());
 }
 
+// ADR-0525 decision 2: a round trip bound to a connection is refused, with nothing written, once another connection is the
+//   live one; the opened generation tells the two apart even when the status watch shows no gap.
+#[tokio::test]
+async fn a_round_trip_bound_to_a_replaced_connection_is_refused_before_anything_is_written() {
+    let h = Harness::new(live());
+    let old = h.connected().await;
+    wait_for("opened", || published(h.link()).is_some()).await;
+    let first = h.client.opened_generation().expect("opened");
+    let rid = RequestId::new();
+    let bound = {
+        let client = h.client.clone();
+        tokio::spawn(async move {
+            client
+                .send_command_on(AgentCommand::ListAgents { request_id: rid }, None)
+                .await
+        })
+    };
+    assert_eq!(h.labels(&old, 1).await, ["list"]);
+    old.push(text(&AgentEvent::Ack { request_id: rid }));
+    let (on, _) = joined("the bound round trip", bound)
+        .await
+        .expect("answered");
+    assert_eq!(on, first, "it answers the connection it went out on");
+
+    old.close();
+    wait_for("Reconnecting", || {
+        h.client.state() == ConnectionState::Reconnecting
+    })
+    .await;
+    h.advance_until("the redial", || h.net.open_endpoints() > 0)
+        .await;
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("opened again", || published(h.link()).is_some()).await;
+    let second = h.client.opened_generation().expect("opened");
+    assert_ne!(second, first);
+
+    let refused = h
+        .client
+        .send_command_on(
+            AgentCommand::ListAgents {
+                request_id: RequestId::new(),
+            },
+            Some(first),
+        )
+        .await;
+    assert!(matches!(refused, Err(PinnedFailure::LinkChanged)));
+    let rid = RequestId::new();
+    let current = {
+        let client = h.client.clone();
+        tokio::spawn(async move {
+            client
+                .send_command_on(AgentCommand::ListAgents { request_id: rid }, Some(second))
+                .await
+        })
+    };
+    assert_eq!(
+        h.labels(&endpoint, 1).await,
+        ["list"],
+        "only the call bound to the live connection went out"
+    );
+    endpoint.push(text(&AgentEvent::Ack { request_id: rid }));
+    assert!(joined("the round trip on the live connection", current)
+        .await
+        .is_ok());
+}
+
 // On an opened connection one caller's fire-and-forget and round trip go out in the order made.
 #[tokio::test]
 async fn a_fire_and_forget_then_a_round_trip_go_out_in_that_order_on_an_opened_connection() {

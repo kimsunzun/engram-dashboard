@@ -74,7 +74,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 
 ## Frontend rules
 
-- Agent · daemon communication passes through a single `agentClient`. Only the state the shell owns (layout · window · settings · restore) uses Tauri invoke/listen directly. `WsTransport` is not used in production (only tests import it).
+- Agent · daemon communication passes through a single `agentClient`. Only the state the shell owns (layout · window · settings · restore · the preset edit drafts — `draft_*` invokes and `preset-draft:updated` · `drafts:*` events, `src-tauri/src/layout/preset_drafts/`, ADR-0525) uses Tauri invoke/listen directly. `WsTransport` is not used in production (only tests import it).
 - The lifetime of subscriptions (callbacks) is owned by `eventBus` through the abstract subscription of `agentClient`, and the side that attaches Tauri `listen` directly owns its own disposer. Do not count the places that attach — find them: `rg "from '@tauri-apps/api/event'" src/`.
 - Subscription effect deps = `[viewId, agentId]` (excluding the incarnation marker — I6). Before subscribing `terminal.reset()`.
 - The hold caps `HELD_MAX_FRAMES` · `HELD_MAX_BYTES` (`src/api/protocolClient.ts`) are set smaller than the daemon ring caps `REPLAY_MAX_EVENTS` · `REPLAY_MAX_BYTES` — if larger, overflow recovery always ends in truncation. On overflow it goes to `startBuffering`. (ADR-0231)

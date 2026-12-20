@@ -129,6 +129,14 @@ struct Opened {
     closes: u64,
 }
 
+/// Why a bound round trip ([`LinkClient::send_command_on`]) ended without an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinnedFailure {
+    /// The live connection is not the one asked for — nothing was written.
+    LinkChanged,
+    Failed(CommandFailure),
+}
+
 /// The callers' and the actor's shared view of the opened connection (module doc). ★A leaf lock★: no other lock is taken while it is held (the registry and the usage lock are read before it); under it only these fields and non-blocking `Peer::notify_in` writes. Log after releasing it.
 #[derive(Default)]
 struct Gate {
@@ -666,26 +674,76 @@ impl LinkClient {
         cmd: AgentCommand,
         on_sent: impl FnOnce() + Send,
     ) -> Result<AgentEvent, CommandFailure> {
+        match self.round_trip(cmd, on_sent, None).await {
+            Ok((_, event)) => Ok(event),
+            Err(PinnedFailure::Failed(failure)) => Err(failure),
+            // Only a bound call is refused this way.
+            Err(PinnedFailure::LinkChanged) => {
+                Err(CommandFailure::Local(UNSENT_ON_DISCONNECT.to_owned()))
+            }
+        }
+    }
+
+    /// [`Self::send_command`] bound to the connection of generation `on` (`None` = the one live now): refused with
+    /// [`PinnedFailure::LinkChanged`] before anything is written when the live connection is another one — a reconnect, maybe to
+    /// another daemon. Answers the generation it went out on, so a caller binds its next request to the same connection.
+    // ADR-0525 decision 2: the daemon-id check and the save it guards go out on one connection.
+    pub(crate) async fn send_command_on(
+        &self,
+        cmd: AgentCommand,
+        on: Option<u64>,
+    ) -> Result<(u64, AgentEvent), PinnedFailure> {
+        self.round_trip(cmd, || (), on)
+            .await
+            .map(|(generation, event)| (generation.0, event))
+    }
+
+    /// The generation of the connection the actor opened; `None` = none is open. It changes on every new connection, also when a
+    /// drop and a reconnect fall between two reads of the status watch.
+    pub(crate) fn opened_generation_now(&self) -> Option<u64> {
+        lock_gate(&self.gate)
+            .opened
+            .map(|opened| opened.generation.0)
+    }
+
+    /// Changes whenever the opened connection changes ([`Self::opened_generation_now`]).
+    pub(crate) fn opened_watch(&self) -> watch::Receiver<()> {
+        self.opened_rx.clone()
+    }
+
+    async fn round_trip(
+        &self,
+        cmd: AgentCommand,
+        on_sent: impl FnOnce() + Send,
+        on: Option<u64>,
+    ) -> Result<(Generation, AgentEvent), PinnedFailure> {
         use CommandFailure::Local;
+        let failed = |text: String| PinnedFailure::Failed(Local(text));
 
         if protocol_state::command_request_id(&cmd).is_none() {
-            return Err(Local(NO_REQUEST_ID.to_owned()));
+            return Err(failed(NO_REQUEST_ID.to_owned()));
         }
         // Read first — a close called before this call must be seen by every check below.
         let closes = self.closes.load(Ordering::SeqCst);
         let Some(peer) = self.registry.get(self.key.peer_id()) else {
-            return Err(Local(NOT_CONNECTED.to_owned()));
+            return Err(failed(NOT_CONNECTED.to_owned()));
         };
-        require_live(peer.peer_state()).map_err(Local)?;
-        let generation = self.opened_generation(&peer, closes).await.map_err(Local)?;
+        require_live(peer.peer_state()).map_err(failed)?;
+        if on.is_some_and(|on| peer.generation().0 != on) {
+            return Err(PinnedFailure::LinkChanged);
+        }
+        let generation = self
+            .opened_generation(&peer, closes)
+            .await
+            .map_err(failed)?;
         if matches!(cmd, AgentCommand::RefreshUsageLimits { .. }) {
             self.write_refresh_subscribe(&peer, generation)
-                .map_err(Local)?;
+                .map_err(failed)?;
         }
         let reply_deadline = reply_deadline_of(&cmd);
         // `request_in` queues the command on its first poll, with no await between this call and that.
         on_sent();
-        match peer.request_in(generation, cmd, reply_deadline).await {
+        let reply = match peer.request_in(generation, cmd, reply_deadline).await {
             Ok(ShellIn::Event(event)) => protocol_state::classify_reply(Ok(event)),
             // `ShellWire::reply_tag` never tags an output frame, so none answers a request.
             Ok(ShellIn::Output(bytes)) => Err(Local(format!(
@@ -693,7 +751,10 @@ impl LinkClient {
                 bytes.len()
             ))),
             Err(e) => Err(Local(request_error_text(&e))),
-        }
+        };
+        reply
+            .map(|event| (generation, event))
+            .map_err(PinnedFailure::Failed)
     }
 
     /// A command without a reply, for the connection live now. Never blocks. Not live, or a close came → dropped (ADR-0195). On the opened connection it is written here under the gate; on a live connection the actor has not opened yet it waits in the gate's pending list (at most [`QUEUED_FIRES_MAX`], then dropped) and the actor writes it when that connection opens; either way ahead of any later round trip of this caller.

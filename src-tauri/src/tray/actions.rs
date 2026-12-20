@@ -480,6 +480,7 @@ pub fn quit_app(app: &AppHandle) {
     let client = app.try_state::<Arc<DaemonClient>>();
     let quit = quit_in_order(
         || crate::commands::preset_drafts::quit_held_by_drafts(app),
+        crate::tray::quit::hold,
         || {
             if let Some(ui) = &ui {
                 ui.mark_exiting();
@@ -501,12 +502,15 @@ struct DraftsHeld;
 // The order of [`quit_app`] before its exit: the final draft writes (a failure holds the quit — nothing after them runs), the exiting flag, then the spawned, unpublished daemon, then the daemon stop.
 // ADR-0443 decision 9: a relaunch's `WM_COPYDATA` (a cross-process sent message) and a queued tray click are dispatched before tao's posted `RequestExit` that `app.exit(0)` sends — a flag set only at `ExitRequested` would let them start a UI build during quit.
 // ADR-0338 decision 10: the drafts are written before the daemon is stopped — the close question's [Save] needs the daemon.
+// A held quit keeps further Quit clicks ignored (`hold_clicks`) until the person answers it or cancels.
 fn quit_in_order(
     drafts_held: impl FnOnce() -> bool,
+    hold_clicks: impl FnOnce(),
     mark_exiting: impl FnOnce(),
     client: Option<&dyn TrayDaemonClient>,
 ) -> Result<Option<StopOutcome>, DraftsHeld> {
     if drafts_held() {
+        hold_clicks();
         return Err(DraftsHeld);
     }
     mark_exiting();
@@ -944,6 +948,7 @@ mod tests {
                 log.borrow_mut().push("drafts".into());
                 false
             },
+            || log.borrow_mut().push("hold".into()),
             || log.borrow_mut().push("exiting".into()),
             Some(&OrderClient(&log)),
         );
@@ -954,21 +959,26 @@ mod tests {
         );
 
         let marked = Cell::new(false);
-        assert_eq!(quit_in_order(|| false, || marked.set(true), None), Ok(None));
+        assert_eq!(
+            quit_in_order(|| false, || (), || marked.set(true), None),
+            Ok(None)
+        );
         assert!(marked.get(), "set even with no client");
     }
 
-    // ADR-0338 decision 10: a failed final draft write holds the quit before the exiting flag and the daemon stop.
+    // ADR-0338 decision 10: a failed final draft write holds the quit before the exiting flag and the daemon stop, and holds
+    //   tray Quit clicks until it is answered.
     #[test]
-    fn a_quit_held_by_the_drafts_stops_nothing() {
+    fn a_quit_held_by_the_drafts_holds_the_clicks_and_stops_nothing() {
         let log = RefCell::new(Vec::new());
         let quit = quit_in_order(
             || true,
+            || log.borrow_mut().push("hold".into()),
             || log.borrow_mut().push("exiting".into()),
             Some(&OrderClient(&log)),
         );
         assert_eq!(quit, Err(DraftsHeld));
-        assert!(log.into_inner().is_empty());
+        assert_eq!(log.into_inner(), ["hold"]);
     }
 
     #[test]

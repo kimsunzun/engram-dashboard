@@ -1,6 +1,7 @@
-//! The preset edit drafts — one draft per preset, keyed by (daemon identity = `library.status` `daemon_id`, opaque here; the preset's
-//! virtual path), shared by every library view of that preset in every window. The shell owns it and views render it; the shell
-//! performs every save over its own daemon connection.
+//! The preset edit drafts — one draft per preset, keyed by (daemon identity = `library.status` `daemon_id`, opaque here; the
+//! preset's virtual path by platform path identity — `path_key`, so two spellings of one preset are one draft, the first spelling
+//! kept for display), shared by every library view of that preset in every window. The shell owns it and views render it; the
+//! shell performs every save over its own daemon connection.
 //!
 //! ## Rules (invariants)
 //! - **One writer:** this store. Each command is one step under the store lock; a save holds no lock while it waits for the
@@ -9,20 +10,30 @@
 //!   files after a restart), `current` · `baseline` (JSON objects in the `preset.save` wire shape the view built; absent = not
 //!   loaded), `base_rev` (the file `rev` the baseline came from), `baseline_at` (the `rev` at which the baseline last changed),
 //!   `baseline_unknown` (a save got no answer), `saving`. `dirty` = `current` ≠ `baseline` by JSON equality.
+//! - **Admission:** a draft's top-level fields are lists (arrays) and never one of `preset.save`'s other argument names
+//!   ([`RESERVED_FIELDS`]); sizes are capped; restored files go through the same checks.
 //! - **The shell knows no list name** — only that an object item carries its library path in `path` (`rewrite`).
-//! - **Views** are counted per (window, key) from `open` / `close`; a window's destroy drops its counts; a clean entry with no
-//!   view goes. A command naming a key the store no longer holds is refused [`DRAFT_GONE`] — the view opens it again.
+//! - **Views** are counted per (window, key) from `open` / `close`; a window's destroy drops its counts. **An entry that is
+//!   clean, has no view and is not saving goes** — checked after every command that can make it so. A command naming a key the
+//!   store no longer holds is refused [`DRAFT_GONE`] — the view opens it again.
 //! - **Who hears what:** `updated` (the whole entry) to each window holding a view of the key — to the window of the view that
 //!   sent the change only when it holds a second view of it; a structural rewrite's notice (with its `map`) to every window
 //!   holding a view of any draft of that daemon. `changed` to every window whenever `dirty` or `saving` changes, on forget and on
 //!   a re-key (old and new key).
+//! - **A save goes out on one daemon connection:** the daemon-id check, the check read of a viewless draft and `preset.save` are
+//!   bound to the connection generation the id was read on; a reconnect between them refuses the save before anything is sent.
 //! - **Persistence:** a dirty entry is written about [`CHECKPOINT_DELAY`] after its last change, at most
-//!   [`CHECKPOINT_MAX_INTERVAL`] after its first unwritten change, and at quit; its file goes when it turns clean. A failed write
-//!   keeps the draft, is tried again at the next change or after the maximum interval, and raises `unwritten` until a write
-//!   succeeds. A daemon's files are read when its id is first asked for; another daemon's stay on disk unshown.
-//! - **Quit** (tray) writes every pending draft before the daemon is stopped; a dirty draft that could not be written holds the
-//!   quit until the person answers for it in the main window ([`PresetDrafts::hold_quit`]): once every held draft is clean or
-//!   gone the quit goes on by itself (writing again first); [Cancel] ends the hold without it.
+//!   [`CHECKPOINT_MAX_INTERVAL`] after its first unwritten change, and at quit; its file goes when it turns clean. **A draft's
+//!   earlier file (from before a re-key, or found under an old name) is removed only once its own file holds its `rev` or it is
+//!   clean.** A failed write keeps the draft and is tried again at the next change or after the maximum interval; `unwritten` is
+//!   derived from the dirty drafts whose last write failed. A daemon's files are read when its id is first asked for — again on
+//!   the next command while the folder or a file cannot be read, and until then that daemon's drafts are not written; a file that
+//!   cannot be read or admitted is never written over or removed. Another daemon's files stay on disk unshown.
+//! - **Quit** (tray) writes every pending draft before the daemon is stopped, again (bounded) for a draft that changed while it
+//!   wrote, and then closes the store to further changes; a dirty draft still not on disk holds the quit until the person
+//!   answers for it in the main window ([`PresetDrafts::hold_quit`]). Each hold has an id: once every held draft is clean or gone
+//!   the quit goes on by itself (writing again first), and [Cancel] ends only the hold it names.
+//! - The invokes answer [`DraftRefusal`], not the bus's `CommandError` — they are screen only, never bus commands.
 //! - Undo is not here — each editor keeps its own (ui-rules R6). The LLM cannot reach a person's draft (G52 — invoke-only).
 // ADR-0522 · ADR-0525 · ADR-0338 decisions 2 · 7 · 8 · 10
 
@@ -37,6 +48,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
+use engram_dashboard_platform::fs::PathKey;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -52,15 +64,30 @@ use rewrite::{key as path_key, rewrite_lists, within};
 pub const CHECKPOINT_DELAY: Duration = Duration::from_millis(1000);
 /// During continuous editing a draft is still written at least this often; also the retry pause after a failed write.
 pub const CHECKPOINT_MAX_INTERVAL: Duration = Duration::from_secs(5);
-/// The largest `current` a view may write, serialized — far above a real preset's lists, and under the file cap.
+/// The largest list object a view may send, serialized — far above a real preset's lists, and under the file cap.
 const MAX_LISTS_BYTES: usize = 1024 * 1024;
+const MAX_LIST_FIELDS: usize = 32;
+const MAX_LIST_ITEMS: usize = 4096;
 const MAX_DAEMON_ID_CHARS: usize = 256;
+const MAX_FILE_REV_CHARS: usize = 256;
+/// Paths per argument of a structural reply (`mapping` · `removed` · `written` · `trashed`).
+const MAX_MAP_PATHS: usize = 65_536;
+/// A restored `rev` above this is not ours — keeps the counter far from overflow and exact as a webview number.
+const MAX_REV: u64 = 1 << 52;
+/// The quit's final writes run at most this often for drafts that changed while they wrote.
+const QUIT_WRITE_ROUNDS: usize = 3;
+/// `preset.save`'s argument names that are not lists — never a draft field.
+const RESERVED_FIELDS: [&str; 3] = ["path", "base_rev", "root_generation"];
+/// `DiskState::written` of a file whose content is not known (revs start at 1).
+const UNKNOWN_FILE: u64 = 0;
 
 /// The key is no longer held (forgotten or moved by another window) — open it again.
 pub const DRAFT_GONE: &str = "draft-gone";
 pub const INVALID_ARGUMENT: &str = "invalid-argument";
 /// A write before the view's first refresh loaded the entry.
 pub const NOT_LOADED: &str = "not-loaded";
+/// The app is quitting: its drafts are on disk and take no more changes.
+pub const QUITTING: &str = "quitting";
 
 // ── Wire shapes ───────────────────────────────────────────────────────────────────────────────
 
@@ -107,10 +134,10 @@ pub struct DraftSnapshot {
 
 impl DraftSnapshot {
     /// A key with no entry — what a displaced view is told when nothing replaced it.
-    fn none(key: &Key) -> Self {
+    fn none(daemon_id: &str, path: &str) -> Self {
         DraftSnapshot {
-            daemon_id: key.0.clone(),
-            path: key.1.clone(),
+            daemon_id: daemon_id.to_owned(),
+            path: path.to_owned(),
             rev: 0,
             current: None,
             baseline: None,
@@ -163,7 +190,7 @@ pub struct DraftsChanged {
     pub saving: bool,
 }
 
-/// `drafts:unwritten` — every window: drafts could not be written to disk (⚠ on "N unsaved"), until a write succeeds.
+/// `drafts:unwritten` — every window: some dirty draft's last write failed (⚠ on "N unsaved"); `false` once none is left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 pub struct DraftsUnwritten {
@@ -181,6 +208,9 @@ pub struct DraftAddress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 pub struct QuitHeld {
+    /// This hold — [Cancel] names it, so it cannot end a later one.
+    #[ts(type = "number")]
+    pub hold: u64,
     pub drafts: Vec<DraftAddress>,
 }
 
@@ -217,6 +247,8 @@ pub enum SaveOutcome {
     DaemonChanged { connected: String },
     /// The connected daemon's id could not be read.
     DaemonUnknown { message: String },
+    /// The daemon connection changed during the save — nothing was sent; save again.
+    LinkChanged,
     /// A draft with no view whose file changed since its baseline — open it to save.
     ChangedMeanwhile { file_rev: String },
     /// The check read of a draft with no view failed.
@@ -269,7 +301,7 @@ pub struct DraftListRow {
 #[ts(export)]
 pub struct DraftList {
     pub drafts: Vec<DraftListRow>,
-    /// Drafts could not be written to disk (the last write failed).
+    /// Drafts could not be written to disk — a dirty draft whose last write failed or could not be tried.
     pub unwritten: bool,
 }
 
@@ -285,6 +317,8 @@ pub enum DaemonFailure {
     },
     /// No answer (not sent, timeout, link loss, an answer that could not be read) — a write may have happened.
     NoAnswer(String),
+    /// The connection the request was bound to is no longer the live one — nothing was sent.
+    LinkChanged,
 }
 
 impl DaemonFailure {
@@ -292,22 +326,28 @@ impl DaemonFailure {
         match self {
             DaemonFailure::Refused { code, message, .. } => format!("{code}: {message}"),
             DaemonFailure::NoAnswer(why) => why.clone(),
+            DaemonFailure::LinkChanged => "the daemon connection changed".to_owned(),
         }
     }
 }
 
-/// The daemon requests of the store — ADR-0012 seam (production = the shell's daemon connection, tests = a fake).
+/// The daemon requests of the store — ADR-0012 seam (production = the shell's daemon connection, tests = a fake). `link` = the
+/// connection generation a request is bound to: it is refused ([`DaemonFailure::LinkChanged`]) unless that connection is the live one.
 pub trait DraftDaemon: Send + Sync {
-    /// The connected daemon's `library.status` `daemon_id`.
-    fn daemon_id(&self) -> BoxFuture<'_, Result<String, DaemonFailure>>;
+    /// The connected daemon's `library.status` `daemon_id`, and the generation of the connection it was read on.
+    fn daemon_id(&self) -> BoxFuture<'_, Result<(u64, String), DaemonFailure>>;
     /// `preset.get {path}` — its answer.
     fn preset_get<'a>(
         &'a self,
+        link: u64,
         path: &'a str,
     ) -> BoxFuture<'a, Result<Map<String, Value>, DaemonFailure>>;
     /// `preset.save` with `args` — the answered `rev`.
-    fn preset_save(&self, args: Map<String, Value>)
-        -> BoxFuture<'_, Result<String, DaemonFailure>>;
+    fn preset_save(
+        &self,
+        link: u64,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'_, Result<String, DaemonFailure>>;
 }
 
 /// Where the store's notices go, and the held quit's release — ADR-0012 seam (production = Tauri events and the tray quit, tests
@@ -317,16 +357,25 @@ pub trait DraftEvents: Send + Sync {
     fn changed(&self, change: &DraftsChanged);
     fn unwritten(&self, notice: &DraftsUnwritten);
     fn quit_held(&self, held: &QuitHeld);
-    /// Every draft the quit was held for is answered (saved, reverted or gone) — the quit goes on, writing again first.
-    fn quit_unblocked(&self);
+    /// Every draft of hold `hold` is answered (saved, reverted or gone) — the quit goes on unless [Cancel] names this hold first
+    /// ([`PresetDrafts::take_resume`]).
+    fn quit_unblocked(&self, hold: u64);
 }
 
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 // ── The store ─────────────────────────────────────────────────────────────────────────────────
 
-/// (daemon id, preset path).
-type Key = (String, String);
+/// (daemon id, the preset path's platform identity).
+type Key = (String, PathKey);
+
+fn key_for(daemon_id: &str, path: &str) -> Key {
+    (daemon_id.to_owned(), path_key(path))
+}
+
+fn name_of(key: &Key) -> String {
+    file_name(&key.0, &key.1.as_os_str().to_string_lossy())
+}
 
 struct Lists {
     current: Map<String, Value>,
@@ -335,8 +384,13 @@ struct Lists {
 
 #[derive(Default)]
 struct DiskState {
-    /// The `rev` the file on disk holds; `Some(0)` = a file of unknown content; `None` = no file.
+    /// The `rev` its own file holds; [`UNKNOWN_FILE`] = a file of unknown content; `None` = no file.
     written: Option<u64>,
+    /// Earlier files of this draft (from before a re-key, or found under an old name) — kept until its own file holds its `rev`
+    /// or it is clean.
+    superseded: Vec<String>,
+    /// Its last write failed or could not be tried — `unwritten` is derived from these.
+    failed: bool,
     first_pending: Option<Instant>,
     due: Option<Instant>,
 }
@@ -344,6 +398,8 @@ struct DiskState {
 struct Entry {
     /// Stable across re-keys — a save finds its entry again by it.
     id: u64,
+    /// The spelling shown — the first one opened, or the one a structural rewrite gave.
+    path: String,
     rev: u64,
     lists: Option<Lists>,
     base_rev: Option<String>,
@@ -373,10 +429,14 @@ impl Entry {
         (self.dirty(), self.saving)
     }
 
-    fn snapshot(&self, key: &Key) -> DraftSnapshot {
+    fn idle(&self) -> bool {
+        self.view_count() == 0 && !self.dirty() && !self.saving
+    }
+
+    fn snapshot(&self, daemon_id: &str) -> DraftSnapshot {
         DraftSnapshot {
-            daemon_id: key.0.clone(),
-            path: key.1.clone(),
+            daemon_id: daemon_id.to_owned(),
+            path: self.path.clone(),
             rev: self.rev,
             current: self.lists.as_ref().map(|lists| lists.current.clone()),
             baseline: self.lists.as_ref().map(|lists| lists.baseline.clone()),
@@ -387,12 +447,12 @@ impl Entry {
         }
     }
 
-    fn file(&self, key: &Key) -> Option<DraftFile> {
+    fn file(&self, daemon_id: &str) -> Option<DraftFile> {
         let lists = self.lists.as_ref()?;
         Some(DraftFile {
             version: 1,
-            daemon_id: key.0.clone(),
-            path: key.1.clone(),
+            daemon_id: daemon_id.to_owned(),
+            path: self.path.clone(),
             rev: self.rev,
             current: lists.current.clone(),
             baseline: lists.baseline.clone(),
@@ -401,13 +461,16 @@ impl Entry {
         })
     }
 
-    /// The disk does not hold what it should: a dirty entry's `rev`, or no file for a clean one.
-    fn disk_pending(&self) -> bool {
-        if self.dirty() {
-            self.disk.written != Some(self.rev)
-        } else {
-            self.disk.written.is_some()
-        }
+    /// Its own file holds what a restart needs: its `rev` when dirty.
+    fn durable(&self) -> bool {
+        !self.dirty() || self.disk.written == Some(self.rev)
+    }
+
+    /// The disk does not hold what it should: a dirty entry's `rev`, no file for a clean one, no earlier file left over.
+    fn needs_disk(&self) -> bool {
+        !self.durable()
+            || (!self.dirty() && self.disk.written.is_some())
+            || !self.disk.superseded.is_empty()
     }
 
     /// `rev` := `rev` after a change at `now`, and the checkpoint rescheduled.
@@ -417,7 +480,7 @@ impl Entry {
     }
 
     fn schedule(&mut self, now: Instant) {
-        if !self.disk_pending() {
+        if !self.needs_disk() {
             self.disk.first_pending = None;
             self.disk.due = None;
             return;
@@ -425,30 +488,59 @@ impl Entry {
         let first = *self.disk.first_pending.get_or_insert(now);
         self.disk.due = Some((now + CHECKPOINT_DELAY).min(first + CHECKPOINT_MAX_INTERVAL));
     }
+
+    /// After a file operation: scheduled when the disk still lags and nothing is due yet, cleared when it does not.
+    fn ensure_scheduled(&mut self, now: Instant) {
+        if !self.needs_disk() || self.disk.due.is_none() {
+            self.schedule(now);
+        }
+    }
+
+    fn retry_later(&mut self, now: Instant) {
+        self.disk.first_pending = Some(now);
+        self.disk.due = Some(now + CHECKPOINT_MAX_INTERVAL);
+    }
 }
 
 #[derive(Default)]
 struct Connected {
     /// Raised on every link change, so a read answered for an older link is not kept.
     epoch: u64,
-    id: Option<String>,
+    /// The connected daemon's id and the connection generation it was read on.
+    id: Option<(u64, String)>,
+}
+
+#[derive(Default)]
+struct QuitState {
+    held: Option<QuitHeld>,
+    /// The hold whose drafts were all answered — its quit is posted and goes on unless [Cancel] names it first.
+    resuming: Option<u64>,
+    /// The final writes passed: the store takes no more changes.
+    closing: bool,
 }
 
 #[derive(Default)]
 struct Drafts {
     entries: BTreeMap<Key, Entry>,
-    /// The daemons whose files were read.
+    /// The daemons whose files were all read.
     read_daemons: BTreeSet<String>,
+    /// The files already looked at (restored, protected or no draft).
+    looked_at: BTreeSet<String>,
+    /// Files that could not be read or admitted — never written over or removed.
+    protected: BTreeSet<String>,
     last_rev: u64,
     last_id: u64,
     last_op: u64,
+    last_hold: u64,
     connected: Connected,
-    /// Files no entry holds any more (forgotten, moved, read clean) — removed at the next checkpoint.
+    /// Files no draft needs any more (forgotten, displaced, retired, read clean) — removed at the next checkpoint.
     orphans: BTreeSet<String>,
     orphans_due: Option<Instant>,
-    unwritten: bool,
+    /// The `unwritten` value last told.
+    unwritten_told: bool,
     removal_failing: bool,
-    quit_held: Option<QuitHeld>,
+    restore_failing: bool,
+    quit: QuitState,
 }
 
 fn bump(counter: &mut u64) -> u64 {
@@ -457,13 +549,14 @@ fn bump(counter: &mut u64) -> u64 {
 }
 
 impl Drafts {
-    fn new_entry(&mut self, key: &Key) -> Entry {
+    fn new_entry(&mut self, key: &Key, path: &str) -> Entry {
         let id = bump(&mut self.last_id);
         let rev = bump(&mut self.last_rev);
         // A file left by an earlier entry of this key (forgotten, not yet removed) is now this entry's.
-        let written = self.orphans.remove(&file_name(&key.0, &key.1)).then_some(0);
+        let written = self.orphans.remove(&name_of(key)).then_some(UNKNOWN_FILE);
         Entry {
             id,
+            path: path.to_owned(),
             rev,
             lists: None,
             base_rev: None,
@@ -475,8 +568,7 @@ impl Drafts {
             views: BTreeMap::new(),
             disk: DiskState {
                 written,
-                first_pending: None,
-                due: None,
+                ..DiskState::default()
             },
         }
     }
@@ -488,11 +580,33 @@ impl Drafts {
             .map(|(key, _)| key.clone())
     }
 
-    /// The file of a removed or moved entry goes at the next checkpoint.
-    fn orphan(&mut self, key: &Key, entry: &Entry, now: Instant) {
+    fn orphan_name(&mut self, name: String, now: Instant) {
+        self.orphans.insert(name);
+        self.orphans_due = Some(self.orphans_due.map_or(now, |due| due.min(now)));
+    }
+
+    /// A removed entry's files go at the next checkpoint — the draft is gone or clean, so none of them is needed.
+    fn drop_files(&mut self, key: &Key, entry: Entry, now: Instant) {
         if entry.disk.written.is_some() {
-            self.orphans.insert(file_name(&key.0, &key.1));
-            self.orphans_due = Some(self.orphans_due.map_or(now, |due| due.min(now)));
+            self.orphan_name(name_of(key), now);
+        }
+        for name in entry.disk.superseded {
+            self.orphan_name(name, now);
+        }
+    }
+
+    /// Removes every entry that is clean, has no view and is not saving.
+    // ADR-0525: a clean draft with no view is no draft — it must not linger for later structural work.
+    fn retire_idle(&mut self, now: Instant) {
+        let idle: Vec<Key> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.idle())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in idle {
+            let entry = self.entries.remove(&key).expect("listed above");
+            self.drop_files(&key, entry, now);
         }
     }
 
@@ -501,17 +615,23 @@ impl Drafts {
         let holder = self
             .entries
             .iter_mut()
-            .find(|(key, _)| file_name(&key.0, &key.1) == name);
+            .find(|(key, _)| name_of(key) == name);
         match holder {
             Some((_, entry)) => {
-                entry.disk.written = Some(0);
+                entry.disk.written = Some(UNKNOWN_FILE);
                 entry.schedule(now);
             }
-            None => {
-                self.orphans.insert(name);
-                self.orphans_due = Some(self.orphans_due.map_or(now, |due| due.min(now)));
-            }
+            None => self.orphan_name(name, now),
         }
+    }
+
+    /// The names a draft may not write: unreadable files and other drafts' earlier files.
+    fn held_names(&self) -> BTreeSet<String> {
+        self.entries
+            .values()
+            .flat_map(|entry| entry.disk.superseded.iter().cloned())
+            .chain(self.protected.iter().cloned())
+            .collect()
     }
 
     fn daemon_keys(&self, daemon_id: &str) -> Vec<Key> {
@@ -521,18 +641,44 @@ impl Drafts {
             .cloned()
             .collect()
     }
+
+    /// The dirty drafts whose own file does not hold their `rev`.
+    fn unsettled(&self) -> Vec<(DraftAddress, bool)> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| !entry.durable())
+            .map(|(key, entry)| {
+                (
+                    DraftAddress {
+                        daemon_id: key.0.clone(),
+                        path: entry.path.clone(),
+                    },
+                    entry.disk.failed,
+                )
+            })
+            .collect()
+    }
+
+    fn refuse_if_closing(&self) -> Result<(), DraftRefusal> {
+        if self.quit.closing {
+            return Err(refused(
+                QUITTING,
+                "the app is quitting — drafts take no more changes",
+            ));
+        }
+        Ok(())
+    }
 }
 
 enum Emit {
     Updated(Vec<String>, DraftNotice),
     Changed(DraftsChanged),
-    Unwritten(bool),
 }
 
-fn changed_event(key: &Key, (dirty, saving): (bool, bool)) -> Emit {
+fn changed_event(daemon_id: &str, path: &str, (dirty, saving): (bool, bool)) -> Emit {
     Emit::Changed(DraftsChanged {
-        daemon_id: key.0.clone(),
-        path: key.1.clone(),
+        daemon_id: daemon_id.to_owned(),
+        path: path.to_owned(),
         dirty,
         saving,
     })
@@ -541,7 +687,7 @@ fn changed_event(key: &Key, (dirty, saving): (bool, bool)) -> Emit {
 /// `drafts:changed` when `dirty` or `saving` moved from `before`.
 fn note_state(key: &Key, before: (bool, bool), entry: &Entry, out: &mut Vec<Emit>) {
     if entry.state() != before {
-        out.push(changed_event(key, entry.state()));
+        out.push(changed_event(&key.0, &entry.path, entry.state()));
     }
 }
 
@@ -557,7 +703,7 @@ fn mirror(key: &Key, entry: &Entry, sender: Option<&str>, out: &mut Vec<Emit>) {
         out.push(Emit::Updated(
             windows,
             DraftNotice {
-                entry: entry.snapshot(key),
+                entry: entry.snapshot(&key.0),
                 map: None,
             },
         ));
@@ -566,12 +712,20 @@ fn mirror(key: &Key, entry: &Entry, sender: Option<&str>, out: &mut Vec<Emit>) {
 
 /// One checkpoint file operation, decided under the lock and done outside it.
 struct Job {
-    id: u64,
-    key: Key,
+    /// `None` = an orphan.
+    id: Option<u64>,
     name: String,
     rev: u64,
-    /// `None` = remove the file (the entry turned clean).
-    bytes: Option<Vec<u8>>,
+    kind: JobKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    Write,
+    /// The entry's own file — it is clean.
+    RemoveOwn,
+    RemoveSuperseded,
+    RemoveOrphan,
 }
 
 pub struct PresetDrafts {
@@ -585,6 +739,8 @@ pub struct PresetDrafts {
     /// Wakes the checkpoint loop after a change.
     wake: tokio::sync::Notify,
 }
+
+// ── Admission ─────────────────────────────────────────────────────────────────────────────────
 
 fn check_daemon_id(daemon_id: &str) -> Result<String, DraftRefusal> {
     let id = daemon_id.trim();
@@ -611,22 +767,80 @@ fn check_path(field: &str, path: &str) -> Result<String, DraftRefusal> {
 }
 
 fn check_paths(field: &str, paths: &[String]) -> Result<Vec<String>, DraftRefusal> {
+    if paths.len() > MAX_MAP_PATHS {
+        return Err(refused(
+            INVALID_ARGUMENT,
+            format!("{field} holds more than {MAX_MAP_PATHS} paths"),
+        ));
+    }
     paths.iter().map(|path| check_path(field, path)).collect()
 }
 
-fn key_of(daemon_id: &str, path: &str) -> Result<Key, DraftRefusal> {
-    Ok((check_daemon_id(daemon_id)?, check_path("path", path)?))
-}
-
-fn check_size(current: &Map<String, Value>) -> Result<(), DraftRefusal> {
-    let bytes = serde_json::to_vec(current).map_or(usize::MAX, |bytes| bytes.len());
-    if bytes > MAX_LISTS_BYTES {
+fn check_rev(field: &str, rev: &str) -> Result<(), DraftRefusal> {
+    if rev.chars().count() > MAX_FILE_REV_CHARS || rev.chars().any(char::is_control) {
         return Err(refused(
             INVALID_ARGUMENT,
-            format!("current is {bytes} bytes — the limit is {MAX_LISTS_BYTES}"),
+            format!("{field} must be a file rev"),
         ));
     }
     Ok(())
+}
+
+/// What a key's address is: (daemon id, path as spelled).
+fn address(daemon_id: &str, path: &str) -> Result<(String, String), DraftRefusal> {
+    Ok((check_daemon_id(daemon_id)?, check_path("path", path)?))
+}
+
+/// A list object: lists only (arrays of strings or objects whose `path` is a string), none named as a `preset.save` argument,
+/// sizes capped.
+// The shell knows no list name (ADR-0270 · TRD M93); refusing the non-list argument names keeps a draft from steering the save.
+fn admit_lists(field: &str, lists: &Map<String, Value>) -> Result<(), DraftRefusal> {
+    let invalid = |why: String| Err(refused(INVALID_ARGUMENT, format!("{field}: {why}")));
+    if lists.len() > MAX_LIST_FIELDS {
+        return invalid(format!("more than {MAX_LIST_FIELDS} fields"));
+    }
+    for (name, value) in lists {
+        if RESERVED_FIELDS.contains(&name.as_str()) {
+            return invalid(format!("{name:?} is not a list"));
+        }
+        let Value::Array(items) = value else {
+            return invalid(format!("{name:?} is not a list"));
+        };
+        if items.len() > MAX_LIST_ITEMS {
+            return invalid(format!("{name:?} holds more than {MAX_LIST_ITEMS} items"));
+        }
+        let well_formed = items.iter().all(|item| match item {
+            Value::String(_) => true,
+            Value::Object(fields) => fields.get("path").is_none_or(Value::is_string),
+            _ => false,
+        });
+        if !well_formed {
+            return invalid(format!(
+                "{name:?} holds an item that is neither a string nor an object with a string path"
+            ));
+        }
+    }
+    let bytes = serde_json::to_vec(lists).map_or(usize::MAX, |bytes| bytes.len());
+    if bytes > MAX_LISTS_BYTES {
+        return invalid(format!("{bytes} bytes — the limit is {MAX_LISTS_BYTES}"));
+    }
+    Ok(())
+}
+
+/// A restored file passes the same checks as the invokes; its `rev` is capped.
+fn admit_file(draft: &DraftFile) -> Result<String, String> {
+    let reason = |refusal: DraftRefusal| refusal.message;
+    check_daemon_id(&draft.daemon_id).map_err(reason)?;
+    let path = check_path("path", &draft.path).map_err(reason)?;
+    admit_lists("current", &draft.current).map_err(reason)?;
+    admit_lists("baseline", &draft.baseline).map_err(reason)?;
+    if let Some(rev) = &draft.base_rev {
+        check_rev("base_rev", rev).map_err(reason)?;
+    }
+    if draft.rev == 0 || draft.rev > MAX_REV {
+        return Err(format!("rev {} is out of range", draft.rev));
+    }
+    Ok(path)
 }
 
 impl PresetDrafts {
@@ -651,39 +865,35 @@ impl PresetDrafts {
         (self.clock)()
     }
 
+    /// Sends the notices a command collected, the derived `unwritten` when it moved, and a held quit's release when its drafts
+    /// are all answered.
     fn emit(&self, out: Vec<Emit>) {
         for emit in out {
             match emit {
                 Emit::Updated(windows, notice) => self.events.updated(&windows, &notice),
                 Emit::Changed(change) => self.events.changed(&change),
-                Emit::Unwritten(failed) => self.events.unwritten(&DraftsUnwritten { failed }),
             }
         }
-        self.wake.notify_one();
-        if self.answered_quit() {
-            self.events.quit_unblocked();
-        }
-    }
-
-    /// The held quit's drafts are all clean or gone: the hold ends here, once.
-    // ADR-0451: no page resumes a quit — the person's answers ([Save] · [Don't save]) end the hold through the store itself.
-    fn answered_quit(&self) -> bool {
-        let mut s = sync::lock(&self.state);
-        let Some(held) = &s.quit_held else {
-            return false;
+        let (unwritten, resume) = {
+            let mut s = sync::lock(&self.state);
+            let unwritten = s
+                .entries
+                .values()
+                .any(|entry| entry.dirty() && entry.disk.failed);
+            let told = (unwritten != s.unwritten_told).then_some(unwritten);
+            s.unwritten_told = unwritten;
+            (told, answered_quit(&mut s))
         };
-        let answered = held.drafts.iter().all(|draft| {
-            s.entries
-                .get(&(draft.daemon_id.clone(), draft.path.clone()))
-                .is_none_or(|entry| !entry.dirty())
-        });
-        if answered {
-            s.quit_held = None;
+        if let Some(failed) = unwritten {
+            self.events.unwritten(&DraftsUnwritten { failed });
         }
-        answered
+        if let Some(hold) = resume {
+            self.events.quit_unblocked(hold);
+        }
+        self.wake.notify_one();
     }
 
-    /// Reads `daemon_id`'s draft files once, the first time that id is asked for.
+    /// Reads `daemon_id`'s draft files — once they all read; again on the next command while the folder or a file cannot be read.
     fn read_files(&self, daemon_id: &str) {
         if sync::lock(&self.state).read_daemons.contains(daemon_id) {
             return;
@@ -695,48 +905,73 @@ impl PresetDrafts {
         let files = match self.disk.read_all() {
             Ok(files) => files,
             Err(e) => {
-                tracing::warn!("draft folder unreadable; no drafts restored: {e}");
-                Vec::new()
+                let mut s = sync::lock(&self.state);
+                if !s.restore_failing {
+                    tracing::warn!("draft folder unreadable; drafts not restored yet: {e}");
+                    s.restore_failing = true;
+                }
+                return;
             }
         };
         let now = self.now();
         let mut out = Vec::new();
         {
             let mut s = sync::lock(&self.state);
-            s.read_daemons.insert(daemon_id.to_owned());
+            let mut complete = true;
             for (name, text) in files {
-                let read = text
-                    .map_err(|e| e.to_string())
-                    .and_then(|text| disk::decode(&text));
-                let draft = match read {
+                if s.looked_at.contains(&name) {
+                    continue;
+                }
+                let text = match text {
+                    Ok(text) => text,
+                    Err(e) => {
+                        // Not knowing whose it is, it holds every daemon's restore and is kept from being written over.
+                        complete = false;
+                        if !s.restore_failing {
+                            tracing::warn!(file = %name, "draft file unreadable; tried again later: {e}");
+                        }
+                        s.protected.insert(name);
+                        continue;
+                    }
+                };
+                let draft = match disk::decode(&text) {
                     Ok(draft) => draft,
                     Err(e) => {
                         tracing::warn!(file = %name, "draft file unusable; left as it is: {e}");
+                        s.protected.insert(name.clone());
+                        s.looked_at.insert(name);
                         continue;
                     }
                 };
                 if draft.daemon_id != daemon_id {
                     continue;
                 }
-                s.last_rev = s.last_rev.max(draft.rev);
-                let key = (draft.daemon_id, draft.path);
-                // A second file of one key (one of them under an old name) is left as it is.
+                s.looked_at.insert(name.clone());
+                let path = match admit_file(&draft) {
+                    Ok(path) => path,
+                    Err(e) => {
+                        tracing::warn!(file = %name, "draft file not admitted; left as it is: {e}");
+                        s.protected.insert(name);
+                        continue;
+                    }
+                };
+                s.protected.remove(&name);
+                let key = key_for(daemon_id, &path);
+                let proper = name_of(&key) == name;
+                // A draft made while this file could not be read: the file is kept, and that draft does not write over it.
                 if s.entries.contains_key(&key) {
+                    s.protected.insert(name);
                     continue;
                 }
+                s.last_rev = s.last_rev.max(draft.rev);
                 if draft.current == draft.baseline {
-                    s.orphans.insert(name);
-                    s.orphans_due = Some(now);
+                    s.orphan_name(name, now);
                     continue;
-                }
-                let proper = file_name(&key.0, &key.1) == name;
-                if !proper {
-                    s.orphans.insert(name);
-                    s.orphans_due = Some(now);
                 }
                 let id = bump(&mut s.last_id);
                 let mut entry = Entry {
                     id,
+                    path,
                     rev: draft.rev,
                     lists: Some(Lists {
                         current: draft.current,
@@ -751,13 +986,20 @@ impl PresetDrafts {
                     views: BTreeMap::new(),
                     disk: DiskState {
                         written: proper.then_some(draft.rev),
-                        first_pending: None,
-                        due: None,
+                        // Under an old name: it stays until the draft's own file is written.
+                        superseded: if proper { Vec::new() } else { vec![name] },
+                        ..DiskState::default()
                     },
                 };
                 entry.schedule(now);
-                out.push(changed_event(&key, entry.state()));
+                out.push(changed_event(daemon_id, &entry.path, entry.state()));
                 s.entries.insert(key, entry);
+            }
+            if complete {
+                s.read_daemons.insert(daemon_id.to_owned());
+                s.restore_failing = false;
+            } else {
+                s.restore_failing = true;
             }
         }
         self.emit(out);
@@ -770,16 +1012,17 @@ impl PresetDrafts {
         daemon_id: &str,
         path: &str,
     ) -> Result<DraftSnapshot, DraftRefusal> {
-        let key = key_of(daemon_id, path)?;
-        self.read_files(&key.0);
+        let (daemon_id, path) = address(daemon_id, path)?;
+        self.read_files(&daemon_id);
+        let key = key_for(&daemon_id, &path);
         let mut s = sync::lock(&self.state);
         if !s.entries.contains_key(&key) {
-            let entry = s.new_entry(&key);
+            let entry = s.new_entry(&key, &path);
             s.entries.insert(key.clone(), entry);
         }
         let entry = s.entries.get_mut(&key).expect("inserted above when absent");
         *entry.views.entry(window.to_owned()).or_insert(0) += 1;
-        Ok(entry.snapshot(&key))
+        Ok(entry.snapshot(&daemon_id))
     }
 
     /// `draft_refresh` — a view read the file (`lists` in the stored shape, `file_rev`) after seeing entry `seen_rev`. The file
@@ -793,17 +1036,20 @@ impl PresetDrafts {
         lists: Map<String, Value>,
         file_rev: String,
     ) -> Result<RefreshAnswer, DraftRefusal> {
-        let key = key_of(daemon_id, path)?;
-        check_size(&lists)?;
-        self.read_files(&key.0);
+        let (daemon_id, path) = address(daemon_id, path)?;
+        admit_lists("lists", &lists)?;
+        check_rev("rev", &file_rev)?;
+        self.read_files(&daemon_id);
+        let key = key_for(&daemon_id, &path);
         let now = self.now();
         let mut out = Vec::new();
         let answer = {
             let mut s = sync::lock(&self.state);
+            s.refuse_if_closing()?;
             let Drafts {
                 entries, last_rev, ..
             } = &mut *s;
-            let entry = entries.get_mut(&key).ok_or_else(|| gone(&key.1))?;
+            let entry = entries.get_mut(&key).ok_or_else(|| gone(&path))?;
             let before = entry.state();
             let mut baseline_changed = false;
             let mut changed = false;
@@ -848,10 +1094,12 @@ impl PresetDrafts {
             }
             note_state(&key, before, entry, &mut out);
             let hint = entry.dirty() && entry.base_rev.as_deref() != Some(file_rev.as_str());
-            RefreshAnswer {
-                entry: entry.snapshot(&key),
+            let answer = RefreshAnswer {
+                entry: entry.snapshot(&daemon_id),
                 hint,
-            }
+            };
+            s.retire_idle(now);
+            answer
         };
         self.emit(out);
         Ok(answer)
@@ -865,22 +1113,24 @@ impl PresetDrafts {
         path: &str,
         current: Map<String, Value>,
     ) -> Result<u64, DraftRefusal> {
-        let key = key_of(daemon_id, path)?;
-        check_size(&current)?;
-        self.read_files(&key.0);
+        let (daemon_id, path) = address(daemon_id, path)?;
+        admit_lists("current", &current)?;
+        self.read_files(&daemon_id);
+        let key = key_for(&daemon_id, &path);
         let now = self.now();
         let mut out = Vec::new();
         let rev = {
             let mut s = sync::lock(&self.state);
+            s.refuse_if_closing()?;
             let Drafts {
                 entries, last_rev, ..
             } = &mut *s;
-            let entry = entries.get_mut(&key).ok_or_else(|| gone(&key.1))?;
+            let entry = entries.get_mut(&key).ok_or_else(|| gone(&path))?;
             let before = entry.state();
             let lists = entry.lists.as_mut().ok_or_else(|| {
                 refused(
                     NOT_LOADED,
-                    format!("{:?} is not loaded — refresh it first", key.1),
+                    format!("{path:?} is not loaded — refresh it first"),
                 )
             })?;
             if lists.current != current {
@@ -890,50 +1140,45 @@ impl PresetDrafts {
                 mirror(&key, entry, Some(window), &mut out);
                 note_state(&key, before, entry, &mut out);
             }
-            entry.rev
+            let rev = entry.rev;
+            s.retire_idle(now);
+            rev
         };
         self.emit(out);
         Ok(rev)
     }
 
-    /// `draft_close` — one view of `window` went; a clean entry with no view goes.
+    /// `draft_close` — one view of `window` went.
     pub fn close(&self, window: &str, daemon_id: &str, path: &str) -> Result<(), DraftRefusal> {
-        let key = key_of(daemon_id, path)?;
+        let (daemon_id, path) = address(daemon_id, path)?;
+        let key = key_for(&daemon_id, &path);
         let now = self.now();
-        let mut s = sync::lock(&self.state);
-        let entry = s.entries.get_mut(&key).ok_or_else(|| gone(&key.1))?;
-        if let Some(count) = entry.views.get_mut(window) {
-            *count -= 1;
-            if *count == 0 {
-                entry.views.remove(window);
+        {
+            let mut s = sync::lock(&self.state);
+            let entry = s.entries.get_mut(&key).ok_or_else(|| gone(&path))?;
+            if let Some(count) = entry.views.get_mut(window) {
+                *count -= 1;
+                if *count == 0 {
+                    entry.views.remove(window);
+                }
             }
+            s.retire_idle(now);
         }
-        if entry.view_count() == 0 && !entry.dirty() {
-            let entry = s.entries.remove(&key).expect("held above");
-            s.orphan(&key, &entry, now);
-        }
-        drop(s);
-        self.wake.notify_one();
+        self.emit(Vec::new());
         Ok(())
     }
 
     /// A window was destroyed — its views go with it.
     pub fn window_destroyed(&self, window: &str) {
         let now = self.now();
-        let mut s = sync::lock(&self.state);
-        let mut gone_keys = Vec::new();
-        for (key, entry) in s.entries.iter_mut() {
-            if entry.views.remove(window).is_some() && entry.view_count() == 0 && !entry.dirty() {
-                gone_keys.push(key.clone());
+        {
+            let mut s = sync::lock(&self.state);
+            for entry in s.entries.values_mut() {
+                entry.views.remove(window);
             }
+            s.retire_idle(now);
         }
-        for key in gone_keys {
-            if let Some(entry) = s.entries.remove(&key) {
-                s.orphan(&key, &entry, now);
-            }
-        }
-        drop(s);
-        self.wake.notify_one();
+        self.emit(Vec::new());
     }
 
     /// `draft_revert` — `current` := `baseline`.
@@ -943,52 +1188,70 @@ impl PresetDrafts {
         daemon_id: &str,
         path: &str,
     ) -> Result<RevertAnswer, DraftRefusal> {
-        let key = key_of(daemon_id, path)?;
-        self.read_files(&key.0);
+        let (daemon_id, path) = address(daemon_id, path)?;
+        self.read_files(&daemon_id);
+        self.revert_key(window, &key_for(&daemon_id, &path), &path)
+    }
+
+    fn revert_key(
+        &self,
+        window: Option<&str>,
+        key: &Key,
+        path: &str,
+    ) -> Result<RevertAnswer, DraftRefusal> {
         let now = self.now();
         let mut out = Vec::new();
         let answer = {
             let mut s = sync::lock(&self.state);
+            s.refuse_if_closing()?;
             let Drafts {
                 entries, last_rev, ..
             } = &mut *s;
-            let entry = entries.get_mut(&key).ok_or_else(|| gone(&key.1))?;
+            let entry = entries.get_mut(key).ok_or_else(|| gone(path))?;
             let before = entry.state();
             let reverted = entry.dirty();
             if let (true, Some(lists)) = (reverted, entry.lists.as_mut()) {
                 lists.current = lists.baseline.clone();
                 let rev = bump(last_rev);
                 entry.changed_at(rev, now);
-                mirror(&key, entry, window, &mut out);
-                note_state(&key, before, entry, &mut out);
+                mirror(key, entry, window, &mut out);
+                note_state(key, before, entry, &mut out);
             }
-            RevertAnswer {
-                path: key.1.clone(),
+            let answer = RevertAnswer {
+                path: entry.path.clone(),
                 reverted,
-                entry: entry.snapshot(&key),
-            }
+                entry: entry.snapshot(&key.0),
+            };
+            s.retire_idle(now);
+            answer
         };
         self.emit(out);
         Ok(answer)
+    }
+
+    /// The dirty drafts of `daemon_id` with their spelling, in key order.
+    fn dirty_of(&self, daemon_id: &str) -> Vec<(Key, String)> {
+        let s = sync::lock(&self.state);
+        s.entries
+            .iter()
+            .filter(|(key, entry)| key.0 == daemon_id && entry.dirty())
+            .map(|(key, entry)| (key.clone(), entry.path.clone()))
+            .collect()
     }
 
     /// `draft_discard_all` — reverts every draft of `daemon_id` dirty now.
     pub fn discard_all(&self, daemon_id: &str) -> Result<Vec<RevertAnswer>, DraftRefusal> {
         let daemon_id = check_daemon_id(daemon_id)?;
         self.read_files(&daemon_id);
-        let dirty: Vec<String> = {
-            let s = sync::lock(&self.state);
-            s.entries
-                .iter()
-                .filter(|(key, entry)| key.0 == daemon_id && entry.dirty())
-                .map(|(key, _)| key.1.clone())
-                .collect()
-        };
-        dirty
-            .iter()
-            .map(|path| self.revert(None, &daemon_id, path))
-            .filter(|answer| !matches!(answer, Err(refusal) if refusal.code == DRAFT_GONE))
-            .collect()
+        let mut answers = Vec::new();
+        for (key, path) in self.dirty_of(&daemon_id) {
+            match self.revert_key(None, &key, &path) {
+                Ok(answer) => answers.push(answer),
+                Err(refusal) if refusal.code == DRAFT_GONE => {}
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        Ok(answers)
     }
 
     /// `draft_list` — the dirty drafts of `daemon_id`.
@@ -1001,12 +1264,15 @@ impl PresetDrafts {
                 .entries
                 .iter()
                 .filter(|(key, entry)| key.0 == daemon_id && entry.dirty())
-                .map(|(key, entry)| DraftListRow {
-                    path: key.1.clone(),
+                .map(|(_, entry)| DraftListRow {
+                    path: entry.path.clone(),
                     saving: entry.saving,
                 })
                 .collect(),
-            unwritten: s.unwritten,
+            unwritten: s
+                .entries
+                .values()
+                .any(|entry| entry.dirty() && entry.disk.failed),
         })
     }
 
@@ -1019,12 +1285,23 @@ impl PresetDrafts {
         daemon_id: &str,
         path: &str,
     ) -> Result<SaveAnswer, DraftRefusal> {
-        let key = key_of(daemon_id, path)?;
-        self.read_files(&key.0);
+        let (daemon_id, path) = address(daemon_id, path)?;
+        self.read_files(&daemon_id);
+        self.save_key(window, key_for(&daemon_id, &path), &path)
+            .await
+    }
+
+    async fn save_key(
+        &self,
+        window: Option<&str>,
+        key: Key,
+        path: &str,
+    ) -> Result<SaveAnswer, DraftRefusal> {
         let mut out = Vec::new();
         let id = {
             let mut s = sync::lock(&self.state);
-            let entry = s.entries.get_mut(&key).ok_or_else(|| gone(&key.1))?;
+            s.refuse_if_closing()?;
+            let entry = s.entries.get_mut(&key).ok_or_else(|| gone(path))?;
             let outcome = if entry.saving {
                 Some(SaveOutcome::Busy)
             } else if !entry.dirty() {
@@ -1034,9 +1311,9 @@ impl PresetDrafts {
             };
             if let Some(outcome) = outcome {
                 return Ok(SaveAnswer {
-                    path: key.1.clone(),
+                    path: entry.path.clone(),
                     outcome,
-                    entry: Some(entry.snapshot(&key)),
+                    entry: Some(entry.snapshot(&key.0)),
                 });
             }
             let before = entry.state();
@@ -1046,14 +1323,23 @@ impl PresetDrafts {
             entry.id
         };
         self.emit(out);
-        Ok(self.save_marked(id, &key, window).await)
+        Ok(self.save_marked(id, &key, path, window).await)
     }
 
-    /// The save of a draft already marked `saving`; every way out clears the mark ([`Self::settle`]).
-    async fn save_marked(&self, id: u64, key: &Key, window: Option<&str>) -> SaveAnswer {
-        if let Err(outcome) = self.check_daemon(&key.0).await {
-            return self.settle(id, key, window, |_, _, _| outcome);
-        }
+    /// The save of a draft already marked `saving`; every way out clears the mark ([`Self::settle`]). The id check, the viewless
+    /// check read and the save are bound to one daemon connection.
+    // ADR-0525 decision 2: a reconnect between the check and the send must not let the save reach another daemon.
+    async fn save_marked(
+        &self,
+        id: u64,
+        key: &Key,
+        path: &str,
+        window: Option<&str>,
+    ) -> SaveAnswer {
+        let link = match self.daemon_link(&key.0).await {
+            Ok(link) => link,
+            Err(outcome) => return self.settle(id, path, window, |_, _, _| outcome),
+        };
         // A draft with no view (restored, or closed earlier) is checked against its file first.
         let viewless = {
             let s = sync::lock(&self.state);
@@ -1061,25 +1347,29 @@ impl PresetDrafts {
                 let entry = &s.entries[&at];
                 (entry.view_count() == 0).then(|| {
                     (
-                        at.1.clone(),
+                        entry.path.clone(),
                         entry.base_rev.clone(),
                         entry.lists.as_ref().map(|lists| lists.baseline.clone()),
                     )
                 })
             })
         };
-        if let Some((path, base_rev, Some(baseline))) = viewless {
-            match self.daemon.preset_get(&path).await {
+        if let Some((read_path, base_rev, Some(baseline))) = viewless {
+            match self.daemon.preset_get(link, &read_path).await {
+                Err(DaemonFailure::LinkChanged) => {
+                    self.forget_link(link);
+                    return self.settle(id, path, window, |_, _, _| SaveOutcome::LinkChanged);
+                }
                 Err(failure) => {
                     let message = failure.message();
-                    return self.settle(id, key, window, |_, _, _| SaveOutcome::ReadFailed {
+                    return self.settle(id, path, window, |_, _, _| SaveOutcome::ReadFailed {
                         message,
                     });
                 }
                 Ok(read) => {
                     let Some(file_rev) = read.get("rev").and_then(Value::as_str).map(str::to_owned)
                     else {
-                        return self.settle(id, key, window, |_, _, _| SaveOutcome::ReadFailed {
+                        return self.settle(id, path, window, |_, _, _| SaveOutcome::ReadFailed {
                             message: "preset.get answered no rev".to_owned(),
                         });
                     };
@@ -1089,7 +1379,7 @@ impl PresetDrafts {
                         let accepted =
                             holds_baseline && self.take_base_rev(id, &baseline, &file_rev);
                         if !accepted {
-                            return self.settle(id, key, window, |_, _, _| {
+                            return self.settle(id, path, window, |_, _, _| {
                                 SaveOutcome::ChangedMeanwhile { file_rev }
                             });
                         }
@@ -1097,27 +1387,31 @@ impl PresetDrafts {
                 }
             }
         }
-        // What is sent: `current` now, only the fields that differ from the baseline (every field when it is unknown).
+        // What is sent: `current` now, only the fields that differ from the baseline (every field when it is unknown); `path`
+        //   last, so no field of the draft names the target.
         let sending = {
             let s = sync::lock(&self.state);
             s.key_of_id(id).and_then(|at| {
                 let entry = &s.entries[&at];
                 let lists = entry.lists.as_ref()?;
                 let mut args = Map::new();
-                args.insert("path".to_owned(), Value::String(at.1.clone()));
                 for (name, value) in &lists.current {
                     if entry.baseline_unknown || lists.baseline.get(name) != Some(value) {
                         args.insert(name.clone(), value.clone());
                     }
                 }
+                args.insert("path".to_owned(), Value::String(entry.path.clone()));
                 Some((lists.current.clone(), args, entry.rewrites))
             })
         };
         let Some((sent, args, rewrites)) = sending else {
-            return self.settle(id, key, window, |_, _, _| SaveOutcome::Gone);
+            return self.settle(id, path, window, |_, _, _| SaveOutcome::Gone);
         };
-        let reply = self.daemon.preset_save(args).await;
-        self.settle(id, key, window, move |entry, last_rev, now| match reply {
+        let reply = self.daemon.preset_save(link, args).await;
+        if reply == Err(DaemonFailure::LinkChanged) {
+            self.forget_link(link);
+        }
+        self.settle(id, path, window, move |entry, last_rev, now| match reply {
             Ok(rev) => {
                 if let Some(lists) = entry.lists.as_mut() {
                     if entry.rewrites == rewrites {
@@ -1145,6 +1439,7 @@ impl PresetDrafts {
                 message,
                 args,
             },
+            Err(DaemonFailure::LinkChanged) => SaveOutcome::LinkChanged,
             Err(DaemonFailure::NoAnswer(message)) => {
                 if !entry.baseline_unknown {
                     entry.baseline_unknown = true;
@@ -1156,21 +1451,22 @@ impl PresetDrafts {
         })
     }
 
-    /// The connected daemon is the draft's — read again when not known yet.
-    async fn check_daemon(&self, wanted: &str) -> Result<(), SaveOutcome> {
+    /// The connection the save goes out on: the known id's, or one read now — only when no link change came during that read.
+    async fn daemon_link(&self, wanted: &str) -> Result<u64, SaveOutcome> {
         let (epoch, known) = {
             let s = sync::lock(&self.state);
             (s.connected.epoch, s.connected.id.clone())
         };
-        let connected = match known {
-            Some(id) => id,
+        let (link, connected) = match known {
+            Some(known) => known,
             None => match self.daemon.daemon_id().await {
-                Ok(id) => {
+                Ok((link, id)) => {
                     let mut s = sync::lock(&self.state);
-                    if s.connected.epoch == epoch {
-                        s.connected.id = Some(id.clone());
+                    if s.connected.epoch != epoch {
+                        return Err(SaveOutcome::LinkChanged);
                     }
-                    id
+                    s.connected.id = Some((link, id.clone()));
+                    (link, id)
                 }
                 Err(failure) => {
                     return Err(SaveOutcome::DaemonUnknown {
@@ -1180,9 +1476,21 @@ impl PresetDrafts {
             },
         };
         if connected == wanted {
-            Ok(())
+            Ok(link)
         } else {
             Err(SaveOutcome::DaemonChanged { connected })
+        }
+    }
+
+    /// A request bound to `link` found another connection live: the id known for `link` is stale.
+    fn forget_link(&self, link: u64) {
+        let mut s = sync::lock(&self.state);
+        if s.connected
+            .id
+            .as_ref()
+            .is_some_and(|(known, _)| *known == link)
+        {
+            s.connected.id = None;
         }
     }
 
@@ -1211,7 +1519,7 @@ impl PresetDrafts {
     fn settle(
         &self,
         id: u64,
-        key: &Key,
+        path: &str,
         window: Option<&str>,
         finish: impl FnOnce(&mut Entry, &mut u64, Instant) -> SaveOutcome,
     ) -> SaveAnswer {
@@ -1221,7 +1529,7 @@ impl PresetDrafts {
             let mut s = sync::lock(&self.state);
             match s.key_of_id(id) {
                 None => SaveAnswer {
-                    path: key.1.clone(),
+                    path: path.to_owned(),
                     outcome: SaveOutcome::Gone,
                     entry: None,
                 },
@@ -1238,11 +1546,13 @@ impl PresetDrafts {
                         mirror(&at, entry, window, &mut out);
                     }
                     note_state(&at, before, entry, &mut out);
-                    SaveAnswer {
-                        path: at.1.clone(),
+                    let answer = SaveAnswer {
+                        path: entry.path.clone(),
                         outcome,
-                        entry: Some(entry.snapshot(&at)),
-                    }
+                        entry: Some(entry.snapshot(&at.0)),
+                    };
+                    s.retire_idle(now);
+                    answer
                 }
             }
         };
@@ -1250,21 +1560,13 @@ impl PresetDrafts {
         answer
     }
 
-    /// `draft_save_all` — saves every dirty draft of `daemon_id` in path order; a failure leaves the others saved.
+    /// `draft_save_all` — saves every dirty draft of `daemon_id` in key order; a failure leaves the others saved.
     pub async fn save_all(&self, daemon_id: &str) -> Result<Vec<SaveAnswer>, DraftRefusal> {
         let daemon_id = check_daemon_id(daemon_id)?;
         self.read_files(&daemon_id);
-        let dirty: Vec<String> = {
-            let s = sync::lock(&self.state);
-            s.entries
-                .iter()
-                .filter(|(key, entry)| key.0 == daemon_id && entry.dirty())
-                .map(|(key, _)| key.1.clone())
-                .collect()
-        };
         let mut answers = Vec::new();
-        for path in dirty {
-            match self.save(None, &daemon_id, &path).await {
+        for (key, path) in self.dirty_of(&daemon_id) {
+            match self.save_key(None, key, &path).await {
                 Ok(answer) => answers.push(answer),
                 Err(refusal) if refusal.code == DRAFT_GONE => answers.push(SaveAnswer {
                     path,
@@ -1279,15 +1581,16 @@ impl PresetDrafts {
 
     // ── Daemon identity ──────────────────────────────────────────────────────────────────────
 
-    /// The daemon link went down — the connected id is unknown until the next link reads it.
+    /// No daemon connection is open — the connected id is unknown until the next one reads it.
     pub fn link_down(&self) {
         let mut s = sync::lock(&self.state);
         s.connected.epoch += 1;
         s.connected.id = None;
     }
 
-    /// A new daemon link: its id is read (`library.status`); a failed read leaves it unknown and a save reads it again.
-    pub async fn link_up(&self) {
+    /// The daemon connection of generation `link` opened: its id is read (`library.status`) and kept when it was read on that
+    /// very connection; a failed read leaves it unknown and a save reads it again.
+    pub async fn link_up(&self, link: u64) {
         let epoch = {
             let mut s = sync::lock(&self.state);
             s.connected.epoch += 1;
@@ -1295,10 +1598,10 @@ impl PresetDrafts {
             s.connected.epoch
         };
         match self.daemon.daemon_id().await {
-            Ok(id) => {
+            Ok((read_on, id)) => {
                 let mut s = sync::lock(&self.state);
-                if s.connected.epoch == epoch {
-                    s.connected.id = Some(id);
+                if read_on == link && s.connected.epoch == epoch {
+                    s.connected.id = Some((read_on, id));
                 }
             }
             Err(failure) => tracing::warn!(
@@ -1324,6 +1627,12 @@ impl PresetDrafts {
         trashed: Vec<String>,
     ) -> Result<ApplyMapAnswer, DraftRefusal> {
         let daemon_id = check_daemon_id(daemon_id)?;
+        if mapping.len() > MAX_MAP_PATHS {
+            return Err(refused(
+                INVALID_ARGUMENT,
+                format!("mapping holds more than {MAX_MAP_PATHS} rows"),
+            ));
+        }
         let mapping = mapping
             .into_iter()
             .map(|row| {
@@ -1342,16 +1651,20 @@ impl PresetDrafts {
         let mut out = Vec::new();
         let answer = {
             let mut s = sync::lock(&self.state);
+            s.refuse_if_closing()?;
             let op = bump(&mut s.last_op);
 
             // 1. The displaced drafts go first, so a draft moving onto their key keeps it.
-            let mut displaced: Vec<(Key, Vec<String>)> = Vec::new();
+            let mut displaced: Vec<(String, Vec<String>)> = Vec::new();
             for key in s.daemon_keys(&daemon_id) {
-                if trashed.iter().any(|gone| within(&key.1, gone)) {
+                if trashed
+                    .iter()
+                    .any(|gone| within(&s.entries[&key].path, gone))
+                {
                     let entry = s.entries.remove(&key).expect("listed above");
-                    s.orphan(&key, &entry, now);
-                    out.push(changed_event(&key, (false, false)));
-                    displaced.push((key, entry.views.keys().cloned().collect()));
+                    out.push(changed_event(&daemon_id, &entry.path, (false, false)));
+                    displaced.push((entry.path.clone(), entry.views.keys().cloned().collect()));
+                    s.drop_files(&key, entry, now);
                 }
             }
 
@@ -1364,14 +1677,12 @@ impl PresetDrafts {
                 } = &mut *s;
                 for (key, entry) in entries.iter_mut().filter(|(key, _)| key.0 == daemon_id) {
                     before.insert(key.clone(), entry.state());
-                    let new_path = rewrite::mapped(&mapping, &key.1);
+                    let new_path = rewrite::mapped(&mapping, &entry.path);
                     let mut changed = false;
                     let mut baseline_changed = false;
                     if let Some(lists) = entry.lists.as_mut() {
-                        let target = new_path.as_deref().unwrap_or(&key.1);
-                        let file_rewritten = written
-                            .iter()
-                            .any(|path| path_key(path) == path_key(target));
+                        let target = path_key(new_path.as_deref().unwrap_or(&entry.path));
+                        let file_rewritten = written.iter().any(|path| path_key(path) == target);
                         if let Some(current) = rewrite_lists(&lists.current, &mapping, &removed) {
                             lists.current = current;
                             changed = true;
@@ -1403,11 +1714,11 @@ impl PresetDrafts {
             // 3. A move onto a key another draft keeps (or another move took first) leaves that draft at its old key.
             let mut stranded = Vec::new();
             loop {
-                let staying: BTreeSet<_> = s
+                let staying: BTreeSet<PathKey> = s
                     .daemon_keys(&daemon_id)
                     .into_iter()
                     .filter(|key| !movers.contains_key(key))
-                    .map(|key| path_key(&key.1))
+                    .map(|key| key.1)
                     .collect();
                 let mut claimed = BTreeSet::new();
                 let blocked: Vec<Key> = movers
@@ -1423,31 +1734,50 @@ impl PresetDrafts {
                 }
                 for key in blocked {
                     movers.remove(&key);
-                    stranded.push(key.1);
+                    stranded.push(s.entries[&key].path.clone());
                 }
             }
             stranded.sort();
 
-            // 4. The moves, with their files and view counts.
+            // 4. The moves, with their files and view counts — every mover taken out before any goes in, so a chain (B → C,
+            //   then A → B) never lands on an entry still to move.
+            let moving: Vec<(Key, String, Entry)> = movers
+                .into_iter()
+                .map(|(old, to)| {
+                    let entry = s.entries.remove(&old).expect("a mover is held");
+                    (old, to, entry)
+                })
+                .collect();
             let mut moved = Vec::new();
-            for (old, to) in movers {
-                let mut entry = s.entries.remove(&old).expect("a mover is held");
-                s.orphan(&old, &entry, now);
-                let new = (daemon_id.clone(), to);
-                entry.disk.written = s.orphans.remove(&file_name(&new.0, &new.1)).then_some(0);
+            for (old, to, mut entry) in moving {
+                let new = key_for(&daemon_id, &to);
+                let from = std::mem::replace(&mut entry.path, to);
+                if entry.disk.written.is_some() {
+                    if new == old {
+                        // Same file name, another spelling inside it: written again.
+                        entry.disk.written = Some(UNKNOWN_FILE);
+                    } else {
+                        // ADR-0525: the old file stays until the new one holds the draft.
+                        entry.disk.superseded.push(name_of(&old));
+                        entry.disk.written = None;
+                    }
+                }
+                if new != old && s.orphans.remove(&name_of(&new)) {
+                    entry.disk.written = Some(UNKNOWN_FILE);
+                }
                 entry.disk.first_pending = None;
                 entry.schedule(now);
-                // The old file goes at the next checkpoint, so the new one is written in that same one.
+                // The old file goes once the new one is written — both in the next checkpoint.
                 if entry.disk.due.is_some() {
                     entry.disk.due = Some(now);
                 }
                 entry.rewrites += 1;
-                out.push(changed_event(&old, (false, false)));
-                out.push(changed_event(&new, entry.state()));
+                out.push(changed_event(&daemon_id, &from, (false, false)));
+                out.push(changed_event(&daemon_id, &entry.path, entry.state()));
                 before.remove(&old);
                 moved.push(MovedKey {
-                    from: old.1.clone(),
-                    to: new.1.clone(),
+                    from,
+                    to: entry.path.clone(),
                 });
                 s.entries.insert(new, entry);
             }
@@ -1463,25 +1793,30 @@ impl PresetDrafts {
                 mapping,
                 removed,
                 moved,
-                displaced: displaced.iter().map(|(key, _)| key.1.clone()).collect(),
+                displaced: displaced.iter().map(|(path, _)| path.clone()).collect(),
             };
-            for (key, entry) in s.entries.iter().filter(|(key, _)| key.0 == daemon_id) {
+            for entry in s
+                .entries
+                .iter()
+                .filter(|(key, _)| key.0 == daemon_id)
+                .map(|(_, entry)| entry)
+            {
                 if !entry.views.is_empty() {
                     out.push(Emit::Updated(
                         entry.views.keys().cloned().collect(),
                         DraftNotice {
-                            entry: entry.snapshot(key),
+                            entry: entry.snapshot(&daemon_id),
                             map: Some(map.clone()),
                         },
                     ));
                 }
             }
-            for (key, windows) in displaced {
+            for (path, windows) in displaced {
                 if !windows.is_empty() {
-                    let entry = s
-                        .entries
-                        .get(&key)
-                        .map_or_else(|| DraftSnapshot::none(&key), |entry| entry.snapshot(&key));
+                    let entry = s.entries.get(&key_for(&daemon_id, &path)).map_or_else(
+                        || DraftSnapshot::none(&daemon_id, &path),
+                        |entry| entry.snapshot(&daemon_id),
+                    );
                     out.push(Emit::Updated(
                         windows,
                         DraftNotice {
@@ -1491,6 +1826,7 @@ impl PresetDrafts {
                     ));
                 }
             }
+            s.retire_idle(now);
             ApplyMapAnswer { map, stranded }
         };
         self.emit(out);
@@ -1511,12 +1847,13 @@ impl PresetDrafts {
         let mut forgotten = Vec::new();
         {
             let mut s = sync::lock(&self.state);
+            s.refuse_if_closing()?;
             for key in s.daemon_keys(&daemon_id) {
-                if paths.iter().any(|path| within(&key.1, path)) {
+                if paths.iter().any(|path| within(&s.entries[&key].path, path)) {
                     let entry = s.entries.remove(&key).expect("listed above");
-                    s.orphan(&key, &entry, now);
-                    out.push(changed_event(&key, (false, false)));
-                    forgotten.push(key.1);
+                    out.push(changed_event(&daemon_id, &entry.path, (false, false)));
+                    forgotten.push(entry.path.clone());
+                    s.drop_files(&key, entry, now);
                 }
             }
         }
@@ -1536,145 +1873,227 @@ impl PresetDrafts {
             .min()
     }
 
-    /// Writes the pending drafts that are due (`everything` = all pending, at quit) and removes the files no draft holds.
-    /// Answers the dirty drafts whose write failed.
+    /// Writes the drafts whose write is due (`everything` = all of them, at quit), then removes the files no draft needs: a clean
+    /// draft's own file, a draft's earlier files once its own holds its `rev`, and orphans. Answers the dirty drafts whose own file
+    /// does not hold their `rev` afterwards.
     pub fn checkpoint(&self, everything: bool) -> Vec<DraftAddress> {
+        // A daemon whose files could not all be read is read again first — its drafts are not written until they are.
+        let waiting: BTreeSet<String> = {
+            let s = sync::lock(&self.state);
+            s.entries
+                .keys()
+                .filter(|key| !s.read_daemons.contains(&key.0))
+                .map(|key| key.0.clone())
+                .collect()
+        };
+        for daemon_id in waiting {
+            self.read_files(&daemon_id);
+        }
         let _io = sync::lock(&self.io);
         let now = self.now();
-        let (jobs, orphans) = {
+        // At quit every draft the disk lags behind is taken, whether or not its checkpoint is scheduled.
+        let due = |at: Option<Instant>| everything || at.is_some_and(|at| at <= now);
+
+        // Writes.
+        let writes: Vec<(Job, Vec<u8>)> = {
             let mut s = sync::lock(&self.state);
+            let held = s.held_names();
+            let Drafts {
+                entries,
+                read_daemons,
+                protected,
+                ..
+            } = &mut *s;
             let mut jobs = Vec::new();
-            for (key, entry) in s.entries.iter_mut() {
-                if !entry.disk.due.is_some_and(|at| everything || at <= now) {
+            for (key, entry) in entries.iter_mut() {
+                if entry.durable() || !due(entry.disk.due) {
                     continue;
                 }
-                if !entry.disk_pending() {
-                    entry.schedule(now);
+                let name = name_of(key);
+                if !read_daemons.contains(&key.0) || protected.contains(&name) {
+                    // Its daemon's files are not all read, or its name holds a file that could not be read: not written over.
+                    entry.disk.failed = true;
+                    entry.retry_later(now);
                     continue;
                 }
-                jobs.push(Job {
-                    id: entry.id,
-                    key: key.clone(),
-                    name: file_name(&key.0, &key.1),
-                    rev: entry.rev,
-                    bytes: entry
-                        .dirty()
-                        .then(|| entry.file(key).map(|file| disk::encode(&file)))
-                        .flatten(),
-                });
+                if held.contains(&name) {
+                    // Another draft's earlier file — it goes once that draft's own file is written.
+                    entry.disk.due = Some(now + CHECKPOINT_DELAY);
+                    continue;
+                }
+                let Some(file) = entry.file(&key.0) else {
+                    continue;
+                };
+                jobs.push((
+                    Job {
+                        id: Some(entry.id),
+                        name,
+                        rev: entry.rev,
+                        kind: JobKind::Write,
+                    },
+                    disk::encode(&file),
+                ));
             }
-            let orphans: Vec<String> = if everything || s.orphans_due.is_some_and(|at| at <= now) {
-                s.orphans_due = None;
-                s.orphans.iter().cloned().collect()
-            } else {
-                Vec::new()
-            };
-            (jobs, orphans)
+            jobs
         };
-        // Writes before removals: a moved draft's new file lands before its old one goes.
-        let mut done: Vec<(&Job, io::Result<()>)> = Vec::new();
-        for job in &jobs {
-            if let Some(bytes) = &job.bytes {
-                done.push((job, self.disk.write(&job.name, bytes)));
-            }
-        }
-        for job in &jobs {
-            if job.bytes.is_none() {
-                done.push((job, self.disk.remove(&job.name)));
-            }
-        }
-        let removed: Vec<(String, io::Result<()>)> = orphans
+        let written: Vec<(Job, io::Result<()>)> = writes
             .into_iter()
-            .map(|name| {
-                let result = self.disk.remove(&name);
-                (name, result)
+            .map(|(job, bytes)| {
+                let result = self.disk.write(&job.name, &bytes);
+                (job, result)
             })
             .collect();
-
-        let mut out = Vec::new();
-        let mut failed = Vec::new();
         {
             let mut s = sync::lock(&self.state);
-            for (job, result) in done {
-                let writing = job.bytes.is_some();
-                let here = s
-                    .key_of_id(job.id)
-                    .filter(|at| file_name(&at.0, &at.1) == job.name);
-                match result {
-                    Ok(()) => {
-                        if writing && s.unwritten {
-                            s.unwritten = false;
-                            tracing::info!("draft files written again");
-                            out.push(Emit::Unwritten(false));
-                        }
-                        if !writing {
-                            s.removal_failing = false;
-                        }
-                        match here {
-                            Some(at) => {
-                                let entry = s.entries.get_mut(&at).expect("found by id above");
-                                entry.disk.written = writing.then_some(job.rev);
-                                if !entry.disk_pending() {
-                                    entry.schedule(now);
-                                }
-                            }
-                            None if writing => s.stray_file(job.name.clone(), now),
-                            None => {}
-                        }
+            for (job, result) in written {
+                let here = job
+                    .id
+                    .and_then(|id| s.key_of_id(id))
+                    .filter(|at| name_of(at) == job.name);
+                match (result, here) {
+                    (Ok(()), Some(at)) => {
+                        let entry = s.entries.get_mut(&at).expect("found by id above");
+                        entry.disk.written = Some(job.rev);
+                        entry.disk.failed = false;
+                        // ADR-0525: a draft that turned clean during the write now has a file to remove — scheduled here.
+                        entry.ensure_scheduled(now);
                     }
-                    Err(e) => {
-                        if writing {
-                            if s.unwritten {
-                                tracing::debug!(path = %job.key.1, "draft file write failed again: {e}");
-                            } else {
-                                tracing::warn!(path = %job.key.1, "draft file write failed; draft kept in memory: {e}");
-                                s.unwritten = true;
-                                out.push(Emit::Unwritten(true));
-                            }
-                        } else if s.removal_failing {
-                            tracing::debug!(path = %job.key.1, "draft file removal failed again: {e}");
+                    (Ok(()), None) => s.stray_file(job.name, now),
+                    (Err(e), Some(at)) => {
+                        let entry = s.entries.get_mut(&at).expect("found by id above");
+                        if entry.disk.failed {
+                            tracing::debug!(path = %entry.path, "draft file write failed again: {e}");
                         } else {
-                            tracing::warn!(path = %job.key.1, "draft file removal failed: {e}");
-                            s.removal_failing = true;
+                            tracing::warn!(path = %entry.path, "draft file write failed; draft kept in memory: {e}");
                         }
-                        if let Some(at) = here {
-                            let entry = s.entries.get_mut(&at).expect("found by id above");
-                            entry.disk.first_pending = Some(now);
-                            entry.disk.due = Some(now + CHECKPOINT_MAX_INTERVAL);
-                            if writing && entry.dirty() {
-                                failed.push(DraftAddress {
-                                    daemon_id: at.0.clone(),
-                                    path: at.1.clone(),
-                                });
-                            }
-                        }
+                        entry.disk.failed = true;
+                        entry.retry_later(now);
                     }
+                    (Err(_), None) => {}
                 }
-            }
-            let mut orphan_failed = false;
-            for (name, result) in removed {
-                match result {
-                    Ok(()) => {
-                        s.orphans.remove(&name);
-                    }
-                    Err(e) => {
-                        orphan_failed = true;
-                        if s.removal_failing {
-                            tracing::debug!(file = %name, "draft file removal failed again: {e}");
-                        } else {
-                            tracing::warn!(file = %name, "draft file removal failed: {e}");
-                            s.removal_failing = true;
-                        }
-                    }
-                }
-            }
-            if orphan_failed {
-                let retry = now + CHECKPOINT_MAX_INTERVAL;
-                s.orphans_due = Some(s.orphans_due.map_or(retry, |due| due.min(retry)));
             }
         }
-        self.emit(out);
-        failed
+
+        // Removals — decided after the writes, so an earlier file goes only once its replacement landed.
+        let removals: Vec<Job> = {
+            let mut s = sync::lock(&self.state);
+            let mut jobs = Vec::new();
+            for entry in s.entries.values() {
+                if !due(entry.disk.due) {
+                    continue;
+                }
+                if !entry.dirty() && entry.disk.written.is_some() {
+                    jobs.push(Job {
+                        id: Some(entry.id),
+                        name: String::new(),
+                        rev: entry.rev,
+                        kind: JobKind::RemoveOwn,
+                    });
+                }
+                if entry.durable() {
+                    for name in &entry.disk.superseded {
+                        jobs.push(Job {
+                            id: Some(entry.id),
+                            name: name.clone(),
+                            rev: entry.rev,
+                            kind: JobKind::RemoveSuperseded,
+                        });
+                    }
+                }
+            }
+            for job in jobs.iter_mut().filter(|job| job.kind == JobKind::RemoveOwn) {
+                let at = s
+                    .key_of_id(job.id.expect("set above"))
+                    .expect("listed above");
+                job.name = name_of(&at);
+            }
+            if everything || due(s.orphans_due) {
+                s.orphans_due = None;
+                let held = s.held_names();
+                let live: BTreeMap<String, Key> = s
+                    .entries
+                    .keys()
+                    .map(|key| (name_of(key), key.clone()))
+                    .collect();
+                for name in s.orphans.clone() {
+                    if held.contains(&name) {
+                        s.orphans.remove(&name);
+                    } else if let Some(key) = live.get(&name) {
+                        // A live draft holds this name again: the file is its own now.
+                        s.orphans.remove(&name);
+                        let entry = s.entries.get_mut(key).expect("listed above");
+                        entry.disk.written.get_or_insert(UNKNOWN_FILE);
+                        entry.ensure_scheduled(now);
+                    } else {
+                        jobs.push(Job {
+                            id: None,
+                            name,
+                            rev: 0,
+                            kind: JobKind::RemoveOrphan,
+                        });
+                    }
+                }
+            }
+            jobs
+        };
+        let removed: Vec<(Job, io::Result<()>)> = removals
+            .into_iter()
+            .map(|job| {
+                let result = self.disk.remove(&job.name);
+                (job, result)
+            })
+            .collect();
+        let unsettled = {
+            let mut s = sync::lock(&self.state);
+            let mut failing = false;
+            for (job, result) in removed {
+                let at = job.id.and_then(|id| s.key_of_id(id));
+                match result {
+                    Ok(()) => match job.kind {
+                        JobKind::RemoveOwn => {
+                            if let Some(entry) = at
+                                .filter(|at| name_of(at) == job.name)
+                                .and_then(|at| s.entries.get_mut(&at))
+                            {
+                                entry.disk.written = None;
+                                entry.ensure_scheduled(now);
+                            }
+                        }
+                        JobKind::RemoveSuperseded => {
+                            s.orphans.remove(&job.name);
+                            if let Some(entry) = at.and_then(|at| s.entries.get_mut(&at)) {
+                                entry.disk.superseded.retain(|name| *name != job.name);
+                                entry.ensure_scheduled(now);
+                            }
+                        }
+                        JobKind::RemoveOrphan => {
+                            s.orphans.remove(&job.name);
+                        }
+                        JobKind::Write => {}
+                    },
+                    Err(e) => {
+                        if !s.removal_failing && !failing {
+                            tracing::warn!(file = %job.name, "draft file removal failed: {e}");
+                        } else {
+                            tracing::debug!(file = %job.name, "draft file removal failed again: {e}");
+                        }
+                        failing = true;
+                        match at.and_then(|at| s.entries.get_mut(&at)) {
+                            Some(entry) => entry.retry_later(now),
+                            None => {
+                                let retry = now + CHECKPOINT_MAX_INTERVAL;
+                                s.orphans_due =
+                                    Some(s.orphans_due.map_or(retry, |due| due.min(retry)));
+                            }
+                        }
+                    }
+                }
+            }
+            s.removal_failing = failing;
+            s.unsettled()
+        };
+        self.emit(Vec::new());
+        unsettled.into_iter().map(|(draft, _)| draft).collect()
     }
 
     /// The checkpoint loop: sleeps until the next due checkpoint or a change, then writes what is due. Runs for the app's life.
@@ -1702,30 +2121,86 @@ impl PresetDrafts {
 
     // ── Quit ─────────────────────────────────────────────────────────────────────────────────
 
-    /// The quit's final write, before the daemon is stopped: `Ok` = every dirty draft is on disk and the quit may go on; `Err` =
-    /// the quit waits — the main window asks about each listed draft (`drafts:quit-held`, also read by [`Self::quit_held`]).
+    /// The quit's final write, before the daemon is stopped: every pending draft is written, again (at most [`QUIT_WRITE_ROUNDS`])
+    /// while a draft changed during the writes. `Ok` = every dirty draft is on disk, decided under the store lock together with
+    /// closing the store, so no change lands between the check and the exit. `Err` = the quit waits — the main window asks about
+    /// each listed draft (`drafts:quit-held`, also read by [`Self::quit_held`]).
     // ADR-0338 decision 10: back up, else ask (the VS Code rule) — quitting never asks while the writes succeed.
     pub fn hold_quit(&self) -> Result<(), QuitHeld> {
-        let failed = self.checkpoint(true);
-        let mut s = sync::lock(&self.state);
-        if failed.is_empty() {
-            s.quit_held = None;
-            return Ok(());
+        let mut drafts = Vec::new();
+        for _ in 0..QUIT_WRITE_ROUNDS {
+            self.checkpoint(true);
+            let mut s = sync::lock(&self.state);
+            let unsettled = s.unsettled();
+            if unsettled.is_empty() {
+                s.quit = QuitState {
+                    closing: true,
+                    ..QuitState::default()
+                };
+                return Ok(());
+            }
+            let failed = unsettled.iter().any(|(_, failed)| *failed);
+            drafts = unsettled.into_iter().map(|(draft, _)| draft).collect();
+            if failed {
+                break;
+            }
         }
-        let held = QuitHeld { drafts: failed };
-        s.quit_held = Some(held.clone());
-        drop(s);
+        let held = {
+            let mut s = sync::lock(&self.state);
+            let hold = bump(&mut s.last_hold);
+            let held = QuitHeld { hold, drafts };
+            s.quit.held = Some(held.clone());
+            s.quit.resuming = None;
+            held
+        };
         self.events.quit_held(&held);
         Err(held)
     }
 
     /// The quit hold in force, if any — the main window reads it when it mounts after the event.
     pub fn quit_held(&self) -> Option<QuitHeld> {
-        sync::lock(&self.state).quit_held.clone()
+        sync::lock(&self.state).quit.held.clone()
     }
 
-    /// [Cancel] in the held quit: the hold ends without the quit.
-    pub fn cancel_quit(&self) {
-        sync::lock(&self.state).quit_held = None;
+    /// The posted quit of hold `hold` may go on: `true` once, and only when [Cancel] did not name it first.
+    pub fn take_resume(&self, hold: u64) -> bool {
+        let mut s = sync::lock(&self.state);
+        if s.quit.resuming == Some(hold) {
+            s.quit.resuming = None;
+            return true;
+        }
+        false
     }
+
+    /// [Cancel] for hold `hold`: `true` = that hold (or its posted quit) ended here; a stale or repeated one changes nothing.
+    pub fn cancel_quit(&self, hold: u64) -> bool {
+        let mut s = sync::lock(&self.state);
+        if s.quit.held.as_ref().is_some_and(|held| held.hold == hold) {
+            s.quit.held = None;
+            return true;
+        }
+        if s.quit.resuming == Some(hold) {
+            s.quit.resuming = None;
+            return true;
+        }
+        false
+    }
+}
+
+/// The held quit's drafts are all clean or gone: the hold ends and its quit is posted — once.
+// ADR-0451: no page resumes a quit — the person's answers ([Save] · [Don't save]) end the hold through the store itself.
+fn answered_quit(s: &mut Drafts) -> Option<u64> {
+    let held = s.quit.held.as_ref()?;
+    let answered = held.drafts.iter().all(|draft| {
+        s.entries
+            .get(&key_for(&draft.daemon_id, &draft.path))
+            .is_none_or(|entry| !entry.dirty())
+    });
+    if !answered {
+        return None;
+    }
+    let hold = held.hold;
+    s.quit.held = None;
+    s.quit.resuming = Some(hold);
+    Some(hold)
 }
