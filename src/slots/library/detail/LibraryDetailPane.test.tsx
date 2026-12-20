@@ -63,6 +63,7 @@ function view(selection: string[], selection_kinds: string[] = [], folder: strin
     sort_column: null,
     sort_descending: false,
     filter: [],
+    locked: null,
   }
 }
 

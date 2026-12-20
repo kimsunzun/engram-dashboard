@@ -5,10 +5,10 @@
  */
 export type LibrarySelectionRow = { number: number, 
 /**
- * The kinds of that number's selection (empty = nothing selected).
+ * That number's selected paths (empty = nothing selected).
  */
-kinds: Array<string>, 
+paths: Array<string>, 
 /**
- * When the slot was last focused (epoch ms); `None` = not since it opened.
+ * The kinds of that selection as the screen reported them (empty = none known — also after a reveal, until it reports).
  */
-touched_at: number | null, };
+kinds: Array<string>, };

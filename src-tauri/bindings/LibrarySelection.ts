@@ -2,8 +2,9 @@
 import type { LibrarySelectionRow } from "./LibrarySelectionRow";
 
 /**
- * `library-views:selection` — the open library slots, most recently focused first, then the untouched ones in window order.
- * An editor's ⇐ takes the first row that is not its own number (PRD R24).
+ * `library-views:selection` — the open library slots, the one whose selection changed most recently first (module rules — the
+ * selection sequence), then those not changed since the start in window order. Every editor's ⇐ takes the first row with a
+ * selection, its own number included (ADR-0524 d4).
  */
 export type LibrarySelection = { 
 /**

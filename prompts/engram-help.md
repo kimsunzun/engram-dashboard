@@ -215,7 +215,9 @@ Library areas (Library 1–4) and agent preset areas. Each library number has it
   {tool} libraryView.back --number <1-4>        {tool} libraryView.forward --number <1-4>
       One place back / forward. moved false = nothing there
   {tool} libraryView.select --number <1-4> --paths <list> [--kinds <list of folder|instruction|skill|hook|settings|preset|file>]
-      Sets the selection (and its kinds). An editor's ⇐ adds the selection of the library area focused last
+      Sets the selection (and its kinds). An editor's ⇐ adds the selection of the library area whose selection changed last
+  {tool} libraryView.setLock --number <1-4> --locked <true|false> [--path <path>]
+      Locks that number's preset editor on the preset it shows — it stays while the selection changes — or unlocks it (it shows the selection again). INVALID_ARGUMENT nothing-to-lock (args code) = it shows no preset: select one preset first. --path with --locked false = unlock only while the lock still names that preset
   {tool} libraryView.setLayout --number <1-4> [--widths <list>] [--sort_column <kind|name|location|none>] [--sort_descending <true|false>] [--filter <list of instruction|skill|hook|settings|preset>] [--expanded <list>] [--show_builtin <true|false>]
       Changes the given parts only. filter [] = all kinds; expanded is the whole list of folders open in the tree
   {tool} libraryView.get --number <1-4>
@@ -230,8 +232,8 @@ Library areas (Library 1–4) and agent preset areas. Each library number has it
       Shows that agent's launch-block window if a launch of it is blocked (one window per agent; an open one comes forward with the new list). Reasons = with its window open, what launching it now would meet (the list is refreshed; none answers NotBlocked); otherwise those of its last launch from the screen that was refused, else what launching it now would meet. Reply = shown (Opened · Reused · NotBlocked = nothing blocks it, nothing opened · NoWindow = blocked but no library preset is attached, so no window) · reasons (the same rows as agent.spawn's args.reasons). NOT_FOUND · CONFLICT = the daemon refused to answer for that agent (its args as given); INTERNAL = the daemon could not be asked or the window did not open. It only shows — to fix, change the listed items, then library.refresh
   {tool} slot.openUnique --content <kind> [--number <1-4>] [--agent <agent>] [--settings_tab <id>] [<area>]
       Shows the area that already shows that content (same kind; same number for Library; same agent for Agent · AgentPresets); only if none does, puts it into <area> or the first empty area of main's visible tab. reused true = an existing area
-  {tool} slot.focusLast --kind <Library|AgentPresets|ReferenceGraph> [--number <1-4>] [--agent <agent>] [--exclude <slot_id>] [--slot_id <slot_id>]
-      Shows the area of that kind the user focused or touched last (else the first in window order): its tab shown, focus on it, its window forward. --slot_id = exactly that area instead. found false = none open (with --slot_id: that area is gone, holds another kind, or does not match --number · --agent · --exclude), nothing changed
+  {tool} slot.focusLast --kind <Library|AgentPresets|ReferenceGraph> [--number <1-4>] [--agent <agent>] [--exclude <slot_id>] [--slot_id <slot_id>] [--prefer_unlocked true]
+      Shows the area of that kind the user focused or touched last (else the first in window order): its tab shown, focus on it, its window forward. --slot_id = exactly that area instead. --prefer_unlocked (Library) = a library area whose preset editor is not locked first. found false = none open (with --slot_id: that area is gone, holds another kind, or does not match --number · --agent · --exclude), nothing changed
       None of these opens a window that steals the foreground from another app. INTERNAL = the area is shown but its window could not be brought forward. Those that show an area (libraryView.open · libraryView.reveal · agentPresets.open · slot.openUnique · slot.focusLast) and agentPresets.showBlocked are CONFLICT while the UI is not open, with nothing changed — open it with window.showAll. The saved view state has a size cap: a write past it is CONFLICT (args bytes · limit_bytes) and a reveal that would keep more than 512 open folders is CONFLICT (args field · limit) — clear selections or open folders first; a list of more than 512 paths is INVALID_ARGUMENT
 
   {tool} split.list --view_id <id>
@@ -439,8 +441,8 @@ Emptying the trash and deleting for good are done by the user in the library scr
       order = every entry preset.get shows in that section, each once. The section words are lowercase, as the preset file spells its keys
   {tool} preset.save --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--base_rev <rev>]
       Replaces each list given, all or nothing; a list omitted stays as it is. <entries> = a JSON array of {"path": "…", "backend": "…"} (backend may be left out). An entry preset.get cannot show (a problem line) stays at its index in a list given; one past the new end goes to the end
-  {tool} preset.check --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>]
-      Judges that draft as preset.save would, without writing; a list omitted = the file's, judged as it is
+  {tool} preset.check --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--candidates <{"section": "presets|skills"} | {"paths": [...]}>]
+      Judges that draft as preset.save would, without writing; a list omitted = the file's, judged as it is. candidates = also judges adding each one alone to the draft: code preset-cycle · skill-name-conflict (with args) when it would make a cycle or a skill-name conflict the draft alone does not have; section = every library item of that kind, answering only those with a code; paths = one row per path with its kind (null = no such item). Stricter than preset.add, which judges no conflict
   {tool} preset.previewFolder --folder <absolute folder> [--backend <claude|codex>]
       What each backend would load from that folder. Reads only
 

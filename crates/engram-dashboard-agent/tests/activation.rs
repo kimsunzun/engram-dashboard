@@ -26,8 +26,8 @@ use engram_dashboard_agent::launch::{
 };
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryCommandHost,
-    LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput,
-    PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
+    LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetCandidates,
+    PresetDraftInput, PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
 use engram_dashboard_agent::manager::{Activated, AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
@@ -1868,7 +1868,12 @@ impl LibraryCommandHost for NoLibrary {
     fn preset_get(&self, _: &str) -> Result<PresetView, PortRefusal> {
         Self::refused()
     }
-    fn preset_check(&self, _: &str, _: &PresetDraftInput) -> Result<PresetCheckOk, PortRefusal> {
+    fn preset_check(
+        &self,
+        _: &str,
+        _: &PresetDraftInput,
+        _: Option<&PresetCandidates>,
+    ) -> Result<PresetCheckOk, PortRefusal> {
         Self::refused()
     }
     fn preset_add(

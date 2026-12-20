@@ -27,8 +27,8 @@ use engram_dashboard_agent::commands::{
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
-    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput, PresetEntries,
-    ReferenceGraphPortView, RosterSummaryPortRow,
+    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetCandidates, PresetDraftInput,
+    PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::AgentProfile;
@@ -328,6 +328,7 @@ impl LibraryCommandHost for NoLibrary {
         &self,
         _path: &str,
         _draft: &PresetDraftInput,
+        _candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal> {
         Self::refused()
     }
@@ -2319,8 +2320,9 @@ mod tests {
             &self,
             path: &str,
             draft: &PresetDraftInput,
+            candidates: Option<&PresetCandidates>,
         ) -> Result<PresetCheckOk, PortRefusal> {
-            NoLibrary.preset_check(path, draft)
+            NoLibrary.preset_check(path, draft, candidates)
         }
         fn preset_add(
             &self,

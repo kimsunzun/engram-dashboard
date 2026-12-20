@@ -17,6 +17,11 @@ export interface LibraryScreenCommands {
   'libraryView.back': { args: { number: number }; ok: { moved: boolean } }
   'libraryView.forward': { args: { number: number }; ok: { moved: boolean } }
   'libraryView.select': { args: { number: number; paths: string[]; kinds: string[] }; ok: unknown }
+  /**
+   * The editor's lock (ADR-0524): `locked` takes the preset the editor shows (refused `INVALID_ARGUMENT` `nothing-to-lock` when it shows
+   * none); an unlock with `path` holds only while the lock still names `path`.
+   */
+  'libraryView.setLock': { args: { number: number; locked: boolean; path?: string }; ok: unknown }
   'libraryView.setLayout': {
     args: {
       number: number
@@ -32,16 +37,20 @@ export interface LibraryScreenCommands {
   }
   'libraryView.setCollapse': { args: { id: string; open: boolean }; ok: unknown }
   'libraryView.open': { args: { number: number; view_id: string; slot_id: string }; ok: { reused: boolean } }
-  /** `number` omitted = the shell's find-and-focus: the library slot touched last, else the first number not open, opened. */
+  /** `number` omitted = the shell's find-and-focus: the library slot focused or touched last, else the first number not open, opened. */
   'libraryView.reveal': { args: { number?: number; path: string }; ok: { number: number } }
   /**
    * `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). `ReferenceGraph` = bring the graph
-   * viewer forward (`showInReferenceGraph`), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area
-   * shown, null when none was found.
+   * viewer forward (`showInReferenceGraph`), `slot_id` given = exactly that viewer (ADR-0503 d8). `Library` with `prefer_unlocked` = a
+   * library area whose editor is not locked first (ADR-0524 — the "N unsaved" list). Answer `slot_id` = the area shown, null when none
+   * was found; `layout` = that tab's rows (a library row names its `library` number).
    */
   'slot.focusLast': {
-    args: { kind: 'AgentPresets'; agent: string } | { kind: 'ReferenceGraph'; slot_id?: string }
-    ok: { found: boolean; slot_id?: string | null }
+    args:
+      | { kind: 'AgentPresets'; agent: string }
+      | { kind: 'ReferenceGraph'; slot_id?: string }
+      | { kind: 'Library'; prefer_unlocked: true }
+    ok: { found: boolean; slot_id?: string | null; layout?: { slot_id: string | null; library: number | null }[] }
   }
   /**
    * One more agent preset slot for `agent` (an agent id, as `slot.focusLast`) in the first empty area of main's visible tab — the

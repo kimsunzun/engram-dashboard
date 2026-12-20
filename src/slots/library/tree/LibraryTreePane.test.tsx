@@ -55,6 +55,7 @@ function viewOf(extra: Partial<LibraryViewState> = {}): LibraryViewState {
     sort_column: null,
     sort_descending: false,
     filter: [],
+    locked: null,
     ...extra,
   }
 }

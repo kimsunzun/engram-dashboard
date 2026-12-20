@@ -35,4 +35,9 @@ sort_column: string | null, sort_descending: boolean,
 /**
  * The kinds checked in "Filter" ([`FILTER_KINDS`]); empty = everything shows.
  */
-filter: Array<string>, };
+filter: Array<string>, 
+/**
+ * The preset the editor keeps while the selection changes (a virtual path); `None` = unlocked — the editor shows the
+ * selection. Written only by `libraryView.setLock` ([`ViewManager::library_set_lock`]).
+ */
+locked: string | null, };

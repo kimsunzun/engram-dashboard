@@ -22,7 +22,7 @@ use crate::layout::LayoutState;
 
 /// Shell → the windows showing one library number: that number's view state (`emit_to` each such window's label).
 pub const EVT_LIBRARY_VIEW: &str = "library-view:updated";
-/// Shell → every window: the open library slots in recency order with their selection kinds.
+/// Shell → every window: the open library slots, the latest selection change first, with their selection paths and kinds.
 pub const EVT_LIBRARY_SELECTION: &str = "library-views:selection";
 /// Shell → the windows showing a library slot: the detail toggles shared by Library 1–4.
 pub const EVT_LIBRARY_COLLAPSE: &str = "library-views:collapse";
@@ -99,29 +99,20 @@ pub(crate) fn publish_selection(app: &AppHandle) {
 
 /// A Library or Agent Presets slot's window reports that the slot got the focus inside it (`at_ms` = when, epoch ms) — sent
 /// only when the focused slot changes or the window gains focus with one focused. A report that is not recorded (another
-/// window, a stale generation, an earlier time) is no error — the module rules. When the order of the library slots changes,
-/// every window hears the new selection summary.
+/// window, a stale generation, an earlier time) is no error — the module rules. Focus does not change the selection summary
+/// (ADR-0524 d4), so nothing is told.
 #[tauri::command]
 pub fn slot_focus_report(
     window: Window,
-    app: AppHandle,
     state: State<'_, LayoutState>,
     slot_id: Uuid,
     generation: u64,
     at_ms: u64,
 ) -> Result<(), String> {
-    let news = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        if let Err(dropped) = mgr.report_focus(slot_id, generation, at_ms, window.label()) {
-            tracing::debug!(window = %window.label(), slot = %slot_id, ?dropped, "focus report not recorded");
-            return Ok(());
-        }
-        library_view::ViewNews {
-            selection: mgr.selection_news(),
-            ..library_view::ViewNews::default()
-        }
-    };
-    library_view::tell(&TauriViewEvents::new(app), &news);
+    let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
+    if let Err(dropped) = mgr.report_focus(slot_id, generation, at_ms, window.label()) {
+        tracing::debug!(window = %window.label(), slot = %slot_id, ?dropped, "focus report not recorded");
+    }
     Ok(())
 }
 
@@ -218,6 +209,7 @@ fn screen_args(name: &str) -> Option<&'static [&'static str]> {
         "libraryView.navigate" => &["number", "folder"],
         "libraryView.back" | "libraryView.forward" => &["number"],
         "libraryView.select" => &["number", "paths", "kinds"],
+        "libraryView.setLock" => &["number", "locked", "path"],
         "libraryView.setLayout" => &[
             "number",
             "widths",
@@ -230,7 +222,14 @@ fn screen_args(name: &str) -> Option<&'static [&'static str]> {
         "libraryView.setCollapse" => &["id", "open"],
         "libraryView.open" => &["number", "view_id", "slot_id"],
         "libraryView.reveal" => &["number", "path"],
-        "slot.focusLast" => &["kind", "number", "agent", "exclude", "slot_id"],
+        "slot.focusLast" => &[
+            "kind",
+            "number",
+            "agent",
+            "exclude",
+            "slot_id",
+            "prefer_unlocked",
+        ],
         "agentPresets.open" => &["agent"],
         "agentPresets.setCollapse" => &["area", "collapsed"],
         _ => return None,
@@ -278,7 +277,7 @@ mod tests {
     use engram_dashboard_command::ErrorCode;
 
     // Pinned apart from the production list: growing `SCREEN_COMMANDS` must be a decision that edits this test too.
-    const INTENDED: [&str; 11] = [
+    const INTENDED: [&str; 12] = [
         "agentPresets.open",
         "agentPresets.setCollapse",
         "libraryView.back",
@@ -289,6 +288,7 @@ mod tests {
         "libraryView.select",
         "libraryView.setCollapse",
         "libraryView.setLayout",
+        "libraryView.setLock",
         "slot.focusLast",
     ];
 

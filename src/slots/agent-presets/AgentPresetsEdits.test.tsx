@@ -186,13 +186,14 @@ beforeEach(() => {
           sort_column: null,
           sort_descending: false,
           filter: [],
+          locked: null,
         },
         can_back: false,
         can_forward: false,
       })),
       library_collapse: {},
       agent_presets: { working_folder: false, presets: false },
-      selection: { revision: 1, libraries: shell.selection.map(([number, , kinds]) => ({ number, kinds, touched_at: null })) },
+      selection: { revision: 1, libraries: shell.selection.map(([number, paths, kinds]) => ({ number, paths, kinds })) },
     }
   })
 })
@@ -308,11 +309,38 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B, 'team/c.yaml'])
   })
 
-  it('"⇐" is off and says why while no library slot holds a preset selection', async () => {
-    shell.selection = [[2, ['team/rules.md'], ['instruction']]]
+  // ADR-0524 d5 · PRD R24: the agent slot's ⇐ asks nothing — it dims only on what the summary tells.
+  it.each([
+    ['no library slot holds a selection', [[2, [], []]], 'Select a preset in a library slot first', true],
+    ['the known kinds hold no preset', [[2, ['team/rules.md'], ['instruction']]], 'Another kind of item', true],
+    ['every selected path is attached', [[2, [A, B], ['preset']]], 'Already added', true],
+    ['the kinds are not known yet (a reveal)', [[2, ['team/rules.md'], []]], 'Add selected preset', false],
+    ['a mixed selection', [[2, ['team/rules.md', 'team/c.yaml'], ['instruction', 'preset']]], 'Add selected preset', false],
+  ] as [string, [number, string[], string[]][], string, boolean][])('"⇐" when %s', async (_what, selection, tooltip, off) => {
+    shell.selection = selection
     await mount()
-    const fromLibrary = within(head()).getByRole('button', { name: 'Select a preset in a library slot first' }) as HTMLButtonElement
-    expect(fromLibrary.disabled).toBe(true)
+    const fromLibrary = within(head()).getByRole('button', { name: tooltip }) as HTMLButtonElement
+    expect(fromLibrary.disabled).toBe(off)
+  })
+
+  // ADR-0524 d3: the lock is a library slot's — the agent preset slot has none.
+  it('the agent preset slot has no lock', async () => {
+    await mount()
+    expect(screen.queryByRole('button', { name: 'Keep this preset in the editor' })).toBeNull()
+  })
+
+  it('a mixed ⇐ sends every selected path; the daemon names what it skipped', async () => {
+    shell.selection = [[2, ['team/rules.md', 'team/c.yaml'], ['instruction', 'preset']]]
+    answer('agent.attachPreset', {
+      applied: ['team/c.yaml'],
+      skipped: [{ item: 'team/rules.md', code: 'wrong-kind', args: {} }],
+      view: agentView({ presets: [A, B, 'team/c.yaml'] }),
+    })
+    await mount()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    await advance()
+    expect((calls('agent.attachPreset')[0] as { presets: string[] }).presets).toEqual(['team/rules.md', 'team/c.yaml'])
+    expect(statusText()).toContain('1 added · 1 not attached — team/rules.md (not a preset)')
   })
 
   it('a partial ⇐ counts what the daemon attached and says what it skipped, with why, on the add result line', async () => {
@@ -1064,21 +1092,12 @@ describe('after a relink — the result line and the expanded rows', () => {
 })
 
 describe('round 3 — every edit enters the queue at its press', () => {
-  /** Holds the shell's `view_states` reads (⇐'s fresh read of the selection) until `release`. */
-  function holdSelectionRead() {
-    const original = shell.invoke.getMockImplementation()!
-    const gate = deferred<void>()
-    shell.invoke.mockImplementation(async (cmd, args) => {
-      if (cmd === 'view_states') await gate.promise
-      return original(cmd, args)
-    })
-    return { release: () => gate.resolve() }
-  }
-
-  it('⇐ then Alt+↓ pressed while ⇐ still reads the selection go in press order', async () => {
+  it('⇐ then Alt+↓ pressed while ⇐ still attaches go in press order', async () => {
     shell.selection = [[2, ['team/c.yaml'], ['preset']]]
     let presets = [A, B]
-    answer('agent.attachPreset', (args: { presets: string[]; after: string | null }) => {
+    const held = deferred<void>()
+    answer('agent.attachPreset', async (args: { presets: string[]; after: string | null }) => {
+      await held.promise
       const at = args.after === null ? presets.length : presets.indexOf(args.after) + 1
       presets = [...presets.slice(0, at), ...args.presets, ...presets.slice(at)]
       return { applied: args.presets, skipped: [], view: agentView({ presets }) }
@@ -1089,19 +1108,18 @@ describe('round 3 — every edit enters the queue at its press', () => {
     })
     await mount()
     fireEvent.click(row('a.yaml'))
-    const read = holdSelectionRead()
     fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
     fireEvent.keyDown(row('a.yaml'), { key: 'ArrowDown', altKey: true })
     await advance()
     expect(calls('agent.reorderPresets')).toEqual([])
-    read.release()
+    held.resolve()
     await advance()
     const order = daemon.busCommand.mock.calls.map(([name]) => name).filter(name => name === 'agent.attachPreset' || name === 'agent.reorderPresets')
     expect(order).toEqual(['agent.attachPreset', 'agent.reorderPresets'])
     expect(presets).toEqual(['team/c.yaml', A, B])
   })
 
-  it("⇐ clears the lines at its click: a warning shown before it goes, a refused ×'s reason that comes while ⇐ reads stays", async () => {
+  it("⇐ clears the lines at its click: a warning shown before it goes, a refused ×'s reason that comes while ⇐ waits its turn stays", async () => {
     shell.selection = [[2, ['team/c.yaml'], ['preset']]]
     const detaches = [deferred<unknown>(), deferred<unknown>()]
     answer('agent.detachPreset', () => detaches[calls('agent.detachPreset').length - 1].promise)
@@ -1113,12 +1131,9 @@ describe('round 3 — every edit enters the queue at its press', () => {
     detaches[0].reject(refusal('CONFLICT', 'library-unavailable'))
     await advance()
     expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)
-    const read = holdSelectionRead()
     fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
     expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(false)
     detaches[1].reject(refusal('CONFLICT', 'library-unavailable'))
-    await advance()
-    read.release()
     await advance()
     expect(calls('agent.attachPreset')).toHaveLength(1)
     expect(alertText().some(text => text?.startsWith('Not detached'))).toBe(true)

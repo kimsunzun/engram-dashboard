@@ -1,42 +1,52 @@
 // The preset editor's add routes (PRD R23 – R25 · R19): the section header's "+" opens this popover — a search of that section's
 //   kind where each pick goes into the draft, several per opening, after the insertion point (the last pressed row of the
-//   section, R46; else at the end); "⇐" adds the selection of the library slot touched last other than the editor's own (R24);
-//   a not-found row's [Relink] opens the same popover headed "Replace <name> with…" (SD41), pre-filled with the old name, and a
-//   pick runs `library.relink` — applied to the library at once, no draft — and every draft of the daemon, this one included, follows
-//   the reply's pairs through the shell (`followReply`).
-// Already added rows show dimmed with "Already added" and a preset cannot pick itself. Deeper cycles and conflicts are not
-//   dimmed here: the draft's `preset.check` shows them once added.
+//   section, R46; else at the end); "⇐" adds the selection of the library slot whose selection changed last, any slot — this editor's
+//   own included (ADR-0524 d4 · `library-views:selection`'s first row with a selection); a not-found row's [Relink] opens the same
+//   popover headed "Replace <name> with…" (SD41), pre-filled with the old name, and a pick runs `library.relink` — applied to the
+//   library at once, no draft — and every draft of the daemon, this one included, follows the reply's pairs through the shell
+//   (`followReply`).
+// What cannot be added dims with the reason (ui-rules R8 · ADR-0524 d5): already added · the edited preset itself · another kind ·
+//   "Would create a cycle" · "Conflicts with <name>" — the cycle and the conflict from the daemon (`preset.check` `candidates`). The
+//   popover asks once per opening (a pick re-judges only "already added") and again on a library change or a reconnect while it stays
+//   open; ⇐ asks when its source or the lists change (debounced as the draft check), a clean draft too, and waits for that answer —
+//   the answer gives each selected path's kind. Until an answer, and on a failed one, the popover dims only what it knows itself.
+//   A pick before the answer, or a ⇐ press between a list change and its answer, goes in and the draft's problem list shows any ⛔
+//   (ADR-0524 d6).
 // The popover is placed by `FloatingLayer` (ADR-0493) and closes on a press outside it, Esc in its field or a relink pick; the
 //   focus goes back to where it came from — the "+" button, the relinked row — else the editor root, never <body>, so the editor's
 //   keys (Ctrl+Z …) keep working right after. A relink carries the `root_generation` read when the popover opened.
-// LLM path: the same edits are `preset.add` (by path — also what ⇐ adds) and `library.relink`; a person's unsaved draft has none
-//   (known gap G52 · M93).
+// LLM path: the same edits are `preset.add` (by path — also what ⇐ adds) and `library.relink`; the dimming is `preset.check`
+//   `candidates`; a person's unsaved draft has none (known gap G52 · M93).
 // An agent target (`AgentTargetEditor`) uses the same routes on its Presets area with no draft: a pick or a ⇐ add is attached at once
 //   (`agent.attachPreset` — the LLM's command too), and a relink re-points the agent with every other reference to the old path.
 //   Its "+" also shows the pinned "Built in" group at the top with `built-in/presets/default.yaml` (PRD R43) — a pick attaches it
 //   (`agent.attachPreset {presets: ['built-in/presets/default.yaml']}`, which turns the Default slot on); while the slot is on it is dimmed as
 //   already added — and the ordinary results leave it out. Each pick enters the agent's edit queue when it is picked (ADR-0503 d9).
+//   Its ⇐ asks nothing: it dims only when the summary's known kinds hold no preset or every selected path is attached, and a press
+//   sends every selected path — `agent.attachPreset` skips what it cannot attach and names it (PRD R24). Its "+" dims only what is
+//   attached.
 // The result line: a success goes after RESULT_CLEAR_MS or at the next edit; a warning stays until the next action.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
-import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk } from '../../api/busTypes'
+import type { LibraryKind, LibraryRelinkOk, LibraryStatusOk, PresetCheckArgs, PresetCheckOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
-import { libraryNumberAround } from '../../commands/focusScope'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
-import { lastPart, samePath } from '../../lib/libraryPath'
+import { lastPart, pathKey, samePath } from '../../lib/libraryPath'
 import { reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
-import { readLibraryViewFresh, useLibrarySelection } from '../../slots/library/libraryViewStore'
+import { usePresetCandidates } from '../../slots/library/libraryQueries'
+import { useLibrarySelection } from '../../slots/library/libraryViewStore'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AddSelected } from './EditorSection'
 import type { SelectedRow } from './PresetEditor'
+import { PRESET_CHECK_DELAY_MS, useDebounced } from './checkDelay'
 import { followReply, relinkReplyMap } from './draftReplies'
-import type { DraftEdit, DraftLists, DraftSection, EntrySection } from './presetDraft'
+import { entryArgs, type DraftEdit, type DraftLists, type DraftSection, type EntrySection } from './presetDraft'
 import SearchList, { type SearchRow } from './SearchList'
 
 const SECTION_KINDS: Record<EntrySection, LibraryKind> = {
@@ -47,7 +57,7 @@ const SECTION_KINDS: Record<EntrySection, LibraryKind> = {
   settings: 'Settings',
 }
 
-/** The shell's words for a selection's kinds (`ITEM_KINDS`, src-tauri/src/layout/library_view.rs). */
+/** The shell's words for a selection's kinds (`ITEM_KINDS`, src-tauri/src/layout/library_view.rs) — an agent's ⇐ reads them. */
 const SELECTION_WORDS: Record<EntrySection, string> = {
   presets: 'preset',
   instructions: 'instruction',
@@ -108,6 +118,71 @@ function refusalText(e: unknown): string {
   }
 }
 
+/** One path of a `preset.check` `candidates` answer. */
+type CandidateRow = PresetCheckOk['candidates'][number]
+
+/** Why a path cannot go into a section — the R8 reasons, and a path with no item. */
+type SkipWhy = 'present' | 'itself' | 'cycle' | 'conflict' | 'kind' | 'missing'
+
+/** The daemon's reason as the dimmed row's words: "Would create a cycle", "Conflicts with <name>". */
+function blockedText(row: CandidateRow): string {
+  if (row.code === 'preset-cycle') return t('presetEditorC.wouldCycle')
+  const args = row.args as { name?: unknown } | null
+  const name = typeof args?.name === 'string' ? args.name : (row.code ?? '')
+  return t('presetEditorC.conflictsWith', { name: escapeControls(name) })
+}
+
+/** The words of each reason a path is skipped. */
+function skipText(why: SkipWhy, row: CandidateRow): string {
+  switch (why) {
+    case 'present':
+      return t('presetEditorC.alreadyAdded')
+    case 'itself':
+      return t('presetEditorC.cycle')
+    case 'kind':
+      return t('presetEditorC.otherKind')
+    case 'missing':
+      return t('presetEditorC.notInLibrary')
+    case 'cycle':
+    case 'conflict':
+      return blockedText(row)
+  }
+}
+
+/** ⇐'s selection judged for one section from the check's answer: the paths to add, in selection order, and the rest with why. */
+interface Judged {
+  fresh: string[]
+  skipped: { why: SkipWhy; text: string }[]
+}
+
+/**
+ * ⇐ for `section` (ui-rules R8 · ADR-0524 d5): a path fits by the kind the daemon answered, then is skipped when it is the edited
+ * preset itself, already in the list, or blocked (a cycle, a skill-name conflict).
+ */
+function judgeSelection(section: EntrySection, rows: readonly CandidateRow[], presetPath: string | null, present: ReadonlySet<string>): Judged {
+  const fresh: string[] = []
+  const skipped: Judged['skipped'] = []
+  for (const row of rows) {
+    const why: SkipWhy | null =
+      row.kind == null
+        ? 'missing'
+        : row.kind !== SECTION_KINDS[section]
+          ? 'kind'
+          : section === 'presets' && row.path === presetPath
+            ? 'itself'
+            : present.has(row.path)
+              ? 'present'
+              : row.code === 'preset-cycle'
+                ? 'cycle'
+                : row.code != null
+                  ? 'conflict'
+                  : null
+    if (why === null) fresh.push(row.path)
+    else skipped.push({ why, text: skipText(why, row) })
+  }
+  return { fresh, skipped }
+}
+
 /** How long a success line of the add routes stays. */
 export const RESULT_CLEAR_MS = 4000
 
@@ -135,6 +210,8 @@ export type AddItemsMode =
       presetPath: string | null
       onAdd: (row: SearchRow) => void
       builtIn?: { pick: (() => void) | null }
+      /** The daemon's dims of this opening, by `pathKey` → the reason; absent = none known (no answer yet, a failed one, an agent). */
+      blocked?: ReadonlyMap<string, string>
     }
   | { kind: 'relink'; from: string; onPick: (row: SearchRow) => void }
 
@@ -192,7 +269,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
               ? t('presetEditorC.alreadyAdded')
               : section === 'presets' && row.path === mode.presetPath
                 ? t('presetEditorC.cycle')
-                : null
+                : (mode.blocked?.get(pathKey(row.path)) ?? null)
           }
           // Pinned above for an agent: not listed twice — by the daemon's path identity, a case-only rename of it included.
           hide={mode.builtIn !== undefined ? row => samePath(row.path, BUILT_IN_DEFAULT) : undefined}
@@ -277,10 +354,9 @@ export type AttachOutcome = { applied: number; skipped: string | null } | { fail
 export interface AgentAttach {
   /**
    * Attaches `paths` — queued now, after the agent's edits before it (ADR-0503 d9) — after `after.current` as it is when its turn
-   * comes (else at the end), which then moves to the last one attached. A function gives the paths in that turn from the presets
-   * attached then (`built-in/presets/default.yaml` included while the Default slot is on) — ⇐'s reads. Nothing to attach answers 0 applied.
+   * comes (else at the end), which then moves to the last one attached. Nothing to attach answers 0 applied.
    */
-  attach: (paths: string[] | ((attached: ReadonlySet<string>) => Promise<string[]>), after: { current: string | null }) => Promise<AttachOutcome>
+  attach: (paths: string[], after: { current: string | null }) => Promise<AttachOutcome>
   /**
    * `library.relink` (`sendRelink`) — it re-points the agent's reference with every other one — queued at the pick after the agent's
    * edits before it, its mounts awaited in its turn, so an edit pressed after the pick waits for it and sees the agent as the relink
@@ -313,7 +389,7 @@ export async function sendRelink(from: string, to: string, generation: Promise<G
 }
 
 export type PresetAddingInput = {
-  /** The editor's root — its library slot number is the one ⇐ never takes from. */
+  /** The editor's root — where the sections' "+" are found and the focus goes back to. */
   rootRef: RefObject<HTMLElement | null>
   /** The edited preset — a pick cannot be itself; `null` = an agent target. */
   presetPath: string | null
@@ -347,14 +423,12 @@ type Popover = {
    * went in). Its own, so a late answer of an earlier opening cannot move a later one's.
    */
   after: { current: string | null }
+  /** This opening's dimming check — the lists as they were when it opened, every item of the section; `null` = none asked. */
+  check: PresetCheckArgs | null
 }
 type Result = { text: string; warn: boolean }
-/** A ⇐ selection read: why nothing could be taken, or the paths of the section's kind with the counts of the rest by reason. */
-type SelectionRead = { failed: string } | { fitting: string[]; otherKind: number; unread: unknown[] }
-/** A ⇐ selection read judged against the list: why nothing could be taken, or the paths to add with the rest by reason. */
-type Gathered =
-  | { failed: string }
-  | { fresh: string[]; otherKind: number; cycle: number; repeated: number; unread: unknown[] }
+
+const NOTHING = () => {}
 
 /** The editor's add routes — what `PresetEditor` wires into its section headers, its not-found rows and its body. */
 export function usePresetAdding({
@@ -374,14 +448,26 @@ export function usePresetAdding({
     const id = setTimeout(() => setResult(null), RESULT_CLEAR_MS)
     return () => clearTimeout(id)
   }, [result])
-  const [ownNumber, setOwnNumber] = useState<number | null>(null)
-  useEffect(() => {
-    setOwnNumber(libraryNumberAround(rootRef.current))
-  }, [rootRef])
   const summary = useLibrarySelection()
-  // PRD R24: the slot touched last other than this one — the summary lists the most recently focused first.
-  const source = summary?.libraries.find(row => row.number !== ownNumber) ?? null
-  // The ⇐ add and a picked relink finish after an await: they read the lists and the insertion point as they are then.
+  // ADR-0524 d4: the slot whose selection changed last, any slot — the summary lists it first; this editor's own list too.
+  const source = summary?.libraries.find(row => row.paths.length > 0) ?? null
+  const sourceKey = source === null ? null : JSON.stringify(source.paths)
+  const draft = agent === undefined && !readOnly
+  // ADR-0524 d5: ⇐'s check — the lists shown (a clean draft's too) with the source's paths, asked again when either changes.
+  const selectionArgs = useMemo<PresetCheckArgs | null>(
+    () =>
+      draft && presetPath !== null && lists !== null && sourceKey !== null
+        ? { path: presetPath, ...entryArgs(lists), candidates: { section: null, paths: JSON.parse(sourceKey) as string[] } }
+        : null,
+    [draft, presetPath, lists, sourceKey],
+  )
+  const settledArgs = useDebounced(selectionArgs, PRESET_CHECK_DELAY_MS)
+  const selectionCheck = usePresetCandidates(settledArgs)
+  // Only an answer for the source shown now counts: it gives the kinds. Lists changed since it was asked (same source) still count.
+  const forSource = settledArgs !== null && JSON.stringify(settledArgs.candidates?.paths) === sourceKey
+  const selectionAnswer = forSource ? selectionCheck.answer : null
+  const selectionFailed = forSource ? selectionCheck.failed : null
+  // An agent's ⇐ or pick and a picked relink finish after an await: they read the lists and the insertion point as they are then.
   const latest = useRef({ lists, selected })
   latest.current = { lists, selected }
 
@@ -415,6 +501,12 @@ export function usePresetAdding({
     const header = rootRef.current?.querySelector(`[data-editor-section="${section}"]`)?.firstElementChild
     if (!header) return
     setResult(null)
+    const shown = latest.current.lists
+    // ADR-0524 d5: one check per opening — only presets and skills can close a cycle or bring a conflict.
+    const check: PresetCheckArgs | null =
+      draft && presetPath !== null && shown !== null && (section === 'presets' || section === 'skills')
+        ? { path: presetPath, ...entryArgs(shown), candidates: { section, paths: null } }
+        : null
     // The header's first button is its "+".
     setPopover({
       section,
@@ -422,6 +514,7 @@ export function usePresetAdding({
       back: header.querySelector('button'),
       relink: null,
       after: { current: insertionPoint(section) },
+      check,
     })
   }
   const addPicked = (section: EntrySection, path: string, after: { current: string | null }) => {
@@ -437,97 +530,57 @@ export function usePresetAdding({
     })
   }
 
-  /**
-   * What ⇐ takes from library slot `number` for `section`, read now: its selection afresh (a number shown in another window is held
-   * here only as of its last read — nothing is taken from the copy held when that read fails) and, for a mixed selection, each
-   * path's own row (a read that fails skips only its path — R24). Started at the click, so the selection taken is the clicked one.
-   */
-  const readSelection = async (section: EntrySection, number: number): Promise<SelectionRead> => {
-    // The view from this read itself: a newer notice that landed before its reply holds a selection made after the click.
-    const fresh = await readLibraryViewFresh(number)
-    if ('failed' in fresh) return { failed: t('presetEditorC.selectionReadFailed', { n: String(number), why: escapeControls(fresh.failed) }) }
-    const { view } = fresh
-    if (view === null) {
-      return { failed: t('presetEditorC.selectionReadFailed', { n: String(number), why: t('presetEditorC.whyNoSelection') }) }
-    }
-    const { selection: paths, selection_kinds: kinds } = view.state
-    const word = SELECTION_WORDS[section]
-    let fitting: string[] = []
-    const unread: unknown[] = []
-    if (kinds.length === 1 && kinds[0] === word) fitting = paths
-    else if (kinds.includes(word)) {
-      const reads = await Promise.allSettled(paths.map(path => agentClient.busCommand('library.read', { path })))
-      reads.forEach((read, i) => {
-        if (read.status === 'rejected') unread.push(read.reason)
-        else if (read.value.row.kind === SECTION_KINDS[section]) fitting.push(paths[i])
-      })
-    }
-    return { fitting, otherKind: paths.length - fitting.length - unread.length, unread }
-  }
-
-  /** The paths a selection read adds to a list holding `present` (judged when they go in), and the rest by reason. */
-  const sortOut = (section: EntrySection, read: SelectionRead, present: ReadonlySet<string>): Gathered => {
-    if ('failed' in read) return read
-    const { fitting, otherKind, unread } = read
-    const cycle = section === 'presets' && presetPath !== null ? fitting.filter(path => path === presetPath).length : 0
-    const fresh = fitting.filter(path => !(section === 'presets' && path === presetPath) && !present.has(path))
-    return { fresh, otherKind, cycle, repeated: fitting.length - cycle - fresh.length, unread }
-  }
-
-  const addSelected = async (section: EntrySection, number: number) => {
+  /** ⇐ on a draft: adds the paths the answer lets in, after the insertion point, and names the rest in one line (PRD R24). */
+  const addFromSelection = (section: EntrySection, rows: readonly CandidateRow[]) => {
     setResult(null)
-    const got: { value: Gathered | null } = { value: null }
-    // An agent's add counts what the daemon attached, and says what it skipped.
-    let added = 0
-    let daemonSkipped: string | null = null
-    const reading = readSelection(section, number)
-    if (agent === undefined) {
-      // Judged against the draft as it is when the reads land, adds of an earlier ⇐ not drawn yet included.
-      got.value = sortOut(section, await reading, present(section))
-      if ('fresh' in got.value && got.value.fresh.length > 0) {
-        const { fresh } = got.value
-        dispatch({ type: 'add', section, entries: fresh.map(path => ({ path, backend: null })), after: insertionPoint(section) })
-        notDrawn(section, fresh)
-        added = fresh.length
-      }
-    } else {
-      // ADR-0503 d9: queued at the press, the selection read started then and awaited in its turn — an edit pressed after ⇐ waits
-      //   for it, and what is attached is judged against the agent as that turn sees it.
-      const outcome = await agent.attach(
-        async attached => {
-          got.value = sortOut(section, await reading, attached)
-          return 'fresh' in got.value ? got.value.fresh : []
-        },
-        { current: insertionPoint(section) },
-      )
-      if ('failed' in outcome) {
-        setResult({ warn: true, text: outcome.failed })
-        return
-      }
-      added = outcome.applied
-      daemonSkipped = outcome.skipped
+    // Judged against the draft as it is at the press, adds of an earlier ⇐ not drawn yet included.
+    const { fresh, skipped } = judgeSelection(section, rows, presetPath, present(section))
+    if (fresh.length > 0) {
+      dispatch?.({ type: 'add', section, entries: fresh.map(path => ({ path, backend: null })), after: insertionPoint(section) })
+      notDrawn(section, fresh)
     }
-    const gathered = got.value
-    // No view yet (an agent's turn came before its first read): nothing was read.
-    if (gathered === null) return
-    if ('failed' in gathered) {
-      setResult({ warn: true, text: gathered.failed })
-      return
+    if (skipped.length === 0) return
+    const count = (...whys: SkipWhy[]) => String(skipped.filter(skip => whys.includes(skip.why)).length)
+    const parts = [t('presetEditorC.added', { n: String(fresh.length) })]
+    if (count('itself', 'cycle') !== '0') parts.push(t('presetEditorC.skippedCycle', { n: count('itself', 'cycle') }))
+    if (count('conflict') !== '0') parts.push(t('presetEditorC.skippedConflict', { n: count('conflict') }))
+    if (count('kind') !== '0') parts.push(t('presetEditorC.skippedKind', { n: count('kind') }))
+    if (count('missing') !== '0') parts.push(t('presetEditorC.skippedMissing', { n: count('missing') }))
+    if (count('present') !== '0') parts.push(t('presetEditorC.skippedPresent', { n: count('present') }))
+    // Skips by rule go by themselves; a press that added nothing stays.
+    setResult({ warn: fresh.length === 0, text: parts.join(' · ') })
+  }
+
+  /** ⇐ on an agent: every selected path is sent; the daemon skips what it cannot attach and names it (PRD R24 · ADR-0503 d9). */
+  const attachSelection = async (section: EntrySection, paths: string[]) => {
+    if (agent === undefined) return
+    setResult(null)
+    const outcome = await agent.attach(paths, { current: insertionPoint(section) })
+    if ('failed' in outcome) setResult({ warn: true, text: outcome.failed })
+    else if (outcome.skipped !== null) {
+      setResult({ warn: true, text: [t('presetEditorC.added', { n: String(outcome.applied) }), outcome.skipped].join(' · ') })
     }
-    const { otherKind, cycle, repeated, unread } = gathered
-    // R24: a partial add says in one line what went in and why the rest did not.
-    if (otherKind + cycle + repeated + unread.length > 0 || daemonSkipped !== null) {
-      const parts = [t('presetEditorC.added', { n: String(added) })]
-      if (unread.length > 0) {
-        parts.push(t('presetEditorC.skippedUnread', { n: String(unread.length), why: refusalText(unread[0]) }))
-      }
-      if (cycle > 0) parts.push(t('presetEditorC.skippedCycle', { n: String(cycle) }))
-      if (otherKind > 0) parts.push(t('presetEditorC.skippedKind', { n: String(otherKind) }))
-      if (repeated > 0) parts.push(t('presetEditorC.skippedPresent', { n: String(repeated) }))
-      if (daemonSkipped !== null) parts.push(daemonSkipped)
-      // A line that names a failure (a read that failed, a daemon skip) is a warning and stays; one of skips by rule goes by itself.
-      setResult({ warn: added === 0 || daemonSkipped !== null || unread.length > 0, text: parts.join(' · ') })
+  }
+
+  /** "⇐" of `section`: on, or off with why (ui-rules R8 · R23 · ADR-0524 d5). */
+  const addSelectedOf = (section: EntrySection): AddSelected => {
+    const off = (tooltip: string): AddSelected => ({ enabled: false, tooltip, run: NOTHING })
+    if (source === null) return off(t(SELECT_FIRST[section]))
+    if (agent !== undefined) {
+      // The agent slot asks nothing: it dims only on what the summary tells — empty kinds (a reveal not reported yet) are unknown.
+      const { kinds, paths } = source
+      const attached = present(section)
+      if (kinds.length > 0 && !kinds.includes(SELECTION_WORDS[section])) return off(t('presetEditorC.otherKind'))
+      if (paths.every(path => attached.has(path))) return off(t('presetEditorC.alreadyAdded'))
+      return { enabled: true, tooltip: t(ADD_SELECTED[section]), run: () => void attachSelection(section, paths) }
     }
+    if (selectionFailed !== null) return off(t('presetEditorC.selectionCheckFailed', { why: refusalText(selectionFailed) }))
+    // Waiting for the answer for this source: off, with its usual words.
+    if (selectionAnswer === null) return off(t(ADD_SELECTED[section]))
+    const rows = selectionAnswer.candidates
+    const { fresh, skipped } = judgeSelection(section, rows, presetPath, present(section))
+    if (fresh.length === 0) return off([...new Set(skipped.map(skip => skip.text))].join(' · '))
+    return { enabled: true, tooltip: t(ADD_SELECTED[section]), run: () => addFromSelection(section, rows) }
   }
 
   const openRelink = (section: DraftSection, path: string, anchor: Element) => {
@@ -540,7 +593,7 @@ export function usePresetAdding({
     )
     // The relinked row keeps its element (rows are keyed by place), while its [Relink] goes once the item is found.
     const back = anchor.closest('[role="listitem"]') ?? anchor
-    setPopover({ section, anchor: anchor.getBoundingClientRect(), back, relink: { from: path, generation }, after: { current: null } })
+    setPopover({ section, anchor: anchor.getBoundingClientRect(), back, relink: { from: path, generation }, after: { current: null }, check: null })
     // R19: the old folder is read again first, so a name changed outside Engram shows in the search; a change it finds comes back
     //   as `library-changed` and the search re-reads.
     const slash = path.lastIndexOf('/')
@@ -592,18 +645,18 @@ export function usePresetAdding({
   )
   const sectionProps = (section: DraftSection): { onAdd?: () => void; addSelected?: AddSelected } => {
     if (readOnly || !isEntrySection(section)) return {}
-    const enabled = source !== null && source.kinds.includes(SELECTION_WORDS[section])
-    return {
-      onAdd: () => openAdd(section),
-      addSelected: {
-        enabled,
-        tooltip: t(enabled ? ADD_SELECTED[section] : SELECT_FIRST[section]),
-        run: () => {
-          if (source !== null) void addSelected(section, source.number)
-        },
-      },
-    }
+    return { onAdd: () => openAdd(section), addSelected: addSelectedOf(section) }
   }
+
+  // ADR-0524 d5: the popover's dims — the blocked rows of its opening's answer, while that answer holds.
+  const popoverCheck = usePresetCandidates(popover?.check ?? null)
+  const blocked = useMemo(
+    () => new Map((popoverCheck.answer?.candidates ?? []).filter(row => row.code != null).map(row => [pathKey(row.path), blockedText(row)])),
+    [popoverCheck.answer],
+  )
+  useEffect(() => {
+    if (popoverCheck.failed !== null) console.error(`[AddItemsPopover] preset.check candidates failed: ${escapeControls(refusalText(popoverCheck.failed))}`)
+  }, [popoverCheck.failed])
 
   let open: ReactNode = null
   if (popover !== null) {
@@ -616,6 +669,7 @@ export function usePresetAdding({
             present: new Set((lists?.[section] ?? []).map(e => e.path)),
             presetPath,
             onAdd: row => addPicked(section, row.path, after),
+            blocked,
             // An agent's Default slot is no place in its order: the pick goes after no row and moves no insertion point.
             builtIn:
               agent !== undefined && section === 'presets'

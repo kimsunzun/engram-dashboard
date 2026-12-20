@@ -63,8 +63,31 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     fireEvent.click(within(popover()).getByRole('button', { name: 'team/a.yaml' }))
     await waitFor(() =>
       expect(screenCommand.run.mock.calls).toEqual([
+        ['slot.focusLast', { kind: 'Library', prefer_unlocked: true }],
         ['libraryView.reveal', { path: 'team/a.yaml' }],
         ['libraryView.select', { number: 3, paths: ['team/a.yaml'], kinds: ['preset'] }],
+      ]),
+    )
+  })
+
+  // ADR-0524: the shell picks an unlocked library slot first; with every one locked it picks one, which is unlocked to follow the row.
+  it('a press opens the row in the library slot find-and-focus picks, unlocked first, and unlocks it', async () => {
+    screenCommand.run.mockImplementation(async name =>
+      name === 'slot.focusLast'
+        ? { found: true, slot_id: 's2', layout: [{ slot_id: 's1', library: 1 }, { slot_id: 's2', library: 2 }] }
+        : {},
+    )
+    dirty('team/a.yaml')
+    render(<UnsavedDrafts daemonId="d" />)
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    fireEvent.click(within(popover()).getByRole('button', { name: 'team/a.yaml' }))
+    await waitFor(() =>
+      expect(screenCommand.run.mock.calls).toEqual([
+        ['slot.focusLast', { kind: 'Library', prefer_unlocked: true }],
+        ['libraryView.setLock', { number: 2, locked: false }],
+        ['libraryView.reveal', { number: 2, path: 'team/a.yaml' }],
+        ['libraryView.select', { number: 2, paths: ['team/a.yaml'], kinds: ['preset'] }],
       ]),
     )
   })

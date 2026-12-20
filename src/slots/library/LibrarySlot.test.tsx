@@ -50,8 +50,27 @@ vi.mock('./tree/LibraryTreePane', () => ({
 vi.mock('./list/LibraryListPane', () => ({ default: () => <p data-testid="list-pane" /> }))
 vi.mock('./detail/LibraryDetailPane', () => ({ default: () => <p data-testid="detail-pane" /> }))
 vi.mock('../../components/preset/PresetEditor', () => ({
-  default: ({ target, readOnly }: { target: { kind: 'preset'; path: string }; readOnly?: boolean }) => (
-    <p data-testid="preset-editor" data-path={target.path} data-read-only={String(readOnly === true)} />
+  default: ({
+    target,
+    readOnly,
+    lock,
+  }: {
+    target: { kind: 'preset'; path: string }
+    readOnly?: boolean
+    lock?: { locked: boolean; toggle: () => Promise<void>; release: (path: string) => void }
+  }) => (
+    <p data-testid="preset-editor" data-path={target.path} data-read-only={String(readOnly === true)} data-locked={String(lock?.locked)}>
+      {lock ? (
+        <>
+          <button type="button" onClick={() => void lock.toggle()}>
+            toggle lock
+          </button>
+          <button type="button" onClick={() => lock.release(target.path)}>
+            preset gone
+          </button>
+        </>
+      ) : null}
+    </p>
   ),
 }))
 
@@ -78,6 +97,7 @@ function notice(revision: number, folder: string | null, extra: Partial<LibraryV
       sort_column: null,
       sort_descending: false,
       filter: [],
+      locked: null,
     },
     can_back: false,
     can_forward: false,
@@ -491,6 +511,38 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     const pane = screen.getByRole('region', { name: 'Details' })
     expect(pane.querySelector('[data-testid="detail-pane"]')).not.toBeNull()
     expect(pane.querySelector('[data-testid="preset-editor"]')).toBeNull()
+  })
+
+  // ADR-0524: the lock is the number's — kept in the shell's view state; this pane draws what it says.
+  it('locked, the editor keeps its preset across a selection change; the lock toggles through libraryView.setLock; unlocked it shows the selection', async () => {
+    const state = (locked: string | null, selection: string[], kinds: string[]) => ({
+      ...notice(3, 'team').state,
+      selection,
+      selection_kinds: kinds,
+      locked,
+    })
+    await mount(notice(3, 'team', { state: state('team/a.yaml', ['team/b.md'], ['instruction']) }))
+    const pane = screen.getByRole('region', { name: 'Details' })
+    const editor = () => pane.querySelector('[data-testid="preset-editor"]')
+    expect(editor()!.getAttribute('data-path')).toBe('team/a.yaml')
+    expect(editor()!.getAttribute('data-locked')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'toggle lock' }))
+    await waitFor(() => expect(screenCalls()).toContainEqual({ name: 'libraryView.setLock', args: { number: 2, locked: false } }))
+    act(() => shell.handlers.get('library-view:updated')?.({ payload: notice(4, 'team', { state: state(null, ['team/c.yaml'], ['preset']) }) }))
+    expect(editor()!.getAttribute('data-path')).toBe('team/c.yaml')
+    expect(editor()!.getAttribute('data-locked')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: 'toggle lock' }))
+    await waitFor(() => expect(screenCalls()).toContainEqual({ name: 'libraryView.setLock', args: { number: 2, locked: true } }))
+  })
+
+  it('a locked preset that is gone sends the unlock guarded by its path', async () => {
+    await mount(
+      notice(3, 'team', { state: { ...notice(3, 'team').state, selection: ['team/b.yaml'], selection_kinds: ['preset'], locked: 'team/a.yaml' } }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'preset gone' }))
+    await waitFor(() =>
+      expect(screenCalls()).toContainEqual({ name: 'libraryView.setLock', args: { number: 2, locked: false, path: 'team/a.yaml' } }),
+    )
   })
 
   it('a failed view state read shows its reason instead of the panes', async () => {

@@ -55,11 +55,11 @@ use crate::commands::{
     LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
     LibraryStatusArgs, LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow, MovePairRow,
     OpenTargetRow, PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs,
-    PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk, PresetPreviewFolderArgs,
-    PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk,
-    PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs, PresetSetBackendOk, PresetView,
-    ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow,
-    UnavailableMountRow,
+    PresetCheckCandidates, PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk,
+    PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
+    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
+    PresetSetBackendOk, PresetView, ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow,
+    SkippedRow, TrashAddressRow, UnavailableMountRow,
 };
 use crate::commands::{
     AgentLaunchBlocksArgs, AgentLaunchBlocksOk, AgentNewAgentPresetArgs, AgentNewAgentPresetOk,
@@ -336,6 +336,15 @@ impl PresetSection {
     }
 }
 
+/// What `preset.check` also judges (its `candidates`, checked): every library item of a section (`Presets` or `Skills`) or
+/// the given paths.
+// ADR-0524 d5
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresetCandidates {
+    Section(PresetSection),
+    Paths(Vec<String>),
+}
+
 /// `library.removeMount`'s `outcome` when the mount was removed now.
 // ADR-0400 decision 14
 pub const REMOVE_OUTCOME_REMOVED: &str = "removed";
@@ -445,10 +454,12 @@ pub trait LibraryCommandHost: Send + Sync {
     ) -> Result<LibraryRelinkOk, PortRefusal>;
     /// `path` = a library path.
     fn preset_get(&self, path: &str) -> Result<PresetView, PortRefusal>;
+    /// `candidates` = also a verdict per candidate (`PresetCheckOk::candidates`).
     fn preset_check(
         &self,
         path: &str,
         draft: &PresetDraftInput,
+        candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal>;
     /// `backend` is for every item — the handler never passes one with folders.
     fn preset_add(
@@ -1594,6 +1605,7 @@ fn verb_preset_check(
     args: PresetCheckArgs,
 ) -> Result<PresetCheckOk, CommandError> {
     reject_blanks(&[("path", Some(args.path.as_str()), Blank::NeedsValue)])?;
+    let candidates = args.candidates.map(check_candidates).transpose()?;
     let draft = PresetDraftInput {
         presets: args.presets,
         instructions: args.instructions,
@@ -1603,8 +1615,28 @@ fn verb_preset_check(
         folders: args.folders.map(unquoted),
     };
     library
-        .preset_check(&args.path, &draft)
+        .preset_check(&args.path, &draft, candidates.as_ref())
         .map_err(|refusal| refusal_error("preset.check", refusal))
+}
+
+/// `preset.check`'s `candidates`: exactly one of `section` (`presets` · `skills`) and `paths`.
+// ADR-0524 d5
+fn check_candidates(given: PresetCheckCandidates) -> Result<PresetCandidates, CommandError> {
+    match (given.section, given.paths) {
+        (Some(word), None) => match PresetSection::parse(&word) {
+            Some(section @ (PresetSection::Presets | PresetSection::Skills)) => {
+                Ok(PresetCandidates::Section(section))
+            }
+            _ => Err(CommandError::invalid_argument(format!(
+                "preset.check: candidates.section {:?} is not presets or skills",
+                escape_controls(&word)
+            ))),
+        },
+        (None, Some(paths)) => Ok(PresetCandidates::Paths(paths)),
+        _ => Err(CommandError::invalid_argument(
+            "preset.check: candidates takes one of section and paths",
+        )),
+    }
 }
 
 fn verb_preset_add(
@@ -2581,11 +2613,13 @@ pub(crate) mod fake {
             &self,
             path: &str,
             draft: &PresetDraftInput,
+            candidates: Option<&PresetCandidates>,
         ) -> Result<PresetCheckOk, PortRefusal> {
-            self.answer(
-                "preset_check",
-                serde_json::json!({ "path": path, "draft": draft_json(draft) }),
-            )
+            let mut args = serde_json::json!({ "path": path, "draft": draft_json(draft) });
+            if let Some(candidates) = candidates {
+                args["candidates"] = serde_json::json!(format!("{candidates:?}"));
+            }
+            self.answer("preset_check", args)
         }
         fn preset_add(
             &self,
@@ -4041,8 +4075,7 @@ mod tests {
             "folders": null,
         });
         let hook = json!({ "path": "team/hooks/h", "backend": "claude" });
-        let check =
-            json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [] });
+        let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
         let preview = json!({
             "path": null, "refused": null, "loads": [], "truncated": false, "skipped": [], "unlisted": null,
         });
@@ -4070,12 +4103,32 @@ mod tests {
                     "path": "p.yaml", "presets": [], "instructions": [], "skills": [], "hooks": [hook.clone()],
                     "settings": [], "folders": ["C:/f"],
                 }),
-                check,
+                check.clone(),
                 "preset_check",
                 json!({ "path": "p.yaml", "draft": {
                     "presets": [], "instructions": [], "skills": [], "hooks": [hook], "settings": [],
                     "folders": ["C:/f"],
                 } }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "section": "skills" } }),
+                check.clone(),
+                "preset_check",
+                json!({ "path": "p.yaml", "draft": {
+                    "presets": null, "instructions": null, "skills": null, "hooks": null, "settings": null,
+                    "folders": null,
+                }, "candidates": "Section(Skills)" }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "paths": ["a/P.yaml", "b/s"] } }),
+                check,
+                "preset_check",
+                json!({ "path": "p.yaml", "draft": {
+                    "presets": null, "instructions": null, "skills": null, "hooks": null, "settings": null,
+                    "folders": null,
+                }, "candidates": "Paths([\"a/P.yaml\", \"b/s\"])" }),
             ),
             (
                 "preset.add",
@@ -4217,8 +4270,7 @@ mod tests {
             "hooks": [{ "path": "\"h\"", "backend": null }], "settings": [],
             "folders": ["C:\\docs", "'D:\\x y'"],
         });
-        let check =
-            json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [] });
+        let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
         let preview = json!({
             "path": null, "refused": null, "loads": [], "truncated": false, "skipped": [], "unlisted": null,
         });
@@ -4347,6 +4399,10 @@ mod tests {
                 "kind": "broken", "item": "x", "via": ["p.yaml"], "items": null,
                 "code": "wrong-kind", "args": { "path": "x", "list": "skills" }, "line": null,
             }],
+            "candidates": [
+                { "path": "a/P.yaml", "kind": "Preset", "code": "preset-cycle", "args": { "path": "p.yaml" } },
+                { "path": "gone", "kind": null, "code": null, "args": null },
+            ],
         });
         let library = FakeLibrary::answering(Ok(check.clone()));
         let out = call(
@@ -4405,6 +4461,19 @@ mod tests {
             (
                 "preset.remove",
                 json!({ "path": "p.yaml", "items": [], "folders": [] }),
+            ),
+            // ADR-0524 d5: `candidates` takes one of `section` (presets · skills) and `paths`.
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "section": "skills", "paths": [] } }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": {} }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "section": "instructions" } }),
             ),
             ("preset.remove", json!({ "path": "p.yaml" })),
         ];

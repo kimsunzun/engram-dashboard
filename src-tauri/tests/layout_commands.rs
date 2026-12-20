@@ -42,12 +42,13 @@ use engram_dashboard_lib::launch_block::{
 };
 use engram_dashboard_lib::layout::apply;
 use engram_dashboard_lib::layout::commands::{
-    make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LayoutPorts, RestoreAnswerArgs,
-    RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs, SettingsSchemaArgs,
-    SettingsSetArgs, SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs,
-    TabMoveArgs, WindowCloseArgs, WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs,
-    WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs,
-    WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LayoutPorts, LibraryViewSetLockArgs,
+    RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
+    SettingsSchemaArgs, SettingsSetArgs, SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs,
+    TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs, WindowGetThemeArgs,
+    WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs,
+    WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs,
+    CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::library_view::{
@@ -929,6 +930,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "libraryView.select",
             "libraryView.setCollapse",
             "libraryView.setLayout",
+            "libraryView.setLock",
             "restore.answer",
             "restore.status",
             "settings.get",
@@ -1057,16 +1059,19 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 34: `agentPresets.showBlocked` (the launch-block window).
     // 35: `slot.focusLast` gains `slot_id` (ADR-0503 d8).
     // 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
-    assert_eq!(CATALOG_VERSION, 36);
-    assert_eq!(COMMAND_SPECS.len(), 52);
+    // 37: `libraryView.setLock` · the library view row's `locked` · `slot.focusLast`'s `prefer_unlocked` (ADR-0524).
+    assert_eq!(CATALOG_VERSION, 37);
+    assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
+    // ADR-0524
+    assert_eq!(LibraryViewSetLockArgs::SPEC.since, 37);
     assert_eq!(SettingsOpenArgs::SPEC.since, 28);
     // ADR-0460
     assert_eq!(WindowUnloadAllArgs::SPEC.since, 31);
     // ADR-0428
     for spec in COMMAND_SPECS.iter().filter(|s| {
         (s.name.starts_with("libraryView.") || s.name.starts_with("agentPresets."))
-            && s.name != "agentPresets.showBlocked"
+            && !matches!(s.name, "agentPresets.showBlocked" | "libraryView.setLock")
             || matches!(s.name, "slot.openUnique" | "slot.focusLast")
     }) {
         assert_eq!(spec.since, 32, "{}", spec.name);
@@ -10054,6 +10059,61 @@ async fn set_collapse_tells_the_library_windows_and_get_reads_the_shared_toggles
     let got = ok_of(&receiver, &queue, "libraryView.get", json!({ "number": 1 })).await;
     assert_eq!(got["closed_ids"], json!(["detail.agents"]));
     assert_eq!(got["open_ids"], json!([]));
+}
+
+// ADR-0524: the lock takes the preset the editor shows; with none it is INVALID_ARGUMENT nothing-to-lock in args.code; an unlock
+//   naming another preset leaves the lock; a plain unlock clears it.
+#[tokio::test]
+async fn set_lock_takes_the_shown_preset_refuses_nothing_to_lock_and_guards_a_named_unlock() {
+    let (_world, queue, receiver) = queued();
+    let error = refused(
+        &receiver,
+        &queue,
+        "libraryView.setLock",
+        json!({ "number": 1, "locked": true }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(error.args().unwrap()["code"], "nothing-to-lock");
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.select",
+        json!({ "number": 1, "paths": ["team/A.yaml"], "kinds": ["preset"] }),
+    )
+    .await;
+    let locked = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLock",
+        json!({ "number": 1, "locked": true }),
+    )
+    .await;
+    assert_eq!(locked["state"]["locked"], "team/A.yaml");
+    let kept = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLock",
+        json!({ "number": 1, "locked": false, "path": "team/B.yaml" }),
+    )
+    .await;
+    assert_eq!(kept["state"]["locked"], "team/A.yaml");
+    let error = refused(
+        &receiver,
+        &queue,
+        "libraryView.setLock",
+        json!({ "number": 1, "locked": true, "path": "team/A.yaml" }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    let open = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLock",
+        json!({ "number": 1, "locked": false }),
+    )
+    .await;
+    assert!(open["state"]["locked"].is_null());
 }
 
 // The saved view state's size cap and the open-folder cap answer CONFLICT with the limit in args — and change nothing.

@@ -1,7 +1,9 @@
 // The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane, the agent preset slot and the block
 //   window). Its target is a preset or an agent (`EditorTarget`); an agent target is `AgentTargetEditor`, everything below is the
-//   preset target. Top to bottom: the head (name · ● · "Used by N agents" · Graph · [↶] [↷] [Revert] [Save]), the problem list, then the
-//   six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft. Graph shows the preset in the
+//   preset target. Top to bottom: the head (the lock in a library slot · name · ● · "Used by N agents" · Graph · [↶] [↷] [Revert]
+//   [Save]), the problem list, then the six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft.
+//   The lock (ADR-0524) is the library slot's: locked, the slot keeps this editor while its list selection changes; a locked preset that
+//   reads NOT_FOUND (deleted or moved) sends the guarded unlock. Graph shows the preset in the
 //   reference graph (`referenceGraph.show {item}` — the LLM's command); its failure stays on the editor's line until the next edit, undo / redo or Graph press (Save does not clear it).
 // The preset target edits the shell's one draft of that preset, shared by every view of it in every window (ADR-0522 · ADR-0525 —
 //   `PresetDraftBinding`): an edit, undo or redo is sent to the shell, edits made in another view show here at once, and [Save] ·
@@ -15,8 +17,9 @@
 // The root carries `data-focus-scope="preset-editor"`: the presetEditor.* key commands act on the editor holding the focus.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
-import { Network, Redo2, Undo2, X } from 'lucide-react'
+import { Lock, LockOpen, Network, Redo2, Undo2, X } from 'lucide-react'
 
+import { BusCommandError } from '../../api/agentClient'
 import type { PresetCheckArgs, ProblemRow } from '../../api/busTypes'
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
@@ -26,6 +29,7 @@ import { lastPart } from '../../lib/libraryPath'
 import { failureWhy } from '../../slots/library/detail/detailWords'
 import { onPresetRead, rereadPreset, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
 import AgentTargetEditor, { type AgentTargetEdits } from './AgentTargetEditor'
+import { PRESET_CHECK_DELAY_MS, useDebounced } from './checkDelay'
 import { useDetailCard } from './DetailFlyout'
 import EditorSection from './EditorSection'
 import { keyOf, ListRow, presetName, RowViewContext, statesOf, useRowFocus, type RowView } from './EditorRows'
@@ -52,8 +56,7 @@ import { usePresetAdding } from './AddItemsPopover'
 // Piece D: ⋮⋮ order.
 import { ReorderScope } from './ReorderHandle'
 
-/** How long the draft rests before `preset.check` judges it. */
-export const PRESET_CHECK_DELAY_MS = 300
+export { PRESET_CHECK_DELAY_MS } from './checkDelay'
 export { ROW_FLASH_MS } from './EditorRows'
 
 /** The row a press selected — the insertion point for adds, and the row the detail card shows (piece B). */
@@ -93,29 +96,27 @@ export interface PresetEditorProps {
   hostRef?: RefObject<HTMLElement | null>
   /** Which edits of an agent target's Presets area are on; absent or off = that control is not drawn. Ignored for a preset target. */
   agentEdits?: AgentTargetEdits
+  /** A library slot's lock (ADR-0524); absent = no lock (the agent preset slot, the block window). Ignored for an agent target. */
+  lock?: EditorLock
+}
+
+/** The library slot's editor lock — kept in the shell's view state of that number (`libraryView.setLock`). */
+export interface EditorLock {
+  /** The editor keeps this preset while the list selection changes. */
+  locked: boolean
+  /** Locks (the preset shown) or unlocks; rejects with the shell's refusal. */
+  toggle: () => Promise<void>
+  /** The guarded unlock — only while the lock still names `path` — sent when `preset.get` of `path` answers NOT_FOUND. */
+  release: (path: string) => void
 }
 
 /** The editor: a preset target or an agent target, each with its own state. */
-export default function PresetEditor({ target, readOnly, agentEdits, hostRef, ...shared }: PresetEditorProps) {
+export default function PresetEditor({ target, readOnly, agentEdits, hostRef, lock, ...shared }: PresetEditorProps) {
   return target.kind === 'agent' ? (
     <AgentTargetEditor agentId={target.agentId} agentEdits={agentEdits} hostRef={hostRef} {...shared} />
   ) : (
-    <PresetTargetEditor path={target.path} readOnly={readOnly} {...shared} />
+    <PresetTargetEditor path={target.path} readOnly={readOnly} lock={lock} {...shared} />
   )
-}
-
-/** `value` once it has stayed the same for `ms`; `null` passes at once (no stale value waits behind it). */
-function useDebounced<T>(value: T | null, ms: number): T | null {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    if (value === null) {
-      setSettled(null)
-      return
-    }
-    const id = setTimeout(() => setSettled(value), ms)
-    return () => clearTimeout(id)
-  }, [value, ms])
-  return value === null ? null : settled
 }
 
 /** `row` with its index found again by key in the editor's own lists; `null` when its row is not there. Inner rows as they are. */
@@ -171,6 +172,7 @@ function PresetTargetEditor({
   readOnly = false,
   noCard = false,
   cardSlot,
+  lock,
 }: Omit<PresetEditorProps, 'target' | 'agentEdits' | 'hostRef'> & { path: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const get = usePresetGet(path)
@@ -324,6 +326,20 @@ function PresetTargetEditor({
     }
   }
   const agents = get.data?.agents
+  // ADR-0524 d3: a locked preset deleted or moved away (by anyone) releases the lock — guarded by the path read, so an answer about
+  //   it never clears a newer lock on another preset.
+  const gone = get.error instanceof BusCommandError && get.error.code === 'NOT_FOUND'
+  const locked = lock?.locked === true
+  const release = useRef(lock?.release)
+  release.current = lock?.release
+  useEffect(() => {
+    if (locked && gone) release.current?.(path)
+  }, [locked, gone, path])
+  const toggleLock = () => {
+    if (!lock) return
+    setNote(null)
+    lock.toggle().catch((e: unknown) => setNote(t('presetEditor.lockFailed', { why: failureText(e) })))
+  }
 
   return (
     <div
@@ -338,6 +354,19 @@ function PresetTargetEditor({
       {/* The row wraps: in a narrow pane the buttons go to a line of their own rather than cutting the name to "q…"; a name too
           long for the whole width still truncates on its line. */}
       <div className="flex shrink-0 flex-wrap items-center gap-1">
+        {/* ADR-0524 d2 · ui-rules R12: the lock before the name, apart from the document commands on the right. */}
+        {lock ? (
+          <button
+            type="button"
+            className={HEAD_BUTTON}
+            aria-pressed={lock.locked}
+            aria-label={t('presetEditor.lock')}
+            title={t('presetEditor.lock')}
+            onClick={toggleLock}
+          >
+            {lock.locked ? <Lock size={14} aria-hidden="true" /> : <LockOpen size={14} aria-hidden="true" />}
+          </button>
+        ) : null}
         <h2 className="truncate font-semibold">{name}</h2>
         {dirty ? (
           <span aria-label={t('presetEditor.unsaved')} title={t('presetEditor.unsaved')} style={{ color: 'var(--cue-unsaved)' }}>

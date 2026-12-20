@@ -271,9 +271,8 @@ export function useAgentPresetEdits({
   const attach: AgentAttach['attach'] = async (presets, after) => {
     const sent = await send<{ applied: number; skipped: string | null }>(
       async view => {
-        const listed = typeof presets === 'function' ? await presets(new Set(topPaths(view))) : presets
         // A second "Built in" pick queued before the first answered: the Default slot is on now, so there is nothing to add.
-        const paths = view.default_preset ? listed.filter(path => path !== BUILT_IN_DEFAULT) : listed
+        const paths = view.default_preset ? presets.filter(path => path !== BUILT_IN_DEFAULT) : presets
         if (paths.length === 0) return { skip: null }
         const answer = await agentClient.busCommand('agent.attachPreset', {
           target: agentId,

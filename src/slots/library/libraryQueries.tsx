@@ -202,6 +202,34 @@ export function usePresetCheck(args: PresetCheckArgs | null): LibraryQuery<Prese
   )
 }
 
+/** A `preset.check` with `candidates` as it holds now: `failed` = it was refused or did not go through. */
+export interface CandidatesCheck {
+  answer: PresetCheckOk | null
+  failed: Error | null
+}
+
+/**
+ * `preset.check` with `candidates` — the "+" popover's and ⇐'s dimming; `null` = no fetch. Nothing holds while the first answer for
+ * these candidates is asked, nor while one is asked again after a library change or a reconnect (the trigger set re-reads every library
+ * query — the old answer is dropped, not shown meanwhile); for new lists with the same candidates the last answer holds until the new
+ * one lands.
+ */
+// ADR-0524 d5
+export function usePresetCandidates(args: PresetCheckArgs | null): CandidatesCheck {
+  const q = useQuery({
+    queryKey: [ROOT, 'presetCandidates', args],
+    queryFn: () => agentClient.busCommand('preset.check', args as PresetCheckArgs),
+    enabled: args !== null,
+    placeholderData: (previous, previousQuery) => {
+      const before = previousQuery?.queryKey[2] as PresetCheckArgs | null | undefined
+      const same = before?.path === args?.path && JSON.stringify(before?.candidates) === JSON.stringify(args?.candidates)
+      return same ? previous : undefined
+    },
+  })
+  const holds = args !== null && (q.isPlaceholderData || !q.isFetching)
+  return { answer: holds && !q.isError ? (q.data ?? null) : null, failed: holds && q.isError ? q.error : null }
+}
+
 /** `preset.backendTags` — the backend words a preset row's tag may take (the daemon's selectable list). */
 export function usePresetBackendTags(): LibraryQuery<PresetBackendTagsOk> {
   return useBus(['presetBackendTags'], 'preset.backendTags', {})

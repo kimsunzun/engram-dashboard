@@ -74,6 +74,7 @@ function viewState(over: Partial<LibraryViewState> = {}): LibraryViewState {
     sort_column: null,
     sort_descending: false,
     filter: [],
+    locked: null,
     ...over,
   }
 }

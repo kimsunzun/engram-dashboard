@@ -42,20 +42,20 @@ use engram_dashboard_agent::commands::{
     LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
     LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibrarySkillMemberOk, LibrarySkillMembersOk,
     LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow,
-    MovePairRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk, PresetCheckOk,
-    PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection, PresetSetBackendOk,
-    PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow, PreviewSkillNameRow,
-    PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow, RelinkPairRow, RestoreItemRow,
-    SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow, TrashViewRow,
-    UnavailableMountRow,
+    MovePairRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk, PresetCandidateRow,
+    PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection,
+    PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
+    PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow, RelinkPairRow,
+    RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
+    TrashViewRow, UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
     problem_row, relink_stop_row, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer,
     GraphFocus, LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass,
-    PortRefusal, PresetDraftInput, PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
-    REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED, SEVERITY_NONE,
-    SEVERITY_WARNING,
+    PortRefusal, PresetCandidates, PresetDraftInput, PresetEntries, ReferenceGraphPortView,
+    RosterSummaryPortRow, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED,
+    SEVERITY_NONE, SEVERITY_WARNING,
 };
 use engram_dashboard_agent::profile::{AgentOutputFormat as CoreOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
@@ -68,8 +68,9 @@ use crate::config::ConfigHealth;
 use crate::create::{NewFileKind, NAME_EXISTS};
 use crate::detail::{FileText, OpenTarget, SkillMembers};
 use crate::edit::{
-    lib_path, parse_ref, read_path, AddEntries, CheckAnswer, FolderPreview, NewItem, PartialEdit,
-    PresetDraft, PresetFolder, PresetRow, RemoveEntries, Skipped,
+    lib_path, parse_ref, read_path, AddEntries, CandidateVerdict, CheckAnswer, CheckCandidates,
+    FolderPreview, NewItem, PartialEdit, PresetDraft, PresetFolder, PresetRow, RemoveEntries,
+    Skipped,
 };
 use crate::folder::{slash_path, FolderStatus};
 use crate::format::ListName;
@@ -282,9 +283,14 @@ impl LibraryCommandHost for LibraryService {
         &self,
         path: &str,
         draft: &PresetDraftInput,
+        candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal> {
         let preset = lib_path(path).map_err(port)?;
-        LibraryService::preset_check(self, &preset, &preset_draft(draft))
+        let candidates = candidates.map(|asked| match asked {
+            PresetCandidates::Section(section) => CheckCandidates::Section(list_name(*section)),
+            PresetCandidates::Paths(paths) => CheckCandidates::Paths(paths.clone()),
+        });
+        LibraryService::preset_check(self, &preset, &preset_draft(draft), candidates.as_ref())
             .map(check_ok)
             .map_err(port)
     }
@@ -347,14 +353,7 @@ impl LibraryCommandHost for LibraryService {
         root_generation: Option<u64>,
     ) -> Result<declared::PresetView, PortRefusal> {
         let preset = lib_path(path).map_err(port)?;
-        let section = match section {
-            PresetSection::Presets => ListName::Presets,
-            PresetSection::Instructions => ListName::Instructions,
-            PresetSection::Skills => ListName::Skills,
-            PresetSection::Hooks => ListName::Hooks,
-            PresetSection::Settings => ListName::Settings,
-            PresetSection::Folders => ListName::Folders,
-        };
+        let section = list_name(section);
         LibraryService::preset_reorder(self, &preset, section, order, base_rev, root_generation)
             .map(preset_view)
             .map_err(port)
@@ -1506,6 +1505,32 @@ fn check_ok(answer: CheckAnswer) -> PresetCheckOk {
         folders: answer.folders.into_iter().map(folder_row).collect(),
         conflicts: answer.conflicts.into_iter().map(problem_row).collect(),
         problems: answer.problems.into_iter().map(problem_row).collect(),
+        candidates: answer.candidates.into_iter().map(candidate_row).collect(),
+    }
+}
+
+/// The preset file's list a declared section word names.
+fn list_name(section: PresetSection) -> ListName {
+    match section {
+        PresetSection::Presets => ListName::Presets,
+        PresetSection::Instructions => ListName::Instructions,
+        PresetSection::Skills => ListName::Skills,
+        PresetSection::Hooks => ListName::Hooks,
+        PresetSection::Settings => ListName::Settings,
+        PresetSection::Folders => ListName::Folders,
+    }
+}
+
+fn candidate_row(verdict: CandidateVerdict) -> PresetCandidateRow {
+    let (code, args) = match verdict.blocked {
+        Some(reason) => (Some(reason.code), reason.args),
+        None => (None, Value::Null),
+    };
+    PresetCandidateRow {
+        path: verdict.path,
+        kind: verdict.kind.as_ref().and_then(library_kind),
+        code,
+        args,
     }
 }
 
@@ -2964,11 +2989,11 @@ mod tests {
             ("get", refused(port.preset_get("../p.yaml"))),
             (
                 "check",
-                refused(port.preset_check("/p.yaml", &empty_draft())),
+                refused(port.preset_check("/p.yaml", &empty_draft(), None)),
             ),
             (
                 "check built-in",
-                refused(port.preset_check("engram:/default", &empty_draft())),
+                refused(port.preset_check("engram:/default", &empty_draft(), None)),
             ),
             (
                 "add",
@@ -3243,7 +3268,7 @@ mod tests {
         draft.skills = Some(vec![arg("library/rules/a.md")]);
         let out = w
             .port()
-            .preset_check("library/p.yaml", &draft)
+            .preset_check("library/p.yaml", &draft, None)
             .expect("check");
         assert!(out.save_refuses);
         let mismatch = out
@@ -3317,7 +3342,7 @@ mod tests {
         omitted.instructions = Some(vec![arg("library/rules/r.md")]);
         let out = w
             .port()
-            .preset_check("library/p.yaml", &omitted)
+            .preset_check("library/p.yaml", &omitted, None)
             .expect("check");
         assert!(!out.save_refuses);
         let found: Vec<(&str, Option<&str>, &str)> = out
@@ -3349,7 +3374,7 @@ mod tests {
         wrong.hooks = Some(vec![arg("library/rules/r.md")]);
         let out = w
             .port()
-            .preset_check("library/p.yaml", &wrong)
+            .preset_check("library/p.yaml", &wrong, None)
             .expect("check");
         assert!(out.save_refuses);
         assert!(out

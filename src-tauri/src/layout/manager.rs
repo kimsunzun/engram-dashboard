@@ -1247,9 +1247,8 @@ impl ViewManager {
     // ADR-0428
     pub fn library_holder(&self, number: u8, except: Option<Uuid>) -> Option<Candidate> {
         let wanted = Wanted {
-            kind: FocusKind::Library,
             library: Some(number),
-            agent: None,
+            ..Wanted::kind(FocusKind::Library)
         };
         self.candidates(&wanted, except).into_iter().next()
     }

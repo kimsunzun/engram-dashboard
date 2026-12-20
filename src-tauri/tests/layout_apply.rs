@@ -7293,9 +7293,10 @@ impl World {
     fn library_one_holders(&self) -> Vec<Uuid> {
         let mgr = self.state.0.lock().unwrap();
         let wanted = engram_dashboard_lib::layout::find_focus::Wanted {
-            kind: engram_dashboard_lib::layout::find_focus::FocusKind::Library,
             library: Some(1),
-            agent: None,
+            ..engram_dashboard_lib::layout::find_focus::Wanted::kind(
+                engram_dashboard_lib::layout::find_focus::FocusKind::Library,
+            )
         };
         mgr.candidates(&wanted, None)
             .into_iter()
@@ -7340,9 +7341,10 @@ fn a_library_pop_out_and_dock_back_keeps_one_holder_throughout() {
     *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
         let mgr = state.0.lock().unwrap();
         let wanted = engram_dashboard_lib::layout::find_focus::Wanted {
-            kind: engram_dashboard_lib::layout::find_focus::FocusKind::Library,
             library: Some(1),
-            agent: None,
+            ..engram_dashboard_lib::layout::find_focus::Wanted::kind(
+                engram_dashboard_lib::layout::find_focus::FocusKind::Library,
+            )
         };
         *seen.lock().unwrap() = Some(
             mgr.candidates(&wanted, None)

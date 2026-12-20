@@ -87,13 +87,15 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 34: `agentPresets.showBlocked` joins (the launch-block window — `crate::launch_block`).
 // Generation 35: `slot.focusLast` gains `slot_id` (show exactly that area — ADR-0503 d8).
 // Generation 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
+// Generation 37: `libraryView.setLock` joins, the library view row gains `locked`, `slot.focusLast` gains `prefer_unlocked` and the
+//   `libraryView.select` summary names the ⇐ source anew (ADR-0524).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 36;
+    catalog_version: 37;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -257,9 +259,9 @@ declare_commands! {
     /// One library number's view state — open = an area shows the number now · folder = the folder the list shows (null = the
     /// mounts) · selection = selected paths · selection_kinds = their kinds as the screen knows them · expanded = folders open in
     /// the tree · show_builtin = the built-in mount shows · widths = the screen's pane sizes · sort_column (kind · name · location;
-    /// null = folders first, then name) · sort_descending · filter = kinds checked (empty = all) · can_back · can_forward = back /
-    /// forward has a place.
-    // ADR-0428
+    /// null = folders first, then name) · sort_descending · filter = kinds checked (empty = all) · locked = the preset the editor keeps
+    /// while the selection changes (null = unlocked — it shows the selection) · can_back · can_forward = back / forward has a place.
+    // ADR-0428 · ADR-0524
     struct LibraryViewRow {
         number: u32,
         open: bool,
@@ -272,6 +274,7 @@ declare_commands! {
         sort_column: Option<String>,
         sort_descending: bool,
         filter: Vec<String>,
+        locked: Option<String>,
         can_back: bool,
         can_forward: bool,
     }
@@ -1076,7 +1079,8 @@ declare_commands! {
     /// Find-and-focus: shows the open area of that kind (Library · AgentPresets · ReferenceGraph) focused or touched most recently — else the first
     /// in window order — and answers it: its tab made visible, the focus on it, its window brought forward. number narrows Library to one number,
     /// agent (name or id) narrows AgentPresets to one agent, exclude = a slot_id to leave out (the caller's own), slot_id = show exactly that area
-    /// (found false when it is gone, holds another kind, or does not match number / agent / exclude).
+    /// (found false when it is gone, holds another kind, or does not match number / agent / exclude), prefer_unlocked (Library only) = an area
+    /// whose preset editor is not locked first, else that choice.
     /// Answer = found (false = no such area is open — nothing changed, and the other fields are null / empty) · window · window_id · view_id · slot_id ·
     /// pending · layout (that tab's rows). Errors: INVALID_ARGUMENT for number / agent with another kind or a malformed exclude / slot_id · NOT_FOUND / CONFLICT
     /// for an unknown or ambiguous agent name · CONFLICT if no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
@@ -1090,6 +1094,8 @@ declare_commands! {
         agent: Option<String>,
         exclude: Option<String>,
         slot_id: Option<String>,
+        // ADR-0524
+        prefer_unlocked: Option<bool>,
     } -> ok SlotFocusLastOk {
         found: bool,
         window: Option<String>,
@@ -1186,7 +1192,8 @@ declare_commands! {
 
     // ADR-0428
     /// Sets library number's selection — paths (as the library shows them) and kinds (folder · instruction · skill · hook · settings · preset · file —
-    /// the kinds present; omitted = none known; at most 512 paths). An editor's ⇐ reads the selection of the library area focused last. Answer = state.
+    /// the kinds present; omitted = none known; at most 512 paths). An editor's ⇐ reads the selection of the library area whose selection changed
+    /// last. Answer = state.
     /// CONFLICT (args bytes · limit_bytes) if the saved view state would pass its size cap — clear a selection or open folders first.
     #[effect(Write)]
     #[since(32)]
@@ -1195,6 +1202,21 @@ declare_commands! {
         paths: Vec<String>,
         kinds: Option<Vec<String>>,
     } -> ok LibraryViewSelectOk {
+        state: LibraryViewRow,
+    } errors [CONFLICT];
+
+    // ADR-0524
+    /// Locks (locked = true) or unlocks library number's preset editor. Locked, it keeps the preset it shows while the selection changes; unlocked,
+    /// it shows the selection. Locking takes the preset it shows (the selection when that is one preset) — INVALID_ARGUMENT nothing-to-lock (args
+    /// code) when it shows none; locking a locked editor keeps its preset. path (an unlock only) = unlock only while the lock still names that
+    /// preset. Answer = state. CONFLICT (args bytes · limit_bytes) if the saved view state would pass its size cap.
+    #[effect(Write)]
+    #[since(37)]
+    "libraryView.setLock" => args LibraryViewSetLockArgs {
+        number: u32,
+        locked: bool,
+        path: Option<String>,
+    } -> ok LibraryViewSetLockOk {
         state: LibraryViewRow,
     } errors [CONFLICT];
 
@@ -1638,6 +1660,12 @@ pub fn make_table(ports: LayoutPorts) -> CommandTable {
         &mut table,
         "libraryView.select",
         blocking_handler(move |args: LibraryViewSelectArgs| verb_library_select(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    plug(
+        &mut table,
+        "libraryView.setLock",
+        blocking_handler(move |args: LibraryViewSetLockArgs| verb_library_set_lock(&p, args)),
     );
     let p = Arc::clone(&ports);
     plug(
@@ -2878,6 +2906,11 @@ fn view_error(error: ViewRefused) -> CommandError {
         ViewRefused::Full { text, args } => {
             CommandError::of(ErrorCode::Conflict, text).with_args(args)
         }
+        ViewRefused::Coded { text, code } => {
+            let mut args = serde_json::Map::new();
+            args.insert("code".to_string(), code.into());
+            CommandError::invalid_argument(text).with_args(args)
+        }
     }
 }
 
@@ -2910,6 +2943,7 @@ fn library_row(mgr: &super::ViewManager, number: u8) -> LibraryViewRow {
         sort_column,
         sort_descending,
         filter,
+        locked,
     } = mgr.library_view(number);
     let history = mgr.library_history(number);
     LibraryViewRow {
@@ -2924,6 +2958,7 @@ fn library_row(mgr: &super::ViewManager, number: u8) -> LibraryViewRow {
         sort_column,
         sort_descending,
         filter,
+        locked,
         can_back: history.can_back(),
         can_forward: history.can_forward(),
     }
@@ -3036,10 +3071,17 @@ fn verb_slot_focus_last(
     let exact = optional_text("slot_id", args.slot_id.as_deref())?
         .map(|raw| uuid_arg_from("slot_id", raw, LAYOUT_IDS))
         .transpose()?;
+    let prefer_unlocked = args.prefer_unlocked.unwrap_or(false);
+    if prefer_unlocked && !matches!(args.kind, FocusKind::Library) {
+        return Err(CommandError::invalid_argument(
+            "prefer_unlocked only goes with kind=Library",
+        ));
+    }
     let wanted = Wanted {
         kind,
         library,
         agent: agent.map(|id| id.to_string()),
+        prefer_unlocked,
     };
     let shown = apply::focus_last(
         &ports.state,
@@ -3233,6 +3275,18 @@ fn verb_library_select(
         mgr.library_select(number, &args.paths, &kinds)
     })
     .map(|state| LibraryViewSelectOk { state })
+}
+
+fn verb_library_set_lock(
+    ports: &LayoutPorts,
+    args: LibraryViewSetLockArgs,
+) -> Result<LibraryViewSetLockOk, CommandError> {
+    let number = library_number(args.number)?;
+    let path = optional_text("path", args.path.as_deref())?;
+    library_write(ports, number, |mgr| {
+        mgr.library_set_lock(number, args.locked, path)
+    })
+    .map(|state| LibraryViewSetLockOk { state })
 }
 
 fn verb_library_set_layout(

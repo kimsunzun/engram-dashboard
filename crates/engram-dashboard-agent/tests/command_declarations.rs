@@ -768,6 +768,17 @@ fn required_matches_what_deserialization_actually_demands() {
                 "skills": [], "settings": [], "folders": ["C:/f"],
             }),
         ),
+        // ADR-0524 d5
+        (
+            "preset.check",
+            parses::<PresetCheckArgs>,
+            json!({ "path": "p.yaml", "candidates": { "section": "presets" } }),
+        ),
+        (
+            "preset.check",
+            parses::<PresetCheckArgs>,
+            json!({ "path": "p.yaml", "candidates": { "paths": ["a/P.yaml"] } }),
+        ),
         (
             "preset.add",
             parses::<PresetAddArgs>,

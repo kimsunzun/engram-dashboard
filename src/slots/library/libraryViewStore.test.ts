@@ -8,7 +8,6 @@ import {
   installLibraryViewStore,
   refreshLibraryViewStates,
   resetLibraryViewStoreForTest,
-  readLibraryViewFresh,
   useLibraryCollapse,
   useLibrarySelection,
   useLibraryView,
@@ -26,6 +25,7 @@ const state = (folder: string | null, extra: Partial<LibraryViewState> = {}): Li
   sort_column: null,
   sort_descending: false,
   filter: [],
+  locked: null,
   ...extra,
 })
 
@@ -202,7 +202,7 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
 })
 
 describe('libraryViewStore — the selection summary the preset editor\'s ⇐ reads', () => {
-  const row = (number: number, kinds: string[]) => ({ number, kinds, touched_at: null })
+  const row = (number: number, kinds: string[]) => ({ number, paths: [], kinds })
 
   it('a read fills the summary; a newer notice replaces it and an older one is dropped', async () => {
     const answer = { ...read(3, [null, null, null, null]), selection: { revision: 3, libraries: [row(1, ['skill'])] } }
@@ -229,29 +229,5 @@ describe('libraryViewStore — the selection summary the preset editor\'s ⇐ re
     f.emit('library-views:selection', { revision: 2 })
     expect(h.result.current).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
-  })
-
-  it('readLibraryViewFresh answers the number from its own read, though a newer notice is held, and applies the read', async () => {
-    const f = fakeIpc(async () => read(1, ['team', 'docs', null, null]))
-    const h = views()
-    await act(async () => {
-      await installLibraryViewStore(f.ipc)
-    })
-    f.emit('library-view:updated', notice(1, 2, 'newer'))
-    let fresh: Awaited<ReturnType<typeof readLibraryViewFresh>> | undefined
-    await act(async () => {
-      fresh = await readLibraryViewFresh(1, f.ipc)
-    })
-    expect(fresh).toEqual({ view: { state: state('team'), canBack: false, canForward: false } })
-    expect(h.result.current.one?.state.folder).toBe('newer')
-    expect(h.result.current.two?.state.folder).toBe('docs')
-  })
-
-  it('readLibraryViewFresh answers null for a number its read holds none of, and the failure of a failed read', async () => {
-    const f = fakeIpc(async () => ({ ...read(1, []), libraries: [] }))
-    expect(await readLibraryViewFresh(3, f.ipc)).toEqual({ view: null })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const failing = fakeIpc(async () => Promise.reject(new Error('no shell')))
-    expect(await readLibraryViewFresh(1, failing.ipc)).toEqual({ failed: 'Error: no shell' })
   })
 })

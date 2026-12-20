@@ -26,7 +26,7 @@ import type { LibraryListOk, LibraryRelinkOk, PresetGetOk } from '../../api/busT
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest } from '../../commands/registry'
-import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import {
   installLibraryViewStore,
   refreshLibraryViewStates,
@@ -34,7 +34,7 @@ import {
 } from '../../slots/library/libraryViewStore'
 import { RelinkButton, RESULT_CLEAR_MS, usePresetAdding } from './AddItemsPopover'
 import EditorSection from './EditorSection'
-import PresetEditor, { type SelectedRow } from './PresetEditor'
+import PresetEditor, { PRESET_CHECK_DELAY_MS, type SelectedRow } from './PresetEditor'
 import { untilDrawn } from './testing/untilDrawn'
 import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
@@ -117,6 +117,7 @@ function libraryNotice(number: number, selection: string[], kinds: string[]) {
       sort_column: null,
       sort_descending: false,
       filter: [],
+      locked: null,
     },
     can_back: false,
     can_forward: false,
@@ -130,7 +131,7 @@ function viewStates(revision: number, libraries: [number, string[], string[]][])
     libraries: libraries.map(([n, selection, kinds]) => ({ ...libraryNotice(n, selection, kinds), revision })),
     library_collapse: {},
     agent_presets: { working_folder: false, presets: false },
-    selection: { revision, libraries: libraries.map(([number, , kinds]) => ({ number, kinds, touched_at: null })) },
+    selection: { revision, libraries: libraries.map(([number, paths, kinds]) => ({ number, paths, kinds })) },
   }
 }
 
@@ -203,127 +204,234 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('⇐ — add the selection of the library slot touched last', () => {
-  it('is off with "Select a skill in a library slot first" when only the editor\'s own slot has a skill selected', async () => {
+/** A path's kind as the fakes read it: `.yaml` a preset, `.md` an instruction, else a skill. */
+const kindOf = (path: string) => (path.endsWith('.yaml') ? 'Preset' : path.endsWith('.md') ? 'Instruction' : 'Skill')
+
+/**
+ * `preset.check`: with `candidates.paths`, one row per path — its kind from `kinds` (else by its look), blocked per `codes`; with
+ * `candidates.section`, the rows of `codes`; with none, a plain draft answer.
+ */
+function checkAnswer(codes: Record<string, [string, unknown]> = {}, kinds: Record<string, string | null> = {}) {
+  return (args: { candidates?: { section?: string | null; paths?: string[] | null } | null }) => {
+    const asked = args.candidates
+    const paths = asked == null ? [] : asked.section != null ? Object.keys(codes) : (asked.paths ?? [])
+    const candidates = paths.map(path => ({
+      path,
+      kind: path in kinds ? kinds[path] : kindOf(path),
+      code: codes[path]?.[0] ?? null,
+      args: codes[path]?.[1] ?? null,
+    }))
+    return { save_refuses: false, folders: [], conflicts: [], problems: [], candidates }
+  }
+}
+
+/** The candidates `preset.check` calls, in order. */
+const candidateCalls = () =>
+  calls('preset.check').filter(args => (args as { candidates?: unknown }).candidates != null) as {
+    path: string
+    skills?: unknown
+    candidates: { section: string | null; paths: string[] | null }
+  }[]
+
+/** ⇐'s check rests, then its answer lands. */
+async function checked() {
+  await advance(PRESET_CHECK_DELAY_MS)
+  await advance()
+}
+
+/** A selection summary notice: the rows in the order given (the latest selection change first). */
+function selectionNotice(revision: number, rows: [number, string[], string[]][]) {
+  act(() =>
+    shell.handlers.get('library-views:selection')?.({
+      payload: { revision, libraries: rows.map(([number, paths, kinds]) => ({ number, paths, kinds })) },
+    }),
+  )
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(r => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+describe('⇐ — add the selection of the library slot whose selection changed last (ADR-0524)', () => {
+  it("takes the first row with a selection — this editor's own number too — and waits for its answer; a clean draft asks with its lists", async () => {
+    const held = deferred<void>()
+    const answer = checkAnswer()
+    answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
+      await held.promise
+      return answer(args)
+    })
     states = viewStates(1, [
+      [3, [], []],
       [1, ['team/a'], ['skill']],
       [2, ['team/rules.md'], ['instruction']],
     ])
+    await mount({ start: lists({ skills: [entry('team/b')] }) })
+    expect(candidateCalls()).toEqual([
+      expect.objectContaining({ path: ROOT, skills: [{ path: 'team/b', backend: null }], candidates: { section: null, paths: ['team/a'] } }),
+    ])
+    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').title).toBe('Add selected skill')
+    held.resolve()
+    await advance()
+    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('instructions').disabled).toBe(true)
+    expect(addSelected('instructions').title).toBe('Another kind of item')
+  })
+
+  it('is off with "Select a skill in a library slot first" when no library slot holds a selection, and asks nothing', async () => {
+    answers.set('preset.check', checkAnswer())
+    states = viewStates(1, [[2, [], []]])
     await mount({ start: lists() })
+    await checked()
     expect(addSelected('skills').disabled).toBe(true)
     expect(addSelected('skills').title).toBe('Select a skill in a library slot first')
-    expect(addSelected('instructions').disabled).toBe(false)
-    expect(addSelected('instructions').title).toBe('Add selected instruction')
+    expect(candidateCalls()).toEqual([])
   })
 
-  it('takes only the slot touched last: a skill selected in a slot touched earlier does not count', async () => {
-    states = viewStates(1, [
-      [3, ['team/rules.md'], ['instruction']],
-      [2, ['team/a'], ['skill']],
-    ])
-    await mount({ start: lists() })
-    expect(addSelected('skills').disabled).toBe(true)
-  })
-
-  it('re-reads the view states, then adds that slot\'s selection after the insertion point', async () => {
-    states = viewStates(1, [[2, ['team/old'], ['skill']]])
+  it('adds what the answer lets in after the insertion point', async () => {
+    answers.set('preset.check', checkAnswer())
+    states = viewStates(1, [[2, ['team/x', 'team/y'], ['skill']]])
     const selected: SelectedRow = { key: 'team/b', path: 'team/b', section: 'skills', chain: [], index: 0 }
     await mount({ start: lists({ skills: [entry('team/b'), entry('team/c')] }), selected })
-    // The selection changed in a window that does not show it here: the add reads it afresh.
-    states = viewStates(2, [[2, ['team/x', 'team/y'], ['skill']]])
-    shell.invoke.mockClear()
+    await checked()
     fireEvent.click(addSelected('skills'))
-    await advance()
-    expect(shell.invoke).toHaveBeenCalledWith('view_states')
     expect(shown.skills.map(e => e.path)).toEqual(['team/b', 'team/x', 'team/y', 'team/c'])
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('a mixed selection: each path\'s kind from its row; a partial add says what went in and why the rest did not', async () => {
-    states = viewStates(1, [[2, ['team/x', 'team/rules.md', 'team/have'], ['skill', 'instruction']]])
-    answers.set('library.read', (args: { path: string }) => ({
-      row: searchRow(args.path, args.path.endsWith('.md') ? 'Instruction' : 'Skill'),
-    }))
+  it("fits by the answer's kinds — a revealed selection (no kinds) too; a partial press names each skip", async () => {
+    answers.set('preset.check', checkAnswer({ 'team/dup': ['skill-name-conflict', { name: 'dup' }] }, { 'team/gone': null }))
+    states = viewStates(1, [[2, ['team/x', 'team/rules.md', 'team/have', 'team/gone', 'team/dup'], []]])
     await mount({ start: lists({ skills: [entry('team/have')] }) })
+    await checked()
     fireEvent.click(addSelected('skills'))
-    await advance()
-    expect(calls('library.read').map(a => (a as { path: string }).path)).toEqual(['team/x', 'team/rules.md', 'team/have'])
     expect(shown.skills.map(e => e.path)).toEqual(['team/have', 'team/x'])
-    expect(screen.getByRole('status').textContent).toBe('1 added · 1 could not be added (another kind) · 1 already added')
-  })
-
-  it('a preset never adds itself (cycle)', async () => {
-    states = viewStates(1, [[2, [ROOT, 'team/q.yaml'], ['preset']]])
-    await mount({ start: lists() })
-    fireEvent.click(addSelected('presets'))
-    await advance()
-    expect(shown.presets.map(e => e.path)).toEqual(['team/q.yaml'])
-    expect(screen.getByRole('status').textContent).toBe('1 added · 1 could not be added (cycle)')
-  })
-
-  it('a mixed selection where one read fails still adds the others and names what could not be read', async () => {
-    states = viewStates(1, [[2, ['team/x', 'team/gone', 'team/rules.md'], ['skill', 'instruction']]])
-    answers.set('library.read', (args: { path: string }) => {
-      if (args.path === 'team/gone') throw new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } })
-      return { row: searchRow(args.path, args.path.endsWith('.md') ? 'Instruction' : 'Skill') }
-    })
-    await mount({ start: lists() })
-    fireEvent.click(addSelected('skills'))
-    await advance()
-    expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
     expect(screen.getByRole('status').textContent).toBe(
-      '1 added · 1 could not be read (the chosen item is no longer there) · 1 could not be added (another kind)',
+      '1 added · 1 could not be added (name conflict) · 1 could not be added (another kind) · 1 not in the library · 1 already added',
     )
-    // It names a failure: a warning, which stays until the next action.
-    await advance(RESULT_CLEAR_MS)
-    expect(screen.getByRole('status').textContent).toContain('1 could not be read')
   })
 
-  it('a second ⇐ clicked before the first one\'s reads landed counts what went in: its copy is named as already added', async () => {
-    states = viewStates(1, [[2, ['team/x', 'team/rules.md'], ['skill', 'instruction']]])
-    answers.set('library.read', (args: { path: string }) => ({ row: searchRow(args.path, args.path.endsWith('.md') ? 'Instruction' : 'Skill') }))
+  it('dims as the edited preset itself when its own list selects it, and with the daemon\'s reasons when nothing can go in', async () => {
+    answers.set(
+      'preset.check',
+      checkAnswer({ [ROOT]: ['preset-cycle', { path: ROOT }], 'team/q.yaml': ['preset-cycle', { path: ROOT }], 'team/r.yaml': ['skill-name-conflict', { name: 's' }] }),
+    )
+    states = viewStates(1, [[1, [ROOT], ['preset']]])
     await mount({ start: lists() })
-    fireEvent.click(addSelected('skills'))
-    fireEvent.click(addSelected('skills'))
-    await advance()
-    expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
-    expect(screen.getByRole('status').textContent).toBe('0 added · 1 could not be added (another kind) · 1 already added')
+    await checked()
+    expect(addSelected('presets').disabled).toBe(true)
+    expect(addSelected('presets').title).toBe('A preset cannot include itself')
+    selectionNotice(5, [[2, ['team/q.yaml', 'team/r.yaml'], ['preset']]])
+    // A new source: the old answer does not count — off with its usual words until the new one lands.
+    expect(addSelected('presets').title).toBe('Add selected preset')
+    await checked()
+    expect(addSelected('presets').disabled).toBe(true)
+    expect(addSelected('presets').title).toBe('Would create a cycle · Conflicts with s')
   })
 
-  it("takes the selection from its own read: a newer notice that landed before the read's reply does not replace it", async () => {
+  it('a failed check turns ⇐ off with why', async () => {
+    answers.set('preset.check', new BusCommandError({ code: 'CONFLICT', message: 'mount', args: { code: 'library-unavailable' } }))
     states = viewStates(1, [[2, ['team/x'], ['skill']]])
     await mount({ start: lists() })
-    let reply!: () => void
-    const replied = new Promise<void>(resolve => {
-      reply = resolve
-    })
-    shell.invoke.mockImplementation(async cmd => {
-      if (cmd !== 'view_states') throw new Error(`unexpected invoke ${cmd}`)
-      await replied
-      return viewStates(2, [[2, ['team/x'], ['skill']]])
-    })
-    fireEvent.click(addSelected('skills'))
-    // Library 2's selection changes after the shell answered the read: its notice lands before the reply.
-    act(() => shell.handlers.get('library-view:updated')?.({ payload: { ...libraryNotice(2, ['team/z'], ['skill']), revision: 3 } }))
-    reply()
-    await advance()
-    expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
+    await checked()
+    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').title).toBe('The selection could not be checked: its library folder cannot be read')
   })
 
-  it('a failed fresh read of the view states adds nothing from the copy held here and says why', async () => {
+  it("an older source's answer landing late is ignored", async () => {
+    const first = deferred<void>()
+    const answer = checkAnswer({ 'team/x': ['skill-name-conflict', { name: 'x' }] })
+    answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
+      if (args.candidates?.paths?.[0] === 'team/x') await first.promise
+      return answer(args)
+    })
     states = viewStates(1, [[2, ['team/x'], ['skill']]])
     await mount({ start: lists() })
-    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    shell.invoke.mockImplementation(async () => {
-      throw new Error('layout lock poisoned')
-    })
-    fireEvent.click(addSelected('skills'))
+    await checked()
+    selectionNotice(5, [[2, ['team/y'], ['skill']]])
+    await checked()
+    expect(addSelected('skills').disabled).toBe(false)
+    first.resolve()
     await advance()
-    expect(shown.skills).toEqual([])
-    expect(screen.getByRole('status').textContent).toBe(
-      'The selection of Library 2 could not be read: Error: layout lock poisoned',
-    )
-    quiet.mockRestore()
+    expect(addSelected('skills').disabled).toBe(false)
+    expect(addSelected('skills').title).toBe('Add selected skill')
+  })
+
+  it('a library change or a reconnect (each re-reads every library query) drops the answer until the new one lands', async () => {
+    const again = deferred<void>()
+    const answer = checkAnswer()
+    answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
+      if (candidateCalls().length > 1) await again.promise
+      return answer(args)
+    })
+    states = viewStates(1, [[2, ['team/x'], ['skill']]])
+    await mount({ start: lists() })
+    await checked()
+    expect(addSelected('skills').disabled).toBe(false)
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance()
+    expect(candidateCalls()).toHaveLength(2)
+    expect(addSelected('skills').disabled).toBe(true)
+    again.resolve()
+    await advance()
+    expect(addSelected('skills').disabled).toBe(false)
+  })
+
+  it('once its add is drawn, ⇐ is off as already added', async () => {
+    answers.set('preset.check', checkAnswer())
+    states = viewStates(1, [[2, ['team/x'], ['skill']]])
+    await mount({ start: lists() })
+    await checked()
+    fireEvent.click(addSelected('skills'))
+    expect(shown.skills.map(e => e.path)).toEqual(['team/x'])
+    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').title).toBe('Already added')
+  })
+})
+
+describe('"+" — the daemon\'s dims (ADR-0524 d5)', () => {
+  it('one check per opening dims "Would create a cycle" and "Conflicts with <name>"; a pick re-judges only "already added"', async () => {
+    answers.set('preset.check', checkAnswer({ 'team/q.yaml': ['preset-cycle', { path: ROOT }], 'team/r.yaml': ['skill-name-conflict', { name: 's' }] }))
+    listRows = [searchRow('team/q.yaml', 'Preset'), searchRow('team/r.yaml', 'Preset'), searchRow('team/t.yaml', 'Preset')]
+    await mount({ start: lists() })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to presets' }))
+    await search('yaml')
+    expect(candidateCalls().filter(args => args.candidates.section === 'presets')).toHaveLength(1)
+    expect(option('q.yaml').textContent).toContain('Would create a cycle')
+    expect(option('r.yaml').textContent).toContain('Conflicts with s')
+    fireEvent.click(option('q.yaml'))
+    fireEvent.click(option('t.yaml'))
+    expect(shown.presets.map(e => e.path)).toEqual(['team/t.yaml'])
+    expect(option('t.yaml').textContent).toContain('Already added')
+    expect(candidateCalls().filter(args => args.candidates.section === 'presets')).toHaveLength(1)
+  })
+
+  it('until its answer only what the popover knows dims; a library change while it is open asks again', async () => {
+    const held = deferred<void>()
+    const answer = checkAnswer({ 'team/q.yaml': ['preset-cycle', { path: ROOT }] })
+    answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
+      await held.promise
+      return answer(args)
+    })
+    listRows = [searchRow('team/q.yaml', 'Preset')]
+    await mount({ start: lists() })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to presets' }))
+    await search('yaml')
+    expect(option('q.yaml').getAttribute('aria-disabled')).not.toBe('true')
+    held.resolve()
+    await advance()
+    expect(option('q.yaml').textContent).toContain('Would create a cycle')
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance()
+    expect(candidateCalls().filter(args => args.candidates.section === 'presets')).toHaveLength(2)
   })
 })
 
@@ -654,7 +762,7 @@ describe('wired into PresetEditor', () => {
     __resetRegistryForTest()
     Element.prototype.scrollIntoView = vi.fn()
     answers.set('preset.get', view({ problems: [] }))
-    answers.set('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
+    answers.set('preset.check', checkAnswer())
     states = viewStates(1, [[2, ['team/x'], ['skill']]])
     await act(async () => {
       await installLibraryViewStore()
@@ -668,15 +776,73 @@ describe('wired into PresetEditor', () => {
     await untilDrawn(advance)
     const skills = () => within(screen.getByRole('list', { name: 'Skills' })).queryAllByRole('listitem').map(r => r.getAttribute('aria-label'))
     const fromLibrary = () => screen.getByRole('button', { name: 'Add selected skill' })
+    await checked()
     fireEvent.click(fromLibrary())
     await advance()
     expect(skills()).toEqual(['x'])
     fireEvent.click(screen.getByRole('button', { name: /^Undo/ }))
     expect(skills()).toEqual([])
+    await checked()
     fireEvent.click(fromLibrary())
     await advance()
     expect(skills()).toEqual(['x'])
     expect(screen.queryByText(/already added/)).toBeNull()
+  })
+
+  // ADR-0524 d1 – d3 · ui-rules R12: the lock sits before the name; the icon is its only cue.
+  it('a library slot\'s lock: before the name, pressed state and tooltip, a press toggles, a refused one says why; none without a lock', async () => {
+    __resetRegistryForTest()
+    Element.prototype.scrollIntoView = vi.fn()
+    answers.set('preset.get', view({ problems: [] }))
+    answers.set('preset.check', checkAnswer())
+    const toggle = vi.fn(async () => {
+      throw new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'none', args: { code: 'nothing-to-lock' } })
+    })
+    const { rerender } = render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} lock={{ locked: true, toggle, release: vi.fn() }} />
+      </LibraryQueryProvider>,
+    )
+    await untilDrawn(advance)
+    const lock = screen.getByRole('button', { name: 'Keep this preset in the editor' })
+    expect(lock.getAttribute('aria-pressed')).toBe('true')
+    expect(lock.title).toBe('Keep this preset in the editor')
+    expect(lock.nextElementSibling?.tagName).toBe('H2')
+    fireEvent.click(lock)
+    await advance()
+    expect(toggle).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('alert').textContent).toBe('The lock did not change: refused (nothing-to-lock)')
+    rerender(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+      </LibraryQueryProvider>,
+    )
+    expect(screen.queryByRole('button', { name: 'Keep this preset in the editor' })).toBeNull()
+  })
+
+  it('a locked preset whose read answers NOT_FOUND sends the guarded unlock for that path; an unlocked one sends none', async () => {
+    __resetRegistryForTest()
+    Element.prototype.scrollIntoView = vi.fn()
+    answers.set('preset.get', new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } }))
+    const release = vi.fn()
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} lock={{ locked: false, toggle: vi.fn(), release }} />
+      </LibraryQueryProvider>,
+    )
+    await advance()
+    await advance()
+    expect(release).not.toHaveBeenCalled()
+    cleanup()
+    clearLibraryQueriesForTest()
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} lock={{ locked: true, toggle: vi.fn(), release }} />
+      </LibraryQueryProvider>,
+    )
+    await advance()
+    await advance()
+    expect(release).toHaveBeenCalledWith(ROOT)
   })
 
   it('an expanded preset row stays expanded under the path its relink gave it', async () => {

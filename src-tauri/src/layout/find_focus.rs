@@ -17,7 +17,8 @@
 //! - **Content generations** are kept for every slot of every view (`ViewManager::content_generations`) and pruned on every model
 //!   change by the slots that still exist — a slot that moves between views (seam docking, a tab moved whole) keeps its generation.
 //! - **Choosing** filters the live slots by kind, key and an excluded slot and takes the most recent; when none of them was ever
-//!   touched, the first in window-number order → tab row → tree preorder. Slots in no window (the pop-out's temporary view) are
+//!   touched, the first in window-number order → tab row → tree preorder. A caller may prefer an unlocked library slot (ADR-0524):
+//!   the first unlocked one in that order, else the first. Slots in no window (the pop-out's temporary view) are
 //!   never candidates.
 //! - **Writers:** `report_focus` (the webview's `slot_focus_report`), `ViewManager::touch_graph_viewer` (the graph's pointer-down
 //!   and wheel) and `apply::reveal_slot` — a slot the shell shows counts as focused: `slot.openUnique`, `slot.focusLast`,
@@ -76,12 +77,15 @@ impl Identity {
     }
 }
 
-/// What a caller looks for: a kind, optionally narrowed to one library number or one agent.
+/// What a caller looks for: a kind, optionally narrowed to one library number or one agent. `prefer_unlocked` = the choice takes
+/// a library slot whose editor is not locked before any locked one (it narrows nothing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
     pub kind: FocusKind,
     pub library: Option<u8>,
     pub agent: Option<String>,
+    // ADR-0524
+    pub prefer_unlocked: bool,
 }
 
 impl Wanted {
@@ -90,6 +94,7 @@ impl Wanted {
             kind,
             library: None,
             agent: None,
+            prefer_unlocked: false,
         }
     }
 
@@ -190,9 +195,19 @@ impl ViewManager {
         found
     }
 
-    /// The shared choice: the most recently focused or touched match, else the first match in window order, else `None`.
+    /// The shared choice: the most recently focused or touched match, else the first match in window order, else `None`. With
+    /// `prefer_unlocked`, the first library slot in that order whose editor is not locked, else the first one.
     pub fn choose_slot(&self, wanted: &Wanted, exclude: Option<Uuid>) -> Option<Candidate> {
-        self.recency_order(wanted, exclude).into_iter().next()
+        let mut order = self.recency_order(wanted, exclude);
+        // ADR-0524: the "N unsaved" list shows a preset where the editor follows the selection.
+        let unlocked = order.iter().position(|c| match c.identity {
+            Identity::Library(number) => !self.library_locked(number),
+            Identity::AgentPresets(_) | Identity::ReferenceGraph => true,
+        });
+        match (wanted.prefer_unlocked, unlocked) {
+            (true, Some(at)) => Some(order.swap_remove(at)),
+            _ => order.into_iter().next(),
+        }
     }
 
     /// The slot of `kind` touched last, if one was touched since it got its content.
@@ -370,9 +385,8 @@ mod tests {
 
     fn library(number: Option<u8>) -> Wanted {
         Wanted {
-            kind: FocusKind::Library,
             library: number,
-            agent: None,
+            ..Wanted::kind(FocusKind::Library)
         }
     }
 
@@ -420,9 +434,8 @@ mod tests {
             f.a
         );
         let presets = Wanted {
-            kind: FocusKind::AgentPresets,
-            library: None,
             agent: Some("A".into()),
+            ..Wanted::kind(FocusKind::AgentPresets)
         };
         assert_eq!(f.mgr.choose_slot(&presets, None).unwrap().slot, f.c);
         let other = Wanted {
@@ -430,6 +443,38 @@ mod tests {
             ..presets
         };
         assert_eq!(f.mgr.choose_slot(&other, None), None);
+    }
+
+    // ADR-0524: the "N unsaved" list prefers a library slot whose editor is not locked; with every one locked, or with no
+    //   preference, the usual choice.
+    #[test]
+    fn a_preference_for_an_unlocked_library_slot_passes_over_locked_ones() {
+        let mut f = three();
+        report(&mut f.mgr, f.a, 10).unwrap();
+        report(&mut f.mgr, f.b, 20).unwrap();
+        let lock = |mgr: &mut ViewManager, number: u8| {
+            mgr.library_select(number, &["m/p.yaml".into()], &["preset".into()])
+                .unwrap();
+            mgr.library_set_lock(number, true, None).unwrap();
+        };
+        let unlocked = Wanted {
+            prefer_unlocked: true,
+            ..library(None)
+        };
+        assert_eq!(f.mgr.choose_slot(&unlocked, None).unwrap().slot, f.b);
+        lock(&mut f.mgr, 2);
+        assert_eq!(f.mgr.choose_slot(&unlocked, None).unwrap().slot, f.a);
+        assert_eq!(
+            f.mgr.choose_slot(&library(None), None).unwrap().slot,
+            f.b,
+            "no preference: the most recent"
+        );
+        lock(&mut f.mgr, 1);
+        assert_eq!(
+            f.mgr.choose_slot(&unlocked, None).unwrap().slot,
+            f.b,
+            "every one locked: the most recent"
+        );
     }
 
     #[test]

@@ -722,6 +722,27 @@ declare_commands! {
 
     // ── Preset (`preset.*` — ADR-0386) ────────────────────────────────────────────────────────────────
 
+    /// What `preset.check` also judges — one of the two.
+    // ADR-0524 d5
+    struct PresetCheckCandidates {
+        /// `presets` | `skills` — every library item of that kind; the answer lists only the blocked ones.
+        section: Option<String>,
+        /// Library paths — the answer has one row per path, in order.
+        paths: Option<Vec<String>>,
+    }
+
+    /// One candidate of `preset.check`.
+    struct PresetCandidateRow {
+        path: String,
+        /// Its library kind; `null` = no item there.
+        kind: Option<LibraryKind>,
+        /// `preset-cycle` | `skill-name-conflict` = adding it to its kind's list is blocked; `null` = not blocked
+        /// (always for a kind other than preset or skill).
+        code: Option<String>,
+        /// The code's arguments (`{path}` · `{name}`); `null` with no code.
+        args: Json,
+    }
+
     /// One entry of a preset list as `preset.save` / `preset.check` take it.
     struct PresetEntryArg {
         /// A library path.
@@ -2027,8 +2048,12 @@ declare_commands! {
     /// Judges a draft of the preset's lists as `preset.save` would, without writing: the folders it would list, the
     /// conflicts and problems a launch of it would meet, and `save_refuses` = a save of this draft would be refused
     /// (each mismatch is a `broken` problem with `args` `{path, list}`). A list omitted = the file's list stays, judged
-    /// as it is.
-    /// CONFLICT `library-unavailable` (with `mount` when the preset's mount cannot be read).
+    /// as it is. `candidates` = also judge adding each candidate alone to the draft (one of the two: `section` = every
+    /// library item of that kind, the answer listing only the blocked; `paths` = one row per path, with its kind): blocked
+    /// `preset-cycle` or `skill-name-conflict` when the draft with it would show a cycle or a skill-name conflict (per
+    /// backend) the draft alone does not — stricter than `preset.add`, which judges no conflict.
+    /// INVALID_ARGUMENT for `candidates` with neither or both, or a `section` other than presets · skills. CONFLICT
+    /// `library-unavailable` (with `mount` when the preset's mount cannot be read).
     #[effect(Read)]
     #[since(9)]
     "preset.check" => args PresetCheckArgs {
@@ -2042,11 +2067,15 @@ declare_commands! {
         hooks: Option<Vec<PresetEntryArg>>,
         settings: Option<Vec<PresetEntryArg>>,
         folders: Option<Vec<String>>,
+        // ADR-0524 d5
+        candidates: Option<PresetCheckCandidates>,
     } -> ok PresetCheckOk {
         save_refuses: bool,
         folders: Vec<FolderRow>,
         conflicts: Vec<ProblemRow>,
         problems: Vec<ProblemRow>,
+        /// The candidates' verdicts; empty when none were asked.
+        candidates: Vec<PresetCandidateRow>,
     } errors [CONFLICT];
 
     /// Adds `items` (each into the list of its kind, `backend` for all of them) or absolute `folders` — one of the two —

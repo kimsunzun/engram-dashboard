@@ -6,7 +6,8 @@
 //   for every stream. Listening starts before the read, so no notice can fall between them.
 // `library-view:updated` reaches only windows showing that number, so a number shown later can hold a stale copy: every library slot
 //   re-reads `view_states` when it mounts (`refreshLibraryViewStates`). The selection summary (`library-views:selection`, one stream)
-//   reaches every window; the preset editor's ⇐ reads it, and takes the paths of another number from a fresh `view_states` read.
+//   reaches every window with each open number's selected paths and kinds, the latest selection change first; the preset editor's ⇐
+//   takes its source and its paths from it (ADR-0524 d4).
 // ADR-0428
 
 import { invoke } from '@tauri-apps/api/core'
@@ -39,7 +40,7 @@ export type LibraryCollapse = Readonly<Record<string, boolean>>
 interface LibraryViewStoreState {
   views: Partial<Record<number, LibraryView>>
   collapse: LibraryCollapse
-  /** The open library slots, most recently focused first, with the kinds of their selection; `null` until the first read or notice. */
+  /** The open library slots, the latest selection change first, with their selected paths and kinds; `null` until the first read or notice. */
   selection: LibrarySelection | null
   /** The last failed `view_states` read, `null` once a read succeeds. */
   readError: string | null
@@ -127,21 +128,6 @@ async function readViewStates(ipc: LibraryViewIpc): Promise<{ read: ViewStates }
 export async function refreshLibraryViewStates(ipc: LibraryViewIpc = tauriIpc): Promise<string | null> {
   const outcome = await readViewStates(ipc)
   return 'failed' in outcome ? outcome.failed : null
-}
-
-/**
- * Reads the whole view state as [`refreshLibraryViewStates`] does, and answers library `number`'s view from that read itself
- * (`null` = the read holds no such number) — not from this window's copy, where a newer notice that landed before the reply
- * wins. `failed` = the read's failure.
- */
-export async function readLibraryViewFresh(
-  number: number,
-  ipc: LibraryViewIpc = tauriIpc,
-): Promise<{ view: LibraryView | null } | { failed: string }> {
-  const outcome = await readViewStates(ipc)
-  if ('failed' in outcome) return outcome
-  const library = outcome.read.libraries.find(l => l.number === number)
-  return { view: library === undefined ? null : viewOf(library) }
 }
 
 /**

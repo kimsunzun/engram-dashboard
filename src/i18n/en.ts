@@ -813,6 +813,8 @@ export const en = {
     redo: 'Redo (Ctrl+Shift+Z)',
     save: 'Save',
     saveTooltip: 'Save (Ctrl+S)',
+    lock: 'Keep this preset in the editor', // ADR-0524: the padlock before the name — its icon (open / closed) is the only cue.
+    lockFailed: 'The lock did not change: {why}',
     saving: 'Saving…',
     saveFailed: 'Last save failed: {why}',
     dismissFailure: 'Dismiss',
@@ -915,6 +917,10 @@ export const en = {
     noDescription: 'No description',
     alreadyAdded: 'Already added',
     cycle: 'A preset cannot include itself',
+    wouldCycle: 'Would create a cycle', // ADR-0524 d5: a dimmed "+" row or ⇐ — the preset reaches the edited one.
+    conflictsWith: 'Conflicts with {name}', // ADR-0524 d5: {name} = the skill name two loaded skills share.
+    otherKind: 'Another kind of item',
+    notInLibrary: 'Not in the library',
     replaceWith: 'Replace {name} with…',
     relink: 'Relink',
     relinkLabel: 'Relink {name}',
@@ -945,9 +951,9 @@ export const en = {
     skippedCycle: '{n} could not be added (cycle)',
     skippedKind: '{n} could not be added (another kind)',
     skippedPresent: '{n} already added',
-    skippedUnread: '{n} could not be read ({why})',
-    selectionReadFailed: 'The selection of Library {n} could not be read: {why}',
-    whyNoSelection: 'this window holds no view of it',
+    skippedConflict: '{n} could not be added (name conflict)',
+    skippedMissing: '{n} not in the library',
+    selectionCheckFailed: 'The selection could not be checked: {why}',
     pickerHint: 'Attached automatically to every new agent. Existing agents keep their presets.',
     pickerNone: 'None',
     pickerDefault: 'Default (built-in)',

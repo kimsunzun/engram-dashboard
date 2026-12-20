@@ -7,10 +7,13 @@ import { ArrowLeftToLine, Plus } from 'lucide-react'
 import { t } from '../../i18n'
 import type { DraftSection } from './presetDraft'
 
-/** "⇐": add the selection of the library slot touched last (piece C). */
+/** "⇐": add the selection of the library slot whose selection changed last (piece C · ADR-0524 d4). */
 export interface AddSelected {
   enabled: boolean
-  /** "Add selected skill" …; when disabled, why ("Select a skill in a library slot first"). */
+  /**
+   * "Add selected skill" …; when disabled, why — "Select a skill in a library slot first", or the reasons nothing selected can go in
+   * (ui-rules R8: "Already added", "Would create a cycle", "Conflicts with <name>" …).
+   */
   tooltip: string
   run: () => void
 }

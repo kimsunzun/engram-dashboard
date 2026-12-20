@@ -40,7 +40,7 @@
 // ADR-0378
 // ADR-0400
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -53,6 +53,7 @@ use engram_dashboard_platform::fs::{normalize_folder, path_key, PathKey};
 use engram_dashboard_platform::shell::path_is_cli_safe;
 use serde_json::{json, Value};
 
+use crate::backends::Backends;
 use crate::catalog::{key, yaml_file, yaml_item, Catalog, Item, ItemContent, ItemKind};
 use crate::folder::{FolderStatus, LaunchIo, Need};
 use crate::format::read::{
@@ -276,6 +277,30 @@ pub struct CheckAnswer {
     pub folders: Vec<PresetFolder>,
     pub conflicts: Vec<Problem>,
     pub problems: Vec<Problem>,
+    /// One verdict per candidate asked ([`CheckCandidates`]); empty when none were asked.
+    pub candidates: Vec<CandidateVerdict>,
+}
+
+/// What [`LibraryService::preset_check`] also judges beside the draft — the "+" and ⇐ dimming (ADR-0524 d5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckCandidates {
+    /// Every catalog item that goes into this list; the answer holds only the blocked ones. Only `Presets` and `Skills`
+    /// can be blocked — another list answers none.
+    Section(ListName),
+    /// Each path as given; the answer holds one verdict per path, in order.
+    Paths(Vec<String>),
+}
+
+/// One candidate's verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CandidateVerdict {
+    /// As given (a section's item: its catalog path).
+    pub path: String,
+    /// Its catalog kind; `None` = no item there (missing, unreadable, or not a library path).
+    pub kind: Option<ItemKind>,
+    /// Why adding it to its kind's list is blocked — [`PRESET_CYCLE`] or `skill-name-conflict`, with that row's
+    /// `args`; `None` = not blocked (always for a kind other than preset or skill).
+    pub blocked: Option<Reason>,
 }
 
 /// Why a folder `add` would refuse one path. The codes match the launch's folder checks, but not its rows or `args`:
@@ -783,18 +808,20 @@ impl LibraryService {
     /// naming a library item makes the resolution judge the mounts it reaches (a mount that cannot be read is its
     /// `library-unavailable` row — ADR-0420). A preset whose mount cannot be read refuses `Unavailable` ·
     /// `library-unavailable` `{mount, message}` (walked again first), as `preset.get` does — its current lists would come
-    /// from a stale catalog (ADR-0400 decision 6).
+    /// from a stale catalog (ADR-0400 decision 6). `candidates` = also a verdict per candidate ([`judge_candidates`]),
+    /// read in the same lock as the draft's resolution; asking for them reads the library.
     pub fn preset_check(
         &self,
         preset: &LibPath,
         draft: &PresetDraft,
+        candidates: Option<&CheckCandidates>,
     ) -> Result<CheckAnswer, LibraryRefusal> {
         let drafted = ITEM_LISTS
             .into_iter()
             .filter_map(|list| draft.items(list))
             .flatten()
             .any(|item| AssetRef::parse(&item.path).is_ok());
-        if drafted {
+        if drafted || candidates.is_some() {
             self.first_scan_join()
                 .map_err(LibraryRefusal::unavailable)?;
         } else if !ListName::ALL.into_iter().all(|list| draft.carries(list)) {
@@ -808,93 +835,95 @@ impl LibraryService {
         }
         // ADR-0400 decision 6
         self.refuse_unusable_mount(preset)?;
-        let (overlay, refused, mut folders, folder_keys, kept_lib) = self.gate.with_read(|state| {
-            let lookup = CatalogLookup {
-                catalog: &state.catalog,
-                mounts: &state.mounts,
-            };
-            let current = match state.catalog.get(&key(preset)).map(|item| &item.content) {
-                Some(ItemContent::Preset { doc, .. }) => Some(doc),
-                _ => None,
-            };
-            let (lists, refused) = self.draft_lists(draft, current, preset, &lookup);
-            // ADR-0420 · ADR-0523: the file's entries in a list the draft omits are listed library items too.
-            let kept_lib = ITEM_LISTS
-                .into_iter()
-                .any(|list| !draft.carries(list) && !lists_ref(&lists, list).is_empty());
-            // ADR-0358: the save writes a kept entry from its original node, so what the reader found wrong in that node
-            //   stays (a tag in `presets` / `settings` is kept as written) — the check shows the same line problems: those
-            //   of each kept entry, every entry of a list the draft omits among them, and of every entry the reader could
-            //   not model, which a save never drops (ADR-0523).
-            let kept: HashSet<(&str, u64)> = ITEM_LISTS
-                .into_iter()
-                .flat_map(|list| {
-                    lists_ref(&lists, list).iter().filter_map(move |item| {
-                        item.origin.map(|origin| (list.key(), origin.index))
-                    })
-                })
-                .chain(lists.folders.iter().filter_map(|folder| {
-                    folder
-                        .origin
-                        .map(|origin| (ListName::Folders.key(), origin.index))
-                }))
-                .chain(
-                    current
-                        .into_iter()
-                        .flat_map(|doc| &doc.unmodeled)
-                        .map(|entry| (entry.list.key(), entry.index)),
-                )
-                .map(|(list, index)| (list, u64::from(index)))
-                .collect();
-            let line_problems: Vec<Reason> = current
-                .map(|doc| {
-                    doc.line_problems
-                        .iter()
-                        .filter(|problem| {
-                            let list = problem.args["list"].as_str().unwrap_or_default();
-                            problem.args["index"]
-                                .as_u64()
-                                .is_some_and(|index| kept.contains(&(list, index)))
+        let (overlay, base_doc, refused, mut folders, folder_keys, kept_lib) =
+            self.gate.with_read(|state| {
+                let lookup = CatalogLookup {
+                    catalog: &state.catalog,
+                    mounts: &state.mounts,
+                };
+                let current = match state.catalog.get(&key(preset)).map(|item| &item.content) {
+                    Some(ItemContent::Preset { doc, .. }) => Some(doc),
+                    _ => None,
+                };
+                let (lists, refused) = self.draft_lists(draft, current, preset, &lookup);
+                // ADR-0420 · ADR-0523: the file's entries in a list the draft omits are listed library items too.
+                let kept_lib = ITEM_LISTS
+                    .into_iter()
+                    .any(|list| !draft.carries(list) && !lists_ref(&lists, list).is_empty());
+                // ADR-0358: the save writes a kept entry from its original node, so what the reader found wrong in that node
+                //   stays (a tag in `presets` / `settings` is kept as written) — the check shows the same line problems: those
+                //   of each kept entry, every entry of a list the draft omits among them, and of every entry the reader could
+                //   not model, which a save never drops (ADR-0523).
+                let kept: HashSet<(&str, u64)> = ITEM_LISTS
+                    .into_iter()
+                    .flat_map(|list| {
+                        lists_ref(&lists, list).iter().filter_map(move |item| {
+                            item.origin.map(|origin| (list.key(), origin.index))
                         })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            let folders = match (&draft.folders, current) {
-                (None, Some(doc)) => doc.folders.clone(),
-                (None, None) => Vec::new(),
-                (Some(_), _) => lists
-                    .folders
-                    .iter()
-                    .map(|folder| FolderRef::new(folder.path.clone(), 0, folder.origin))
-                    .collect(),
-            };
-            let doc = PresetDoc {
-                version: current.map_or(1, |doc| doc.version),
-                description: current.and_then(|doc| doc.description.clone()),
-                presets: lists.presets,
-                instructions: lists.instructions,
-                skills: lists.skills,
-                hooks: lists.hooks,
-                settings: lists.settings,
-                folders,
-                unmodeled: Vec::new(),
-                line_problems,
-            };
-            let (folders, folder_keys) = own_folders(&doc);
-            // No bytes stand behind a draft: its `rev` is never answered.
-            let content = ItemContent::Preset {
-                doc,
-                rev: String::new(),
-            };
-            let overlay = Draft {
-                at: key(preset),
-                kind: ItemKind::Preset,
-                content,
-            };
-            (overlay, refused, folders, folder_keys, kept_lib)
-        });
-        let library = drafted || kept_lib;
+                    })
+                    .chain(lists.folders.iter().filter_map(|folder| {
+                        folder
+                            .origin
+                            .map(|origin| (ListName::Folders.key(), origin.index))
+                    }))
+                    .chain(
+                        current
+                            .into_iter()
+                            .flat_map(|doc| &doc.unmodeled)
+                            .map(|entry| (entry.list.key(), entry.index)),
+                    )
+                    .map(|(list, index)| (list, u64::from(index)))
+                    .collect();
+                let line_problems: Vec<Reason> = current
+                    .map(|doc| {
+                        doc.line_problems
+                            .iter()
+                            .filter(|problem| {
+                                let list = problem.args["list"].as_str().unwrap_or_default();
+                                problem.args["index"]
+                                    .as_u64()
+                                    .is_some_and(|index| kept.contains(&(list, index)))
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let folders = match (&draft.folders, current) {
+                    (None, Some(doc)) => doc.folders.clone(),
+                    (None, None) => Vec::new(),
+                    (Some(_), _) => lists
+                        .folders
+                        .iter()
+                        .map(|folder| FolderRef::new(folder.path.clone(), 0, folder.origin))
+                        .collect(),
+                };
+                let doc = PresetDoc {
+                    version: current.map_or(1, |doc| doc.version),
+                    description: current.and_then(|doc| doc.description.clone()),
+                    presets: lists.presets,
+                    instructions: lists.instructions,
+                    skills: lists.skills,
+                    hooks: lists.hooks,
+                    settings: lists.settings,
+                    folders,
+                    unmodeled: Vec::new(),
+                    line_problems,
+                };
+                let (folders, folder_keys) = own_folders(&doc);
+                let base_doc = candidates.is_some().then(|| doc.clone());
+                // No bytes stand behind a draft: its `rev` is never answered.
+                let content = ItemContent::Preset {
+                    doc,
+                    rev: String::new(),
+                };
+                let overlay = Draft {
+                    at: key(preset),
+                    kind: ItemKind::Preset,
+                    content,
+                };
+                (overlay, base_doc, refused, folders, folder_keys, kept_lib)
+            });
+        let library = drafted || kept_lib || candidates.is_some();
         let want = Want {
             backend: None,
             mode: None,
@@ -902,7 +931,26 @@ impl LibraryService {
             presets: vec![AssetRef::Library(preset.clone())],
             unparsed: Vec::new(),
         };
-        let (mut resolved, ()) = self.resolve_over(&[&want], library, Some(&overlay), |_, _, _| ());
+        let backends = &*self.values.backends;
+        let (mut resolved, verdicts) = self.resolve_over(
+            &[&want],
+            library,
+            Some(&overlay),
+            |state, lookup, states| match (candidates, &base_doc) {
+                (Some(asked), Some(doc)) => judge_candidates(
+                    asked,
+                    &Judged {
+                        preset,
+                        doc,
+                        state,
+                        lookup,
+                        states,
+                        backends,
+                    },
+                ),
+                _ => Vec::new(),
+            },
+        );
         let resolution = resolved.remove(0);
         attach_statuses(&mut folders, &folder_keys, &resolution);
         let mut problems = resolution.problems;
@@ -936,6 +984,7 @@ impl LibraryService {
             folders,
             conflicts,
             problems,
+            candidates: verdicts,
         })
     }
 
@@ -1943,6 +1992,167 @@ pub(crate) fn list_of(kind: &ItemKind) -> Option<ListName> {
     }
 }
 
+/// What [`judge_candidates`] judges in: the edited preset with its draft lists, and the read lock's catalog, mount states
+/// and lookup (the draft over the catalog) that resolve the draft.
+struct Judged<'a> {
+    preset: &'a LibPath,
+    doc: &'a PresetDoc,
+    state: &'a State,
+    lookup: &'a dyn Lookup,
+    states: &'a MountStates,
+    backends: &'a dyn Backends,
+}
+
+/// A row a candidate can bring that blocks it: a `preset-cycle` row (the preset reached again and its chain) or a
+/// conflict (its code and args, and every member).
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Blocking {
+    Cycle {
+        item: String,
+        via: Vec<String>,
+    },
+    Conflict {
+        code: String,
+        args: String,
+        items: BTreeSet<String>,
+    },
+}
+
+/// The blocking rows of `resolution`, the cycles first, each with its reason.
+fn blocking(resolution: &Resolution) -> Vec<(Blocking, &Reason)> {
+    let cycles = resolution
+        .problems
+        .iter()
+        .filter_map(|problem| match problem {
+            BlockReason::Broken { item, via, reason } if reason.code == PRESET_CYCLE => Some((
+                Blocking::Cycle {
+                    item: item.clone(),
+                    via: via.clone(),
+                },
+                reason,
+            )),
+            _ => None,
+        });
+    let conflicts = resolution
+        .problems
+        .iter()
+        .filter_map(|problem| match problem {
+            BlockReason::Conflict { reason, items } => Some((
+                Blocking::Conflict {
+                    code: reason.code.clone(),
+                    args: reason.args.to_string(),
+                    items: items.iter().map(|(spelling, _)| spelling.clone()).collect(),
+                },
+                reason,
+            )),
+            _ => None,
+        });
+    cycles.chain(conflicts).collect()
+}
+
+impl Judged<'_> {
+    /// The draft's preset alone, as `preset.check` resolves it: no backend, no Default slot.
+    fn target(&self) -> Target {
+        Target {
+            backend: None,
+            mode: None,
+            default_preset: false,
+            presets: vec![AssetRef::Library(self.preset.clone())],
+            unparsed: Vec::new(),
+            mounts: self.states.clone(),
+        }
+    }
+
+    /// Why `target` appended to `list` as a common entry is blocked — the first blocking row of that resolution not in
+    /// `known` (the draft's own); `None` = it is not, or `list` holds no preset or skill.
+    fn blocked(
+        &self,
+        known: &HashSet<Blocking>,
+        list: ListName,
+        target: AssetRef,
+    ) -> Option<Reason> {
+        let mut doc = self.doc.clone();
+        let listed = match list {
+            ListName::Presets => &mut doc.presets,
+            ListName::Skills => &mut doc.skills,
+            // ADR-0524 d5: only a preset closes a cycle and only a preset or a skill brings a skill.
+            _ => return None,
+        };
+        listed.push(PresetItem {
+            target,
+            backend: None,
+            line: 0,
+            origin: None,
+        });
+        let draft = Draft {
+            at: key(self.preset),
+            kind: ItemKind::Preset,
+            content: ItemContent::Preset {
+                doc,
+                rev: String::new(),
+            },
+        };
+        let catalog = CatalogLookup {
+            catalog: &self.state.catalog,
+            mounts: &self.state.mounts,
+        };
+        let resolution = resolve(&self.target(), &draft.over(&catalog), self.backends);
+        blocking(&resolution)
+            .into_iter()
+            .find(|(row, _)| !known.contains(row))
+            .map(|(_, reason)| reason.clone())
+    }
+
+    /// The verdict of the path `path`: its kind as the draft's lookup holds it, judged in its kind's list.
+    fn verdict(&self, known: &HashSet<Blocking>, path: &str) -> CandidateVerdict {
+        let found = AssetRef::parse(path)
+            .ok()
+            .and_then(|target| match self.lookup.item(&target) {
+                Looked::Present(view) => Some((target, view.kind.clone())),
+                Looked::Missing | Looked::Unreadable(_) => None,
+            });
+        let blocked = found.as_ref().and_then(|(target, kind)| {
+            list_of(kind).and_then(|list| self.blocked(known, list, target.clone()))
+        });
+        CandidateVerdict {
+            path: path.to_owned(),
+            kind: found.map(|(_, kind)| kind),
+            blocked,
+        }
+    }
+}
+
+/// The candidates' verdicts (ADR-0524 d5). Each candidate is judged alone: blocked when the draft's resolution with it
+/// appended to its kind's list shows a `preset-cycle` row or a conflict the draft alone does not — after the resolver's own
+/// dedup (a path listed again keeps its first place and widens its backends). Cycles follow the saved files (only the
+/// edited preset is the draft). Stricter than `preset.add`'s admission (`mismatch`), which judges no conflict.
+// ADR-0524: a faster judgment must be pinned equal to this one on a fixture catalog by a test.
+fn judge_candidates(asked: &CheckCandidates, judged: &Judged<'_>) -> Vec<CandidateVerdict> {
+    let base = resolve(&judged.target(), judged.lookup, judged.backends);
+    let known: HashSet<Blocking> = blocking(&base).into_iter().map(|(row, _)| row).collect();
+    match asked {
+        CheckCandidates::Section(list) => judged
+            .state
+            .catalog
+            .items()
+            .filter(|item| list_of(&item.kind) == Some(*list))
+            .filter_map(|item| {
+                let blocked =
+                    judged.blocked(&known, *list, AssetRef::Library(item.path.clone()))?;
+                Some(CandidateVerdict {
+                    path: item.path.as_str().to_owned(),
+                    kind: Some(item.kind.clone()),
+                    blocked: Some(blocked),
+                })
+            })
+            .collect(),
+        CheckCandidates::Paths(paths) => paths
+            .iter()
+            .map(|path| judged.verdict(&known, path))
+            .collect(),
+    }
+}
+
 /// Whether listing `target` in `own`'s `presets` closes a cycle: it is `own`, or it reaches `own` through nested
 /// `presets` lists in the catalog — the only lists resolution expands (a preset listed under another list is a
 /// `wrong-kind` row there, not an expansion). Own's own lists are never walked: the walk ends where it reaches `own`.
@@ -2732,7 +2942,7 @@ mod tests {
         };
         assert!(w
             .svc
-            .preset_check(&lp("library/P.yaml"), &builtin_only)
+            .preset_check(&lp("library/P.yaml"), &builtin_only, None)
             .is_ok());
         let library_draft = PresetDraft {
             instructions: Some(vec![item("library/rules/a.md")]),
@@ -2740,7 +2950,7 @@ mod tests {
         };
         let checked = w
             .svc
-            .preset_check(&lp("library/P.yaml"), &library_draft)
+            .preset_check(&lp("library/P.yaml"), &library_draft, None)
             .unwrap();
         // With no mount the check answers; its library item stands behind the block-④ row of an unset library.
         assert!(
@@ -3673,7 +3883,10 @@ mod tests {
             skills: Some(vec![item("library/rules/a.md")]),
             ..sent_lists()
         };
-        let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         let mismatch = checked
             .problems
             .iter()
@@ -3706,6 +3919,229 @@ mod tests {
         let after = w.view("library/P.yaml");
         assert_eq!(after.rev, view.rev);
         assert_eq!(paths(&after.instructions), ["library/rules/a.md"]);
+    }
+
+    /// Each candidate's path and blocking code, in answer order.
+    fn verdicts(answer: &CheckAnswer) -> Vec<(&str, Option<&str>)> {
+        answer
+            .candidates
+            .iter()
+            .map(|verdict| {
+                let code = verdict.blocked.as_ref().map(|reason| reason.code.as_str());
+                (verdict.path.as_str(), code)
+            })
+            .collect()
+    }
+
+    fn asked(paths: &[&str]) -> CheckCandidates {
+        CheckCandidates::Paths(strings(paths))
+    }
+
+    fn skill_named(w: &World, folder: &str, name: &str) {
+        w.put(
+            &format!("{folder}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: d\n---\n"),
+        );
+    }
+
+    // ADR-0524 d5: cycles follow the saved files — a candidate that reaches the edited preset two levels down closes one,
+    //   as the preset itself does; one that does not is free.
+    #[test]
+    fn a_candidate_reaching_the_preset_through_two_saved_levels_closes_a_cycle() {
+        let w = World::new();
+        library(&w, "");
+        w.put("Q.yaml", &preset("presets:\n- library/R.yaml\n"));
+        w.put("R.yaml", &preset("presets:\n- library/P.yaml\n"));
+        w.put("T.yaml", &preset("instructions:\n- library/rules/a.md\n"));
+        let candidates = asked(&["library/Q.yaml", "library/T.yaml", "library/P.yaml"]);
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &sent_lists(), Some(&candidates))
+            .unwrap();
+        assert_eq!(
+            verdicts(&checked),
+            [
+                ("library/Q.yaml", Some(PRESET_CYCLE)),
+                ("library/T.yaml", None),
+                ("library/P.yaml", Some(PRESET_CYCLE)),
+            ]
+        );
+        let sections = CheckCandidates::Section(ListName::Presets);
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &sent_lists(), Some(&sections))
+            .unwrap();
+        let mut blocked = verdicts(&checked);
+        blocked.sort_unstable();
+        assert_eq!(
+            blocked,
+            [
+                ("library/P.yaml", Some(PRESET_CYCLE)),
+                ("library/Q.yaml", Some(PRESET_CYCLE)),
+                ("library/R.yaml", Some(PRESET_CYCLE)),
+            ],
+            "a section answers only the blocked"
+        );
+    }
+
+    // ADR-0524 d5: a skill of a listed skill's name at another path conflicts; the listed path itself is one skill.
+    #[test]
+    fn a_candidate_skill_of_a_listed_name_conflicts_and_the_listed_path_does_not() {
+        let w = World::new();
+        library(&w, "");
+        skill_named(&w, "other/s", "s");
+        skill_named(&w, "skills/t", "t");
+        let draft = PresetDraft {
+            skills: Some(vec![item("library/skills/s")]),
+            ..sent_lists()
+        };
+        let candidates = asked(&["library/other/s", "library/skills/s", "library/skills/t"]);
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, Some(&candidates))
+            .unwrap();
+        assert_eq!(
+            verdicts(&checked),
+            [
+                ("library/other/s", Some(crate::resolve::SKILL_NAME_CONFLICT)),
+                ("library/skills/s", None),
+                ("library/skills/t", None),
+            ]
+        );
+        assert_eq!(
+            checked.candidates[0].blocked.as_ref().unwrap().args,
+            json!({ "name": "s" })
+        );
+    }
+
+    // ADR-0524 d5: a conflict the draft already shows blocks no candidate — not one that joins it at its listed path, nor
+    //   one of another name.
+    #[test]
+    fn a_conflict_of_the_draft_alone_blocks_no_candidate() {
+        let w = World::new();
+        library(&w, "");
+        skill_named(&w, "other/s", "s");
+        skill_named(&w, "skills/t", "t");
+        let draft = PresetDraft {
+            skills: Some(vec![item("library/skills/s"), item("library/other/s")]),
+            ..sent_lists()
+        };
+        let candidates = asked(&["library/other/s", "library/skills/t"]);
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, Some(&candidates))
+            .unwrap();
+        assert_eq!(checked.conflicts.len(), 1);
+        assert_eq!(
+            verdicts(&checked),
+            [("library/other/s", None), ("library/skills/t", None)]
+        );
+    }
+
+    // ADR-0524 d5: a preset that brings two skills of one name is blocked though the draft lists neither.
+    #[test]
+    fn a_candidate_preset_holding_two_colliding_skills_is_blocked() {
+        let w = World::new();
+        library(&w, "");
+        skill_named(&w, "other/s", "s");
+        w.put(
+            "Two.yaml",
+            &preset("skills:\n- library/skills/s\n- library/other/s\n"),
+        );
+        let checked = w
+            .svc
+            .preset_check(
+                &lp("library/P.yaml"),
+                &sent_lists(),
+                Some(&asked(&["library/Two.yaml"])),
+            )
+            .unwrap();
+        assert_eq!(
+            verdicts(&checked),
+            [(
+                "library/Two.yaml",
+                Some(crate::resolve::SKILL_NAME_CONFLICT)
+            )]
+        );
+    }
+
+    // ADR-0524 d5: claude-tagged A and codex-tagged B of one name never load together, so the draft has no conflict; a
+    //   preset listing A common widens it to codex, which then loads both.
+    #[test]
+    fn a_candidate_widening_a_tagged_skill_to_every_backend_conflicts() {
+        let w = World::new();
+        library(&w, "");
+        skill_named(&w, "other/s", "s");
+        w.put("Wide.yaml", &preset("skills:\n- library/skills/s\n"));
+        let draft = PresetDraft {
+            skills: Some(vec![
+                tagged("library/skills/s", "claude"),
+                tagged("library/other/s", "codex"),
+            ]),
+            ..sent_lists()
+        };
+        let checked = w
+            .svc
+            .preset_check(
+                &lp("library/P.yaml"),
+                &draft,
+                Some(&asked(&["library/Wide.yaml"])),
+            )
+            .unwrap();
+        assert!(checked.conflicts.is_empty(), "{:?}", checked.conflicts);
+        assert_eq!(
+            verdicts(&checked),
+            [(
+                "library/Wide.yaml",
+                Some(crate::resolve::SKILL_NAME_CONFLICT)
+            )]
+        );
+    }
+
+    // ADR-0524 d5: `paths` answers each path's catalog kind — none for a missing one — and asking changes nothing else.
+    #[test]
+    fn candidate_paths_answer_each_kind_and_leave_the_rest_of_the_answer_unchanged() {
+        let w = World::new();
+        library(&w, "instructions:\n- library/rules/a.md\n");
+        let candidates = asked(&[
+            "library/rules/a.md",
+            "library/skills/s",
+            "library/gone.md",
+            "library/S.yaml",
+        ]);
+        let plain = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &sent_lists(), None)
+            .unwrap();
+        let with = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &sent_lists(), Some(&candidates))
+            .unwrap();
+        let kinds: Vec<(&str, Option<&ItemKind>, bool)> = with
+            .candidates
+            .iter()
+            .map(|verdict| {
+                let blocked = verdict.blocked.is_some();
+                (verdict.path.as_str(), verdict.kind.as_ref(), blocked)
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("library/rules/a.md", Some(&ItemKind::Instruction), false),
+                ("library/skills/s", Some(&ItemKind::Skill), false),
+                ("library/gone.md", None, false),
+                ("library/S.yaml", Some(&ItemKind::Settings), false),
+            ]
+        );
+        assert!(plain.candidates.is_empty());
+        assert_eq!(
+            CheckAnswer {
+                candidates: Vec::new(),
+                ..with
+            },
+            plain
+        );
     }
 
     // ── fix round 1 ─────────────────────────────────────────────────────────────────────────────────────────
@@ -3912,7 +4348,10 @@ mod tests {
             instructions: Some(vec![item("library/rules/a.md")]),
             ..sent_lists()
         };
-        let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         let relative = checked
             .problems
             .iter()
@@ -4011,7 +4450,10 @@ mod tests {
             instructions: Some(vec![item("built-in/instructions/priming.md")]),
             ..sent_lists()
         };
-        let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         let shown: Vec<&str> = checked
             .folders
             .iter()
@@ -4033,7 +4475,10 @@ mod tests {
             folders: Some(Vec::new()),
             ..sent_lists()
         };
-        let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         let broken: Vec<(&str, &str)> = checked
             .problems
             .iter()
@@ -4068,7 +4513,10 @@ mod tests {
             ..sent_lists()
         };
         let unknown_tags = |draft: &PresetDraft| -> Vec<Value> {
-            let checked = w.svc.preset_check(&lp("library/P.yaml"), draft).unwrap();
+            let checked = w
+                .svc
+                .preset_check(&lp("library/P.yaml"), draft, None)
+                .unwrap();
             checked
                 .problems
                 .iter()
@@ -4307,7 +4755,10 @@ mod tests {
             settings: Some(vec![item("library/S.yaml")]),
             ..sent_lists()
         };
-        let checked = w.svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let checked = w
+            .svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         assert!(checked.problems.iter().any(|problem| matches!(
             problem,
             BlockReason::Broken { reason, .. } if reason.code == BACKEND_TAG_NOT_ALLOWED

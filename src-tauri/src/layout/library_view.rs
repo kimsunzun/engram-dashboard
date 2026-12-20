@@ -9,8 +9,11 @@
 //! - **Who hears what:** a number's state goes to the windows showing that number (`library-view:updated`), the shared toggles to
 //!   the windows showing any library slot (`library-views:collapse`), the agent preset headers to the windows showing an agent
 //!   preset slot and to every launch-block window — its agent editor has the same heads (`agent-presets:collapse`), and the selection summary to every window (`library-views:selection`) whenever it
-//!   differs from the one told last — after a view-state write, a focus report, a shell show, and every model change (the layout
-//!   notice adapter calls [`publish_selection`], since opening, closing or moving a library slot changes the order).
+//!   differs from the one told last — after a view-state write, a shell show, and every model change (the layout notice adapter
+//!   calls [`publish_selection`], since opening, closing or moving a library slot changes the rows). Focus does not change it.
+//! - **One shell-wide selection sequence** orders the summary (ADR-0524 d4): a write that changes a number's selection paths
+//!   stamps that number with the next value; one that changes only the kinds keeps the stamp. Memory only — after a start or a
+//!   restore accept no number is stamped.
 //! - **Every notice carries a revision** taken under the lock (`Panels::notice_rev`, one counter for all four events, raised by
 //!   each change and never reset — a restore accept keeps counting). A reader compares revisions per event, and for
 //!   `library-view:updated` per library number (the agent preset headers are one shared set, so that event is one stream): it
@@ -59,6 +62,10 @@ pub struct LibraryViewState {
     pub sort_descending: bool,
     /// The kinds checked in "Filter" ([`FILTER_KINDS`]); empty = everything shows.
     pub filter: Vec<String>,
+    /// The preset the editor keeps while the selection changes (a virtual path); `None` = unlocked — the editor shows the
+    /// selection. Written only by `libraryView.setLock` ([`ViewManager::library_set_lock`]).
+    // ADR-0524
+    pub locked: Option<String>,
 }
 
 impl Default for LibraryViewState {
@@ -73,6 +80,7 @@ impl Default for LibraryViewState {
             sort_column: None,
             sort_descending: false,
             filter: Vec::new(),
+            locked: None,
         }
     }
 }
@@ -95,15 +103,15 @@ pub struct LibraryViewNotice {
 #[ts(export)]
 pub struct LibrarySelectionRow {
     pub number: u8,
-    /// The kinds of that number's selection (empty = nothing selected).
+    /// That number's selected paths (empty = nothing selected).
+    pub paths: Vec<String>,
+    /// The kinds of that selection as the screen reported them (empty = none known — also after a reveal, until it reports).
     pub kinds: Vec<String>,
-    /// When the slot was last focused (epoch ms); `None` = not since it opened.
-    #[ts(type = "number | null")]
-    pub touched_at: Option<u64>,
 }
 
-/// `library-views:selection` — the open library slots, most recently focused first, then the untouched ones in window order.
-/// An editor's ⇐ takes the first row that is not its own number (PRD R24).
+/// `library-views:selection` — the open library slots, the one whose selection changed most recently first (module rules — the
+/// selection sequence), then those not changed since the start in window order. Every editor's ⇐ takes the first row with a
+/// selection, its own number included (ADR-0524 d4).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, TS)]
 #[ts(export)]
 pub struct LibrarySelection {
@@ -160,17 +168,19 @@ pub const SORT_COLUMNS: [&str; 3] = ["kind", "name", "location"];
 /// The shell table commands the library screens send through their one invoke (`commands::library_view::library_screen_command`):
 /// the view-state writes (`agentPresets.setCollapse` — the agent preset slot's area fold — included), `libraryView.open` (the
 /// empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place), `slot.focusLast` (a link to an agent's preset
-/// slot, and the reference graph's link to the exact viewer it opened, by `slot_id` — ADR-0503 d8) and `agentPresets.open` (the
-/// agent tree's "Presets…"). The invoke runs the table's own handler, so a click and a relayed
+/// slot, the reference graph's link to the exact viewer it opened, by `slot_id` — ADR-0503 d8 — and the "N unsaved" list's row,
+/// preferring an unlocked library slot — ADR-0524), `libraryView.setLock` (the editor's lock and its guarded unlock — ADR-0524) and
+/// `agentPresets.open` (the agent tree's "Presets…"). The invoke runs the table's own handler, so a click and a relayed
 /// LLM call land on the same function (ADR-0081 decision 3 · ADR-0499); a name outside this list is refused there.
 /// ★`#[agent_ref]` fields must already be UUIDs here★ — the daemon's pre-relay steps (`resolve_agent_args`, ADR-0308) do not run on
 /// this path, so the invoke refuses `libraryView.open`'s and `agentPresets.open`'s `slot_of` (and every field the screen never
 /// sends) and checks an `agent` field (`slot.focusLast` · `agentPresets.open`) is a UUID at its boundary.
-pub const SCREEN_COMMANDS: [&str; 11] = [
+pub const SCREEN_COMMANDS: [&str; 12] = [
     "libraryView.navigate",
     "libraryView.back",
     "libraryView.forward",
     "libraryView.select",
+    "libraryView.setLock",
     "libraryView.setLayout",
     "libraryView.setCollapse",
     "libraryView.open",
@@ -248,6 +258,11 @@ pub struct Panels {
     agent_presets: AgentPresetsCollapse,
     /// The rows of the last `library-views:selection` told to the windows — a new one goes out only when they differ. Not saved.
     told_selection: Option<Vec<LibrarySelectionRow>>,
+    /// The selection sequence (module rules) and each number's stamp — `stamps[n - 1]` = library n; `None` = not changed since
+    /// the start. Not saved.
+    // ADR-0524 d4
+    selection_seq: u64,
+    stamps: [Option<u64>; 4],
     /// The notice revision (module rules). Not saved.
     notice_rev: u64,
 }
@@ -378,7 +393,14 @@ pub enum ViewRefused {
         text: String,
         args: serde_json::Map<String, serde_json::Value>,
     },
+    /// A write the held state gives nothing to act on (`INVALID_ARGUMENT` on the bus, `args.code` = `code`).
+    #[error("{text}")]
+    Coded { text: String, code: &'static str },
 }
+
+/// The code of `libraryView.setLock` locking an editor that shows no single preset.
+// ADR-0524
+pub const NOTHING_TO_LOCK: &str = "nothing-to-lock";
 
 fn refuse(text: impl Into<String>) -> ViewRefused {
     ViewRefused::Invalid(text.into())
@@ -502,6 +524,7 @@ pub fn check_state(state: LibraryViewState) -> Result<LibraryViewState, ViewRefu
         sort_column,
         sort_descending,
         filter,
+        locked,
     } = state;
     Ok(LibraryViewState {
         folder: folder.map(|f| virtual_path("folder", &f)).transpose()?,
@@ -513,6 +536,9 @@ pub fn check_state(state: LibraryViewState) -> Result<LibraryViewState, ViewRefu
         sort_column: sort_column.map(sort_word).transpose()?,
         sort_descending,
         filter: words("filter", &filter, &FILTER_KINDS)?,
+        locked: locked
+            .map(|path| virtual_path("locked", &path))
+            .transpose()?,
     })
 }
 
@@ -623,6 +649,7 @@ impl ViewManager {
         let notice_rev = self.panels.notice_rev + 1;
         self.panels = Panels {
             notice_rev,
+            selection_seq: self.panels.selection_seq,
             ..panels
         };
         self.panels_rev += 1;
@@ -640,25 +667,41 @@ impl ViewManager {
     /// The windows showing an open slot of library `number`.
     fn library_windows(&self, number: u8) -> Vec<WindowLabel> {
         let wanted = Wanted {
-            kind: FocusKind::Library,
             library: Some(number),
-            agent: None,
+            ..Wanted::kind(FocusKind::Library)
         };
         windows_of(self.candidates(&wanted, None))
     }
 
+    // ADR-0524 d4: by the selection sequence, not by focus — find-and-focus keeps its focus order for its other callers.
     fn selection_rows(&self) -> Vec<LibrarySelectionRow> {
-        self.recency_order(&Wanted::kind(FocusKind::Library), None)
+        let mut rows: Vec<(Option<u64>, LibrarySelectionRow)> = self
+            .candidates(&Wanted::kind(FocusKind::Library), None)
             .into_iter()
             .filter_map(|c| match c.identity {
-                Identity::Library(number) => Some(LibrarySelectionRow {
-                    number,
-                    kinds: self.library_view(number).selection_kinds,
-                    touched_at: c.touched_at,
-                }),
+                Identity::Library(number) => {
+                    let state = self.library_view(number);
+                    let stamp = index(number).and_then(|i| self.panels.stamps[i]);
+                    Some((
+                        stamp,
+                        LibrarySelectionRow {
+                            number,
+                            paths: state.selection,
+                            kinds: state.selection_kinds,
+                        },
+                    ))
+                }
                 _ => None,
             })
-            .collect()
+            .collect();
+        // Stable: the numbers never stamped keep window order after the stamped ones.
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// Whether library `number`'s editor is locked.
+    pub fn library_locked(&self, number: u8) -> bool {
+        index(number).is_some_and(|i| self.panels.views[i].locked.is_some())
     }
 
     /// The current selection summary (see [`LibrarySelection`]) at the notice revision held now.
@@ -723,6 +766,11 @@ impl ViewManager {
             }
             within_budget(&saved)?;
             self.panels_rev += 1;
+        }
+        // ADR-0524 d4: a change of the selection paths stamps the number (module rules).
+        if state.selection != self.panels.views[i].selection {
+            self.panels.selection_seq += 1;
+            self.panels.stamps[i] = Some(self.panels.selection_seq);
         }
         self.panels.views[i] = state;
         self.panels.history[i] = history;
@@ -857,6 +905,47 @@ impl ViewManager {
             state.folder = folder;
             state.selection = vec![path];
             state.selection_kinds = Vec::new();
+            Ok(())
+        })
+    }
+
+    /// `libraryView.setLock`. Locking takes the preset library `number`'s editor shows — the locked one, else the selection
+    /// when it is one preset (one path, kinds `preset` — the screen's rule, `LibrarySlot.tsx` `RightPane`); with none it is refused
+    /// [`NOTHING_TO_LOCK`]. Unlocking clears the lock — with `path`, only while the lock still names `path`, so an answer about an
+    /// older lock never clears a newer one on another preset. `path` goes with an unlock only.
+    // ADR-0524 d3
+    pub fn library_set_lock(
+        &mut self,
+        number: u8,
+        locked: bool,
+        path: Option<&str>,
+    ) -> Result<ViewNews, ViewRefused> {
+        let path = path.map(|p| virtual_path("path", p)).transpose()?;
+        if locked && path.is_some() {
+            return Err(refuse("path only goes with locked=false (an unlock that holds only while the lock names it)"));
+        }
+        self.change_view(number, |state, _| {
+            if !locked {
+                if path.is_none() || state.locked == path {
+                    state.locked = None;
+                }
+                return Ok(());
+            }
+            if state.locked.is_some() {
+                return Ok(());
+            }
+            let shown = match (state.selection.as_slice(), state.selection_kinds.as_slice()) {
+                ([one], [kind]) if kind == "preset" => one.clone(),
+                _ => {
+                    return Err(ViewRefused::Coded {
+                        text: format!(
+                            "Library {number}'s editor shows no preset to lock — select one preset first (libraryView.select with kinds [\"preset\"])"
+                        ),
+                        code: NOTHING_TO_LOCK,
+                    })
+                }
+            };
+            state.locked = Some(shown);
             Ok(())
         })
     }
@@ -1133,30 +1222,158 @@ mod tests {
         assert_eq!(mgr.library_view(2).folder, place("m/a"));
     }
 
-    #[test]
-    fn the_selection_summary_is_told_once_per_change_in_recency_order() {
+    fn numbers(selection: &LibrarySelection) -> Vec<u8> {
+        selection.libraries.iter().map(|r| r.number).collect()
+    }
+
+    /// Library 1 and Library 2 side by side in main's tab.
+    fn two_libraries() -> (ViewManager, Uuid, Uuid, Uuid) {
         let (mut mgr, view, a) = with_library(1);
         let b = mgr.split_slot(view, a, SplitDir::LeftRight).unwrap();
         mgr.set_slot_content(view, b, SlotContent::Library { number: 2 })
             .unwrap();
+        (mgr, view, a, b)
+    }
+
+    // ADR-0524 d4: the summary follows the selection sequence — focus does not reorder it; rows carry paths and kinds.
+    #[test]
+    fn the_selection_summary_is_told_once_per_change_in_selection_order() {
+        let (mut mgr, _, _, b) = two_libraries();
         let first = mgr.selection_news().unwrap();
-        assert_eq!(
-            first.libraries.iter().map(|r| r.number).collect::<Vec<_>>(),
-            vec![1, 2]
-        );
+        assert_eq!(numbers(&first), vec![1, 2], "none stamped: window order");
         assert_eq!(mgr.selection_news(), None);
         let generation = mgr.content_generation(b);
         mgr.report_focus(b, generation, 10, MAIN_WINDOW_LABEL)
             .unwrap();
-        let after = mgr.selection_news().unwrap();
-        assert_eq!(
-            after.libraries.iter().map(|r| r.number).collect::<Vec<_>>(),
-            vec![2, 1]
-        );
+        assert_eq!(mgr.selection_news(), None, "focus does not reorder");
         let news = mgr
-            .library_select(1, &["m/p.yaml".into()], &["preset".into()])
+            .library_select(2, &["m/p.yaml".into()], &["preset".into()])
             .unwrap();
-        assert_eq!(news.selection.unwrap().libraries[1].kinds, vec!["preset"]);
+        let selection = news.selection.unwrap();
+        assert_eq!(numbers(&selection), vec![2, 1]);
+        assert_eq!(selection.libraries[0].paths, vec!["m/p.yaml"]);
+        assert_eq!(selection.libraries[0].kinds, vec!["preset"]);
+    }
+
+    // ADR-0524 d4: the latest change wins however often another number changed before.
+    #[test]
+    fn library_1_selected_ten_times_then_library_2_once_puts_library_2_first() {
+        let (mut mgr, _, _, _) = two_libraries();
+        for i in 0..10 {
+            mgr.library_select(1, &[format!("m/{i}.md")], &["instruction".into()])
+                .unwrap();
+        }
+        let news = mgr
+            .library_select(2, &["m/x.md".into()], &["instruction".into()])
+            .unwrap();
+        assert_eq!(numbers(&news.selection.unwrap()), vec![2, 1]);
+    }
+
+    // ADR-0524 d4: a reveal changes the selection, so it stamps; a report that changes only the kinds keeps the stamp.
+    #[test]
+    fn a_reveal_stamps_and_a_kinds_only_report_keeps_the_stamp() {
+        let (mut mgr, _, _, _) = two_libraries();
+        mgr.library_select(2, &["m/a.md".into()], &["instruction".into()])
+            .unwrap();
+        mgr.library_reveal_state(1, "m/p.yaml").unwrap();
+        assert_eq!(numbers(&mgr.library_selection()), vec![1, 2]);
+        let row = &mgr.library_selection().libraries[0];
+        assert_eq!(row.paths, vec!["m/p.yaml"]);
+        assert!(row.kinds.is_empty(), "a reveal's kinds are unknown");
+        mgr.library_select(2, &["m/a.md".into()], &["preset".into()])
+            .unwrap();
+        assert_eq!(
+            numbers(&mgr.library_selection()),
+            vec![1, 2],
+            "the same paths with new kinds keep the stamp"
+        );
+    }
+
+    // ADR-0524 d4: closing the latest source drops its row; the layout notice path republishes the summary.
+    #[test]
+    fn closing_the_latest_source_slot_republishes_the_summary() {
+        let (mut mgr, view, _, b) = two_libraries();
+        let news = mgr
+            .library_select(2, &["m/a.md".into()], &["instruction".into()])
+            .unwrap();
+        assert_eq!(numbers(&news.selection.unwrap()), vec![2, 1]);
+        let state = LayoutState(std::sync::Arc::new(std::sync::Mutex::new(mgr)));
+        state.0.lock().unwrap().close_slot(view, b).unwrap();
+        let told = Told::default();
+        publish_selection(&state, &told);
+        let told = told.0.lock().unwrap().clone();
+        assert_eq!(told.len(), 1);
+        assert_eq!(numbers(&told[0]), vec![1]);
+    }
+
+    // ADR-0524 d3: the lock takes the preset shown, is saved with the number's state and reads back from the saved part.
+    #[test]
+    fn a_lock_takes_the_shown_preset_and_is_saved_with_the_state() {
+        let (mut mgr, _, _) = with_library(1);
+        mgr.library_select(1, &["m/a.yaml".into()], &["preset".into()])
+            .unwrap();
+        mgr.library_set_lock(1, true, None).unwrap();
+        mgr.library_select(1, &["m/b.yaml".into()], &["preset".into()])
+            .unwrap();
+        mgr.library_set_lock(1, true, None).unwrap();
+        assert_eq!(
+            mgr.library_view(1).locked.as_deref(),
+            Some("m/a.yaml"),
+            "locking a locked editor keeps its preset"
+        );
+        let saved = mgr.saved_panels();
+        assert_eq!(saved.library_views[&1].locked.as_deref(), Some("m/a.yaml"));
+        let back = Panels::from_saved(saved);
+        assert_eq!(back.views[0].locked.as_deref(), Some("m/a.yaml"));
+        mgr.library_set_lock(1, false, None).unwrap();
+        assert_eq!(mgr.library_view(1).locked, None);
+    }
+
+    // ADR-0524 d3: with no single preset shown there is nothing to lock — refused with its code, nothing changed.
+    #[test]
+    fn locking_with_no_single_preset_shown_is_refused_with_its_code() {
+        let (mut mgr, _, _) = with_library(1);
+        for (paths, kinds) in [
+            (vec![], vec![]),
+            (vec!["m/a.yaml", "m/b.yaml"], vec!["preset"]),
+            (vec!["m/a.md"], vec!["instruction"]),
+            (vec!["m/a.yaml"], vec![]),
+        ] {
+            let paths: Vec<String> = paths.into_iter().map(String::from).collect();
+            let kinds: Vec<String> = kinds.into_iter().map(String::from).collect();
+            mgr.library_select(1, &paths, &kinds).unwrap();
+            let before = mgr.library_view(1);
+            let refused = mgr.library_set_lock(1, true, None).unwrap_err();
+            assert_eq!(
+                refused,
+                ViewRefused::Coded {
+                    text: refused.to_string(),
+                    code: NOTHING_TO_LOCK
+                },
+                "{paths:?} {kinds:?}"
+            );
+            assert_eq!(mgr.library_view(1), before);
+        }
+    }
+
+    // ADR-0524 d3: the editor's guarded unlock (its `preset.get` answered NOT_FOUND for A) leaves a newer lock on B.
+    #[test]
+    fn an_unlock_naming_another_preset_leaves_the_newer_lock() {
+        let (mut mgr, _, _) = with_library(1);
+        mgr.library_select(1, &["m/b.yaml".into()], &["preset".into()])
+            .unwrap();
+        mgr.library_set_lock(1, true, None).unwrap();
+        assert!(mgr
+            .library_set_lock(1, false, Some("m/a.yaml"))
+            .unwrap()
+            .is_empty());
+        assert_eq!(mgr.library_view(1).locked.as_deref(), Some("m/b.yaml"));
+        mgr.library_set_lock(1, false, Some("m\\b.yaml")).unwrap();
+        assert_eq!(mgr.library_view(1).locked, None);
+        assert!(matches!(
+            mgr.library_set_lock(1, true, Some("m/b.yaml")),
+            Err(ViewRefused::Invalid(_))
+        ));
     }
 
     #[test]

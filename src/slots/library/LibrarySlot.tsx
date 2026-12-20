@@ -10,7 +10,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 
 import { LIBRARY_SLOT_ATTR } from '../../commands/focusScope'
-import PresetEditor from '../../components/preset/PresetEditor'
+import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import PresetEditor, { type EditorLock } from '../../components/preset/PresetEditor'
 import { lockBody, unlockBody } from '../../components/ui/dragBodyLock'
 import { t } from '../../i18n'
 import { useViewStore } from '../../store/viewStore'
@@ -369,18 +370,28 @@ function Boundary({
 }
 
 /**
- * The right pane's one swap point: the preset editor when the selection is one preset (`selection_kinds` = `['preset']`, one
- * path), else the detail pane. A reveal leaves the kinds empty, so a revealed preset shows its detail until it is selected. The
- * editor is keyed by its path: selecting another preset drops the unsaved edits of the one left (hold 23 — no draft file yet).
+ * The right pane's one swap point: the preset editor when the editor's lock holds a preset (ADR-0524 — it stays while the selection
+ * changes) or, unlocked, when the selection is one preset (`selection_kinds` = `['preset']`, one path — the shell's rule for what
+ * `libraryView.setLock` locks); else the detail pane. A reveal leaves the kinds empty, so a revealed preset shows its detail until it
+ * is selected. The editor is keyed by its path: another preset mounts a fresh editor (the draft itself is the shell's — ADR-0525).
  */
 function RightPane(props: LibraryPaneProps) {
-  const { selection, selection_kinds: kinds } = props.view
-  if (selection.length === 1 && kinds.length === 1 && kinds[0] === 'preset') {
-    const path = selection[0]
+  const { selection, selection_kinds: kinds, locked } = props.view
+  const number = props.number
+  const shown = locked ?? (selection.length === 1 && kinds.length === 1 && kinds[0] === 'preset' ? selection[0] : null)
+  if (shown !== null) {
     // ADR-0520 decision 1: the editor is read-only only in a mount `library.status` says Engram does not write into.
-    const mount = path.split('/')[0]
+    const mount = shown.split('/')[0]
     const writable = props.status.data?.mounts.find(m => m.name === mount)?.writable ?? true
-    return <PresetEditor key={path} target={{ kind: 'preset', path }} readOnly={!writable} />
+    const lock: EditorLock = {
+      locked: locked !== null,
+      // Locking takes what the shell holds as shown — this pane draws the same rule.
+      toggle: async () => {
+        await runLibraryScreenCommand('libraryView.setLock', { number, locked: locked === null })
+      },
+      release: path => logFailure('libraryView.setLock', runLibraryScreenCommand('libraryView.setLock', { number, locked: false, path })),
+    }
+    return <PresetEditor key={shown} target={{ kind: 'preset', path: shown }} readOnly={!writable} lock={lock} />
   }
   return <LibraryDetailPane {...props} />
 }

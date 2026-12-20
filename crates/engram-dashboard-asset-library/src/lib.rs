@@ -4241,14 +4241,18 @@ mod tests {
         store.mem("/team").file("h/hooks.json", r#"{"hooks": {}}"#);
         svc.first_scan_join().unwrap();
         let draft = edit::PresetDraft::default();
-        let up = svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let up = svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         assert!(up.problems.is_empty(), "{:?}", up.problems);
 
         lock(&ops.0).insert(
             PathBuf::from("/team"),
             FolderStatus::Unreadable("down".to_owned()),
         );
-        let down = svc.preset_check(&lp("library/P.yaml"), &draft).unwrap();
+        let down = svc
+            .preset_check(&lp("library/P.yaml"), &draft, None)
+            .unwrap();
         assert_eq!(down.problems, [library_unavailable("team", "down")]);
     }
 
@@ -4715,7 +4719,10 @@ mod tests {
         svc.first_scan_join().unwrap();
         let draft = edit::PresetDraft::default();
         assert_eq!(
-            class_code_mount(svc.preset_check(&lp("team/P.yaml"), &draft).unwrap_err()),
+            class_code_mount(
+                svc.preset_check(&lp("team/P.yaml"), &draft, None)
+                    .unwrap_err()
+            ),
             team_unreadable()
         );
     }
