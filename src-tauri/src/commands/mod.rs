@@ -2,6 +2,8 @@ pub mod agent;
 pub mod autostart;
 pub mod discovery;
 pub mod first_paint;
+// ADR-0528: `keybindings_get` · `keybindings_write` and the `keybindings:changed` notification.
+pub mod keybindings;
 pub mod layout;
 // ADR-0468: the webview's read of the last relayed peer state.
 pub mod peer_state;
@@ -29,6 +31,7 @@ pub use agent::*;
 pub use autostart::*;
 pub use discovery::*;
 pub use first_paint::*;
+pub use keybindings::*;
 pub use layout::*;
 pub use peer_state::*;
 pub use popout::*;

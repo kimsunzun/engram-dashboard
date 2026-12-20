@@ -5,6 +5,8 @@ pub mod daemon_client;
 pub mod discovery;
 mod file_hooks;
 mod first_paint;
+// The user's keybindings file — stored, checked against the disk and broadcast; rows are the frontend's (ADR-0528).
+pub mod keybindings;
 pub mod layout;
 pub mod output_channel;
 pub mod output_router;
@@ -156,6 +158,10 @@ pub fn run() {
     let settings = std::sync::Arc::new(crate::settings::SettingsService::load_from_dir(
         &crate::discovery::DataLayout::resolve().shell_config_dir(),
     ));
+    // Read-only too, for the same reason; writes open after setup's `enable_writes`.
+    let keybindings = std::sync::Arc::new(crate::keybindings::KeybindingsService::load_from_dir(
+        &crate::discovery::DataLayout::resolve().shell_config_dir(),
+    ));
 
     let mut builder = tauri::Builder::default();
     // The single-instance plugin is registered first (plugin convention), always (ADR-0029).
@@ -227,6 +233,8 @@ pub fn run() {
         setup_layout.clone(),
     ));
     builder = builder.manage(settings.clone()).manage(themes.clone());
+    // The keybindings, for the same reason (ADR-0102): every window pulls `keybindings_get` as it loads.
+    builder = builder.manage(keybindings.clone());
     // One `ui.language` hook — the human path's and the LLM path's settings writes queue on the same instance (ADR-0373).
     builder = builder.manage(std::sync::Arc::new(
         crate::ui_language::LanguageHook::default(),
@@ -264,6 +272,7 @@ pub fn run() {
 
             // Past the single-instance gate, so changing the disk is fine. The logger is up, so the logs loading collected (unwritable `settings.json`, folded values) go out here.
             settings.enable_writes();
+            keybindings.enable_writes();
 
             // The window theme handle — the command table, boot push and restore coordinator hold the same one. (TRD S21-storage §5-6)
             let theme_control =
@@ -555,6 +564,9 @@ pub fn run() {
             commands::settings_set,
             commands::settings_reset,
             commands::settings_schema,
+            // ADR-0528: the keybindings file — the frontend's keymap client reads and writes through these two.
+            commands::keybindings_get,
+            commands::keybindings_write,
             // Crash copy — the same coordinator as the bus `restore.*`. (TRD S21-storage §6-7)
             commands::restore_status,
             commands::restore_answer,

@@ -54,9 +54,14 @@ pub const VIEW_REPLY_DEADLINE: Duration = Duration::from_secs(4);
 pub const VIEW_HOP_MARGIN: Duration = Duration::from_secs(3);
 
 /// The codes a webview failure may carry to the caller (`referenceGraph.show` passes on the daemon's `CONFLICT` /
-/// `NOT_FOUND` from resolving its target). Every one is advertised ([`ViewCommandHelp::to_catalog_item`]); any other
-/// code, or none, is `INTERNAL` ([`webview_failure`]).
-pub const WEBVIEW_ERROR_CODES: [ErrorCode; 2] = [ErrorCode::Conflict, ErrorCode::NotFound];
+/// `NOT_FOUND` from resolving its target; a webview command's own argument check answers `INVALID_ARGUMENT`). Every one
+/// is advertised for every webview command ([`ViewCommandHelp::to_catalog_item`]); any other code, or none, is
+/// `INTERNAL` ([`webview_failure`]).
+pub const WEBVIEW_ERROR_CODES: [ErrorCode; 3] = [
+    ErrorCode::Conflict,
+    ErrorCode::NotFound,
+    ErrorCode::InvalidArgument,
+];
 
 /// The error a webview failure becomes: the named code when it is one of [`WEBVIEW_ERROR_CODES`] (with `args` when
 /// they are a non-empty object), else `INTERNAL` with the message alone — a code the bridge does not advertise must
@@ -256,6 +261,8 @@ pub struct ViewCommandBridge {
 struct Waiting {
     seat: u64,
     target: String,
+    /// The command's name — for [`ViewCommandBridge::settle`]'s failure log line.
+    name: String,
     /// When this round trip's own deadline passes (monotonic) — what [`ViewCommandBridge::deadline_of`] answers.
     deadline: Instant,
     answer: oneshot::Sender<Result<serde_json::Value, CommandError>>,
@@ -406,6 +413,15 @@ impl ViewCommandBridge {
         }
         let slot = waiting.remove(&parsed).expect("the seat seen just above");
         drop(waiting);
+        // ADR-0446 rule b: every failed webview outcome passes here, so this is its log line — name and code, never the arguments.
+        if let Err(error) = &outcome {
+            tracing::warn!(
+                window = %from,
+                command = %slot.name,
+                code = error.code().as_str(),
+                "webview command failed"
+            );
+        }
         slot.answer
             .send(outcome)
             .map_err(|_| format!("the party to receive the reply is already gone: {parsed}"))
@@ -455,7 +471,7 @@ impl ViewCommandHelp {
     /// `effect` is the webview's value as is ([`ViewEffect`]); the other three are decided here:
     /// - `since: 1` — a webview-path name has no generation; counting generations would need a catalog number on that side, so it is pinned to the first generation rather than invented.
     /// - `ok: {}` — "anything": webview `run` returns vary per command (void · id · Promise) with no contract, so unknown is written instead of an invented shape.
-    /// - `errors` — the whole set this bridge can emit ([`ViewCommandBridge`] branches): webview failure (`INTERNAL`, or one of [`WEBVIEW_ERROR_CODES`] the webview named — [`webview_failure`]) · deadline (`TIMEOUT`) · no window to send to (`UNSUPPORTED`) · same number already running (`REQUEST_ID_CONFLICT`). Do not emit an unadvertised code — callers build branching from this list and an unlisted code falls to their default (usually "unknown failure"). An argument mistake still goes out as `INTERNAL` + text.
+    /// - `errors` — the whole set this bridge can emit ([`ViewCommandBridge`] branches): webview failure (`INTERNAL`, or one of [`WEBVIEW_ERROR_CODES`] the webview named — [`webview_failure`]) · deadline (`TIMEOUT`) · no window to send to (`UNSUPPORTED`) · same number already running (`REQUEST_ID_CONFLICT`). Do not emit an unadvertised code — callers build branching from this list and an unlisted code falls to their default (usually "unknown failure").
     /// `effect` is taken as an argument and `self`'s `Option` is not read — reading it here would revive "what if no value", whose every answer is a false advertisement; [`ViewCommandBridge::report`] already peeled the field.
     fn to_catalog_item(&self, name: &str, effect: ViewEffect) -> String {
         let errors: Vec<&str> = [
@@ -548,6 +564,7 @@ impl ViewCommandPort for ViewCommandBridge {
             &self.pending,
             request_id,
             &target,
+            &request.name,
             Instant::now() + self.deadline,
             answer,
         ) else {
@@ -611,6 +628,7 @@ impl PendingSlot {
         pending: &Arc<Pending>,
         request_id: RequestId,
         target: &str,
+        name: &str,
         deadline: Instant,
         answer: oneshot::Sender<Result<serde_json::Value, CommandError>>,
     ) -> Option<Self> {
@@ -622,6 +640,7 @@ impl PendingSlot {
                 vacancy.insert(Waiting {
                     seat,
                     target: target.to_string(),
+                    name: name.to_string(),
                     deadline,
                     answer,
                 });
