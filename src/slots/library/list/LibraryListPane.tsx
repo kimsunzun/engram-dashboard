@@ -18,6 +18,8 @@ import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { isMenuKey } from '../../../lib/contextMenuKey'
+import { pathKey } from '../../../lib/libraryPath'
+import { useUnsavedKeys, watchDrafts } from '../../../components/preset/draftSummary'
 import type { LibrarySortColumn } from '../libraryActions'
 import { invalidateLibrary, useLibraryFolders, useLibraryList } from '../libraryQueries'
 import { mountStateCue } from '../mountState'
@@ -261,6 +263,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     for (const item of items) knownKinds.current.set(item.path, selectionKind(item))
   }, [items])
   const selection = useMemo(() => new Set(view.selection), [view.selection])
+  // SD9: the rows of presets with an unsaved draft (the shell's `dirty`, by `drafts:changed`).
+  const daemonId = status.data?.daemon_id ?? null
+  useEffect(() => {
+    if (daemonId !== null) watchDrafts(daemonId)
+  }, [daemonId])
+  const unsavedKeys = useUnsavedKeys(daemonId)
   const indexing = useDelayedFlag(list.isFetching || folders.isFetching, INDEXING_CUE_DELAY_MS)
   const title = t('slot.libraryTitle', { number: String(number) })
 
@@ -430,7 +438,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       else nameFlow.current = null
     }
     if (!renaming) return
-    renameItem(path, name, edit.generation)
+    renameItem(path, name, edit.generation, daemonId)
       .then(renamed => {
         knownKinds.current.set(renamed, selectionKind(edit.item))
         if (flow !== null && nameFlow.current === flow) nameFlow.current = null
@@ -731,6 +739,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onKeyDown={onListKey}
         onLocation={target => viewWrite('libraryView.navigate', actions.navigate(target))}
         emptyLine={emptyLine}
+        unsaved={path => unsavedKeys.has(pathKey(path))}
       />
       {menu && <ContextMenu {...menu.at} items={menu.items} onClose={() => setMenu(null)} markerPrefix="library-list-menu" />}
     </div>

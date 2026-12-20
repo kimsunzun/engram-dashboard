@@ -4,6 +4,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
+import { closeAsking, slotFrame } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { useViewStore, readWindowLabelFromHash } from '../store/viewStore'
 import type { SplitDir } from '../api/layoutTypes'
@@ -90,9 +91,11 @@ register({
   title: () => t('slot.close'),
   category: 'slot',
   // ADR-0035: viewStore.closeSlot → invoke(close_slot) (sibling promotion).
-  run: args => {
+  // ADR-0338 decision 10: a person's close of a slot showing a dirty preset draft asks first; the bus and the LLM close without asking.
+  run: (args, context) => {
     const { viewId, slotId } = requireCoords(args, 'slot.close')
-    return useViewStore.getState().closeSlot(viewId, slotId)
+    const close = () => useViewStore.getState().closeSlot(viewId, slotId)
+    return context?.human ? closeAsking(slotFrame(slotId), close) : close()
   },
 })
 

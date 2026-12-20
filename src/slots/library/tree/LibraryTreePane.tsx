@@ -1,5 +1,5 @@
-// The library slot's left pane: the head (`▾ Library n` — collapses the tree, shared by Library 1–4 as `library` — with Add
-//   folder…, Refresh and 「…」 holding ☑ Show built-in, PRD R11 · SD40), then the mounts and the folders in them as one tree.
+// The library slot's left pane: the head (`▾ Library n` — collapses the tree, shared by Library 1–4 as `library` — with "N unsaved ▾"
+//   (`UnsavedDrafts`), Add folder…, Refresh and 「…」 holding ☑ Show built-in, PRD R11 · SD40), then the mounts and the folders in them as one tree.
 // Rows: the user mounts in the daemon's order, then the built-in mount with its own icon and no separator, shown unless this number
 //   hides it (`show_builtin`, PRD R43); a mount that cannot be used stays, in the warning colour with ⚠, a short label and the
 //   reason as its tooltip (R8 — no grey). Pressing a row shows that folder (`libraryView.navigate`); opening or closing one writes
@@ -38,6 +38,7 @@ import {
   type RenameAsk,
 } from './mountActions'
 import { MountNamePrompt } from './MountNamePrompt'
+import UnsavedDrafts from './UnsavedDrafts'
 import { RenamePlanBody } from './RenamePlanBody'
 import { buildTree, inMount, renamedPath, sameIds, withExpanded, type MountStatusRow, type TreeRow } from './treeModel'
 
@@ -246,6 +247,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
           {headOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           <span className="truncate">{title}</span>
         </button>
+        <UnsavedDrafts daemonId={status.data?.daemon_id ?? null} />
         <IconButton label={t('libraryTree.addFolder')} onClick={addFolder}>
           <FolderPlus size={14} aria-hidden="true" />
         </IconButton>

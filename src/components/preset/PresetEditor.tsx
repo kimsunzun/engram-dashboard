@@ -1,61 +1,52 @@
 // The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane, the agent preset slot and the block
 //   window). Its target is a preset or an agent (`EditorTarget`); an agent target is `AgentTargetEditor`, everything below is the
-//   preset target. Top to bottom: the head (name · ● · "Used by N agents" · Graph · [↶] [↷] [Save]), the problem list, then the
+//   preset target. Top to bottom: the head (name · ● · "Used by N agents" · Graph · [↶] [↷] [Revert] [Save]), the problem list, then the
 //   six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft. Graph shows the preset in the
 //   reference graph (`referenceGraph.show {item}` — the LLM's command); its failure stays on the editor's line until the next edit, undo / redo or Graph press (Save does not clear it).
-// Edits change only the in-memory draft (`presetDraft`); [Save] writes it with one `preset.save` (`useSavePreset`). An unsaved
-//   draft is judged by a debounced `preset.check` — the problem list, the row marks and the conflict lines follow it; a clean
-//   draft shows what `preset.get` said about the file. The draft goes when the editor unmounts (hold 23: no draft file, no prompt).
-// `readOnly` (a preset in a mount whose `library.status` row is not `writable`): no edits, no buttons and no `preset.check`.
+// The preset target edits the shell's one draft of that preset, shared by every view of it in every window (ADR-0522 · ADR-0525 —
+//   `PresetDraftBinding`): an edit, undo or redo is sent to the shell, edits made in another view show here at once, and [Save] ·
+//   Ctrl+S · [Revert] ask the shell, which saves (`preset.save` with only the lists that changed) or puts the baseline back. The undo
+//   history is this view's own and spans saves (ui-rules R6). The draft outlives the editor: closing a tab, slot or pop-out with it
+//   asks first (`draftClose.ts`), switching to another preset does not (ADR-0525 decision 4). An unsaved draft is judged by a
+//   debounced `preset.check` — the problem list, the row marks and the conflict lines follow it; a clean draft shows what
+//   `preset.get` said about the file.
+// `readOnly` (a preset in a mount whose `library.status` row is not `writable`): no draft, no edits, no buttons and no `preset.check`.
 // An expanded preset row lists what that preset holds, read-only and flat, its own preset rows expandable in turn (SD34 — `EditorRows`).
 // The root carries `data-focus-scope="preset-editor"`: the presetEditor.* key commands act on the editor holding the focus.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { Network, Redo2, Undo2, X } from 'lucide-react'
 
-import { agentClient } from '../../api/clientFactory'
 import type { PresetCheckArgs, ProblemRow } from '../../api/busTypes'
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { lastPart } from '../../lib/libraryPath'
-import { reasonCode } from '../../lib/refusalCode'
 import { failureWhy } from '../../slots/library/detail/detailWords'
-import { putPresetView, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
-import { useConfirm } from '../ui/ConfirmDialog'
+import { onPresetReadStart, rereadPreset, useLibraryStatus, usePresetCheck, usePresetGet } from '../../slots/library/libraryQueries'
 import AgentTargetEditor, { type AgentTargetEdits } from './AgentTargetEditor'
 import { useDetailCard } from './DetailFlyout'
 import EditorSection from './EditorSection'
 import { keyOf, ListRow, presetName, RowViewContext, statesOf, useRowFocus, type RowView } from './EditorRows'
 import FolderSection from './FolderSection'
 import {
-  applyEdit,
-  bound,
   canRedo,
   canUndo,
   checkArgs as draftCheckArgs,
-  currentId,
-  currentLists,
   DRAFT_SECTIONS,
   isDirty,
   listsOf,
-  loaded,
-  markSaved,
-  redo,
-  saveArgs,
-  undo,
+  shownLists,
   type DraftEdit,
   type DraftLists,
   type DraftSection,
-  type PresetDraft,
-  type RootGeneration,
 } from './presetDraft'
+import { PresetDraftBinding } from './presetDraftBinding'
 import { attachEditorKeys, registerPresetEditorCommands, type EditorKeyHandlers } from './presetEditorCommands'
 import { folderItem, marksByRow, splitKey, targetsOf } from './presetProblems'
 import { failureText, SECTION_TITLES } from './presetWords'
 import ProblemList from './ProblemList'
-import { useSavePreset, type SaveRequest } from './useSavePreset'
 // Piece C: the add routes — the "+" popover, ⇐ and [Relink].
 import { usePresetAdding } from './AddItemsPopover'
 // Piece D: ⋮⋮ order.
@@ -78,10 +69,10 @@ export interface SelectedRow {
 
 /**
  * What the editor shows (CP1 · PRD R59 ④).
- * - `preset` — a library path or `built-in/presets/default.yaml`: an edit draft with ↶ ↷ and [Save] (`preset.save`).
+ * - `preset` — a library path or `built-in/presets/default.yaml`: the shell's draft of it with ↶ ↷, [Revert] and [Save].
  * - `agent` — an agent id: its working folder and its presets (`agent.presets` · `agent.launchBlocks`). No draft, no undo / redo
  *   and no [Save] (SD26): each edit applies at once through its `agent.*` bus command (`AgentTargetEdits`).
- * A host keys the editor by its target (`key={path}` / `key={agentId}`): a preset's draft belongs to the preset it was started for,
+ * A host keys the editor by its target (`key={path}` / `key={agentId}`): its undo history belongs to the preset it was started for,
  * and another target must start a fresh editor.
  */
 export type EditorTarget = { kind: 'preset'; path: string } | { kind: 'agent'; agentId: string }
@@ -150,6 +141,24 @@ function conflictSection(row: ProblemRow, root: string, lists: DraftLists): Draf
 
 const HEAD_BUTTON = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
+/** The binding of this editor to the shell's draft of `path` — one per mount (Strict Mode's second run makes its own); `null` = none (read-only, or no daemon known yet). */
+function useDraftBinding(daemonId: string | null, path: string, rootRef: RefObject<HTMLElement | null>): PresetDraftBinding | null {
+  const [binding, setBinding] = useState<PresetDraftBinding | null>(null)
+  useEffect(() => {
+    if (daemonId === null) return
+    const bound = new PresetDraftBinding(daemonId, path, { reread: () => void rereadPreset(path), element: () => rootRef.current })
+    bound.start()
+    setBinding(bound)
+    return () => {
+      bound.stop()
+      setBinding(current => (current === bound ? null : current))
+    }
+  }, [daemonId, path, rootRef])
+  return binding
+}
+
+const NO_BINDING = () => () => {}
+
 function PresetTargetEditor({
   path,
   readOnly = false,
@@ -158,47 +167,29 @@ function PresetTargetEditor({
 }: Omit<PresetEditorProps, 'target' | 'agentEdits' | 'hostRef'> & { path: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const get = usePresetGet(path)
-  const statusGeneration = useLibraryStatus().data?.root_generation ?? null
-  const [draft, setDraft] = useState<PresetDraft | null>(null)
+  const daemonId = useLibraryStatus().data?.daemon_id ?? null
+  // ADR-0525: the draft is the shell's, one per (daemon, preset) — a read-only preset has none.
+  const binding = useDraftBinding(readOnly ? null : daemonId, path, rootRef)
+  const bound = useSyncExternalStore(binding?.subscribe ?? NO_BINDING, () => binding?.getState() ?? null)
+  // Each answer of `preset.get` goes to the shell with the `rev` this view held when that read started — a read that started before a
+  //   save then cannot reset the newer baseline. A read that started before this view was bound passes 0, which never replaces a
+  //   loaded entry; reads of one path run one at a time (`libraryQueries`), so a start is consumed by the next answer.
+  const readStart = useRef<number | null>(null)
+  useEffect(
+    () =>
+      onPresetReadStart(read => {
+        if (read === path && readStart.current === null) readStart.current = binding?.rev ?? 0
+      }),
+    [path, binding],
+  )
   useEffect(() => {
-    if (get.data) {
-      const lists = listsOf(get.data)
-      setDraft(d => loaded(d, path, lists))
-    }
-  }, [get.data, path])
-  // The draft's root generation — a save under another one is refused rather than written through changed mounts. It pairs only
-  //   with a read sent after the `library.status` answer that gave it (a read already out may have gone through the mounts as they
-  //   were), so each new generation unbinds the draft (Save waits) and reads the preset again; that answer goes into the query data —
-  //   a read sent before it answers it too — and binds the draft, clean or dirty. When that read fails, it is sent again after the
-  //   next answer of the regular read (a library trigger), so one failure does not leave Save off until the editor is reopened.
-  const [pairError, setPairError] = useState<unknown>(null)
-  const pairErrorRef = useRef<unknown>(null)
-  pairErrorRef.current = pairError
-  const [pairTry, setPairTry] = useState(0)
-  useEffect(() => {
-    if (pairErrorRef.current !== null) setPairTry(n => n + 1)
-  }, [get.dataUpdatedAt])
-  useEffect(() => {
-    if (readOnly || statusGeneration === null) return
-    let live = true
-    setDraft(d => (d ? bound(d, null) : d))
-    agentClient.busCommand('preset.get', { path }).then(
-      answer => {
-        if (!live) return
-        setPairError(null)
-        putPresetView(answer)
-        setDraft(d => bound(loaded(d, path, listsOf(answer)), statusGeneration))
-      },
-      (e: unknown) => {
-        if (!live) return
-        console.error(`[PresetEditor] preset.get under a new root generation failed: ${escapeControls(String(e))}`)
-        setPairError(e)
-      },
-    )
-    return () => {
-      live = false
-    }
-  }, [statusGeneration, path, readOnly, pairTry])
+    if (binding === null || get.data === undefined) return
+    const seenRev = readStart.current ?? 0
+    readStart.current = null
+    binding.refresh(listsOf(get.data), get.data.rev, seenRev)
+    // `dataUpdatedAt` marks each answer, also one equal to the last.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [get.dataUpdatedAt, binding])
 
   // The add routes' result line and the Graph failure go at the next edit (`usePresetAdding`, below).
   const [note, setNote] = useState<string | null>(null)
@@ -211,16 +202,16 @@ function PresetTargetEditor({
   const dispatch = useCallback(
     (edit: DraftEdit) => {
       editing()
-      setDraft(d => (d ? applyEdit(d, edit) : d))
+      binding?.edit(edit)
     },
-    [editing],
-  )
-  const { state: saveState, save, dismiss: dismissSaveFailure } = useSavePreset(request =>
-    setDraft(d => (d && d.instance === request.instance ? bound(markSaved(d, request.id, request.args), request.generation) : d)),
+    [editing, binding],
   )
 
-  const dirty = draft !== null && isDirty(draft)
-  const checkArgs = useMemo<PresetCheckArgs | null>(() => (draft !== null && isDirty(draft) ? draftCheckArgs(draft) : null), [draft])
+  const view = bound?.view ?? null
+  const lists = readOnly ? (get.data ? listsOf(get.data) : null) : view && shownLists(view)
+  const dirty = view !== null && isDirty(view)
+  const saving = bound !== null && (bound.saveOut || bound.view.saving)
+  const checkArgs = useMemo<PresetCheckArgs | null>(() => (view !== null && isDirty(view) ? draftCheckArgs(view) : null), [view])
   const settledArgs = useDebounced(checkArgs, PRESET_CHECK_DELAY_MS)
   const check = usePresetCheck(settledArgs)
   // A check counts only for a settled unsaved draft — the cache would otherwise show the last check of an earlier draft.
@@ -231,48 +222,19 @@ function PresetTargetEditor({
 
   const [chosen, setSelected] = useState<SelectedRow | null>(null)
   // The selection stays valid across remove, undo and a reload: re-indexed by its key, dropped while its row is gone.
-  const selected = useMemo(() => validSelection(chosen, draft ? currentLists(draft) : null), [chosen, draft])
+  const selected = useMemo(() => validSelection(chosen, lists), [chosen, lists])
   const { expanded, toggle, focusKey, flashKey, onFocused, goTo, renameKeys } = useRowFocus()
   const pressProblem = (row: ProblemRow) => goTo(targetsOf(row, path)[0])
 
-  // What a save sent later builds from — a stale refusal's retry: the editor as it is then.
-  const latest = useRef({ draft })
-  latest.current = { draft }
-  const confirm = useConfirm()
-  // Saves the draft as it is now under `generation` — its own, or the one re-read after a stale refusal. It sends only the lists
-  //   that differ from the file's, and the daemon keeps the entries this editor cannot show where they are (ADR-0523).
-  const saveUnder = (generation: RootGeneration) => {
-    const now = latest.current.draft
-    if (readOnly || now === null || !isDirty(now)) return
-    send({ instance: now.instance, id: currentId(now), generation, args: saveArgs(now, generation) })
-  }
-  // A stale refusal of a draft still unsaved: the mounts changed since the preset was read. The person may save it as it is now,
-  //   under the generation `library.status` gives now; Cancel keeps the draft.
-  const send = (request: SaveRequest) => {
-    void save(request).then(outcome => {
-      const now = latest.current.draft
-      if (outcome.status !== 'failed' || reasonCode(outcome.error) !== 'root-generation-stale' || now === null || !isDirty(now)) {
-        return
-      }
-      void confirm
-        .ask({
-          testId: 'preset-save-stale',
-          title: t('presetEditor.staleTitle', { path: now.path }),
-          body: t('presetEditor.staleBody'),
-          confirmLabel: t('presetEditor.staleConfirm'),
-        })
-        .then(answer => {
-          if (answer !== 'confirm') return
-          agentClient.busCommand('library.status', {}).then(
-            status => saveUnder(status.root_generation),
-            (e: unknown) => console.error(`[PresetEditor] library.status failed: ${escapeControls(String(e))}`),
-          )
-        })
-    })
-  }
-  // [Save] and Ctrl+S — off while a save is out and until the draft has a generation.
+  // [Save] and Ctrl+S — the shell saves (ADR-0525); off while a save of this draft is out.
   const doSave = () => {
-    if (!saveState.saving && draft !== null && draft.generation !== null) saveUnder(draft.generation)
+    if (binding !== null && dirty && !saving) void binding.save()
+  }
+  // [Revert] — no confirm (ui-rules R7): the shell puts the baseline back and the preset is read again.
+  const doRevert = () => {
+    if (binding === null || !dirty) return
+    editing()
+    void binding.revert()
   }
   // × takes its row away — the focus, were it on that row, would fall to <body> and the editor's keys with it: it goes to the row
   //   now at the same place (the one before, for the last row), else the editor root.
@@ -289,7 +251,7 @@ function PresetTargetEditor({
     if (at === null || !root || root.contains(document.activeElement)) return
     const rows = [...root.querySelectorAll<HTMLElement>('[data-row-key]')]
     ;(rows[Math.min(Math.max(at, 0), rows.length - 1)] ?? root).focus()
-  }, [draft])
+  }, [view])
   const keys = useRef<EditorKeyHandlers>({ undo() {}, redo() {}, save() {}, closeCard() {} })
   // Piece B: the rows' detail card with its ↑ / ↓ and Esc, the row menu and the double-click (`DetailFlyout`).
   const card = useDetailCard({ rootRef, noCard, keysRef: keys, select: setSelected, cardSlot })
@@ -297,11 +259,11 @@ function PresetTargetEditor({
     // A read-only editor never edits, so it has nothing to undo or redo.
     undo: () => {
       editing()
-      setDraft(d => (d ? undo(d) : d))
+      binding?.undo()
     },
     redo: () => {
       editing()
-      setDraft(d => (d ? redo(d) : d))
+      binding?.redo()
     },
     save: doSave,
     closeCard: card.closeCard,
@@ -321,8 +283,8 @@ function PresetTargetEditor({
   // Piece C: the add routes — the "+" popover, ⇐ and [Relink] (`AddItemsPopover`).
   const adding = usePresetAdding({
     rootRef,
-    presetPath: draft?.path ?? path,
-    lists: draft ? currentLists(draft) : null,
+    presetPath: view?.path ?? path,
+    lists,
     selected,
     readOnly,
     onRelinked: renameKeys,
@@ -359,7 +321,6 @@ function PresetTargetEditor({
       if (index !== null) removeRow(section, index, key)
     },
   }
-  const lists = draft ? currentLists(draft) : null
   const conflictLines: Record<DraftSection, string[]> = {
     presets: [],
     instructions: [],
@@ -418,7 +379,7 @@ function PresetTargetEditor({
                 className={HEAD_BUTTON}
                 aria-label={t('presetEditor.undo')}
                 title={t('presetEditor.undo')}
-                disabled={draft === null || !canUndo(draft)}
+                disabled={view === null || !canUndo(view)}
                 onClick={() => keys.current.undo()}
               >
                 <Undo2 size={14} aria-hidden="true" />
@@ -428,16 +389,27 @@ function PresetTargetEditor({
                 className={HEAD_BUTTON}
                 aria-label={t('presetEditor.redo')}
                 title={t('presetEditor.redo')}
-                disabled={draft === null || !canRedo(draft)}
+                disabled={view === null || !canRedo(view)}
                 onClick={() => keys.current.redo()}
               >
                 <Redo2 size={14} aria-hidden="true" />
+              </button>
+              {/* ui-rules R7: [Revert] in the right group before [Save], no confirm. */}
+              <button
+                type="button"
+                className={HEAD_BUTTON}
+                title={t('presetDrafts.revertTooltip')}
+                disabled={!dirty || saving}
+                style={{ border: '1px solid var(--border)' }}
+                onClick={doRevert}
+              >
+                {t('presetDrafts.revert')}
               </button>
               <button
                 type="button"
                 className={HEAD_BUTTON}
                 title={t('presetEditor.saveTooltip')}
-                disabled={!dirty || draft.generation === null || saveState.saving}
+                disabled={!dirty || saving}
                 style={dirty ? { color: 'var(--accent)', border: '1px solid var(--accent)' } : { border: '1px solid var(--border)' }}
                 onClick={doSave}
               >
@@ -452,33 +424,39 @@ function PresetTargetEditor({
           {note}
         </p>
       ) : null}
-      {saveState.saving ? (
+      {saving ? (
         <p role="status" className="shrink-0 text-muted">
           {t('presetEditor.saving')}
         </p>
       ) : null}
-      {saveState.failure !== null ? (
+      {bound?.saveFailure != null ? (
         <p role="alert" className="flex shrink-0 items-center gap-1" style={{ color: 'var(--cue-warning)' }}>
-          <span className="min-w-0">{t('presetEditor.saveFailed', { why: saveState.failure })}</span>
+          <span className="min-w-0">{t('presetEditor.saveFailed', { why: bound.saveFailure })}</span>
           <button
             type="button"
             className="shrink-0 rounded px-0.5 hover:bg-[var(--row-hover-bg)]"
             aria-label={t('presetEditor.dismissFailure')}
             title={t('presetEditor.dismissFailure')}
-            onClick={dismissSaveFailure}
+            onClick={() => binding?.dismissSaveFailure()}
           >
             <X size={12} aria-hidden="true" />
           </button>
         </p>
       ) : null}
-      {dirty && draft.generation === null && pairError === null ? (
-        <p role="status" className="shrink-0 text-muted">
-          {t('presetEditor.waitingForLibrary')}
+      {dirty && bound?.hint ? (
+        // M96: the file changed outside Engram under this unsaved draft.
+        <p role="status" className="shrink-0" style={{ color: 'var(--cue-warning)' }}>
+          {t('presetDrafts.changedMeanwhile')}
         </p>
       ) : null}
-      {(get.error ?? pairError) ? (
+      {bound?.failure != null ? (
         <p role="alert" className="shrink-0" style={{ color: 'var(--cue-warning)' }}>
-          {t('presetEditor.readFailed', { why: failureText(get.error ?? pairError) })}
+          {t('presetDrafts.draftFailed', { why: bound.failure })}
+        </p>
+      ) : null}
+      {get.error ? (
+        <p role="alert" className="shrink-0" style={{ color: 'var(--cue-warning)' }}>
+          {t('presetEditor.readFailed', { why: failureText(get.error) })}
         </p>
       ) : null}
       {dirty && check.error ? (
@@ -544,7 +522,6 @@ function PresetTargetEditor({
         </RowViewContext.Provider>
       ) : null}
       {card.layer}
-      {confirm.dialog}
     </div>
   )
 }

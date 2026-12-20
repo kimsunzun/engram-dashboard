@@ -1,19 +1,22 @@
-// The preset editor's draft: the six lists of one preset as a person edits them before [Save], with an undo history of whole
-//   snapshots and the marker of the snapshot that matches the file. One plain, serialisable object keyed by its preset path, so a
-//   later draft store can persist it (hold 23 — not built: the draft lives only in the editor's memory and goes when it unmounts).
-// Every function here returns a new draft and never changes the one it is given; `createDraft` also takes a fresh instance number.
-// The draft also holds the lists the file has now (`file` — the last `preset.get` / `preset.save` answer) and the root generation its
-//   path was read under (`generation`, bound by the editor): the saved marker names the snapshot equal to `file`. A save or check
-//   sends only the lists the person changed since `base` — the snapshot last in step with the file — so the daemon leaves the others as
-//   they are, also when the file changed outside this editor meanwhile (ADR-0523).
-// The daemon judges the draft (`preset.check`) and writes it (`preset.save`); this module does not resolve, validate or order
-//   anything beyond the edits themselves.
+// The preset editor's view of a draft: the six lists of one preset as the person edits them, in the shared draft the shell holds
+//   (one per preset — ADR-0522), with this view's own undo history (ui-rules R6). The shell is the draft's owner and performs every
+//   save (ADR-0525); a view sends its lists as a whole on each change (`draft_write`) and takes the lists another view wrote from the
+//   shell's notices — the last write wins (ui-rules R4). The binding to the shell is `presetDraftBinding.ts`; everything here is pure.
+// The history holds every state the view showed — its own edits and the lists mirrored into it — so an undo steps back through what
+//   that view showed; undo and redo are ordinary writes, a save does not clear it, and it ends when the editor unmounts.
+// `dirty` = the lists differ from the shell's baseline by JSON equality of the wire shape (`entryArgs`), as the shell computes it.
+// A structural reply (move, rename, relink, delete) rewrites every snapshot of the history by the shell's own rule (`mapLists`), so an
+//   undo never writes an old path back.
+// The daemon judges the draft (`preset.check`) and writes it (`preset.save`, through the shell); this module does not resolve,
+//   validate or order anything beyond the edits themselves.
 
 import type { LibraryStatusOk, PresetCheckArgs, PresetGetOk, PresetSaveArgs } from '../../api/busTypes'
+import type { DraftSnapshot, MapNotice, MapRow, WireLists } from '../../api/presetDrafts'
+import { pathKey } from '../../lib/libraryPath'
 
 type PresetEntryArg = NonNullable<PresetSaveArgs['presets']>[number]
 
-/** `library.status` `root_generation` — a save under another one is refused (`root-generation-stale`). */
+/** `library.status` `root_generation` — an agent edit under another one is refused (`root-generation-stale`). */
 export type RootGeneration = LibraryStatusOk['root_generation']
 
 /** The lists that hold library entries; `folders` holds absolute folders. */
@@ -39,55 +42,21 @@ export interface DraftEntry {
 
 export type DraftLists = Record<DraftSection, DraftEntry[]>
 
-interface Snapshot {
-  /** Unique within the draft — a save names the snapshot it sent by this. */
-  id: number
-  lists: DraftLists
-}
-
-export interface PresetDraft {
-  /** Unique per draft started — a save reply is matched to the draft it was sent from, not only to a snapshot id. */
-  instance: number
-  /** The preset the draft saves to — re-keyed when a move or rename reply names it. */
-  path: string
-  /** The lists the file has, as last read or saved. */
-  file: DraftLists
-  /**
-   * The lists the person's edits are measured against — the draft's start, the snapshot last saved, or the snapshot a read found
-   * equal to the file. A read that matches no snapshot (an outside change under unsaved edits) leaves it, so a list the person did
-   * not touch is still not sent.
-   */
-  base: DraftLists
-  /**
-   * The root generation the preset was last read under — a read sent after the `library.status` answer that gave it, so the read
-   * went through the mounts that generation names; `null` = none such yet, and [Save] waits.
-   */
-  generation: RootGeneration | null
-  snapshots: Snapshot[]
-  /** The index of the snapshot shown. */
-  at: number
-  /** The id of the snapshot that matches the file; `null` = none in the history does. */
-  savedId: number | null
-  nextId: number
-}
-
 /**
- * The edits a person (or a later piece) makes, given to `PresetEditor`'s `dispatch`. Each one but `applyPathMap` is one undo step.
+ * The edits a person (or a later piece) makes, given to `PresetEditor`'s `dispatch`. Each one is one undo step.
  * - `add`: `entries` go after the first entry whose path is `after` (else at the end); a path the section already lists is
  *   skipped. Piece C (popover, ⇐) and piece E (folders) add through it.
  * - `remove`: the entry at `index` of `section` (indices are the draft's file order, not the drawn order).
  * - `move`: the entry at `from` to `to` within one section (piece D, ⋮⋮).
  * - `setTag`: the backend of the entry at `index` (instructions, skills and hooks; piece D, the tag chip).
- * - `applyPathMap`: a relink, move, rename or delete reply this window received — see [`applyPathMap`].
  */
 export type DraftEdit =
   | { type: 'add'; section: DraftSection; entries: DraftEntry[]; after?: string | null }
   | { type: 'remove'; section: DraftSection; index: number }
   | { type: 'move'; section: DraftSection; from: number; to: number }
   | { type: 'setTag'; section: DraftSection; index: number; backend: string | null }
-  | { type: 'applyPathMap'; map: Readonly<Record<string, string>>; removed?: readonly string[] }
 
-/** The lists of a preset as `preset.get` / `preset.save` answer it. */
+/** The lists of a preset as `preset.get` answers it. */
 export function listsOf(view: Pick<PresetGetOk, DraftSection>): DraftLists {
   const entries = (rows: { path: string; backend?: string | null; fields?: string[] | null }[]) =>
     rows.map(r => ({ path: r.path, backend: r.backend ?? null, ...(r.fields != null ? { fields: r.fields } : {}) }))
@@ -101,63 +70,32 @@ export function listsOf(view: Pick<PresetGetOk, DraftSection>): DraftLists {
   }
 }
 
-let instances = 0
-
-export function createDraft(path: string, lists: DraftLists, generation: RootGeneration | null = null): PresetDraft {
-  return { instance: ++instances, path, file: lists, base: lists, generation, snapshots: [{ id: 0, lists }], at: 0, savedId: 0, nextId: 1 }
-}
-
-/** The draft under `generation` — the one a read or save of it went through; `null` = none known (a new one is being read). */
-export function bound(draft: PresetDraft, generation: RootGeneration | null): PresetDraft {
-  return draft.generation === generation ? draft : { ...draft, generation }
-}
-
-export function currentLists(draft: PresetDraft): DraftLists {
-  return draft.snapshots[draft.at].lists
-}
-
-/** The id of the snapshot shown — the number a save sends and its reply is matched against. */
-export function currentId(draft: PresetDraft): number {
-  return draft.snapshots[draft.at].id
-}
-
-export function isDirty(draft: PresetDraft): boolean {
-  return draft.savedId !== currentId(draft)
-}
-
-export function canUndo(draft: PresetDraft): boolean {
-  return draft.at > 0
-}
-
-export function canRedo(draft: PresetDraft): boolean {
-  return draft.at < draft.snapshots.length - 1
-}
-
-export function undo(draft: PresetDraft): PresetDraft {
-  return canUndo(draft) ? { ...draft, at: draft.at - 1 } : draft
-}
-
-export function redo(draft: PresetDraft): PresetDraft {
-  return canRedo(draft) ? { ...draft, at: draft.at + 1 } : draft
-}
-
 /**
- * A save of snapshot `id` with the lists `sent` succeeded: that snapshot now matches the file and the edits are measured from it.
- * The history is kept (undo goes back past the save, and the ● comes back); when `id` is no longer in the history (an edit after an
- * undo cut it off), no snapshot matches the file and the edits are measured from the old base with the sent lists in it.
+ * The lists the shell holds (the wire shape `entryArgs` built) as the editor draws them. An absent or malformed list reads as empty
+ * — the shell keeps only what a view wrote, so that would be a broken build, not data.
  */
-export function markSaved(draft: PresetDraft, id: number, sent: PresetCheckArgs): PresetDraft {
-  const saved = draft.snapshots.find(s => s.id === id)
-  if (saved) return { ...draft, savedId: id, file: saved.lists, base: saved.lists }
-  const base = { ...draft.base }
-  for (const section of DRAFT_SECTIONS) {
-    const list = sent[section]
-    if (list == null) continue
-    base[section] = list.map(entry =>
-      typeof entry === 'string' ? { path: entry, backend: null } : { path: entry.path, backend: entry.backend ?? null },
-    )
+export function listsFromWire(wire: WireLists): DraftLists {
+  const items = (section: DraftSection): DraftEntry[] => {
+    const raw = wire[section]
+    if (!Array.isArray(raw)) return []
+    const out: DraftEntry[] = []
+    for (const item of raw) {
+      if (typeof item === 'string') out.push({ path: item, backend: null })
+      else if (item !== null && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string') {
+        const { path, backend } = item as { path: string; backend?: unknown }
+        out.push({ path, backend: typeof backend === 'string' ? backend : null })
+      }
+    }
+    return out
   }
-  return { ...draft, savedId: null, base }
+  return {
+    presets: items('presets'),
+    instructions: items('instructions'),
+    skills: items('skills'),
+    hooks: items('hooks'),
+    settings: items('settings'),
+    folders: items('folders'),
+  }
 }
 
 function sameEntries(a: readonly DraftEntry[], b: readonly DraftEntry[]): boolean {
@@ -169,11 +107,21 @@ export function sameLists(a: DraftLists, b: DraftLists): boolean {
   return DRAFT_SECTIONS.every(section => sameEntries(a[section], b[section]))
 }
 
+/** JSON equality, as the shell compares a draft's `current` with its `baseline` (object fields in any order). */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameJson(v, b[i]))
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(b)) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  return ka.length === kb.length && ka.every(k => Object.prototype.hasOwnProperty.call(b, k) && sameJson((a as never)[k], (b as never)[k]))
+}
+
 function withSection(lists: DraftLists, section: DraftSection, entries: DraftEntry[]): DraftLists {
   return { ...lists, [section]: entries }
 }
 
-function edited(lists: DraftLists, edit: Exclude<DraftEdit, { type: 'applyPathMap' }>): DraftLists {
+function edited(lists: DraftLists, edit: DraftEdit): DraftLists {
   const rows = lists[edit.section]
   switch (edit.type) {
     case 'add': {
@@ -205,99 +153,172 @@ function edited(lists: DraftLists, edit: Exclude<DraftEdit, { type: 'applyPathMa
   }
 }
 
-/**
- * The rows of every snapshot rewritten by a reply's old → new map, the rows of a `removed` path dropped, and within one list only
- * the first place of a path kept (the daemon's rewrite keeps the first place too). Every snapshot is rewritten — the file was
- * rewritten by the same reply, so an undo must not bring the old path back and the saved marker stays where it is. The draft's own
- * path follows the map (a move or rename of the open preset re-keys the save target). The snapshots get new ids, so the reply of a
- * save sent before the rewrite matches none and leaves the ●.
- * Paths are compared as exact strings; the daemon's `same_path` (platform `path_key.rs`) may fold more — unverified here.
- */
-export function applyPathMap(draft: PresetDraft, map: Readonly<Record<string, string>>, removed: readonly string[] = []): PresetDraft {
-  const gone = new Set(removed)
-  const rewrite = (lists: DraftLists): DraftLists => {
-    const out = {} as DraftLists
-    for (const section of DRAFT_SECTIONS) {
-      const seen = new Set<string>()
-      out[section] = []
-      for (const entry of lists[section]) {
-        if (gone.has(entry.path)) continue
-        const path = map[entry.path] ?? entry.path
-        if (seen.has(path)) continue
-        seen.add(path)
-        out[section].push(path === entry.path ? entry : { ...entry, path })
-      }
-    }
-    return out
-  }
-  let nextId = draft.nextId
-  const ids = new Map<number, number>()
-  const snapshots = draft.snapshots.map(s => {
-    const id = nextId++
-    ids.set(s.id, id)
-    return { id, lists: rewrite(s.lists) }
-  })
-  return {
-    instance: draft.instance,
-    path: map[draft.path] ?? draft.path,
-    file: rewrite(draft.file),
-    base: rewrite(draft.base),
-    generation: draft.generation,
-    snapshots,
-    at: draft.at,
-    savedId: draft.savedId === null ? null : (ids.get(draft.savedId) ?? null),
-    nextId,
-  }
+// ── Structural replies ─────────────────────────────────────────────────────────────────────────
+
+/** `path` with its leading names `from` replaced by `to`; `null` = `path` is neither `from` nor under it (whole names only). */
+function replacePrefix(path: string, from: string, to: string): string | null {
+  const names = path.split('/')
+  const want = from.split('/')
+  if (want.length > names.length || want.some((name, i) => pathKey(name) !== pathKey(names[i]))) return null
+  return [to, ...names.slice(want.length)].join('/')
+}
+
+/** Whether `path` is `folder` or lies under it. */
+function within(path: string, folder: string): boolean {
+  return replacePrefix(path, folder, '') !== null
+}
+
+function rowMaps(row: MapRow, path: string): string | null {
+  if (row.exact) return pathKey(path) === pathKey(row.from) ? row.to : null
+  return replacePrefix(path, row.from, row.to)
+}
+
+/** `path` after every row in order — each maps what the rows before made; `null` = it ends at the same spelling. */
+function mappedPath(rows: readonly MapRow[], path: string): string | null {
+  const next = rows.reduce((at, row) => rowMaps(row, at) ?? at, path)
+  return next === path ? null : next
 }
 
 /**
- * The draft after the file was read (or a save answered) with `lists`: a first answer starts the draft; a clean draft whose lists
- * differ (the file changed outside this editor) starts afresh, its history dropped; an unsaved draft keeps its edits (no banner —
- * the next save overwrites the lists the person changed, last save wins) and its saved marker and its base move to the snapshot equal
- * to the file — the one shown first — or the marker to none and the base stays. The generation stays as it was: only the editor knows
- * which `library.status` answer a read pairs with (`bound`).
+ * The lists after a structural reply, by exactly the shell's rule (`src-tauri/src/layout/preset_drafts/rewrite.rs` `rewrite_lists`,
+ * which follows the daemon's `moved_lists`): per list, an item equal to or under a `removed` path goes (judged on the path it had);
+ * every other item's path follows `rows` in order (`exact` maps only the path itself, else what lies under it too, by whole names);
+ * a list that changed keeps only the first place of each path. `folders` (plain strings on the wire) is never touched. Paths
+ * compare as the daemon's path identity (`pathKey`). The same object when nothing changed.
  */
-export function loaded(draft: PresetDraft | null, path: string, lists: DraftLists): PresetDraft {
-  if (draft === null || (!isDirty(draft) && !sameLists(currentLists(draft), lists))) {
-    return createDraft(path, lists, draft?.generation ?? null)
+export function mapLists(lists: DraftLists, rows: readonly MapRow[], removed: readonly string[]): DraftLists {
+  let out: DraftLists | null = null
+  for (const section of DRAFT_SECTIONS) {
+    if (section === 'folders') continue
+    const before = lists[section]
+    const kept = before.filter(e => !removed.some(gone => within(e.path, gone)))
+    let changed = kept.length !== before.length
+    const moved = kept.map(e => {
+      const path = mappedPath(rows, e.path)
+      if (path === null) return e
+      changed = true
+      return { ...e, path }
+    })
+    if (!changed) continue
+    const seen = new Set<string>()
+    out ??= { ...lists }
+    out[section] = moved.filter(e => {
+      const key = pathKey(e.path)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
   }
-  const shown = draft.snapshots[draft.at]
-  const match = sameLists(shown.lists, lists) ? shown : [...draft.snapshots].reverse().find(s => sameLists(s.lists, lists))
-  const savedId = match ? match.id : null
-  const base = match ? match.lists : draft.base
-  if (savedId === draft.savedId && base === draft.base && sameLists(draft.file, lists)) return draft
-  return { ...draft, savedId, file: lists, base }
+  return out ?? lists
 }
 
-/** One edit as a new undo step after the snapshot shown (a redo tail is cut off). An edit that changes nothing adds no step. */
-export function applyEdit(draft: PresetDraft, edit: DraftEdit): PresetDraft {
-  if (edit.type === 'applyPathMap') return applyPathMap(draft, edit.map, edit.removed)
-  const before = currentLists(draft)
-  const lists = edited(before, edit)
-  if (sameLists(before, lists)) return draft
-  const snapshots = [...draft.snapshots.slice(0, draft.at + 1), { id: draft.nextId, lists }]
-  const savedId = draft.savedId !== null && snapshots.some(s => s.id === draft.savedId) ? draft.savedId : null
-  return { ...draft, snapshots, at: snapshots.length - 1, savedId, nextId: draft.nextId + 1 }
+/** `path` after the keys a structural rewrite moved (`map.moved`, old → new); itself when it did not move. */
+export function movedKey(path: string, map: Pick<MapNotice, 'moved'>): string {
+  return map.moved.find(m => pathKey(m.from) === pathKey(path))?.to ?? path
+}
+
+// ── One view's draft ───────────────────────────────────────────────────────────────────────────
+
+/** One editor's view of the shared draft. */
+export interface ViewDraft {
+  /** The key as the shell spells it (the answered path — two spellings of one preset are one draft). */
+  path: string
+  /** The highest entry `rev` this view has taken; 0 = none yet. */
+  rev: number
+  /** What the view showed, oldest first (R6); empty = not loaded yet. */
+  history: DraftLists[]
+  /** The index of the lists shown. */
+  at: number
+  /** The shell's baseline in the wire shape — what `dirty` and the check compare with; `null` = not loaded. */
+  baseline: WireLists | null
+  /** A save of the draft is under way (any view's). */
+  saving: boolean
+  /** A save got no answer — the next one sends every list. */
+  baselineUnknown: boolean
+}
+
+export function emptyView(path: string): ViewDraft {
+  return { path, rev: 0, history: [], at: 0, baseline: null, saving: false, baselineUnknown: false }
+}
+
+/** The lists shown; `null` = not loaded yet. */
+export function shownLists(view: ViewDraft): DraftLists | null {
+  return view.history[view.at] ?? null
+}
+
+/** Whether the lists shown differ from the shell's baseline (the shell's own rule — JSON equality of the wire shape). */
+export function isDirty(view: ViewDraft): boolean {
+  const shown = shownLists(view)
+  return shown !== null && !sameJson(entryArgs(shown), view.baseline)
+}
+
+export function canUndo(view: ViewDraft): boolean {
+  return view.at > 0
+}
+
+export function canRedo(view: ViewDraft): boolean {
+  return view.at < view.history.length - 1
+}
+
+export function undo(view: ViewDraft): ViewDraft {
+  return canUndo(view) ? { ...view, at: view.at - 1 } : view
+}
+
+export function redo(view: ViewDraft): ViewDraft {
+  return canRedo(view) ? { ...view, at: view.at + 1 } : view
+}
+
+/** `lists` shown as a new step after the one shown (a redo tail is cut off); the same view when they equal what is shown. */
+function shown(view: ViewDraft, lists: DraftLists): ViewDraft {
+  const now = shownLists(view)
+  if (now !== null && sameLists(now, lists)) return view
+  const history = [...view.history.slice(0, view.at + 1), lists]
+  return { ...view, history, at: history.length - 1 }
+}
+
+/** One edit as a new undo step. An edit that changes nothing, or a view not loaded, adds no step. */
+export function applyEdit(view: ViewDraft, edit: DraftEdit): ViewDraft {
+  const now = shownLists(view)
+  return now === null ? view : shown(view, edited(now, edit))
 }
 
 /**
- * The `preset.check` arguments of the snapshot shown: only the lists the person changed (they differ from `base`). The daemon leaves
- * an omitted list as it is, and keeps each entry it cannot model (a hook with an unknown backend word …) at its index in a list sent
- * (ADR-0523).
+ * The view after an entry the shell answered or sent. Only an entry above the view's `rev` brings lists: its `current` becomes a new
+ * step of the history when it differs from what is shown (`keepLists`: the view has an edit not yet written, which will win — only
+ * the baseline is taken). `saving` follows an entry at the view's `rev` too (it changes without a `rev` change).
  */
-export function checkArgs(draft: PresetDraft): PresetCheckArgs {
-  const lists = currentLists(draft)
+export function takeEntry(view: ViewDraft, entry: DraftSnapshot, keepLists = false): ViewDraft {
+  if (entry.rev < view.rev) return view
+  if (entry.rev === view.rev) {
+    return entry.saving === view.saving && entry.baseline_unknown === view.baselineUnknown
+      ? view
+      : { ...view, saving: entry.saving, baselineUnknown: entry.baseline_unknown }
+  }
+  const next = { ...view, path: entry.path, rev: entry.rev, baseline: entry.baseline, saving: entry.saving, baselineUnknown: entry.baseline_unknown }
+  return entry.current === null || keepLists ? next : shown(next, listsFromWire(entry.current))
+}
+
+/** Every snapshot of the history rewritten by a structural reply, and the key it moved to. The baseline comes with the shell's notice. */
+export function applyMap(view: ViewDraft, map: Pick<MapNotice, 'mapping' | 'removed' | 'moved'>): ViewDraft {
+  const history = view.history.map(lists => mapLists(lists, map.mapping, map.removed))
+  return { ...view, path: movedKey(view.path, map), history }
+}
+
+/**
+ * The `preset.check` arguments of the lists shown: only the lists that differ from the baseline (every one while it is not known).
+ * The daemon leaves an omitted list as it is, and keeps each entry it cannot model (a hook with an unknown backend word …) at its index
+ * in a list sent (ADR-0523).
+ */
+export function checkArgs(view: ViewDraft): PresetCheckArgs | null {
+  const lists = shownLists(view)
+  if (lists === null) return null
   const args = entryArgs(lists)
-  const changed = DRAFT_SECTIONS.filter(section => !sameEntries(lists[section], draft.base[section]))
-  return { path: draft.path, ...Object.fromEntries(changed.map(section => [section, args[section]])) }
+  const changed = DRAFT_SECTIONS.filter(section => view.baseline === null || !sameJson(args[section], view.baseline[section]))
+  return { path: view.path, ...Object.fromEntries(changed.map(section => [section, args[section]])) }
 }
 
-/** The `preset.save` arguments of the snapshot shown: `checkArgs` under `generation` — a stale one is refused, nothing written. */
-export function saveArgs(draft: PresetDraft, generation: RootGeneration): PresetSaveArgs {
-  return { ...checkArgs(draft), root_generation: generation }
-}
-
-/** The entry lists as `preset.save` / `preset.check` take them — a tag only where the section carries one. */
+// ADR-0525: keep ONE item shape per list ({path, backend} tagged, null included · {path} · folder strings) — the shell's viewless check projects reads onto each list's first item (rewrite.rs project_read).
+/** The entry lists as the shell stores them and `preset.save` / `preset.check` take them — a tag only where the section carries one. */
 export function entryArgs(lists: DraftLists): Record<EntrySection, PresetEntryArg[]> & { folders: string[] } {
   const args = (section: EntrySection): PresetEntryArg[] =>
     lists[section].map(e => (TAGGED_SECTIONS.has(section) ? { path: e.path, backend: e.backend } : { path: e.path }))

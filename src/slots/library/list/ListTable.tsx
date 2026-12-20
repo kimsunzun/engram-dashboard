@@ -50,6 +50,8 @@ export interface ListTableProps {
   onLocation(folder: string | null): void
   /** One line in place of the rows (empty folder, no results); `null` = draw the rows. */
   emptyLine: string | null
+  /** Whether the item at a path holds an unsaved preset draft — ● after its name (SD9); absent = none does. */
+  unsaved?: (path: string) => boolean
 }
 
 function kindLabel(item: ListItem): string {
@@ -207,6 +209,11 @@ function Row(props: ListTableProps & { item: ListItem; top: number; columns: str
             style={item.defaultState === 'edited' ? { color: 'var(--cue-edited)', textDecoration: 'var(--cue-edited-decoration)' } : undefined}
           >
             <Highlighted text={item.name} query={query} />
+          </span>
+        )}
+        {props.unsaved?.(item.path) && (
+          <span data-library-list-unsaved="" className="shrink-0" aria-label={t('presetEditor.unsaved')} title={t('presetEditor.unsaved')} style={{ color: 'var(--cue-unsaved)' }}>
+            ●
           </span>
         )}
         {/* A cue takes the room the name leaves (zero basis), never less than its icon; its text is cut before the name. */}

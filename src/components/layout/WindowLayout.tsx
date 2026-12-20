@@ -41,6 +41,8 @@ import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { reportFirstPaint } from '../../theme/firstPaint'
 import { t } from '../../i18n'
+import { closeAsking, tabCanvas } from '../preset/draftClose'
+import { useUnsavedTabs } from '../preset/draftViews'
 
 interface WindowLayoutProps {
   /** This window's label (main·slot-popup-N). */
@@ -64,6 +66,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   const switchTab = useViewStore(s => s.switchTab)
   const createTab = useViewStore(s => s.createTab)
   const closeTab = useViewStore(s => s.closeTab)
+  const unsavedTabs = useUnsavedTabs()
   const renameTab = useViewStore(s => s.renameTab)
 
   const closingRef = useRef(false)
@@ -290,11 +293,15 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             active={active}
             onSwitch={viewId => void switchTab(label, viewId).catch(e => console.error('[switchTab]', e))}
             onCreate={() => void createTab(label).catch(e => console.error('[createTab]', e))}
-            onClose={viewId => void closeTab(label, viewId).catch(e => console.error('[closeTab]', e))}
+            // ADR-0338 decision 10: a person's tab ✕ asks about the dirty preset drafts that tab shows first.
+            onClose={viewId =>
+              void Promise.resolve(closeAsking(tabCanvas(viewId), () => closeTab(label, viewId))).catch(e => console.error('[closeTab]', e))
+            }
             onRename={(viewId, name) =>
               void renameTab(viewId, name).catch(e => console.error('[renameTab]', e))
             }
             canvas={canvasOf}
+            unsaved={unsavedTabs}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
             pullFrame={normal}
           />

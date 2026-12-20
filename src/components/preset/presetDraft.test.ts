@@ -1,24 +1,25 @@
 import { describe, expect, it } from 'vitest'
 
+import type { DraftSnapshot } from '../../api/presetDrafts'
 import {
   applyEdit,
-  bound,
+  applyMap,
   canRedo,
-  checkArgs,
   canUndo,
-  createDraft,
-  currentId,
-  currentLists,
+  checkArgs,
+  emptyView,
   entryArgs,
   isDirty,
+  listsFromWire,
   listsOf,
-  loaded,
-  markSaved,
+  mapLists,
   redo,
-  saveArgs,
+  sameJson,
+  shownLists,
+  takeEntry,
   undo,
   type DraftLists,
-  type PresetDraft,
+  type ViewDraft,
 } from './presetDraft'
 
 const e = (path: string, backend: string | null = null) => ({ path, backend })
@@ -35,10 +36,27 @@ function lists(over: Partial<DraftLists> = {}): DraftLists {
   }
 }
 
-const paths = (d: PresetDraft, section: keyof DraftLists) => currentLists(d)[section].map(x => x.path)
+function entry(rev: number, current: DraftLists | null, baseline: DraftLists | null = current, over: Partial<DraftSnapshot> = {}): DraftSnapshot {
+  return {
+    daemon_id: 'd',
+    path: 'p',
+    rev,
+    current: current && entryArgs(current),
+    baseline: baseline && entryArgs(baseline),
+    base_rev: 'r1',
+    dirty: false,
+    saving: false,
+    baseline_unknown: false,
+    ...over,
+  }
+}
 
-describe('presetDraft — the in-memory draft with undo and the saved marker', () => {
-  it('starts from preset.get as the saved snapshot, nothing to undo or redo; a missing backend reads as every backend', () => {
+/** A view loaded from the shell with `lists` as both current and baseline. */
+const loadedView = (start: DraftLists = lists()): ViewDraft => takeEntry(emptyView('p'), entry(1, start))
+const paths = (v: ViewDraft, section: keyof DraftLists) => shownLists(v)![section].map(x => x.path)
+
+describe('presetDraft — one view of the shared draft', () => {
+  it('reads preset.get rows; a missing backend reads as every backend', () => {
     const read = {
       presets: [],
       instructions: [{ path: 'team/a.md', line: 3 }],
@@ -47,8 +65,7 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
       settings: [],
       folders: [{ path: 'D:/docs', line: 6, status: 'ok' }],
     }
-    const d = createDraft('team/p.yaml', listsOf(read))
-    expect(currentLists(d)).toEqual({
+    expect(listsOf(read)).toEqual({
       presets: [],
       instructions: [e('team/a.md')],
       skills: [e('team/review', 'claude')],
@@ -56,210 +73,148 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
       settings: [],
       folders: [e('D:/docs')],
     })
-    expect([isDirty(d), canUndo(d), canRedo(d)]).toEqual([false, false, false])
+  })
+
+  it('a view is not loaded until an entry with lists comes; the first one is its only step, clean, nothing to undo or redo', () => {
+    expect(shownLists(emptyView('p'))).toBeNull()
+    expect(takeEntry(emptyView('p'), entry(1, null, null)).history).toEqual([])
+    const v = loadedView()
+    expect(shownLists(v)).toEqual(lists())
+    expect([isDirty(v), canUndo(v), canRedo(v)]).toEqual([false, false, false])
   })
 
   it('add puts the entries after the anchor, else at the end, skips a path already listed and drops a tag where none is taken', () => {
-    let d = createDraft('p', lists())
-    d = applyEdit(d, { type: 'add', section: 'instructions', entries: [e('team/x.md'), e('team/a.md')], after: 'team/a.md' })
-    expect(paths(d, 'instructions')).toEqual(['team/a.md', 'team/x.md', 'team/b.md'])
-    d = applyEdit(d, { type: 'add', section: 'instructions', entries: [e('team/y.md')], after: 'team/gone.md' })
-    expect(paths(d, 'instructions')).toEqual(['team/a.md', 'team/x.md', 'team/b.md', 'team/y.md'])
-    d = applyEdit(d, { type: 'add', section: 'settings', entries: [e('team/t.yaml', 'codex')] })
-    expect(currentLists(d).settings[1]).toEqual(e('team/t.yaml'))
-    d = applyEdit(d, { type: 'add', section: 'skills', entries: [e('team/lint', 'claude')] })
-    expect(currentLists(d).skills[1]).toEqual(e('team/lint', 'claude'))
+    let v = loadedView()
+    v = applyEdit(v, { type: 'add', section: 'instructions', entries: [e('team/x.md'), e('team/a.md')], after: 'team/a.md' })
+    expect(paths(v, 'instructions')).toEqual(['team/a.md', 'team/x.md', 'team/b.md'])
+    v = applyEdit(v, { type: 'add', section: 'instructions', entries: [e('team/y.md')], after: 'team/gone.md' })
+    expect(paths(v, 'instructions')).toEqual(['team/a.md', 'team/x.md', 'team/b.md', 'team/y.md'])
+    v = applyEdit(v, { type: 'add', section: 'settings', entries: [e('team/t.yaml', 'codex')] })
+    expect(shownLists(v)!.settings[1]).toEqual(e('team/t.yaml'))
+    v = applyEdit(v, { type: 'add', section: 'skills', entries: [e('team/lint', 'claude')] })
+    expect(shownLists(v)!.skills[1]).toEqual(e('team/lint', 'claude'))
   })
 
   it('remove, move and setTag change one entry each; every edit is one undo step, and redo walks forward again', () => {
-    const start = createDraft('p', lists())
+    const start = loadedView()
     const removed = applyEdit(start, { type: 'remove', section: 'instructions', index: 0 })
     expect(paths(removed, 'instructions')).toEqual(['team/b.md'])
     const moved = applyEdit(start, { type: 'move', section: 'instructions', from: 1, to: 0 })
     expect(paths(moved, 'instructions')).toEqual(['team/b.md', 'team/a.md'])
     const tagged = applyEdit(moved, { type: 'setTag', section: 'skills', index: 0, backend: null })
-    expect(currentLists(tagged).skills).toEqual([e('team/review')])
+    expect(shownLists(tagged)!.skills).toEqual([e('team/review')])
     const back = undo(tagged)
-    expect(currentLists(back).skills).toEqual([e('team/review', 'codex')])
+    expect(shownLists(back)!.skills).toEqual([e('team/review', 'codex')])
     expect(paths(undo(back), 'instructions')).toEqual(['team/a.md', 'team/b.md'])
     expect(canUndo(undo(back))).toBe(false)
-    expect(currentLists(redo(back))).toEqual(currentLists(tagged))
+    expect(shownLists(redo(back))).toEqual(shownLists(tagged))
   })
 
-  it('an edit that changes nothing adds no undo step', () => {
-    const d = createDraft('p', lists())
-    expect(applyEdit(d, { type: 'add', section: 'instructions', entries: [e('team/a.md')] })).toBe(d)
+  it('an edit that changes nothing adds no undo step, and a view not loaded takes no edit', () => {
+    const v = loadedView()
+    expect(applyEdit(v, { type: 'add', section: 'instructions', entries: [e('team/a.md')] })).toBe(v)
+    const empty = emptyView('p')
+    expect(applyEdit(empty, { type: 'remove', section: 'presets', index: 0 })).toBe(empty)
   })
 
-  it('the ● follows the saved snapshot: a save marks it, an undo past it brings the ● back, a redo to it clears it', () => {
-    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    expect(isDirty(d)).toBe(true)
-    d = markSaved(d, currentId(d), checkArgs(d))
-    expect(isDirty(d)).toBe(false)
-    d = undo(d)
-    expect(isDirty(d)).toBe(true)
-    d = redo(d)
-    expect(isDirty(d)).toBe(false)
+  it('● = the lists shown differ from the shell baseline by JSON equality; an undo back to it clears it, a redo brings it back', () => {
+    let v = applyEdit(loadedView(), { type: 'remove', section: 'presets', index: 0 })
+    expect(isDirty(v)).toBe(true)
+    v = undo(v)
+    expect(isDirty(v)).toBe(false)
+    expect(isDirty(redo(v))).toBe(true)
   })
 
-  it('a save whose snapshot is no longer shown (an edit came after it) keeps the ●; undoing back to that snapshot clears it', () => {
-    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    const sent = currentId(d)
-    const sentArgs = checkArgs(d)
-    d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
-    d = markSaved(d, sent, sentArgs)
-    expect(isDirty(d)).toBe(true)
-    expect(isDirty(undo(d))).toBe(false)
-  })
-
-  it('an edit after an undo cuts the redo tail; a saved snapshot cut off leaves no clean point', () => {
-    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    const cutArgs = checkArgs(d)
-    d = markSaved(d, currentId(d), cutArgs)
-    const cutId = currentId(d)
-    d = applyEdit(undo(d), { type: 'remove', section: 'settings', index: 0 })
-    expect(canRedo(d)).toBe(false)
-    expect(isDirty(d)).toBe(true)
-    expect(isDirty(undo(d))).toBe(true)
-    expect(isDirty(markSaved(undo(d), cutId, cutArgs))).toBe(true)
-  })
-
-  it('applyPathMap rewrites every snapshot, keeps the first place of a path, drops removed paths and re-keys the save target', () => {
-    let d = createDraft('team/p.yaml', lists({ instructions: [e('team/a.md'), e('team/b.md'), e('team/gone.md')] }))
-    const clean = currentId(d)
-    d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
-    d = applyEdit(d, {
-      type: 'applyPathMap',
-      map: { 'team/a.md': 'team/b.md', 'team/p.yaml': 'team/q.yaml' },
-      removed: ['team/gone.md'],
+  it('the JSON comparison ignores the order of object fields, as the shell compares maps', () => {
+    expect(sameJson({ a: [1, { x: 1, y: null }], b: 'z' }, { b: 'z', a: [1, { y: null, x: 1 }] })).toBe(true)
+    expect(sameJson({ a: [1, 2] }, { a: [2, 1] })).toBe(false)
+    expect(sameJson({ a: null }, {})).toBe(false)
+    const v = takeEntry(emptyView('p'), {
+      ...entry(1, lists()),
+      baseline: { ...Object.fromEntries(Object.entries(entryArgs(lists())).reverse()) },
     })
-    expect(d.path).toBe('team/q.yaml')
-    expect(paths(d, 'instructions')).toEqual(['team/b.md'])
-    expect(paths(undo(d), 'instructions')).toEqual(['team/b.md'])
-    // The saved snapshot (the first) is still the clean point — the reply rewrote the file the same way.
-    expect(isDirty(undo(d))).toBe(false)
-    // A save sent before the rewrite names an id the draft no longer has.
-    expect(markSaved(d, clean, { path: 'team/p.yaml' }).savedId).toBeNull()
+    expect(isDirty(v)).toBe(false)
   })
 
-  it('loaded starts the draft, starts afresh when a clean draft meets other lists, keeps it when the same, keeps unsaved edits', () => {
-    const first = loaded(null, 'p', lists())
-    expect(currentLists(first)).toEqual(lists())
-    const edited = applyEdit(first, { type: 'remove', section: 'presets', index: 0 })
-    const saved = markSaved(edited, currentId(edited), checkArgs(edited))
-    expect(loaded(saved, 'p', currentLists(saved))).toBe(saved)
-    const outside = loaded(saved, 'p', lists({ hooks: [e('team/h')] }))
-    expect(paths(outside, 'hooks')).toEqual(['team/h'])
-    expect(canUndo(outside)).toBe(false)
-    expect(outside.instance).not.toBe(saved.instance)
-    const kept = loaded(edited, 'p', lists({ hooks: [e('team/h')] }))
-    expect(currentLists(kept)).toEqual(currentLists(edited))
-    expect(kept.instance).toBe(edited.instance)
+  it('an entry above the view rev is a new step of the history — undo steps back through what the view showed, mirrored ones included', () => {
+    let v = loadedView()
+    const other = lists({ hooks: [e('team/h')] })
+    v = takeEntry(v, entry(5, other, lists(), { saving: true }))
+    expect(v.rev).toBe(5)
+    expect(shownLists(v)).toEqual(other)
+    expect(v.saving).toBe(true)
+    expect(isDirty(v)).toBe(true)
+    expect(shownLists(undo(v))).toEqual(lists())
+    // A mirrored entry after an undo cuts the redo tail, as an edit does.
+    const after = takeEntry(undo(v), entry(6, lists({ skills: [] }), lists()))
+    expect(canRedo(after)).toBe(false)
+    expect(after.history).toHaveLength(2)
   })
 
-  it('an outside change under unsaved edits moves the saved marker to the snapshot equal to the file, else to none', () => {
-    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    const afterFirst = currentLists(d)
-    d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
-    // The file now differs from every snapshot: undoing back to the old saved snapshot is not "saved".
-    const other = loaded(d, 'p', lists({ hooks: [e('team/h')] }))
-    expect(other.savedId).toBeNull()
-    expect(isDirty(undo(undo(other)))).toBe(true)
-    // The file now equals the first edit (another window saved it): that snapshot is the clean point.
-    const same = loaded(d, 'p', afterFirst)
-    expect(isDirty(same)).toBe(true)
-    expect(isDirty(undo(same))).toBe(false)
-    // The file now equals what is shown: clean.
-    expect(isDirty(loaded(d, 'p', currentLists(d)))).toBe(false)
+  it('an entry not above the view rev brings no lists; at the same rev it still brings saving and baseline_unknown', () => {
+    const v = takeEntry(loadedView(), entry(5, lists({ hooks: [e('team/h')] })))
+    expect(takeEntry(v, entry(4, lists({ skills: [] })))).toBe(v)
+    const same = takeEntry(v, entry(5, lists({ skills: [] }), lists(), { saving: true, baseline_unknown: true }))
+    expect(shownLists(same)).toEqual(shownLists(v))
+    expect([same.saving, same.baselineUnknown]).toEqual([true, true])
   })
 
-  it('a save or check sends only the lists the person changed, so the daemon leaves the others as they are (ADR-0523)', () => {
-    let d = createDraft('p', lists({ hooks: [e('team/h', 'claude')] }), 7 as unknown as bigint)
-    expect(checkArgs(d)).toEqual({ path: 'p' })
-    d = applyEdit(d, { type: 'remove', section: 'instructions', index: 0 })
-    expect(checkArgs(d)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }] })
-    expect(saveArgs(d, d.generation!)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }], root_generation: 7 })
-    d = applyEdit(d, { type: 'setTag', section: 'hooks', index: 0, backend: null })
-    d = applyEdit(d, { type: 'remove', section: 'folders', index: 0 })
-    expect(checkArgs(d)).toEqual({
+  it('keepLists (an edit not written yet will win) takes the newer baseline and rev but not the lists', () => {
+    const edited = applyEdit(loadedView(), { type: 'remove', section: 'presets', index: 0 })
+    const v = takeEntry(edited, entry(9, lists({ skills: [] }), lists({ skills: [] })), true)
+    expect(v.rev).toBe(9)
+    expect(shownLists(v)).toEqual(shownLists(edited))
+    expect(v.baseline).toEqual(entryArgs(lists({ skills: [] })))
+  })
+
+  it('an equal entry adds no step', () => {
+    const v = loadedView()
+    expect(takeEntry(v, entry(3, lists())).history).toHaveLength(1)
+  })
+
+  it('the check sends only the lists that differ from the baseline; every list while it is not known (ADR-0523)', () => {
+    let v = loadedView(lists({ hooks: [e('team/h', 'claude')] }))
+    expect(checkArgs(v)).toEqual({ path: 'p' })
+    v = applyEdit(v, { type: 'remove', section: 'instructions', index: 0 })
+    expect(checkArgs(v)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }] })
+    v = applyEdit(v, { type: 'setTag', section: 'hooks', index: 0, backend: null })
+    v = applyEdit(v, { type: 'remove', section: 'folders', index: 0 })
+    expect(checkArgs(v)).toEqual({
       path: 'p',
       instructions: [{ path: 'team/b.md', backend: null }],
       hooks: [{ path: 'team/h', backend: null }],
       folders: [],
     })
-    // Undone back to its first entries, a list is left out again.
-    d = undo(undo(d))
-    expect(checkArgs(d)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }] })
-    d = undo(d)
-    expect(Object.keys(checkArgs(d))).not.toContain('instructions')
-    expect(checkArgs(d)).toEqual({ path: 'p' })
+    v = undo(undo(undo(v)))
+    expect(checkArgs(v)).toEqual({ path: 'p' })
+    expect(Object.keys(checkArgs({ ...v, baseline: null })!).sort()).toEqual(['folders', 'hooks', 'instructions', 'path', 'presets', 'settings', 'skills'])
+    expect(checkArgs(emptyView('p'))).toBeNull()
   })
 
-  // ADR-0523 d1: a list changed outside this editor (the LLM's preset.add) under unsaved edits is not one the person changed.
-  it('a read that brings an outside change under unsaved edits does not make an untouched list look changed', () => {
-    let d = createDraft('p', lists())
-    d = applyEdit(d, { type: 'remove', section: 'skills', index: 0 })
-    d = loaded(d, 'p', lists({ instructions: [e('team/a.md'), e('team/b.md'), e('team/llm.md')] }))
-    expect(d.savedId).toBeNull()
-    expect(checkArgs(d)).toEqual({ path: 'p', skills: [] })
-    // Undone back to the start, nothing is the person's change; the outside instruction stays the file's.
-    expect(checkArgs(undo(d))).toEqual({ path: 'p' })
+  // ADR-0525: the shell projects a viewless draft's read onto the first stored item of each list — one shape per list.
+  it('entryArgs keeps one item shape per list: {path, backend} in tagged lists (null included), {path} in the others, folders as strings', () => {
+    expect(entryArgs(lists({ hooks: [e('team/h', 'claude')], instructions: [e('team/a.md'), e('team/b.md', 'codex')] }))).toEqual({
+      presets: [{ path: 'team/inner.yaml' }],
+      instructions: [
+        { path: 'team/a.md', backend: null },
+        { path: 'team/b.md', backend: 'codex' },
+      ],
+      skills: [{ path: 'team/review', backend: 'codex' }],
+      hooks: [{ path: 'team/h', backend: 'claude' }],
+      settings: [{ path: 'team/s.yaml' }],
+      folders: ['D:/docs'],
+    })
   })
 
-  // ADR-0523 d1: a save answer that carries a newer list the save left out does not make that list look changed for the next save.
-  it('a save answer with a newer omitted list, while another edit is pending, leaves that list out of the next save', () => {
-    let d = createDraft('p', lists())
-    d = applyEdit(d, { type: 'remove', section: 'skills', index: 0 })
-    const sentId = currentId(d)
-    const sent = checkArgs(d)
-    d = applyEdit(d, { type: 'remove', section: 'settings', index: 0 })
-    d = markSaved(d, sentId, sent)
-    d = loaded(d, 'p', lists({ skills: [], instructions: [e('team/llm.md')] }))
-    expect(checkArgs(d)).toEqual({ path: 'p', settings: [] })
+  it('listsFromWire reads back what entryArgs wrote', () => {
+    const start = lists({ hooks: [e('team/h', 'claude')] })
+    expect(listsFromWire(entryArgs(start))).toEqual(start)
+    expect(listsFromWire({})).toEqual({ presets: [], instructions: [], skills: [], hooks: [], settings: [], folders: [] })
   })
 
-  // A save whose snapshot an edit after an undo cut off: the sent lists are on disk, so the base takes them.
-  it('a save of a snapshot no longer in the history measures the next edits from the lists it sent', () => {
-    let d = createDraft('p', lists())
-    d = applyEdit(d, { type: 'remove', section: 'skills', index: 0 })
-    const sentId = currentId(d)
-    const sent = checkArgs(d)
-    d = applyEdit(undo(d), { type: 'remove', section: 'settings', index: 0 })
-    d = markSaved(d, sentId, sent)
-    expect(d.savedId).toBeNull()
-    // The undo of the skills removal is a change against the file now, so it is sent.
-    expect(checkArgs(d)).toEqual({ path: 'p', skills: [{ path: 'team/review', backend: 'codex' }], settings: [] })
-  })
-
-  it('bound replaces the generation every time (null unbinds); loaded keeps it, also when a clean draft starts afresh', () => {
-    const g = (n: number) => n as unknown as bigint
-    const d = bound(createDraft('p', lists()), g(3))
-    expect(d.generation).toBe(3)
-    expect(bound(d, g(3))).toBe(d)
-    const moved = bound(d, g(4))
-    expect(moved.generation).toBe(4)
-    expect(saveArgs(moved, moved.generation!).root_generation).toBe(4)
-    expect(bound(moved, null).generation).toBeNull()
-    const edited = applyEdit(moved, { type: 'remove', section: 'presets', index: 0 })
-    expect(loaded(edited, 'p', lists({ hooks: [e('team/h')] })).generation).toBe(4)
-    const fresh = loaded(moved, 'p', lists({ hooks: [e('team/h')] }))
-    expect(fresh.instance).not.toBe(moved.instance)
-    expect(fresh.generation).toBe(4)
-    expect(loaded(null, 'p', lists()).generation).toBeNull()
-  })
-
-  it('markSaved makes that snapshot the file; applyPathMap rewrites the file too', () => {
-    let d = applyEdit(createDraft('p', lists()), { type: 'remove', section: 'presets', index: 0 })
-    d = markSaved(d, currentId(d), checkArgs(d))
-    expect(d.file).toEqual(currentLists(d))
-    d = applyEdit(d, { type: 'applyPathMap', map: { 'team/a.md': 'team/z.md' } })
-    expect(d.file.instructions.map(x => x.path)).toEqual(['team/z.md', 'team/b.md'])
-    expect(isDirty(d)).toBe(false)
-  })
-
-  // ADR-0503 d5: the fields of a settings row ride the draft for the agent target's dim; they are no edit and never sent.
-  it("a settings row keeps preset.get's field names; they are left out of the save and of the comparison with the file", () => {
-    const read = {
+  // ADR-0503 d5: the fields of a settings row ride the read for the agent target's dim; they are no edit and never sent.
+  it("a settings row keeps preset.get's field names, and they are left out of the wire shape", () => {
+    const got = listsOf({
       presets: [],
       instructions: [{ path: 'team/a.md', line: 3, fields: null }],
       skills: [],
@@ -269,27 +224,79 @@ describe('presetDraft — the in-memory draft with undo and the saved marker', (
         { path: 'team/gone.yaml', line: 5, fields: null },
       ],
       folders: [],
-    }
-    const got = listsOf(read)
+    })
     expect(got.settings).toStrictEqual([{ path: 'team/s.yaml', backend: null, fields: ['claude'] }, { path: 'team/gone.yaml', backend: null }])
     expect(got.instructions).toStrictEqual([{ path: 'team/a.md', backend: null }])
     expect(entryArgs(got).settings).toStrictEqual([{ path: 'team/s.yaml' }, { path: 'team/gone.yaml' }])
-    const d = createDraft('team/p.yaml', got)
-    const plain = { ...got, settings: [e('team/s.yaml'), e('team/gone.yaml')] }
-    expect(loaded(d, 'team/p.yaml', plain)).toBe(d)
+  })
+})
+
+// The fixtures of the shell's own tests (`src-tauri/src/layout/preset_drafts/tests.rs` — Structural replies), so the two rules stay one.
+describe('presetDraft — mapLists follows the shell\'s rewrite rule (rewrite.rs rewrite_lists)', () => {
+  const row = (from: string, to: string, exact: boolean) => ({ from, to, exact })
+  const skills = (...p: string[]) => lists({ presets: [], instructions: [], skills: p.map(x => e(x)), settings: [], folders: [] })
+  const skillPaths = (l: DraftLists) => l.skills.map(x => x.path)
+
+  it('rows apply in reply order, and exact: false maps what lies under by whole names', () => {
+    const out = mapLists(
+      skills('lib/a/one', 'lib/a/two/x', 'lib/ab', 'lib/z'),
+      [row('lib/a', 'lib/b', false), row('lib/b/one', 'lib/c', true), row('lib/z', 'lib/y', true)],
+      [],
+    )
+    expect(skillPaths(out)).toEqual(['lib/c', 'lib/b/two/x', 'lib/ab', 'lib/y'])
   })
 
-  it('entryArgs sends a tag only for instructions, skills and hooks, and folders as plain paths', () => {
-    expect(entryArgs(lists({ hooks: [e('team/h', 'claude')] }))).toEqual({
-      presets: [{ path: 'team/inner.yaml' }],
-      instructions: [
-        { path: 'team/a.md', backend: null },
-        { path: 'team/b.md', backend: null },
-      ],
-      skills: [{ path: 'team/review', backend: 'codex' }],
-      hooks: [{ path: 'team/h', backend: 'claude' }],
-      settings: [{ path: 'team/s.yaml' }],
-      folders: ['D:/docs'],
+  it('an exact row maps only the path itself', () => {
+    expect(skillPaths(mapLists(skills('lib/a', 'lib/a/inner'), [row('lib/a', 'lib/b', true)], []))).toEqual(['lib/b', 'lib/a/inner'])
+  })
+
+  it('folder strings are left alone', () => {
+    const start = lists({ skills: [e('lib/a/s')], folders: [e('lib/a'), e('lib/a/x')] })
+    const out = mapLists(start, [row('lib/a', 'lib/b', false)], ['lib/a'])
+    expect(out.folders).toEqual([e('lib/a'), e('lib/a/x')])
+  })
+
+  it('two same paths in a rewritten list keep the first place', () => {
+    expect(skillPaths(mapLists(skills('lib/new', 'lib/x', 'lib/old'), [row('lib/old', 'lib/new', true)], []))).toEqual(['lib/new', 'lib/x'])
+  })
+
+  it('a list the rewrite does not touch keeps its duplicates', () => {
+    const start = lists({ skills: [e('lib/s'), e('lib/s')], presets: [e('lib/old')] })
+    const out = mapLists(start, [row('lib/old', 'lib/new', true)], [])
+    expect(skillPaths(out)).toEqual(['lib/s', 'lib/s'])
+    expect(out.presets).toEqual([e('lib/new')])
+  })
+
+  it('items equal to or under a removed path go', () => {
+    expect(skillPaths(mapLists(skills('lib/gone', 'lib/gone/inner', 'lib/gone2', 'lib/kept'), [], ['lib/gone']))).toEqual(['lib/gone2', 'lib/kept'])
+  })
+
+  it('a removed item is judged on the path it had, before the rows map it', () => {
+    expect(skillPaths(mapLists(skills('lib/a/s', 'lib/b/t'), [row('lib/b', 'lib/a', false)], ['lib/a']))).toEqual(['lib/a/t'])
+  })
+
+  it('paths compare by the daemon\'s path identity (case folded); a tag stays with its row', () => {
+    const start = lists({ presets: [], instructions: [], settings: [], folders: [], skills: [e('LIB/A/one', 'codex'), e('lib/b')] })
+    const out = mapLists(start, [row('lib/a', 'lib/b', false)], [])
+    expect(out.skills).toEqual([e('lib/b/one', 'codex'), e('lib/b')])
+    expect(skillPaths(mapLists(skills('Lib/X', 'lib/y'), [row('lib/x', 'lib/y', true)], []))).toEqual(['lib/y'])
+  })
+
+  it('nothing to change answers the same lists', () => {
+    const start = skills('lib/a')
+    expect(mapLists(start, [row('lib/z', 'lib/y', false)], ['lib/q'])).toBe(start)
+  })
+
+  it('applyMap rewrites every snapshot of the history, so an undo never writes an old path back, and follows a moved key', () => {
+    let v = loadedView(lists({ instructions: [e('team/a.md'), e('team/b.md')] }))
+    v = applyEdit(v, { type: 'remove', section: 'settings', index: 0 })
+    v = applyMap(v, {
+      mapping: [row('team/a.md', 'team/z.md', true)],
+      removed: [],
+      moved: [{ from: 'P', to: 'q' }],
     })
+    expect(v.path).toBe('q')
+    expect(paths(v, 'instructions')).toEqual(['team/z.md', 'team/b.md'])
+    expect(paths(undo(v), 'instructions')).toEqual(['team/z.md', 'team/b.md'])
   })
 })

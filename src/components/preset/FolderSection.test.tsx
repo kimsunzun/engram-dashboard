@@ -1,3 +1,4 @@
+import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -72,6 +73,7 @@ function typeAndSubmit(path: string) {
 }
 
 beforeEach(() => {
+  installFakeDraftShell()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   daemon.busCommand.mockReset()
   os.pickFolder.mockReset()
@@ -81,6 +83,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  removeFakeDraftShell()
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -318,6 +321,7 @@ describe('FolderSection in PresetEditor', () => {
       if (name === 'preset.get') return VIEW
       if (name === 'preset.check') return { save_refuses: false, folders: [], conflicts: [], problems: [] }
       if (name === 'preset.previewFolder') return accepted((args as { folder: string }).folder.toUpperCase())
+      if (name === 'library.status') return { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 1 }
       throw new Error(`unexpected ${name}`)
     })
   })

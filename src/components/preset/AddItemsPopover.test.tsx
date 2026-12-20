@@ -21,6 +21,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 import { BusCommandError } from '../../api/agentClient'
+import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import type { LibraryListOk, LibraryRelinkOk, PresetGetOk } from '../../api/busTypes'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import { installKeybindings } from '../../commands/keybindings'
@@ -34,7 +35,7 @@ import {
 import { RelinkButton, RESULT_CLEAR_MS, usePresetAdding } from './AddItemsPopover'
 import EditorSection from './EditorSection'
 import PresetEditor, { type SelectedRow } from './PresetEditor'
-import { applyEdit, createDraft, currentLists, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
+import { applyEdit, emptyView, entryArgs, shownLists, takeEntry, type DraftEdit, type DraftLists, type EntrySection } from './presetDraft'
 import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
 
 // The virtual window draws the rows that fit the scroll box's height; jsdom lays nothing out.
@@ -59,14 +60,27 @@ function searchRow(path: string, kind: SearchRow['kind'] = 'Skill', description 
 }
 
 const slotMenu = vi.fn()
+let drafts: FakeDraftShell
 
 /** The editor-side state the hook is wired into: a draft, the section headers, a [Relink] per row, and the layer. */
 let shown: DraftLists = lists()
 function Harness({ start, selected = null, readOnly = false }: { start: DraftLists; selected?: SelectedRow | null; readOnly?: boolean }) {
   const rootRef = useRef<HTMLDivElement>(null)
-  const [draft, setDraft] = useState(() => createDraft(ROOT, start))
+  const [draft, setDraft] = useState(() =>
+    takeEntry(emptyView(ROOT), {
+      daemon_id: 'd',
+      path: ROOT,
+      rev: 1,
+      current: entryArgs(start),
+      baseline: entryArgs(start),
+      base_rev: 'r1',
+      dirty: false,
+      saving: false,
+      baseline_unknown: false,
+    }),
+  )
   const dispatch = useCallback((edit: DraftEdit) => setDraft(d => applyEdit(d, edit)), [])
-  const now = currentLists(draft)
+  const now = shownLists(draft)!
   shown = now
   const adding = usePresetAdding({ rootRef, presetPath: ROOT, lists: now, selected, readOnly, dispatch })
   return (
@@ -160,7 +174,8 @@ beforeEach(() => {
   listRows = []
   answers.clear()
   slotMenu.mockClear()
-  answers.set('library.status', { root_generation: 7 })
+  answers.set('library.status', { root_generation: 7, daemon_id: 'd' })
+  drafts = installFakeDraftShell()
   answers.set('library.refresh', { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] })
   shell.invoke.mockReset()
   shell.invoke.mockImplementation(async cmd => {
@@ -182,6 +197,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  removeFakeDraftShell()
   clearLibraryQueriesForTest()
   vi.useRealTimers()
 })
@@ -383,7 +399,7 @@ describe('[Relink] — replace a not-found item', () => {
     stopped: null,
   }
 
-  it('re-reads the old folder, opens "Replace <name> with…" pre-filled with the old name; a pick relinks and rewrites the draft', async () => {
+  it('re-reads the old folder, opens "Replace <name> with…" pre-filled with the old name; a pick relinks and the drafts follow it', async () => {
     answers.set('library.relink', relinked)
     listRows = [searchRow('team/new/rules.md', 'Instruction')]
     await mount({ start: lists({ instructions: [entry('team/old/rules.md'), entry('team/z.md')] }) })
@@ -400,8 +416,11 @@ describe('[Relink] — replace a not-found item', () => {
     expect(calls('library.relink')).toEqual([{ from: 'team/old/rules.md', to: 'team/new/rules.md', root_generation: 7 }])
     expect(screen.queryByRole('dialog')).toBeNull()
     // Back on the relinked row, which outlives its [Relink].
-    expect(document.activeElement).toBe(screen.getByRole('listitem', { name: 'team/new/rules.md' }))
-    expect(shown.instructions.map(e => e.path)).toEqual(['team/new/rules.md', 'team/z.md'])
+    expect(document.activeElement).toBe(screen.getByRole('listitem', { name: 'team/old/rules.md' }))
+    // ADR-0525 decision 3: every draft of the daemon follows the reply's pairs (exact) through the shell, before the line shows.
+    expect(drafts.callsOf('draft_apply_map')).toEqual([
+      { daemonId: 'd', mapping: [{ from: 'team/old/rules.md', to: 'team/new/rules.md', exact: true }], removed: [], written: [ROOT], trashed: [] },
+    ])
     expect(screen.getByRole('status').textContent).toBe('Relinked · found and relinked 2 more')
   })
 
@@ -497,6 +516,7 @@ describe('[Relink] — replace a not-found item', () => {
     fireEvent.click(option('rules.md'))
     await advance()
     expect(shown.instructions.map(e => e.path)).toEqual(['team/old/rules.md'])
+    expect(drafts.callsOf('draft_apply_map')).toEqual([])
     expect(screen.getByRole('status').textContent).toBe('Not relinked: it is of another kind')
   })
 

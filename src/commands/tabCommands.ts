@@ -13,11 +13,12 @@ import type {
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
+import { closeAsking } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
 import { matchDeclaredSpelling } from './enumArg'
 import { CommandFailure, register } from './registry'
-import { readWindowLabelFromHash, useViewStore } from '../store/viewStore'
+import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 
 // Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `layout/commands.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
@@ -207,12 +208,17 @@ register({
     if (ifEmpty && (args?.window === undefined || args.window === null)) {
       throw new Error('[window.close] if_empty requires window (the window_id of that window)')
     }
-    return tagShellRejection(
-      'window.close',
-      useViewStore
-        .getState()
-        .controlWindow(resolveWindow('window.close', args), 'close', ifEmpty, context?.human ? 'user' : 'command'),
-    ).then(o => ({ outcome: o.close === null ? null : CLOSE_OUTCOME[o.close] }))
+    const target = resolveWindow('window.close', args)
+    const close = () =>
+      tagShellRejection(
+        'window.close',
+        useViewStore.getState().controlWindow(target, 'close', ifEmpty, context?.human ? 'user' : 'command'),
+      ).then(o => ({ outcome: o.close === null ? null : CLOSE_OUTCOME[o.close] }))
+    // ADR-0338 decision 10: a person closing this pop-out (its title-bar ✕) is asked about its dirty preset drafts first; main's ✕
+    //   only hides, and other callers close without asking.
+    const own = readWindowLabelFromHash()
+    const asking = context?.human && !ifEmpty && target === own && own !== MAIN_WINDOW_LABEL
+    return asking ? Promise.resolve(closeAsking('window', close)).then(done => done ?? { outcome: null }) : close()
   },
 })
 

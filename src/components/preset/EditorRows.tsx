@@ -9,7 +9,7 @@ import type { LucideIcon } from 'lucide-react'
 
 import type { PresetGetOk, ProblemRow, ReasonRow } from '../../api/busTypes'
 import { t } from '../../i18n'
-import { lastPart } from '../../lib/libraryPath'
+import { lastPart, presetName } from '../../lib/libraryPath'
 import { displayOsPath } from '../../lib/osPath'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { usePresetGet } from '../../slots/library/libraryQueries'
@@ -36,9 +36,7 @@ export const SECTION_ICONS: Record<DraftSection, LucideIcon> = {
   folders: kindIcon('Folder'),
 }
 
-export function presetName(path: string): string {
-  return lastPart(path).replace(/\.ya?ml$/i, '')
-}
+export { presetName }
 
 export function keyOf(section: DraftSection, chain: readonly string[], path: string): string {
   return rowKey(chain, section === 'folders' ? folderItem(path) : path)

@@ -1,3 +1,4 @@
+import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { Tree } from 'react-arborist'
@@ -123,6 +124,11 @@ function dragOnto(source: HTMLElement, target: HTMLElement): boolean {
 }
 
 beforeEach(() => {
+  // ADR-0525: the shell saves — the fake sends the lists that differ from the baseline as the daemon's preset.save.
+  installFakeDraftShell().save = async (path, fields) => {
+    await daemon.busCommand('preset.save', { path, ...fields })
+    return 'saved'
+  }
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   __resetRegistryForTest()
   Element.prototype.scrollIntoView = vi.fn()
@@ -134,6 +140,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  removeFakeDraftShell()
   cleanup()
   clearLibraryQueriesForTest()
   vi.useRealTimers()

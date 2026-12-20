@@ -4,6 +4,7 @@
 
 import { BusCommandError } from '../../../api/agentClient'
 import { agentClient } from '../../../api/clientFactory'
+import { followReply, moveReplyMap } from '../../../components/preset/draftReplies'
 import { firstFreeNumber, numberedName, parentFolder, type NewItemKind } from './listRows'
 
 /** How many numbered names past the first free one a create tries when the daemon keeps answering `name-exists`. */
@@ -43,9 +44,13 @@ function isNameExists(e: BusCommandError): boolean {
   return e.args?.code === 'name-exists'
 }
 
-/** Renames the item at `path` to `name` and resolves its new path; `generation` as `createNewItem`'s — the one it was made under. */
-export async function renameItem(path: string, name: string, generation: bigint): Promise<string> {
-  await agentClient.busCommand('library.rename', { path, name, root_generation: generation })
+/**
+ * Renames the item at `path` to `name` and resolves its new path; `generation` as `createNewItem`'s — the one it was made under. The
+ * drafts of daemon `daemonId` (`null` = not known yet) follow the reply before it resolves (ADR-0525 decision 3).
+ */
+export async function renameItem(path: string, name: string, generation: bigint, daemonId: string | null): Promise<string> {
+  const answer = await agentClient.busCommand('library.rename', { path, name, root_generation: generation })
+  await followReply(daemonId, () => moveReplyMap(answer))
   const parent = parentFolder(path)
   return parent === null ? name : `${parent}/${name}`
 }

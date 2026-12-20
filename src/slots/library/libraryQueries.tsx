@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider, useQueries, useQuery, type UseQueryRe
 
 import { agentClient } from '../../api/clientFactory'
 import type { BusCommands } from '../../api/agentClient'
+import { rereadDrafts } from '../../components/preset/draftSummary'
 import type {
   AgentLaunchBlocksOk,
   AgentPresetsOk,
@@ -26,7 +27,6 @@ import type {
   PresetCheckOk,
   PresetGetOk,
   PresetPreviewFolderOk,
-  PresetSaveOk,
   SkillMemberRow,
 } from '../../api/busTypes'
 
@@ -116,15 +116,8 @@ export function useLibraryRead(path: string | null): LibraryQuery<LibraryReadOk>
   return useBus(['read', path], 'library.read', { path: path ?? '', text: true }, path !== null)
 }
 
-/** Counts `preset.get` starts and committed views together — orders a read against the last save of its preset. */
-let presetClock = 0
-/** By preset path: the clock when its committed view was last put (`putPresetView`). */
-const committedAt = new Map<string, number>()
-
 /**
- * `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch. A read
- * that started before the preset's last committed view was put answers that view instead of its own older one — the committed
- * view must not be replaced by a read that may predate the save.
+ * `preset.get {path}` — a preset's lists with their state, its problems and how many agents attach it; `null` = no fetch.
  */
 export function usePresetGet(path: string | null): DatedQuery<PresetGetOk> {
   return dated(useQuery({ queryKey: presetKey(path), queryFn: () => readPreset(path ?? ''), enabled: path !== null }))
@@ -134,11 +127,18 @@ function presetKey(path: string | null): unknown[] {
   return [ROOT, 'preset', path]
 }
 
-async function readPreset(path: string): Promise<PresetGetOk> {
-  const started = ++presetClock
-  const answer = await agentClient.busCommand('preset.get', { path })
-  const committed = (committedAt.get(path) ?? 0) > started ? libraryQueryClient.getQueryData<PresetGetOk>(presetKey(path)) : undefined
-  return committed ?? answer
+/** Told when a `preset.get` of a path starts — the preset editor hands each answer to the shell with what it held at that start. */
+const presetReadStarts = new Set<(path: string) => void>()
+
+/** Calls `listener` with the path of each `preset.get` this cache starts; answers the release. */
+export function onPresetReadStart(listener: (path: string) => void): () => void {
+  presetReadStarts.add(listener)
+  return () => presetReadStarts.delete(listener)
+}
+
+function readPreset(path: string): Promise<PresetGetOk> {
+  for (const listener of presetReadStarts) listener(path)
+  return agentClient.busCommand('preset.get', { path })
 }
 
 /**
@@ -188,15 +188,6 @@ export function fetchPresetPreviewFolder(folder: string): Promise<PresetPreviewF
     queryKey: [ROOT, 'previewFolder', folder],
     queryFn: () => agentClient.busCommand('preset.previewFolder', { folder }),
   })
-}
-
-/**
- * Puts a preset view newer than any read in flight where `usePresetGet` reads it, without a fetch — an edit's answer (the preset as
- * committed), or the read the editor sends after a new root generation.
- */
-export function putPresetView(answer: PresetSaveOk): void {
-  committedAt.set(answer.path, ++presetClock)
-  libraryQueryClient.setQueryData<PresetGetOk>([ROOT, 'preset', answer.path], answer)
 }
 
 /**
@@ -308,12 +299,24 @@ export function useLibrarySkillMember(skillFolder: string | null, path: string |
   )
 }
 
-/** Marks every library read stale and re-fetches the ones a screen shows; a read already in flight gets one more read after it. */
+/**
+ * Marks every library read stale and re-fetches the ones a screen shows; a read already in flight gets one more read after it. The
+ * unsaved drafts the screens mark are read again with them (`draftSummary`).
+ */
 export function invalidateLibrary(): Promise<void> {
+  rereadDrafts()
   for (const query of libraryQueryClient.getQueryCache().findAll({ queryKey: [ROOT] })) {
     if (query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
   }
   return libraryQueryClient.invalidateQueries({ queryKey: [ROOT] }, { cancelRefetch: false })
+}
+
+/** Re-reads one preset's `preset.get` (a revert, a draft opened again); a read already in flight gets one more after it. */
+export function rereadPreset(path: string): Promise<void> {
+  const key = presetKey(path)
+  const query = libraryQueryClient.getQueryCache().find({ queryKey: key, exact: true })
+  if (query !== undefined && query.state.fetchStatus !== 'idle') followUps.add(query.queryHash)
+  return libraryQueryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false })
 }
 
 /** Re-reads one agent's `agent.presets` and `agent.launchBlocks` after an edit of it; a read already in flight gets one more after it. */
@@ -329,7 +332,6 @@ export function refreshAgentPresets(agentId: string): Promise<void> {
 /** Tests only: drop every cached read. */
 export function clearLibraryQueriesForTest(): void {
   followUps.clear()
-  committedAt.clear()
   agentCommittedAt.clear()
   libraryQueryClient.clear()
 }

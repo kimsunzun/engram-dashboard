@@ -1,3 +1,4 @@
+import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -92,6 +93,11 @@ const menuRows = () =>
   [...document.querySelectorAll('[data-tag-menu-item]')].map(r => `${r.getAttribute('aria-checked') === 'true' ? '✓' : ''}${(r.textContent ?? '').replace('✓', '').trim()}`)
 
 beforeEach(() => {
+  // ADR-0525: the shell saves — the fake sends the lists that differ from the baseline as the daemon's preset.save.
+  installFakeDraftShell().save = async (path, fields) => {
+    await daemon.busCommand('preset.save', { path, ...fields })
+    return 'saved'
+  }
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   __resetRegistryForTest()
   Element.prototype.scrollIntoView = vi.fn()
@@ -105,6 +111,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  removeFakeDraftShell()
   cleanup()
   clearLibraryQueriesForTest()
   vi.useRealTimers()

@@ -2,7 +2,8 @@
 //   kind where each pick goes into the draft, several per opening, after the insertion point (the last pressed row of the
 //   section, R46; else at the end); "⇐" adds the selection of the library slot touched last other than the editor's own (R24);
 //   a not-found row's [Relink] opens the same popover headed "Replace <name> with…" (SD41), pre-filled with the old name, and a
-//   pick runs `library.relink` — applied to the library at once, no draft — then rewrites this draft's rows by the reply's pairs.
+//   pick runs `library.relink` — applied to the library at once, no draft — and every draft of the daemon, this one included, follows
+//   the reply's pairs through the shell (`followReply`).
 // Already added rows show dimmed with "Already added" and a preset cannot pick itself. Deeper cycles and conflicts are not
 //   dimmed here: the draft's `preset.check` shows them once added.
 // The popover is placed by `FloatingLayer` (ADR-0493) and closes on a press outside it, Esc in its field or a relink pick; the
@@ -34,6 +35,7 @@ import type { Rect } from '../ui/floatingPlacement'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AddSelected } from './EditorSection'
 import type { SelectedRow } from './PresetEditor'
+import { followReply, relinkReplyMap } from './draftReplies'
 import type { DraftEdit, DraftLists, DraftSection, EntrySection } from './presetDraft'
 import SearchList, { type SearchRow } from './SearchList'
 
@@ -287,14 +289,21 @@ export interface AgentAttach {
   relink: (from: string, to: string, generation: Promise<Generation>) => Promise<LibraryRelinkOk>
 }
 
-/** The mounts as read when a relink popover opened: their `root_generation`, or why they could not be read. */
-export type Generation = { ok: true; generation: LibraryStatusOk['root_generation'] } | { ok: false; error: unknown }
+/** The mounts as read when a relink popover opened: their `root_generation` and the daemon's id, or why they could not be read. */
+export type Generation =
+  | { ok: true; generation: LibraryStatusOk['root_generation']; daemonId: LibraryStatusOk['daemon_id'] }
+  | { ok: false; error: unknown }
 
-/** `library.relink` under the mounts read when the popover opened; rejects with that read's failure or the relink's refusal. */
+/**
+ * `library.relink` under the mounts read when the popover opened; rejects with that read's failure or the relink's refusal. The
+ * shell's drafts of that daemon follow the reply before it resolves (ADR-0525 decision 3 — `followReply`), the open editor's included.
+ */
 export async function sendRelink(from: string, to: string, generation: Promise<Generation>): Promise<LibraryRelinkOk> {
   const mounts = await generation
   if (!mounts.ok) throw mounts.error
-  return agentClient.busCommand('library.relink', { from, to, root_generation: mounts.generation })
+  const answer = await agentClient.busCommand('library.relink', { from, to, root_generation: mounts.generation })
+  await followReply(mounts.daemonId, () => relinkReplyMap(answer))
+  return answer
 }
 
 export type PresetAddingInput = {
@@ -520,7 +529,7 @@ export function usePresetAdding({
     setResult(null)
     // The mounts as they are now: a relink picked after one of them moved is refused (`root-generation-stale`), as the list's New.
     const generation: Promise<Generation> = agentClient.busCommand('library.status', {}).then(
-      status => ({ ok: true, generation: status.root_generation }),
+      status => ({ ok: true, generation: status.root_generation, daemonId: status.daemon_id }),
       (error: unknown) => ({ ok: false, error }),
     )
     // The relinked row keeps its element (rows are keyed by place), while its [Relink] goes once the item is found.
@@ -549,12 +558,7 @@ export function usePresetAdding({
     try {
       // An agent's relink is queued now, before its mounts are known — an edit pressed after the pick waits for it.
       const answer = agent !== undefined ? await agent.relink(from, to, generation) : await sendRelink(from, to, generation)
-      if (answer.fixed.length > 0) {
-        if (agent === undefined) {
-          dispatch({ type: 'applyPathMap', map: Object.fromEntries(answer.fixed.map(pair => [pair.from, pair.to])) })
-        }
-        onRelinked?.(new Map(answer.fixed.map(pair => [pair.from, pair.to])))
-      }
+      if (answer.fixed.length > 0) onRelinked?.(new Map(answer.fixed.map(pair => [pair.from, pair.to])))
       const parts = [answer.more > 0 ? t('presetEditorC.relinkedMore', { n: String(answer.more) }) : t('presetEditorC.relinked')]
       if (answer.skipped.length === 1) parts.push(t('presetEditorC.relinkSkippedOne'))
       else if (answer.skipped.length > 1) parts.push(t('presetEditorC.relinkSkipped', { n: String(answer.skipped.length) }))

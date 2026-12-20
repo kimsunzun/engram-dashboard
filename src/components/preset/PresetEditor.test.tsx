@@ -10,6 +10,7 @@ vi.mock('../../api/clientFactory', () => ({
 }))
 
 import { BusCommandError } from '../../api/agentClient'
+import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import type { PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, CommandFailure, register } from '../../commands/registry'
@@ -100,8 +101,11 @@ async function mount(props: Partial<PresetEditorProps> = {}) {
     </LibraryQueryProvider>,
   )
   await advance()
+  await advance()
   return rendered
 }
+
+let shell: FakeDraftShell
 
 const row = (name: string) => screen.getByRole('listitem', { name })
 const unsaved = () => screen.queryByLabelText('Unsaved changes')
@@ -109,6 +113,9 @@ const saveButton = () => screen.getByRole('button', { name: 'Save' }) as HTMLBut
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  shell = installFakeDraftShell()
+  // ADR-0525: the shell saves — the fake sends the lists that differ from the baseline as the daemon's preset.save.
+  shell.save = async (path, fields) => ((await daemon.busCommand('preset.save', { path, ...fields })) as { rev?: string }).rev ?? 'saved'
   __resetRegistryForTest()
   Element.prototype.scrollIntoView = vi.fn()
   daemon.answers.clear()
@@ -129,6 +136,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  removeFakeDraftShell()
   clearLibraryQueriesForTest()
   vi.useRealTimers()
 })
@@ -210,16 +218,17 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     expect(calls('preset.save')).toEqual([])
   })
 
-  it('Save writes the draft under the root generation it was read in; the ● clears, and an undo past the save brings it back', async () => {
+  it('Save asks the shell, which saves only the list that changed; the ● clears, and an undo past the save brings it back', async () => {
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     fireEvent.click(saveButton())
     await advance()
+    expect(shell.callsOf('draft_save')).toEqual([{ daemonId: 'd', path: ROOT }])
     expect(calls('preset.save')).toEqual([
       [
         'preset.save',
-        // ADR-0523: only the list that changed.
-        { path: ROOT, skills: [{ path: 'team/zeta', backend: 'codex' }], root_generation: 7 },
+        // ADR-0523: only the list that changed; ADR-0525 decision 2: no root generation.
+        { path: ROOT, skills: [{ path: 'team/zeta', backend: 'codex' }] },
       ],
     ])
     expect(unsaved()).toBeNull()
@@ -236,6 +245,7 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     fireEvent.click(saveButton())
     expect(screen.getByRole('status').textContent).toBe('Saving…')
+    await advance()
     fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
     await act(async () => reply(preset(ROOT, { skills: [{ path: 'team/zeta', backend: 'codex', line: 4 }] })))
     await advance()
@@ -243,14 +253,19 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
     expect(screen.queryByRole('listitem', { name: 'rules.md' })).toBeNull()
   })
 
-  it('a failed save keeps the draft and says why under the head', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('a save with no answer keeps the draft and says it may not have completed; a refusal says why', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     answer('preset.save', new Error('connection lost'))
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     fireEvent.click(saveButton())
     await advance()
-    expect(screen.getByRole('alert').textContent).toBe('Last save failed: connection lost')
+    expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure')
+    expect(unsaved()).not.toBeNull()
+    answer('preset.save', new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } }))
+    fireEvent.click(saveButton())
+    await advance()
+    expect(screen.getByRole('alert').textContent).toBe('Last save failed: the preset is no longer there (moved, renamed or deleted)')
     expect(unsaved()).not.toBeNull()
   })
 
@@ -390,8 +405,7 @@ describe('PresetEditor — rows: nested presets, selection and the card slot', (
     await mount()
     fireEvent.click(row('inner.yaml'))
     await advance()
-    // The second read of the preset is the one sent after library.status answered (the root generation pairs with it).
-    expect(calls('preset.get').map(([, a]) => (a as { path: string }).path)).toEqual([ROOT, ROOT, 'team/inner.yaml'])
+    expect(calls('preset.get').map(([, a]) => (a as { path: string }).path)).toEqual([ROOT, 'team/inner.yaml'])
     const nested = screen.getByRole('list', { name: 'inner' })
     expect(within(nested).getAllByRole('listitem').map(li => li.getAttribute('aria-label'))).toEqual(['deep.yaml', 'x.md'])
     expect(within(nested).queryByRole('button', { name: /Remove/ })).toBeNull()
@@ -471,31 +485,22 @@ describe('PresetEditor — review round 1', () => {
     expect(args.instructions).toEqual([])
   })
 
-  it('after an outside change under unsaved edits, undoing back to the old saved lists still shows ●', async () => {
+  // ADR-0525: an unsaved draft keeps its lists and baseline over an outside change (the hint shows); back at the baseline it is clean,
+  //   and the next read brings the outside change in.
+  it('an outside change under unsaved edits shows the hint; undone back to the baseline, the next read brings the change in', async () => {
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    await outside({ ...ROOT_VIEW, hooks: [] })
-    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
-    expect(row('alpha')).toBeTruthy()
-    expect(unsaved()).not.toBeNull()
-  })
-
-  it('a save reply that arrives after the draft was started afresh marks nothing in the new draft and keeps its unsaved edit', async () => {
-    let reply: (v: unknown) => void = () => {}
-    answer('preset.save', () => new Promise(resolve => (reply = resolve)))
-    await mount()
-    await removeAlphaAndSave()
-    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
-    expect(unsaved()).toBeNull()
-    // The file changed outside while the draft was clean: a fresh draft.
-    await outside({ ...ROOT_VIEW, hooks: [] })
-    fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
-    await act(async () =>
-      reply(savedAs({ ...ROOT_VIEW, skills: [{ path: 'team/zeta', backend: 'codex' }] } as unknown as Parameters<typeof savedAs>[0])),
-    )
     await advance()
-    expect(unsaved()).not.toBeNull()
-    expect(screen.queryByRole('listitem', { name: 'rules.md' })).toBeNull()
+    await outside({ ...ROOT_VIEW, rev: 'r2', hooks: [] })
+    expect(screen.getByText('Original changed meanwhile — saving writes these lists over it')).toBeTruthy()
+    expect(row('hooky')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
+    await advance()
+    expect(row('alpha')).toBeTruthy()
+    expect(unsaved()).toBeNull()
+    await outside({ ...ROOT_VIEW, rev: 'r2', hooks: [] })
+    expect(screen.queryByRole('listitem', { name: 'hooky' })).toBeNull()
+    expect(unsaved()).toBeNull()
   })
 
   it('a preset.get started before a save cannot publish its older lists over the committed view', async () => {
@@ -659,147 +664,6 @@ describe('PresetEditor — the missing row', () => {
   })
 })
 
-describe('PresetEditor — review round 2: the root generation', () => {
-  const STATUS = { daemon_id: 'd', mounts: [], config: '', suggested_new: '' }
-  const stale = () => new BusCommandError({ code: 'CONFLICT', message: 'stale', args: { code: 'root-generation-stale' } })
-  const generationSent = (n: number) => (calls('preset.save')[n][1] as { root_generation: number }).root_generation
-  const dialog = () => screen.queryByRole('alertdialog')
-  const changeGeneration = async (generation: number) => {
-    answer('library.status', { ...STATUS, root_generation: generation })
-    await act(async () => {
-      void invalidateLibrary()
-    })
-    await advance()
-  }
-
-  it('Save stays off until a read sent after the library.status answer binds a generation, and saves under it', async () => {
-    let status: (v: unknown) => void = () => {}
-    answer('library.status', () => new Promise(resolve => (status = resolve)))
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    expect(unsaved()).not.toBeNull()
-    expect(saveButton().disabled).toBe(true)
-    expect(screen.getByRole('status').textContent).toBe('Waiting for the library to answer…')
-    expect(calls('preset.get')).toHaveLength(1)
-    await act(async () => status({ ...STATUS, root_generation: 9 }))
-    await advance()
-    expect(calls('preset.get')).toHaveLength(2)
-    expect(saveButton().disabled).toBe(false)
-    expect(screen.queryByRole('status')).toBeNull()
-    fireEvent.click(saveButton())
-    await advance()
-    expect(generationSent(0)).toBe(9)
-  })
-
-  it('a new generation unbinds an unsaved draft until the preset is read again, then it saves under the new one with its edits', async () => {
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    const reads: ((v: unknown) => void)[] = []
-    answer(`preset.get ${ROOT}`, () => new Promise(resolve => reads.push(resolve)))
-    await changeGeneration(8)
-    expect(saveButton().disabled).toBe(true)
-    await act(async () => reads.forEach(read => read(ROOT_VIEW)))
-    await advance()
-    expect(saveButton().disabled).toBe(false)
-    expect(screen.queryByRole('listitem', { name: 'alpha' })).toBeNull()
-    fireEvent.click(saveButton())
-    await advance()
-    expect(generationSent(0)).toBe(8)
-    expect(unsaved()).toBeNull()
-  })
-
-  it('a failed paired read is sent again on the next library trigger at the same generation: it binds, Save lights, the line goes', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    let reads = 0
-    answer(`preset.get ${ROOT}`, () => {
-      reads += 1
-      if (reads === 2) throw new Error('flaky')
-      return ROOT_VIEW
-    })
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    expect(saveButton().disabled).toBe(true)
-    expect(screen.getByRole('alert').textContent).toBe('This preset could not be read: flaky')
-    expect(screen.queryByRole('status')).toBeNull()
-    await act(async () => {
-      void invalidateLibrary()
-    })
-    await advance()
-    expect(saveButton().disabled).toBe(false)
-    expect(screen.queryByRole('alert')).toBeNull()
-    fireEvent.click(saveButton())
-    await advance()
-    expect(generationSent(0)).toBe(7)
-    expect(unsaved()).toBeNull()
-  })
-
-  it('a clean draft takes the new generation too, though the preset reads the same', async () => {
-    await mount()
-    await changeGeneration(8)
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    fireEvent.click(saveButton())
-    await advance()
-    expect(generationSent(0)).toBe(8)
-  })
-
-  it('a stale refusal of an unsaved draft asks to save it as it is now; confirming re-reads library.status and saves under that', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    let refuse = true
-    answer('preset.save', (args: Parameters<typeof savedAs>[0]) => {
-      if (refuse) {
-        refuse = false
-        throw stale()
-      }
-      return savedAs(args)
-    })
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    fireEvent.click(saveButton())
-    await advance()
-    expect(within(dialog()!).getByRole('heading').textContent).toBe('Save to team/p.yaml as it is now?')
-    expect(dialog()!.textContent).toContain('The library folders changed since this preset was read.')
-    answer('library.status', { ...STATUS, root_generation: 8 })
-    const statusReads = calls('library.status').length
-    fireEvent.click(screen.getByTestId('preset-save-stale-confirm'))
-    await advance()
-    expect(calls('library.status')).toHaveLength(statusReads + 1)
-    expect(calls('preset.save')).toHaveLength(2)
-    expect(generationSent(0)).toBe(7)
-    expect(generationSent(1)).toBe(8)
-    expect(unsaved()).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('Cancel keeps the draft and the failure line, and sends nothing more', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    answer('preset.save', stale())
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    fireEvent.click(saveButton())
-    await advance()
-    fireEvent.click(screen.getByTestId('preset-save-stale-cancel'))
-    await advance()
-    expect(dialog()).toBeNull()
-    expect(calls('preset.save')).toHaveLength(1)
-    expect(unsaved()).not.toBeNull()
-    expect(screen.getByRole('alert').textContent).toBe('Last save failed: the library folders changed since this preset was read')
-  })
-
-  it('a stale refusal of a draft undone back to the file asks nothing', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    let refuse: (e: unknown) => void = () => {}
-    answer('preset.save', () => new Promise((_, reject) => (refuse = reject)))
-    await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
-    fireEvent.click(saveButton())
-    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
-    expect(unsaved()).toBeNull()
-    await act(async () => refuse(stale()))
-    await advance()
-    expect(dialog()).toBeNull()
-  })
-})
-
 describe('PresetEditor — review round 2: one save at a time', () => {
   it('Save is off and Ctrl+S sends nothing while a save is out; once it answers, the next save goes', async () => {
     const dispose = installKeybindings(undefined, false)
@@ -809,6 +673,7 @@ describe('PresetEditor — review round 2: one save at a time', () => {
       await mount()
       fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
       fireEvent.click(saveButton())
+      await advance()
       fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
       expect(saveButton().disabled).toBe(true)
       row('zeta').focus()
@@ -820,6 +685,7 @@ describe('PresetEditor — review round 2: one save at a time', () => {
       expect(unsaved()).not.toBeNull()
       expect(saveButton().disabled).toBe(false)
       fireEvent.click(saveButton())
+      await advance()
       await act(async () => reply(undefined))
       await advance()
       expect(calls('preset.save')).toHaveLength(2)
@@ -836,42 +702,45 @@ describe('PresetEditor — review round 2: one save at a time', () => {
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove hooky' }))
     fireEvent.click(saveButton())
+    await advance()
     fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
     await act(async () => reply(undefined))
     await advance()
     fireEvent.click(saveButton())
+    await advance()
     await act(async () => reply(undefined))
     await advance()
     expect((calls('preset.save')[0][1] as { hooks?: unknown }).hooks).toEqual([])
     expect((calls('preset.save')[1][1] as { hooks?: unknown }).hooks).toEqual([{ path: 'team/hooky', backend: null }])
   })
 
-  it('a refusal arriving after more edits still shows, and stays until dismissed', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('a failure arriving after more edits still shows, and stays until dismissed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     let refuse: (e: unknown) => void = () => {}
     answer('preset.save', () => new Promise((_, reject) => (refuse = reject)))
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     fireEvent.click(saveButton())
+    await advance()
     fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
     await act(async () => refuse(new Error('connection lost')))
     await advance()
-    expect(screen.getByRole('alert').textContent).toBe('Last save failed: connection lost')
+    expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure')
     fireEvent.click(screen.getByRole('button', { name: 'Remove hooky' }))
-    expect(screen.getByRole('alert').textContent).toBe('Last save failed: connection lost')
+    expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure')
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('the failure line goes with the next successful save', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     answer('preset.save', new Error('connection lost'))
     await mount()
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
     fireEvent.click(saveButton())
     await advance()
-    expect(screen.getByRole('alert').textContent).toBe('Last save failed: connection lost')
+    expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure')
     answer('preset.save', savedAs)
     fireEvent.click(saveButton())
     await advance()
@@ -902,5 +771,155 @@ describe('PresetEditor — folder rows', () => {
     const locked = row('D:\\locked')
     expect(within(locked).getByText('Cannot be read')).toBeTruthy()
     expect(locked.querySelector('[data-row-mark]')!.getAttribute('data-row-mark')).toBe('blocking')
+  })
+})
+
+describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)', () => {
+  const editors = () => screen.getAllByRole('region', { name: 'Preset p' })
+  const rowIn = (editor: HTMLElement, name: string) => within(editor).getByRole('listitem', { name })
+  const writes = () => shell.callsOf('draft_write').map(a => a.current as { instructions: { path: string }[] })
+
+  async function mountTwo() {
+    render(
+      <LibraryQueryProvider>
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+        <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+      </LibraryQueryProvider>,
+    )
+    await advance()
+    await advance()
+  }
+
+  it('opens one view per editor and closes it when the editor goes', async () => {
+    const { unmount } = await mount()
+    expect(shell.callsOf('draft_open')).toEqual([{ daemonId: 'd', path: ROOT }])
+    expect(shell.entry('d', ROOT)!.views).toBe(1)
+    unmount()
+    await advance()
+    expect(shell.callsOf('draft_close')).toEqual([{ daemonId: 'd', path: ROOT }])
+    // A clean draft with no view goes.
+    expect(shell.entry('d', ROOT)).toBeUndefined()
+  })
+
+  it('an edit in one view shows in the other at once and keeps that view\'s selection; a notice not newer is ignored', async () => {
+    await mountTwo()
+    const [a, b] = editors()
+    fireEvent.click(rowIn(b, 'rules.md'))
+    fireEvent.click(within(a).getByRole('button', { name: 'Remove alpha' }))
+    await advance()
+    expect(within(b).queryByRole('listitem', { name: 'alpha' })).toBeNull()
+    expect(within(b).getByLabelText('Unsaved changes')).toBeTruthy()
+    expect(rowIn(b, 'rules.md').hasAttribute('data-selected')).toBe(true)
+    // Undo in the view that only mirrored the edit steps back through what it showed.
+    fireEvent.click(within(b).getByRole('button', { name: 'Undo (Ctrl+Z)' }))
+    await advance()
+    expect(rowIn(a, 'alpha')).toBeTruthy()
+    const stale = shell.entry('d', ROOT)!
+    await act(async () => {
+      shell.emit('preset-draft:updated', {
+        daemon_id: 'd',
+        path: ROOT,
+        rev: 1,
+        current: { ...(stale.current as object), skills: [] },
+        baseline: stale.baseline,
+        base_rev: 'r1',
+        dirty: true,
+        saving: false,
+        baseline_unknown: false,
+        map: null,
+      })
+    })
+    expect(rowIn(a, 'alpha')).toBeTruthy()
+    expect(rowIn(b, 'zeta')).toBeTruthy()
+  })
+
+  it('undo is an ordinary write of the earlier lists, also after a save', async () => {
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
+    await advance()
+    fireEvent.click(saveButton())
+    await advance()
+    expect(unsaved()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
+    await advance()
+    expect(writes().map(w => w.instructions.map(i => i.path))).toEqual([[], ['team/rules.md']])
+    expect(unsaved()).not.toBeNull()
+  })
+
+  it('[Revert] sits before [Save], asks nothing, puts the baseline back and reads the preset again', async () => {
+    await mount()
+    const revert = screen.getByRole('button', { name: 'Revert' }) as HTMLButtonElement
+    expect(revert.disabled).toBe(true)
+    expect(revert.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
+    await advance()
+    expect(revert.disabled).toBe(false)
+    const reads = calls('preset.get').length
+    fireEvent.click(revert)
+    await advance()
+    await advance()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: ROOT }])
+    expect(row('alpha')).toBeTruthy()
+    expect(unsaved()).toBeNull()
+    expect(calls('preset.get').length).toBeGreaterThan(reads)
+  })
+
+  it('a save failure shows only in the view that asked', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    answer('preset.save', new Error('connection lost'))
+    await mountTwo()
+    const [a, b] = editors()
+    fireEvent.click(within(a).getByRole('button', { name: 'Remove alpha' }))
+    await advance()
+    fireEvent.click(within(a).getByRole('button', { name: 'Save' }))
+    await advance()
+    expect(within(a).getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure')
+    expect(within(b).queryByRole('alert')).toBeNull()
+    expect(within(b).getByLabelText('Unsaved changes')).toBeTruthy()
+  })
+
+  it('a structural map rewrites every step of the undo history once per operation, so an undo never writes the old path back', async () => {
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rules.md' }))
+    await advance()
+    const now = shell.entry('d', ROOT)!
+    const notice = {
+      daemon_id: 'd',
+      path: ROOT,
+      rev: now.rev,
+      current: now.current,
+      baseline: now.baseline,
+      base_rev: 'r1',
+      dirty: true,
+      saving: false,
+      baseline_unknown: false,
+      // Folder prefix rows: applied twice they would nest the folder twice.
+      map: { op: 41, mapping: [{ from: 'team', to: 'team/sub', exact: false }], removed: [], moved: [], displaced: [] },
+    }
+    await act(async () => {
+      shell.emit('preset-draft:updated', notice)
+      shell.emit('preset-draft:updated', notice)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo (Ctrl+Z)' }))
+    await advance()
+    expect(writes()[writes().length - 1].instructions).toEqual([{ path: 'team/sub/rules.md', backend: null }])
+  })
+
+  it('a draft the shell no longer holds is opened and read again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await mount()
+    shell.refuseNext('draft_write', 'draft-gone')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
+    await advance()
+    await advance()
+    expect(shell.callsOf('draft_open')).toHaveLength(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a read-only preset has no draft in the shell', async () => {
+    await mount({ readOnly: true })
+    expect(shell.calls).toEqual([])
+    expect(row('rules.md')).toBeTruthy()
   })
 })

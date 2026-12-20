@@ -18,6 +18,7 @@ vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
 }))
 
 import { BusCommandError } from '../../../api/agentClient'
+import { installFakeDraftShell, removeFakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { LIBRARY_COMMANDS } from '../../../commands/keybindings'
 import { __resetRegistryForTest, CommandFailure, getCommand } from '../../../commands/registry'
 import type { LibraryActions } from '../libraryActions'
@@ -155,6 +156,23 @@ afterEach(() => {
 })
 
 describe('LibraryListPane — the folder list (PRD R12)', () => {
+  it('a preset with an unsaved draft carries ● after its name, kept by drafts:changed (SD9)', async () => {
+    const drafts = installFakeDraftShell()
+    try {
+      renderPane()
+      await waitFor(() => expect(rowPaths()).toEqual(['m/skill', 'm/sub', 'm/a.yaml', 'm/b.md']))
+      await waitFor(() => expect(drafts.callsOf('draft_list')).toEqual([{ daemonId: 'd' }]))
+      expect(document.querySelector('[data-library-list-unsaved]')).toBeNull()
+      act(() => drafts.emit('drafts:changed', { daemon_id: 'd', path: 'M/A.yaml', dirty: true, saving: false }))
+      await waitFor(() => expect(rowOf('m/a.yaml').querySelector('[data-library-list-unsaved]')).not.toBeNull())
+      expect(document.querySelectorAll('[data-library-list-unsaved]')).toHaveLength(1)
+      act(() => drafts.emit('drafts:changed', { daemon_id: 'd', path: 'm/a.yaml', dirty: false, saving: false }))
+      await waitFor(() => expect(document.querySelector('[data-library-list-unsaved]')).toBeNull())
+    } finally {
+      removeFakeDraftShell()
+    }
+  })
+
   it("draws the folder's items: folders first, the kind word, references, the description or a dimmed 'No description'", async () => {
     renderPane()
     await waitFor(() => expect(rowPaths()).toEqual(['m/skill', 'm/sub', 'm/a.yaml', 'm/b.md']))

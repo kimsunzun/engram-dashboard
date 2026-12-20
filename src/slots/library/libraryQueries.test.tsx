@@ -12,7 +12,8 @@ import {
   invalidateLibrary,
   LibraryQueryProvider,
   putAgentPresetsView,
-  putPresetView,
+  rereadPreset,
+  onPresetReadStart,
   useAgentPresetsView,
   useLibraryFolders,
   useLibraryList,
@@ -152,7 +153,9 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
     expect(screen.getByTestId('none').getAttribute('data-pending')).toBe('true')
   })
 
-  it('putPresetView puts a preset edit answer where preset.get reads it, without a fetch', async () => {
+  it('onPresetReadStart hears each preset.get as it starts; rereadPreset reads that preset again', async () => {
+    const started: string[] = []
+    const release = onPresetReadStart(path => started.push(path))
     function Get() {
       return <Show name="get" q={usePresetGet('team/p.yaml')} />
     }
@@ -162,23 +165,17 @@ describe('libraryQueries — one bus command per read (ADR-0426)', () => {
       </LibraryQueryProvider>,
     )
     await waitFor(() => expect(screen.getByTestId('get').textContent).toBe('{"answered":"preset.get"}'))
-    const committed = {
-      path: 'team/p.yaml',
-      rev: 'r2',
-      presets: [],
-      instructions: [],
-      skills: [],
-      hooks: [],
-      settings: [],
-      folders: [],
-      conflicts: [],
-      problems: [],
-      notices: [],
-      agents: 1,
-    }
-    act(() => putPresetView(committed))
-    await waitFor(() => expect(JSON.parse(screen.getByTestId('get').textContent!)).toEqual(committed))
-    expect(calls('preset.get')).toHaveLength(1)
+    expect(started).toEqual(['team/p.yaml'])
+    await act(async () => {
+      await rereadPreset('team/p.yaml')
+    })
+    expect(calls('preset.get')).toHaveLength(2)
+    expect(started).toEqual(['team/p.yaml', 'team/p.yaml'])
+    release()
+    await act(async () => {
+      await rereadPreset('team/p.yaml')
+    })
+    expect(started).toHaveLength(2)
   })
 
   it('an agent.presets read out when an edit answer is put answers that view, never its own older one; the read after it shows its own', async () => {

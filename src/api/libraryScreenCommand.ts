@@ -33,7 +33,7 @@ export interface LibraryScreenCommands {
   'libraryView.setCollapse': { args: { id: string; open: boolean }; ok: unknown }
   'libraryView.open': { args: { number: number; view_id: string; slot_id: string }; ok: { reused: boolean } }
   /** `number` omitted = the shell's find-and-focus: the library slot touched last, else the first number not open, opened. */
-  'libraryView.reveal': { args: { number?: number; path: string }; ok: unknown }
+  'libraryView.reveal': { args: { number?: number; path: string }; ok: { number: number } }
   /**
    * `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). `ReferenceGraph` = bring the graph
    * viewer forward (`showInReferenceGraph`), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area

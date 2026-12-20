@@ -1,6 +1,7 @@
 // The preset editor's words built from a daemon refusal — why a read or a save did not go through — and the section titles.
 
 import { BusCommandError } from '../../api/agentClient'
+import { DRAFT_GONE, draftFailureText, draftRefusalCode, type SaveOutcome } from '../../api/presetDrafts'
 import { t, type StringKey } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { reasonCode } from '../../lib/refusalCode'
@@ -55,4 +56,39 @@ export function failureText(e: unknown): string {
     default:
       return t('presetEditor.whyOther', { code: escapeControls(code) })
   }
+}
+
+/** Why a save the shell performed did not go through, as the clause of the `saveFailed` line; `null` = it did (or there was nothing to save). */
+export function saveOutcomeText(outcome: SaveOutcome): string | null {
+  switch (outcome.outcome) {
+    case 'saved':
+    case 'clean':
+      return null
+    case 'busy':
+      return t('presetDrafts.whyBusy')
+    case 'refused':
+      return failureText(new BusCommandError({ code: outcome.code, message: outcome.message, args: outcome.args ?? undefined }))
+    case 'no-answer':
+      return t('presetDrafts.whyNoAnswer')
+    case 'daemon-changed':
+      return t('presetDrafts.whyDaemonChanged', { connected: escapeControls(outcome.connected) })
+    case 'daemon-unknown':
+      return t('presetDrafts.whyDaemonUnknown', { why: escapeControls(outcome.message) })
+    case 'link-changed':
+      return t('presetDrafts.whyLinkChanged')
+    case 'changed-meanwhile':
+      return t('presetDrafts.whyChangedMeanwhile')
+    case 'read-failed':
+      return t('presetDrafts.whyReadFailed', { why: escapeControls(outcome.message) })
+    case 'gone':
+      return t('presetDrafts.whyGone')
+  }
+}
+
+/** Why a draft command was refused (`DraftRefusal`) or did not reach the shell. */
+export function draftRefusalText(e: unknown): string {
+  const code = draftRefusalCode(e)
+  if (code === DRAFT_GONE) return t('presetDrafts.whyGone')
+  if (code === 'quitting') return t('presetDrafts.whyQuitting')
+  return escapeControls(draftFailureText(e))
 }

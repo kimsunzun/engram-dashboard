@@ -1,3 +1,4 @@
+import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 // The preset editor's row card and row gestures, driven through the editor (`useDetailCard` is its wiring): which press opens,
 //   swaps and closes the card, where the card sits, ↑ / ↓, Esc · × · an outside press, the row menu and the double-click.
 
@@ -129,6 +130,7 @@ const card = () => screen.queryByRole('dialog')
 const cardName = () => card()?.getAttribute('aria-label') ?? null
 
 beforeEach(() => {
+  installFakeDraftShell()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   __resetRegistryForTest()
   graphShow.mockReset()
@@ -157,6 +159,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  removeFakeDraftShell()
   cleanup()
   clearLibraryQueriesForTest()
   vi.useRealTimers()

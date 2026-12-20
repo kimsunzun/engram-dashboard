@@ -50,6 +50,8 @@ interface TabBarProps {
   pullFrame?: boolean
   /** `UseTabDragSourceOptions.titleRow`. */
   titleRow?: RefObject<HTMLElement | null>
+  /** The tabs showing a preset with an unsaved draft — a small dot after the name (SD9). */
+  unsaved?: ReadonlySet<string>
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -75,6 +77,7 @@ export default function TabBar({
   canvas,
   pullFrame,
   titleRow,
+  unsaved,
 }: TabBarProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -400,6 +403,16 @@ export default function TabBar({
                     style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
                   >
                     {tab.name}
+                  </span>
+                )}
+                {unsaved?.has(id) && (
+                  <span
+                    data-testid="tab-unsaved"
+                    aria-label={t('presetEditor.unsaved')}
+                    title={t('presetEditor.unsaved')}
+                    style={{ flex: '0 0 auto', color: 'var(--cue-unsaved)', fontSize: '8px', lineHeight: 1 }}
+                  >
+                    ●
                   </span>
                 )}
                 {/* Like Chrome, an inactive head narrower than the active minimum width hides the close button (`layout.ts` `TAB_MIN_ACTIVE_W`). */}
