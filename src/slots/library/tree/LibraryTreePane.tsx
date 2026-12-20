@@ -274,8 +274,9 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         </IconButton>
       </div>
       {alert !== null && (
-        <div role="alert" title={alert.detail} className="flex shrink-0 items-start gap-1 py-0.5" style={{ color: 'var(--cue-warning)' }}>
-          <span className="min-w-0 flex-1">{alert.text}</span>
+        // The detail (each path and why) is in the text itself, not a tooltip — a keyboard user reads it too, as in the list's notice.
+        <div role="alert" className="flex shrink-0 items-start gap-1 py-0.5" style={{ color: 'var(--cue-warning)' }}>
+          <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{alert.detail === undefined ? alert.text : `${alert.text}\n${alert.detail}`}</span>
           <IconButton label={t('libraryTree.dismiss')} onClick={() => setAlert(null)}>
             <X size={12} aria-hidden="true" />
           </IconButton>

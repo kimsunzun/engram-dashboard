@@ -259,7 +259,7 @@ describe('LibraryTreePane — the head (PRD R11 · SD40)', () => {
     await shown(viewOf(), [mount('team')], 'team')
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Refresh could not read 1 places.'))
-    expect(screen.getByRole('alert').title).toBe('far: no answer')
+    expect(screen.getByRole('alert').textContent).toContain('far: no answer')
     expect(busCalls('library.refresh')).toEqual([{ folder: null }])
   })
 
@@ -358,7 +358,9 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     fireEvent.click(menuItem('restore-deleted-defaults')!)
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Could not restore 1 deleted defaults (1 restored)')
-    expect(alert.getAttribute('title')).toBe('built-in/presets/default.yaml: name-exists — a folder')
+    // In the visible text, not only a tooltip: a keyboard user reads which file and why.
+    expect(alert.textContent).toContain('built-in/presets/default.yaml: name-exists — a folder')
+    expect(alert.getAttribute('title')).toBeNull()
   })
 
   it("a folder row's Refresh refreshes that folder", async () => {
