@@ -887,6 +887,9 @@ mod tests {
             "status done · skipped · conflict · failed",
             "--yes true --detach_refs true --plan_digest",
             "the outcome is unknown and the command may still be running — do not repeat it",
+            "delete, restore, restoreDefault or restoreDeletedDefaults, the outcome is unknown",
+            "library.restore that row with --keep_both true gets the edit back",
+            "a move or rename that takes no SKILL.md or hooks.json offers no --detach_refs form",
             "Emptying the trash and deleting for good are done by the user in the library screen.",
         ] {
             assert!(

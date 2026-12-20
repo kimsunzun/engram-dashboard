@@ -443,9 +443,10 @@ pub struct LibraryValues {
     // ADR-0515
     pub shipped_dir: Option<PathBuf>,
     /// The shipped files' digests as `defaults::sync` read them at start — what a built-in item is compared with
-    /// (`default_state`, `deleted_defaults`); a restore updates the service's copy.
+    /// (`default_state`) and which paths the missing count stats (`deleted_defaults`); `None` = not known (no shipped
+    /// folder, or it could not be read). A restore replaces the service's copy with its own read.
     // ADR-0515
-    pub shipped_digests: defaults::ShippedDigests,
+    pub shipped_digests: Option<defaults::ShippedDigests>,
     /// The volatile launch folder — written by the launch materials (step-7 P9).
     pub launch_root: PathBuf,
     /// The home folder handed to the backend's native skill roots (step-7 P9).
@@ -489,10 +490,10 @@ pub struct LibraryService {
     /// no other lock.
     // ADR-0409 M12
     exclude: Arc<Mutex<()>>,
-    /// The shipped files' digests ([`LibraryValues::shipped_digests`], updated by a restore) — a leaf held for no IO,
-    /// taken under the library read lock by the rows that compare with it.
+    /// The shipped files' digests ([`LibraryValues::shipped_digests`], replaced by a restore's read once the restore
+    /// passed its hold) — a leaf held for no IO, taken under the library read lock by the rows that compare with it.
     // ADR-0515
-    shipped: Mutex<defaults::ShippedDigests>,
+    shipped: Mutex<Option<defaults::ShippedDigests>>,
     /// The built-in copy's digest record, in the state folder `library.json` lives in (`defaults::DIGEST_RECORD_FILE`).
     digest_record: PathBuf,
     /// Serializes a restore's read and write of the digest record — a leaf, taken after the restore's hold.
@@ -599,8 +600,9 @@ pub struct MountRow {
     pub builtin: bool,
     /// Its folder's stat now (a mount held as overlapping another: unreadable, naming it).
     pub state: MountState,
-    /// The built-in only, when its state is `Ok`: how many shipped files are missing from the copy
-    /// (`defaults::deleted_defaults`); `None` = a user mount, or a built-in that cannot be read.
+    /// The built-in only, when its state is `Ok`: how many shipped files are missing from the copy on disk — the ones
+    /// `restore_deleted_defaults` copies back (`defaults::deleted_defaults`); `None` = a user mount, a built-in that
+    /// cannot be read, shipped files not known, or a count that did not answer within the status read's budget.
     // ADR-0520 decision 3
     pub deleted_defaults: Option<usize>,
 }
@@ -1591,16 +1593,28 @@ impl LibraryService {
             let mounts: Vec<Mount> = state.mounts.iter().cloned().collect();
             (mounts, self.gate.numbers().root)
         });
-        let statuses = self.stat_mount_list(&self.io.begin_read(), &mounts);
-        // ADR-0520 decision 3: judged from the catalog — only once the built-in was walked and last seen usable.
-        let deleted_defaults = self.gate.with_read(|state| {
+        let io = self.io.begin_read();
+        let statuses = self.stat_mount_list(&io, &mounts);
+        // ADR-0520 decision 3: counted on the copy's disk, by the meaning the restore copies by — once the built-in was
+        //   walked and last seen usable, outside every lock on the status read's budget.
+        let builtin = self.gate.with_read(|state| {
             state
                 .mounts
                 .iter()
                 .find(|mount| mount.is_builtin())
                 .filter(|mount| state.seen(&mount.name).usable())
-                .map(|_| defaults::deleted_defaults(&lock(&self.shipped), &state.catalog))
+                .map(|mount| mount.folder.clone())
         });
+        let shipped = lock(&self.shipped).clone();
+        let deleted_defaults = match (builtin, shipped) {
+            (Some(folder), Some(shipped)) => {
+                let store = Arc::clone(&self.store);
+                let count: Box<dyn FnOnce() -> usize + Send> =
+                    Box::new(move || defaults::deleted_defaults(&*store, &folder, &shipped));
+                self.io.run_all(&io, vec![count]).pop().and_then(Result::ok)
+            }
+            _ => None,
+        };
         let rows: Vec<MountRow> = mounts
             .into_iter()
             .zip(statuses)
@@ -2435,7 +2449,8 @@ impl LibraryService {
                 false => None,
             };
             let mut row = row(item, references);
-            row.default_state = defaults::default_state(&lock(&self.shipped), catalog, item);
+            row.default_state =
+                defaults::default_state(lock(&self.shipped).as_ref(), catalog, item);
             let answer = ReadAnswer {
                 row,
                 absolute,
@@ -2651,7 +2666,7 @@ impl LibraryService {
             .filter(|(_, row)| filter.keeps(row, query.as_deref()))
             .map(|(item, mut row)| {
                 row.references = reference_count(&state.catalog, &self.values.registry, &item.path);
-                row.default_state = defaults::default_state(&shipped, &state.catalog, item);
+                row.default_state = defaults::default_state(shipped.as_ref(), &state.catalog, item);
                 row
             })
             .collect();

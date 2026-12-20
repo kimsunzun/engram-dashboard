@@ -25,7 +25,7 @@ import { libraryNumberAround } from '../../commands/focusScope'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
-import { lastPart } from '../../lib/libraryPath'
+import { lastPart, samePath } from '../../lib/libraryPath'
 import { reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { readLibraryViewFresh, useLibrarySelection } from '../../slots/library/libraryViewStore'
@@ -192,8 +192,8 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
                 ? t('presetEditorC.cycle')
                 : null
           }
-          // Pinned above for an agent: not listed twice.
-          hide={mode.builtIn !== undefined ? row => row.path === BUILT_IN_DEFAULT : undefined}
+          // Pinned above for an agent: not listed twice — by the daemon's path identity, a case-only rename of it included.
+          hide={mode.builtIn !== undefined ? row => samePath(row.path, BUILT_IN_DEFAULT) : undefined}
           onPick={mode.onAdd}
           onEscape={() => onClose('escape')}
         />

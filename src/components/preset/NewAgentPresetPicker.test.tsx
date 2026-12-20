@@ -138,6 +138,20 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(dialog.contains(group)).toBe(true)
   })
 
+  // The daemon's path identity ignores case on Windows: the default preset renamed only in case keeps its role.
+  it('a case-only rename of the default preset stays the pinned Default: no second entry, labelled and pressed as Default', async () => {
+    rows = [preset('built-in/presets/Default.yaml'), preset('team/starter.yaml')]
+    value = { preset: 'built-in/presets/Default.yaml', set: true }
+    await mount()
+    expect(button().textContent).toContain('Default (built-in)')
+    await openAndSearch('a')
+    const options = screen.getAllByRole('option').map(o => o.textContent)
+    expect(options).toHaveLength(1)
+    expect(options[0]).toContain('starter.yaml')
+    expect(pinned('Default (built-in)').getAttribute('aria-pressed')).toBe('true')
+    expect(pinned('None').getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('a click on a result sets agent.setNewAgentPreset to its path and closes; the button shows the name', async () => {
     rows = [preset('team/starter.yaml')]
     await mount()

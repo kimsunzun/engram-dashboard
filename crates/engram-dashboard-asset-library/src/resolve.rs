@@ -1504,7 +1504,16 @@ mod tests {
             &preset("presets:\n  - built-in/presets/default.yaml\n"),
         )]);
         let lib = with_builtin(lib, &FILES);
+        // The Default slot off: the priming and the default settings come only through the nested default preset.
         let mut target = agent("claude", J, &["library/P.yaml"]);
+        let nested = run(&lib, &target);
+        assert!(nested.problems.is_empty(), "{:?}", nested.problems);
+        assert!(
+            nested.priming.is_some(),
+            "expanded through the library preset"
+        );
+        assert_eq!(nested.raw_settings.len(), 1);
+        // The slot on as well: reached twice, expanded once.
         target.default_preset = true;
         let resolution = run(&lib, &target);
         assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);

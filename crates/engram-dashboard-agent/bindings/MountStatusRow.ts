@@ -31,8 +31,10 @@ state: string,
  */
 state_why?: string | null, 
 /**
- * The built-in only, when it reads `ok`: how many files Engram ships are missing from its copy (deleted, or
- * never copied) — `library.restoreDeletedDefaults` copies them back; `null` = a user mount, or a built-in that
- * cannot be read.
+ * The built-in only, when it reads `ok`: how many files Engram ships have nothing at their path in its copy on
+ * disk (deleted, moved away or never copied — a folder above the path missing counts too) — exactly the files
+ * `library.restoreDeletedDefaults` copies back; a path held by something else (a folder, or a file that is no
+ * library item) or behind a link is not counted. `null` = a user mount, a built-in that cannot be read, or the
+ * shipped files are not known (the daemon could not read them at start).
  */
 deleted_defaults?: number | null, };

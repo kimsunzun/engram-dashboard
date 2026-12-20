@@ -843,9 +843,11 @@ declare_commands! {
         state: String,
         /// Why `state` is not `ok`.
         state_why: Option<String>,
-        /// The built-in only, when it reads `ok`: how many files Engram ships are missing from its copy (deleted, or
-        /// never copied) — `library.restoreDeletedDefaults` copies them back; `null` = a user mount, or a built-in that
-        /// cannot be read.
+        /// The built-in only, when it reads `ok`: how many files Engram ships have nothing at their path in its copy on
+        /// disk (deleted, moved away or never copied — a folder above the path missing counts too) — exactly the files
+        /// `library.restoreDeletedDefaults` copies back; a path held by something else (a folder, or a file that is no
+        /// library item) or behind a link is not counted. `null` = a user mount, a built-in that cannot be read, or the
+        /// shipped files are not known (the daemon could not read them at start).
         deleted_defaults: Option<u32>,
     }
 
@@ -1741,7 +1743,8 @@ declare_commands! {
     /// of `built-in` away (or a folder holding one) asks the same way while something keys on it — CONFLICT
     /// `well-known-unconfirmed` (or the marker's code) with the plan's `default_slot` (agents whose Default slot is on),
     /// `new_agent_preset_unset` and `roles` (`priming`, `default-settings` — they stop until restored); these are never
-    /// rewritten, so `yes` goes on. Answers one row per path in
+    /// rewritten, so `yes` goes on (`forms` offers no `detach` when the call takes no such marker or merge). Answers one
+    /// row per path in
     /// the order given (`items`), the old → new `mapping` the references followed (apply in order), the preset files
     /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, `detached`
     /// skill and hook folders, and `stopped` when the reference fix stopped part-way (the items stay moved;
@@ -1914,11 +1917,13 @@ declare_commands! {
 
     /// Copies the shipped original of a built-in file back over it: `path` must be a file Engram ships, at its path in
     /// `built-in` (else NOT_FOUND `no-shipped-original`). The file there, when it differs, goes to the built-in's trash
-    /// first (`trashed` — `library.restore` that row to get the edit back); `restored` false = it already held the
-    /// original, nothing done. INVALID_ARGUMENT `item-path-invalid` · `path-through-link`; CONFLICT
-    /// `library-unavailable` (the shipped original cannot be read, or the built-in cannot be used) · `trash-unusable` ·
-    /// `root-generation-stale` · `library-read-failed` · `library-write-failed` (`args.trashed` names where the
-    /// replaced file went).
+    /// first (`trashed`); the original then holds its name, so to get the edit back `library.restore` that row with
+    /// `keep_both` true (it comes back as `name (2)` …). `restored` false = it already held the original, nothing done.
+    /// INVALID_ARGUMENT `item-path-invalid` · `path-through-link`; CONFLICT `name-exists` (a folder is at the path —
+    /// nothing moved) · `library-unavailable` (the shipped files cannot be read, or the built-in cannot be used) ·
+    /// `trash-unusable` · `root-generation-stale` · `library-read-failed` · `library-write-failed` (`args.trashed`
+    /// names where the replaced file went). After an answer that never came the outcome is unknown — do not repeat; read
+    /// the file (`library.read`) and `library.listTrash` after a pause.
     // ADR-0515 decision 4
     #[effect(Write)]
     #[since(10)]
@@ -1936,10 +1941,14 @@ declare_commands! {
         restored: bool,
     } errors [NOT_FOUND, CONFLICT];
 
-    /// Copies back every file Engram ships that is missing from `built-in` (deleted, or never copied); a file there,
-    /// edited or not, is left as it is. Answers the paths copied back (`restored`) and the missing ones that were not
-    /// (`skipped`, with why). CONFLICT `library-unavailable` (the shipped files cannot be read, or the built-in cannot
-    /// be used) · `root-generation-stale`.
+    /// Copies back every file Engram ships that has nothing at its path in `built-in` (deleted, moved away, or never
+    /// copied — the files `library.status` counts in `deleted_defaults`); a file there, edited or not, is left as it is.
+    /// Answers the paths copied back (`restored`) and the shipped paths with no file there that were not (`skipped`,
+    /// with why: `name-exists` — a folder at the path, or a file where a folder of it goes —, `path-through-link`,
+    /// `library-read-failed` — a name, or the shipped original, could not be read —, `library-write-failed`).
+    /// CONFLICT `library-unavailable` (the shipped files cannot be read, or the built-in cannot be used) ·
+    /// `root-generation-stale`. After an answer that never came the outcome is unknown — do not repeat; read
+    /// `library.status` after a pause.
     // ADR-0515 decision 4
     #[effect(Write)]
     #[since(10)]

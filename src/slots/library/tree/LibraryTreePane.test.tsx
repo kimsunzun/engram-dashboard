@@ -328,11 +328,37 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
 
   // ADR-0515 decision 4: the built-in row offers "Restore deleted defaults" while library.status counts missing shipped files.
   it('the built-in offers Restore deleted defaults above Hide built-in while shipped files are missing', async () => {
+    daemon.busCommand.mockImplementation(async name => {
+      if (name === 'library.folders') return { folders: daemon.folders, unavailable: [] }
+      if (name === 'library.restoreDeletedDefaults') return { restored: ['built-in/presets/default.yaml'], skipped: [] }
+      return {}
+    })
     await shown(viewOf(), [mount('team'), { ...builtin, deleted_defaults: 1 }], 'team')
     fireEvent.contextMenu(row('built-in'))
     expect(menuIds()).toEqual(['restore-deleted-defaults', 'hide-builtin'])
     fireEvent.click(menuItem('restore-deleted-defaults')!)
     await waitFor(() => expect(busCalls('library.restoreDeletedDefaults')).toEqual([{}]))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // Failure reporting rule a: the files it did not copy back are told to the person who clicked, also when it copied others.
+  it('Restore deleted defaults tells which files it did not copy back and why, also after copying others', async () => {
+    daemon.busCommand.mockImplementation(async name => {
+      if (name === 'library.folders') return { folders: daemon.folders, unavailable: [] }
+      if (name === 'library.restoreDeletedDefaults') {
+        return {
+          restored: ['built-in/settings/default.yaml'],
+          skipped: [{ path: 'built-in/presets/default.yaml', code: 'name-exists', args: { path: 'built-in/presets/default.yaml', why: 'a folder' } }],
+        }
+      }
+      return {}
+    })
+    await shown(viewOf(), [mount('team'), { ...builtin, deleted_defaults: 2 }], 'team')
+    fireEvent.contextMenu(row('built-in'))
+    fireEvent.click(menuItem('restore-deleted-defaults')!)
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Could not restore 1 deleted defaults (1 restored)')
+    expect(alert.getAttribute('title')).toBe('built-in/presets/default.yaml: name-exists — a folder')
   })
 
   it("a folder row's Refresh refreshes that folder", async () => {

@@ -607,6 +607,7 @@ export const ko = {
     showBuiltin: '기본 제공 보기',
     hideBuiltin: '기본 제공 숨기기',
     restoreDeletedDefaults: '삭제한 기본 제공 파일 복원',
+    restoreDeletedSkipped: '삭제한 기본 제공 파일 {count}개를 복원하지 못했습니다({restored}개 복원):',
     noFolders: '추가한 폴더가 없습니다.',
     statusFailed: '라이브러리를 읽지 못했습니다: {err}',
     foldersFailed: '폴더를 읽지 못했습니다: {err}',

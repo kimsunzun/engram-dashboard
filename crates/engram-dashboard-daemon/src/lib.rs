@@ -330,8 +330,9 @@ struct LaunchInputs {
 pub struct LibraryStart {
     /// `asset_library::config::load` over the daemon state folder — read before the service is built.
     pub config: LibraryConfig,
-    /// What `asset_library::defaults::sync` answered over the same state folder — the shipped files' digests.
-    pub shipped_digests: ShippedDigests,
+    /// What `asset_library::defaults::sync` answered over the same state folder — the shipped files' digests; `None` =
+    /// not known (no shipped folder, or it could not be read).
+    pub shipped_digests: Option<ShippedDigests>,
     /// `DataLayout::default_library_root`.
     pub default_root: PathBuf,
     /// `identity::load_or_create`.

@@ -660,6 +660,7 @@ export const en = {
     showBuiltin: 'Show built-in',
     hideBuiltin: 'Hide built-in',
     restoreDeletedDefaults: 'Restore deleted defaults',
+    restoreDeletedSkipped: 'Could not restore {count} deleted defaults ({restored} restored):',
     noFolders: 'No folders added.',
     statusFailed: 'The library could not be read: {err}',
     foldersFailed: 'The folders could not be read: {err}',

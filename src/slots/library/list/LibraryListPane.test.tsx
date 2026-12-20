@@ -662,6 +662,12 @@ describe('LibraryListPane — the editable built-in', () => {
       ])
     renderPane({ folder: 'built-in/presets' })
     await waitFor(() => expect(rowOf('built-in/presets/default.yaml')).toBeTruthy())
+    // The cue is on the name as drawn: its colour and its tooltip.
+    const nameOf = (path: string) => [...rowOf(path).querySelectorAll<HTMLElement>('span')].find(s => s.textContent === path.split('/').pop())!
+    expect(nameOf('built-in/presets/default.yaml').style.color).toBe('var(--cue-edited)')
+    expect(nameOf('built-in/presets/default.yaml').title).toBe('default.yaml — Edited — differs from the file Engram ships')
+    expect(nameOf('built-in/presets/other.yaml').style.color).toBe('')
+    expect(nameOf('built-in/presets/other.yaml').title).toBe('other.yaml')
     expect(rowOf('built-in/presets/default.yaml').querySelector('[data-edited-default]')).not.toBeNull()
     expect(rowOf('built-in/presets/other.yaml').querySelector('[data-edited-default]')).toBeNull()
 
@@ -681,11 +687,29 @@ describe('LibraryListPane — the editable built-in', () => {
       ...STATUS_READ,
       data: { ...STATUS, mounts: STATUS.mounts.map(m => (m.builtin ? { ...m, deleted_defaults: 2 } : m)) },
     }
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.restoreDeletedDefaults') {
+        return {
+          restored: ['built-in/settings/default.yaml'],
+          skipped: [{ path: 'built-in/presets/default.yaml', code: 'library-write-failed', args: { path: 'built-in/presets/default.yaml', why: 'disk full' } }],
+        }
+      }
+      return {}
+    })
     renderPane({ folder: null }, missing)
     await waitFor(() => expect(rowOf('built-in')).toBeTruthy())
     fireEvent.contextMenu(rowOf('built-in'))
     fireEvent.click(menuItem('restore-deleted-defaults'))
     await waitFor(() => expect(daemon.busCommand).toHaveBeenCalledWith('library.restoreDeletedDefaults', {}))
+    // Failure reporting rule a: what it did not copy back shows here, also when it copied others.
+    const notice = await waitFor(() => {
+      const line = document.querySelector<HTMLElement>('[data-library-list-notice]')
+      expect(line).toBeTruthy()
+      return line!
+    })
+    expect(notice.textContent).toContain('Could not restore 1 deleted defaults (1 restored):')
+    expect(notice.textContent).toContain('built-in/presets/default.yaml: library-write-failed — disk full')
     cleanup()
     renderPane({ folder: null })
     await waitFor(() => expect(rowOf('built-in')).toBeTruthy())

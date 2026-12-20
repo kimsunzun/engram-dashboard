@@ -16,7 +16,7 @@ import { agentClient } from '../../api/clientFactory'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
-import { lastPart } from '../../lib/libraryPath'
+import { lastPart, samePath } from '../../lib/libraryPath'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
@@ -32,9 +32,14 @@ function chosen(answer: AgentNewAgentPresetOk): string | null {
   return answer.set ? (answer.preset ?? null) : BUILT_IN_DEFAULT
 }
 
+/** The default preset by the daemon's path identity — a case-only rename of it is still it (`samePath`). */
+function isDefault(preset: string | null | undefined): boolean {
+  return typeof preset === 'string' && samePath(preset, BUILT_IN_DEFAULT)
+}
+
 function label(preset: string | null): string {
   if (preset === null) return t('presetEditorC.pickerNone')
-  if (preset === BUILT_IN_DEFAULT) return t('presetEditorC.pickerDefault')
+  if (isDefault(preset)) return t('presetEditorC.pickerDefault')
   return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
 }
 
@@ -150,7 +155,7 @@ function Popup({
   const pinned = (preset: string | null) => (
     <button
       type="button"
-      aria-pressed={current === preset}
+      aria-pressed={preset === null ? current === null : isDefault(current)}
       className="w-full rounded px-1 text-left hover:bg-[var(--row-hover-bg)]"
       onClick={() => onChoose(preset)}
     >
@@ -182,7 +187,7 @@ function Popup({
       <SearchList
         kinds={['Preset']}
         label={t('presetEditorC.searchPresets')}
-        hide={row => row.path === BUILT_IN_DEFAULT}
+        hide={row => isDefault(row.path)}
         cap={PICKER_RESULT_CAP}
         onPick={row => onChoose(row.path)}
         onEscape={() => onClose('inside')}

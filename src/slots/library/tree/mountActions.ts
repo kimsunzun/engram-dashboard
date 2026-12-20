@@ -8,6 +8,7 @@ import { BusCommandError } from '../../../api/agentClient'
 import type { LibraryRefreshOk, LibraryRestoreDeletedDefaultsOk } from '../../../api/busTypes'
 import { agentClient } from '../../../api/clientFactory'
 import { t } from '../../../i18n'
+import { escapeControls } from '../../../lib/launchText'
 import { invalidateLibrary } from '../libraryQueries'
 
 /** The library refusal word (`args.code` of the bus refusal — `mount-name-taken` …); `null` for any other failure. */
@@ -89,6 +90,29 @@ export function refreshLibrary(folder: string | null): Promise<LibraryRefreshOk>
 /** "Restore deleted defaults" (ADR-0515 decision 4): every file Engram ships that is missing from `built-in` copied back. */
 export function restoreDeletedDefaults(): Promise<LibraryRestoreDeletedDefaultsOk> {
   return thenStale(agentClient.busCommand('library.restoreDeletedDefaults', {}))
+}
+
+/** A notice for the person who clicked: a line and, one per row, the path and why (daemon output, escaped). */
+export interface MenuNotice {
+  text: string
+  detail: string
+}
+
+/**
+ * What a "Restore deleted defaults" reply leaves to tell the person who clicked (failure reporting rule a): the files it did not
+ * copy back (`skipped`), also when others were — `null` = nothing skipped. Both menus that offer it show this.
+ */
+export function restoreDeletedNotice(answer: LibraryRestoreDeletedDefaultsOk): MenuNotice | null {
+  if (answer.skipped.length === 0) return null
+  return {
+    text: t('libraryTree.restoreDeletedSkipped', { count: String(answer.skipped.length), restored: String(answer.restored.length) }),
+    detail: answer.skipped
+      .map(row => {
+        const why = (row.args as Record<string, unknown> | null)?.why
+        return escapeControls(`${row.path}: ${typeof why === 'string' ? `${row.code} — ${why}` : row.code}`)
+      })
+      .join('\n'),
+  }
 }
 
 /** What a mount rename would do, as the daemon's plan names it (`library.renameMount` summary). */

@@ -41,7 +41,7 @@ import {
 } from './listRows'
 import ListTable from './ListTable'
 import { createNewItem, renameItem } from './newItem'
-import { restoreDeletedDefaults } from '../tree/mountActions'
+import { restoreDeletedDefaults, restoreDeletedNotice } from '../tree/mountActions'
 import './libraryList.css'
 
 // T-110: the ⟳ delay — a read answered sooner shows no cue.
@@ -498,10 +498,17 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   }
   const restoreDeleted = () => {
     setNotice(null)
-    restoreDeletedDefaults().catch((e: unknown) => {
-      console.error(`[LibraryListPane] library.restoreDeletedDefaults failed: ${String(e)}`)
-      setNotice(t('libraryList.restoreDeletedFailed', { err: e instanceof Error ? e.message : String(e) }))
-    })
+    restoreDeletedDefaults().then(
+      answer => {
+        // What it did not copy back, also when it copied others — the tree's menu tells the same (`restoreDeletedNotice`).
+        const skipped = restoreDeletedNotice(answer)
+        if (skipped !== null) setNotice(`${skipped.text}\n${skipped.detail}`)
+      },
+      (e: unknown) => {
+        console.error(`[LibraryListPane] library.restoreDeletedDefaults failed: ${String(e)}`)
+        setNotice(t('libraryList.restoreDeletedFailed', { err: e instanceof Error ? e.message : String(e) }))
+      },
+    )
   }
   const deletedDefaults = status.data?.mounts.find(m => m.builtin)?.deleted_defaults ?? 0
 
@@ -682,7 +689,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         <div ref={noticesRef} data-library-list-notices="" className="relative flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto">
           {notice !== null && (
             <p role="alert" data-library-list-notice="" className="m-0 flex shrink-0 items-center gap-1" style={{ color: 'var(--cue-warning)' }}>
-              <span className="min-w-0 flex-1 wrap-anywhere">{notice}</span>
+              <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{notice}</span>
               <button type="button" aria-label={t('libraryList.dismiss')} className="shrink-0 px-1" onClick={() => setNotice(null)}>
                 <X size={12} aria-hidden="true" />
               </button>

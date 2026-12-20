@@ -395,11 +395,13 @@ pub struct DeletePlan {
     /// "Preset attached to new agents" is not set when the default preset goes — it keeps meaning that path.
     // ADR-0490 decision 3
     pub new_agent_preset_unset: bool,
-    /// The other well-known paths that go, whose role stops until they are restored ([`WellKnown::Priming`],
-    /// [`WellKnown::DefaultSettings`]), in [`WellKnown::ALL`] order.
-    pub roles: Vec<WellKnown>,
+    /// The other well-known paths that go, whose role stops until they are restored, in [`WellKnown::ALL`] order.
+    pub roles: Vec<Role>,
     /// What `yes` + `detach_refs` must carry.
     pub plan_digest: String,
+    /// The call accepts `detach_refs` — it takes something references can be removed from (a delete's items, a lone
+    /// marker leaving its folder); a move or rename that only takes a well-known path away does not (ADR-0339 M108).
+    pub detach_accepted: bool,
 }
 
 impl DeletePlan {
@@ -434,16 +436,18 @@ impl DeletePlan {
             plan["roles"] = json!(self
                 .roles
                 .iter()
-                .map(|known| json!({ "role": role_word(*known), "path": known.spelling() }))
+                .map(|role| json!({ "role": role.word(), "path": role.known().spelling() }))
                 .collect::<Vec<_>>());
+        }
+        let mut forms = json!({ "keep": { "yes": true } });
+        if self.detach_accepted {
+            forms["detach"] =
+                json!({ "yes": true, "detach_refs": true, "plan_digest": self.plan_digest });
         }
         json!({
             "plan": plan,
             "plan_digest": self.plan_digest,
-            "forms": {
-                "keep": { "yes": true },
-                "detach": { "yes": true, "detach_refs": true, "plan_digest": self.plan_digest },
-            },
+            "forms": forms,
         })
     }
 }
@@ -751,7 +755,7 @@ impl Referrers {
             presets,
             agents,
             new_agent_preset,
-            well_known: WellKnownLines::of(attachments, setting, away),
+            well_known: WellKnownLines::of(catalog, attachments, setting, away),
             items,
             hooks_only: hook_referenced && !skill_referenced,
         }
@@ -839,11 +843,40 @@ fn leaving(requests: &[Request]) -> Vec<LibPath> {
         .collect()
 }
 
-/// Whether a well-known path lies at or below one of `away`.
+/// Whether a well-known path lies at or below one of `away` — whether to plan at all; the plan keeps only those the
+/// catalog holds ([`WellKnownLines::of`]).
 fn takes_well_known(away: &[LibPath]) -> bool {
     WellKnown::ALL
         .into_iter()
         .any(|known| away.iter().any(|gone| within(&known.path(), Some(gone))))
+}
+
+/// A well-known path whose role a plan's role line names — the default preset's referrers have lines of their own.
+// ADR-0520 decision 6
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The priming ([`WellKnown::Priming`]) — it will not load until restored.
+    Priming,
+    /// The default settings ([`WellKnown::DefaultSettings`]) — they will not apply until restored.
+    DefaultSettings,
+}
+
+impl Role {
+    /// Its well-known path.
+    pub fn known(self) -> WellKnown {
+        match self {
+            Role::Priming => WellKnown::Priming,
+            Role::DefaultSettings => WellKnown::DefaultSettings,
+        }
+    }
+
+    /// The word a plan's role line names it by.
+    fn word(self) -> &'static str {
+        match self {
+            Role::Priming => "priming",
+            Role::DefaultSettings => "default-settings",
+        }
+    }
 }
 
 /// What the paths an operation takes away take from the well-known paths (ADR-0520 decision 6): referrers listed in
@@ -856,12 +889,15 @@ struct WellKnownLines {
     /// The default preset goes while "Preset attached to new agents" is not set (ADR-0490 decision 3).
     new_agent_preset_unset: bool,
     /// The priming or the default settings go, in [`WellKnown::ALL`] order.
-    roles: Vec<WellKnown>,
+    roles: Vec<Role>,
 }
 
 impl WellKnownLines {
-    /// The lines for the well-known paths at or below one of `away`.
+    /// The lines for the well-known paths at or below one of `away` that the catalog holds an item at — what the
+    /// operation actually takes away: a folder that no longer holds the priming takes no priming role (a role keys on
+    /// the catalog item at its path, ADR-0520 decision 6).
     fn of(
+        catalog: &Catalog,
         attachments: &[(AgentId, Attachments)],
         setting: &NewAgentPreset,
         away: &[LibPath],
@@ -869,7 +905,9 @@ impl WellKnownLines {
         let mut lines = WellKnownLines::default();
         for known in WellKnown::ALL {
             let path = known.path();
-            if !away.iter().any(|gone| within(&path, Some(gone))) {
+            if !away.iter().any(|gone| within(&path, Some(gone)))
+                || catalog.get(&key(&path)).is_none()
+            {
                 continue;
             }
             match known {
@@ -883,7 +921,8 @@ impl WellKnownLines {
                     lines.default_slot = agents;
                     lines.new_agent_preset_unset = *setting == NewAgentPreset::Unset;
                 }
-                WellKnown::Priming | WellKnown::DefaultSettings => lines.roles.push(known),
+                WellKnown::Priming => lines.roles.push(Role::Priming),
+                WellKnown::DefaultSettings => lines.roles.push(Role::DefaultSettings),
             }
         }
         lines
@@ -905,17 +944,8 @@ impl WellKnownLines {
             .chain(
                 self.roles
                     .iter()
-                    .map(|known| format!("role\t{}", known.spelling())),
+                    .map(|role| format!("role\t{}", role.known().spelling())),
             )
-    }
-}
-
-/// The word a plan's role line names a well-known path's role by.
-fn role_word(known: WellKnown) -> &'static str {
-    match known {
-        WellKnown::DefaultPreset => "default-preset",
-        WellKnown::Priming => "priming",
-        WellKnown::DefaultSettings => "default-settings",
     }
 }
 
@@ -1595,6 +1625,7 @@ impl LibraryService {
             new_agent_preset_unset: referrers.well_known.new_agent_preset_unset,
             roles: referrers.well_known.roles.clone(),
             plan_digest: referrers.digest(),
+            detach_accepted: !targets.is_empty(),
         };
         (referrers, plan)
     }
@@ -6901,6 +6932,8 @@ mod tests {
             args["plan"]["roles"],
             json!([{ "role": "default-settings", "path": "built-in/settings/default.yaml" }])
         );
+        // Only the forms the call accepts: it takes no lone marker, so `detach_refs` would be `detach-refs-invalid`.
+        assert_eq!(args["forms"], json!({ "keep": { "yes": true } }));
         let (code, renamed) = refused(world.svc.rename(
             "built-in/instructions/priming.md",
             "mine.md",
@@ -11779,6 +11812,26 @@ mod tests {
             .map(|digest| digest.as_str().map(str::to_owned))
     }
 
+    /// Sets the record entry of `path` (a shipped path) to `digest` (`null` = the user's file).
+    fn seed_record(world: &World, path: &str, digest: Value) {
+        let record = world.at("state").join(crate::defaults::DIGEST_RECORD_FILE);
+        let mut doc: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+        doc["files"][path] = digest;
+        fs::write(record, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    }
+
+    /// The built-in row's `deleted_defaults` in `library.status`.
+    fn missing_defaults(world: &World) -> Option<usize> {
+        world
+            .svc
+            .status()
+            .mounts
+            .iter()
+            .find(|row| row.builtin)
+            .unwrap()
+            .deleted_defaults
+    }
+
     /// The `default_state` of the row `path` in its folder's `library.list` answer.
     fn listed_state(world: &World, path: &str) -> Option<crate::defaults::DefaultState> {
         let path = lp(path);
@@ -11819,6 +11872,9 @@ mod tests {
             "no shipped original"
         );
 
+        // The start recorded the shipped digest already; an entry saying "the user's" proves the restore records it.
+        seed_record(&world, "presets/default.yaml", Value::Null);
+        assert_eq!(recorded(&world, "presets/default.yaml"), Some(None));
         let answer = world
             .svc
             .restore_default("built-in/presets/default.yaml", None)
@@ -11901,6 +11957,8 @@ mod tests {
                 .deleted_defaults
         };
         assert_eq!(builtin(&world.svc.status()), Some(1));
+        // As above: the restore, not the start, must leave the shipped digest in the record.
+        seed_record(&world, "settings/default.yaml", Value::Null);
 
         let answer = world.svc.restore_deleted_defaults(None).unwrap();
         assert_eq!(answer.restored, ["built-in/settings/default.yaml"]);
@@ -11925,6 +11983,255 @@ mod tests {
             listed_state(&world, "built-in/instructions/priming.md"),
             Some(DefaultState::Edited)
         );
+    }
+
+    // A restore that makes a deleted parent folder again registers it in the catalog — walked from the topmost folder it
+    //   made, as a trash restore does — so the tree and the folder list show it; both restores.
+    #[test]
+    fn a_restore_into_a_deleted_folder_lists_the_folder_again() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.scan();
+        world
+            .svc
+            .delete(
+                &["built-in/presets", "built-in/settings"],
+                true,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        let listed = |path: &str| {
+            world
+                .svc
+                .folders()
+                .unwrap()
+                .folders
+                .iter()
+                .any(|node| node.path == path)
+        };
+        assert!(!listed("built-in/presets") && !listed("built-in/settings"));
+
+        let answer = world
+            .svc
+            .restore_default("built-in/presets/default.yaml", None)
+            .unwrap();
+        assert!(answer.restored && answer.trashed.is_none());
+        assert!(listed("built-in/presets"), "restoreDefault");
+
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert_eq!(answer.restored, ["built-in/settings/default.yaml"]);
+        assert!(listed("built-in/settings"), "restoreDeletedDefaults");
+    }
+
+    // A folder at a shipped path is no deleted file: `restoreDefault` refuses it before trashing anything, the missing
+    //   count leaves it out, and `restoreDeletedDefaults` names it in `skipped` as a conflict.
+    #[test]
+    fn a_folder_at_a_shipped_path_is_refused_not_trashed_and_reported_as_a_conflict() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        fs::remove_file(world.at("copy/presets/default.yaml")).unwrap();
+        world.put("copy/presets/default.yaml/inside.md", "mine");
+        world.scan();
+
+        let (code, args) = refused(
+            world
+                .svc
+                .restore_default("built-in/presets/default.yaml", None),
+        );
+        assert_eq!(code, NAME_EXISTS);
+        assert_eq!(args["path"], json!("built-in/presets/default.yaml"));
+        assert!(!world.there("copy/.trash"), "nothing trashed");
+        assert_eq!(world.text("copy/presets/default.yaml/inside.md"), "mine");
+
+        assert_eq!(missing_defaults(&world), Some(0));
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert!(answer.restored.is_empty());
+        let skipped: Vec<(&str, &str)> = answer
+            .skipped
+            .iter()
+            .map(|(path, reason)| (path.as_str(), reason.code.as_str()))
+            .collect();
+        assert_eq!(skipped, [("built-in/presets/default.yaml", NAME_EXISTS)]);
+    }
+
+    // `deleted_defaults` and `restoreDeletedDefaults` mean the same by "missing": a shipped path holding a file that is no
+    //   asset (a YAML with no `kind`) is there — not counted, and left as it is — so the menu does not stay on.
+    #[test]
+    fn a_shipped_path_holding_a_file_that_is_no_asset_is_not_counted_as_missing() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.put("copy/settings/default.yaml", "just: text\n");
+        world.scan();
+        assert_eq!(
+            world.kind("built-in/settings/default.yaml"),
+            None,
+            "no item"
+        );
+
+        assert_eq!(missing_defaults(&world), Some(0));
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert!(
+            answer.restored.is_empty() && answer.skipped.is_empty(),
+            "{answer:?}"
+        );
+        assert_eq!(world.text("copy/settings/default.yaml"), "just: text\n");
+    }
+
+    // The start could not read the shipped folder: the shipped files are not known — no count, not 0, and no row state —
+    //   and `restoreDefault` reads the folder again instead of calling a shipped file one Engram does not ship (while it
+    //   still cannot be read: `library-unavailable`).
+    #[test]
+    fn shipped_files_the_start_could_not_read_are_unknown_not_absent() {
+        use crate::defaults::{fixtures, DefaultState};
+        let later = tempfile::tempdir().unwrap();
+        let shipped = later.path().join("defaults");
+        let world = World::with_shipped(&shipped);
+        world.put(
+            "copy/presets/default.yaml",
+            "kind: preset\nversion: 1\ndescription: mine\n",
+        );
+        world.put("copy/instructions/priming.md", fixtures::PRIMING);
+        world.put("copy/settings/default.yaml", "kind: settings\nversion: 1\n");
+        world.scan();
+        assert_eq!(missing_defaults(&world), None);
+        assert_eq!(listed_state(&world, "built-in/presets/default.yaml"), None);
+        let (code, _) = refused(
+            world
+                .svc
+                .restore_default("built-in/presets/default.yaml", None),
+        );
+        assert_eq!(code, LIBRARY_UNAVAILABLE);
+
+        for (rel, text) in fixtures::FILES {
+            let path = MountPath::parse(rel).unwrap().to_path(&shipped);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let answer = world
+            .svc
+            .restore_default("built-in/presets/default.yaml", None)
+            .unwrap();
+        assert!(answer.restored && answer.trashed.is_some());
+        assert_eq!(
+            world.text("copy/presets/default.yaml"),
+            fixtures::DEFAULT_PRESET
+        );
+        assert_eq!(
+            missing_defaults(&world),
+            Some(0),
+            "known once a restore read them"
+        );
+        assert_eq!(
+            listed_state(&world, "built-in/settings/default.yaml"),
+            Some(DefaultState::Edited)
+        );
+    }
+
+    // A shipped file one restore cannot read keeps its identity: named in `skipped` and still counted as missing — not
+    //   dropped from what Engram ships.
+    #[test]
+    fn a_shipped_file_a_restore_cannot_read_is_skipped_and_keeps_its_identity() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.scan();
+        world
+            .svc
+            .delete(&["built-in/settings/default.yaml"], true, false, None, None)
+            .unwrap();
+        assert_eq!(missing_defaults(&world), Some(1));
+        // Past the read cap: the restore's read of it fails.
+        fs::write(
+            shipped.path().join("settings").join("default.yaml"),
+            vec![b'#'; crate::LIBRARY_READ_CAP as usize + 1],
+        )
+        .unwrap();
+
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert!(answer.restored.is_empty());
+        let skipped: Vec<(&str, &str)> = answer
+            .skipped
+            .iter()
+            .map(|(path, reason)| (path.as_str(), reason.code.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [("built-in/settings/default.yaml", LIBRARY_READ_FAILED)]
+        );
+        assert_eq!(missing_defaults(&world), Some(1), "still shipped");
+    }
+
+    // A restore refused for a stale root generation changes nothing: the shipped digests it read are not published.
+    #[test]
+    fn a_restore_refused_for_a_stale_generation_publishes_no_shipped_digests() {
+        use crate::defaults::DefaultState;
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.scan();
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Same)
+        );
+        // A new release in place: its default preset differs from the copy's.
+        fs::write(
+            shipped.path().join("presets").join("default.yaml"),
+            "kind: preset\nversion: 1\ndescription: next\n",
+        )
+        .unwrap();
+        let stale = world.svc.status().root_generation + 1;
+        let (code, _) = refused(world.svc.restore_deleted_defaults(Some(stale)));
+        assert_eq!(code, ROOT_GENERATION_STALE);
+        let (code, _) = refused(
+            world
+                .svc
+                .restore_default("built-in/presets/default.yaml", Some(stale)),
+        );
+        assert_eq!(code, ROOT_GENERATION_STALE);
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Same)
+        );
+    }
+
+    // ADR-0520 decision 6: the well-known lines come from what an operation actually takes away — a folder that no longer
+    //   holds the priming or the default settings takes no role, so its move or delete asks nothing.
+    #[test]
+    fn a_folder_that_no_longer_holds_a_well_known_path_takes_no_role() {
+        let builtin = crate::defaults::fixtures::full();
+        let world = World::with_builtin(builtin.path());
+        world.scan();
+        for file in [
+            "built-in/instructions/priming.md",
+            "built-in/settings/default.yaml",
+        ] {
+            world
+                .svc
+                .move_items(&[file], "library", None, true, false, None, None)
+                .unwrap();
+        }
+
+        let moved = world
+            .svc
+            .move_items(
+                &["built-in/instructions"],
+                "library",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(moved.items[0].outcome, Outcome::Done(_)),
+            "{moved:?}"
+        );
+        let deleted = world
+            .svc
+            .delete(&["built-in/settings"], false, false, None, None)
+            .unwrap();
+        done(&deleted.items[0].outcome);
     }
 
     // ADR-0409 decision 14: every copy — on one volume and across volumes — raises the trash waiting count after its copy,
