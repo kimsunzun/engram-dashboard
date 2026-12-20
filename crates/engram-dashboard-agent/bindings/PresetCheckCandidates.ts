@@ -9,6 +9,6 @@ export type PresetCheckCandidates = {
  */
 section?: string | null, 
 /**
- * Library paths — the answer has one row per path, in order.
+ * Library paths, at most 512 — the answer has one row per path, in order.
  */
 paths?: Array<string> | null, };

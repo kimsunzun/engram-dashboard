@@ -106,8 +106,11 @@ export interface EditorLock {
   locked: boolean
   /** Locks (the preset shown) or unlocks; rejects with the shell's refusal. */
   toggle: () => Promise<void>
-  /** The guarded unlock — only while the lock still names `path` — sent when `preset.get` of `path` answers NOT_FOUND. */
-  release: (path: string) => void
+  /**
+   * The guarded unlock — only while the lock still names `path` — sent on each `preset.get` of `path` answering NOT_FOUND; rejects
+   * with the shell's refusal or the invoke's failure.
+   */
+  release: (path: string) => Promise<void>
 }
 
 /** The editor: a preset target or an agent target, each with its own state. */
@@ -327,14 +330,26 @@ function PresetTargetEditor({
   }
   const agents = get.data?.agents
   // ADR-0524 d3: a locked preset deleted or moved away (by anyone) releases the lock — guarded by the path read, so an answer about
-  //   it never clears a newer lock on another preset.
-  const gone = get.error instanceof BusCommandError && get.error.code === 'NOT_FOUND'
+  //   it never clears a newer lock on another preset. Every NOT_FOUND read sends it, so a release that failed goes again on the next
+  //   read; its failure stays on the editor's line meanwhile (failure-reporting rule a).
+  const goneRead = get.error instanceof BusCommandError && get.error.code === 'NOT_FOUND' ? get.errorUpdateCount : null
   const locked = lock?.locked === true
   const release = useRef(lock?.release)
   release.current = lock?.release
+  // The failure line this effect put up, so a later release that goes through takes only that line away.
+  const releaseNote = useRef<string | null>(null)
   useEffect(() => {
-    if (locked && gone) release.current?.(path)
-  }, [locked, gone, path])
+    if (locked && goneRead !== null && release.current) {
+      release.current(path).then(
+        () => setNote(shown => (shown !== null && shown === releaseNote.current ? null : shown)),
+        (e: unknown) => {
+          console.error(`[PresetEditor] libraryView.setLock release of ${escapeControls(path)} failed: ${escapeControls(failureText(e))}`)
+          releaseNote.current = t('presetEditor.unlockFailed', { why: failureText(e) })
+          setNote(releaseNote.current)
+        },
+      )
+    }
+  }, [locked, goneRead, path])
   const toggleLock = () => {
     if (!lock) return
     setNote(null)

@@ -89,13 +89,15 @@ use crate::theme::{ThemeControl, ThemeError, UiTheme, WindowTheme};
 // Generation 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
 // Generation 37: `libraryView.setLock` joins, the library view row gains `locked`, `slot.focusLast` gains `prefer_unlocked` and the
 //   `libraryView.select` summary names the ⇐ source anew (ADR-0524).
+// Generation 38: `libraryView.reveal` gains `preset` (show a preset in an unlocked editor in one step) and the `libraryView.setLock`
+//   summary names `path` with locked=true as INVALID_ARGUMENT (ADR-0524).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 37;
+    catalog_version: 38;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
     struct TabRow {
@@ -1169,7 +1171,9 @@ declare_commands! {
     // ADR-0428
     /// Goes to an item's place: opens the folders above path in the tree, shows its folder (back records it) and selects it, then shows that library
     /// area. number omitted = the library area focused last (any window), else the first number not open, opened in the first empty area of main's
-    /// visible tab. Answer = number · reused (false = the area was opened now) · window · window_id · view_id · slot_id · pending · state · layout.
+    /// visible tab. preset (true) = path is a preset to show in its editor: the selection's kinds become [preset], number omitted picks an area whose
+    /// editor is not locked first, and with every other open area's editor locked the chosen one is unlocked — in the same step, so a refused reveal
+    /// keeps the lock. Answer = number · reused (false = the area was opened now) · window · window_id · view_id · slot_id · pending · state · layout.
     /// Errors: INVALID_ARGUMENT for a malformed path · CONFLICT if the number is not open and no empty area is left (libraryView.open with an area first),
     /// if the open tree folders would pass their cap (args field · limit) or the saved view state its size cap (args bytes · limit_bytes), or if no UI is
     /// open (nothing changed — window.showAll opens it).
@@ -1178,6 +1182,8 @@ declare_commands! {
     "libraryView.reveal" => args LibraryViewRevealArgs {
         number: Option<u32>,
         path: String,
+        // ADR-0524
+        preset: Option<bool>,
     } -> ok LibraryViewRevealOk {
         number: u32,
         reused: bool,
@@ -1209,7 +1215,8 @@ declare_commands! {
     /// Locks (locked = true) or unlocks library number's preset editor. Locked, it keeps the preset it shows while the selection changes; unlocked,
     /// it shows the selection. Locking takes the preset it shows (the selection when that is one preset) — INVALID_ARGUMENT nothing-to-lock (args
     /// code) when it shows none; locking a locked editor keeps its preset. path (an unlock only) = unlock only while the lock still names that
-    /// preset. Answer = state. CONFLICT (args bytes · limit_bytes) if the saved view state would pass its size cap.
+    /// preset — INVALID_ARGUMENT with locked = true. Answer = state. CONFLICT (args bytes · limit_bytes) if the saved view state would pass its
+    /// size cap.
     #[effect(Write)]
     #[since(37)]
     "libraryView.setLock" => args LibraryViewSetLockArgs {
@@ -3188,6 +3195,7 @@ fn verb_library_reveal(
         ports.control.as_ref(),
         number,
         &path,
+        args.preset.unwrap_or(false),
         now_ms(),
     )
     .map_err(|e| show_error(&ports.state, e, None))?;

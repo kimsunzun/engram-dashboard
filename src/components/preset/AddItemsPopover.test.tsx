@@ -4,9 +4,28 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const daemon = vi.hoisted(() => ({
   busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
+  // The re-fetch signals the library slot's triggers (`useLibraryTriggers`) hear.
+  libraryChanged: new Set<() => void>(),
+  connection: new Set<(state: string) => void>(),
+  state: 'connected',
 }))
 vi.mock('../../api/clientFactory', () => ({
-  agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
+  agentClient: {
+    busCommand: (name: string, args: unknown) => daemon.busCommand(name, args),
+    get connectionState() {
+      return daemon.state
+    },
+    onConnectionStateChange: (cb: (state: string) => void) => {
+      daemon.connection.add(cb)
+      return () => daemon.connection.delete(cb)
+    },
+    onAgentListUpdated: () => () => {},
+    onProfileListUpdated: () => () => {},
+    onLibraryChanged: (cb: () => void) => {
+      daemon.libraryChanged.add(cb)
+      return () => daemon.libraryChanged.delete(cb)
+    },
+  },
 }))
 const shell = vi.hoisted(() => ({
   invoke: vi.fn(async (_cmd: string): Promise<unknown> => ({})),
@@ -26,7 +45,8 @@ import type { LibraryListOk, LibraryRelinkOk, PresetGetOk } from '../../api/busT
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest } from '../../commands/registry'
-import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { useLibraryTriggers } from '../../slots/library/useLibraryTriggers'
 import {
   installLibraryViewStore,
   refreshLibraryViewStates,
@@ -43,9 +63,18 @@ import { SEARCH_DELAY_MS, type SearchRow } from './SearchList'
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
 beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
+  // The slot-visible trigger observes; jsdom has no IntersectionObserver.
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
 })
 afterAll(() => {
   if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight)
+  vi.unstubAllGlobals()
 })
 
 const ROOT = 'team/p.yaml'
@@ -124,14 +153,17 @@ function libraryNotice(number: number, selection: string[], kinds: string[]) {
   }
 }
 
-/** `view_states`: the numbers' selections; the summary lists them in the order given (most recently focused first). */
-function viewStates(revision: number, libraries: [number, string[], string[]][]): ViewStates {
+/** One summary row: number · paths · kinds · its stamp (absent = never stamped). */
+type SummaryRow = [number, string[], string[], number?]
+
+/** `view_states`: the numbers' selections; the summary lists them in the order given (the latest selection change first). */
+function viewStates(revision: number, libraries: SummaryRow[]): ViewStates {
   return {
     revision,
     libraries: libraries.map(([n, selection, kinds]) => ({ ...libraryNotice(n, selection, kinds), revision })),
     library_collapse: {},
     agent_presets: { working_folder: false, presets: false },
-    selection: { revision, libraries: libraries.map(([number, paths, kinds]) => ({ number, paths, kinds })) },
+    selection: { revision, libraries: libraries.map(([number, paths, kinds, stamp]) => ({ number, paths, kinds, stamp: stamp ?? null })) },
   }
 }
 
@@ -146,6 +178,13 @@ async function advance(ms = 0) {
   })
 }
 
+/** The re-fetch causes a mounted library slot holds (`LibrarySlot` → `useLibraryTriggers`) — on an element of their own here. */
+function SlotTriggers() {
+  const ref = useRef<HTMLDivElement>(null)
+  useLibraryTriggers(ref)
+  return <div ref={ref} />
+}
+
 async function mount(props: Parameters<typeof Harness>[0]) {
   await act(async () => {
     await installLibraryViewStore()
@@ -153,10 +192,28 @@ async function mount(props: Parameters<typeof Harness>[0]) {
   })
   render(
     <LibraryQueryProvider>
+      <SlotTriggers />
       <Harness {...props} />
     </LibraryQueryProvider>,
   )
   await advance()
+}
+
+/** The daemon's `library-changed` through the slot's triggers. */
+async function libraryChanged() {
+  await act(async () => {
+    for (const cb of daemon.libraryChanged) cb()
+  })
+}
+
+/** The link drops and comes back, through the slot's triggers. */
+async function reconnect() {
+  await act(async () => {
+    for (const state of ['disconnected', 'connected']) {
+      daemon.state = state
+      for (const cb of daemon.connection) cb(state)
+    }
+  })
 }
 
 async function search(text: string) {
@@ -177,6 +234,7 @@ beforeEach(() => {
   answers.clear()
   slotMenu.mockClear()
   answers.set('library.status', { root_generation: 7, daemon_id: 'd' })
+  daemon.state = 'connected'
   drafts = installFakeDraftShell()
   answers.set('library.refresh', { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] })
   shell.invoke.mockReset()
@@ -240,10 +298,10 @@ async function checked() {
 }
 
 /** A selection summary notice: the rows in the order given (the latest selection change first). */
-function selectionNotice(revision: number, rows: [number, string[], string[]][]) {
+function selectionNotice(revision: number, rows: SummaryRow[]) {
   act(() =>
     shell.handlers.get('library-views:selection')?.({
-      payload: { revision, libraries: rows.map(([number, paths, kinds]) => ({ number, paths, kinds })) },
+      payload: { revision, libraries: rows.map(([number, paths, kinds, stamp]) => ({ number, paths, kinds, stamp: stamp ?? null })) },
     }),
   )
 }
@@ -361,9 +419,13 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     expect(addSelected('skills').title).toBe('Add selected skill')
   })
 
-  it('a library change or a reconnect (each re-reads every library query) drops the answer until the new one lands', async () => {
+  // Driven through the re-fetch triggers a mounted library slot holds; the replacement answer is held, so the old one must be gone.
+  it.each([
+    ['a library change', libraryChanged],
+    ['a reconnect', reconnect],
+  ])('%s drops the answer until the new one lands', async (_name, signal) => {
     const again = deferred<void>()
-    const answer = checkAnswer()
+    const answer = checkAnswer({ 'team/x': ['skill-name-conflict', { name: 'x' }] })
     answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
       if (candidateCalls().length > 1) await again.promise
       return answer(args)
@@ -371,15 +433,57 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     states = viewStates(1, [[2, ['team/x'], ['skill']]])
     await mount({ start: lists() })
     await checked()
-    expect(addSelected('skills').disabled).toBe(false)
-    await act(async () => {
-      void invalidateLibrary()
-    })
+    expect(addSelected('skills').title).toBe('Conflicts with x')
+    await signal()
     await advance()
     expect(candidateCalls()).toHaveLength(2)
     expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').title).toBe('Add selected skill')
     again.resolve()
     await advance()
+    expect(addSelected('skills').title).toBe('Conflicts with x')
+  })
+
+  // A new source is a new check, the same paths included (its number and stamp are the key): until its answer, ⇐ is off with its
+  //   usual words — neither the old answer nor the old failure carries over through the debounce.
+  it('a new source with the same paths waits for its own answer and does not inherit a failed one', async () => {
+    let fail = true
+    const answer = checkAnswer()
+    answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
+      if (fail) throw new BusCommandError({ code: 'CONFLICT', message: 'mount', args: { code: 'library-unavailable' } })
+      return answer(args)
+    })
+    states = viewStates(1, [[2, ['team/x'], ['skill'], 4]])
+    await mount({ start: lists() })
+    await checked()
+    expect(addSelected('skills').title).toBe('The selection could not be checked: its library folder cannot be read')
+    fail = false
+    selectionNotice(5, [
+      [3, ['team/x'], ['skill'], 5],
+      [2, ['team/x'], ['skill'], 4],
+    ])
+    expect(addSelected('skills').disabled).toBe(true)
+    expect(addSelected('skills').title).toBe('Add selected skill')
+    await checked()
+    expect(candidateCalls()).toHaveLength(2)
+    expect(addSelected('skills').disabled).toBe(false)
+  })
+
+  it("after the old source's answer settled, a new source keeps ⇐ off through the debounce — its paths cannot go in early", async () => {
+    answers.set('preset.check', checkAnswer())
+    states = viewStates(1, [[2, ['team/x'], ['skill'], 4]])
+    await mount({ start: lists() })
+    await checked()
+    expect(addSelected('skills').disabled).toBe(false)
+    selectionNotice(5, [[3, ['team/x'], ['skill'], 5]])
+    await advance(PRESET_CHECK_DELAY_MS - 1)
+    expect(candidateCalls()).toHaveLength(1)
+    expect(addSelected('skills').disabled).toBe(true)
+    fireEvent.click(addSelected('skills'))
+    expect(shown.skills).toEqual([])
+    await advance(1)
+    await advance()
+    expect(candidateCalls()).toHaveLength(2)
     expect(addSelected('skills').disabled).toBe(false)
   })
 
@@ -427,11 +531,19 @@ describe('"+" — the daemon\'s dims (ADR-0524 d5)', () => {
     held.resolve()
     await advance()
     expect(option('q.yaml').textContent).toContain('Would create a cycle')
-    await act(async () => {
-      void invalidateLibrary()
+    // Driven through the slot's triggers; the new answer is held, so the old dims must be gone meanwhile.
+    const again = deferred<void>()
+    answers.set('preset.check', async (args: Parameters<typeof answer>[0]) => {
+      await again.promise
+      return answer(args)
     })
+    await libraryChanged()
     await advance()
     expect(candidateCalls().filter(args => args.candidates.section === 'presets')).toHaveLength(2)
+    expect(option('q.yaml').textContent).not.toContain('Would create a cycle')
+    again.resolve()
+    await advance()
+    expect(option('q.yaml').textContent).toContain('Would create a cycle')
   })
 })
 
@@ -824,7 +936,7 @@ describe('wired into PresetEditor', () => {
     __resetRegistryForTest()
     Element.prototype.scrollIntoView = vi.fn()
     answers.set('preset.get', new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } }))
-    const release = vi.fn()
+    const release = vi.fn(async (_path: string) => {})
     render(
       <LibraryQueryProvider>
         <PresetEditor target={{ kind: 'preset', path: ROOT }} lock={{ locked: false, toggle: vi.fn(), release }} />

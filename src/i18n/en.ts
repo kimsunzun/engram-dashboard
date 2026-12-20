@@ -815,6 +815,7 @@ export const en = {
     saveTooltip: 'Save (Ctrl+S)',
     lock: 'Keep this preset in the editor', // ADR-0524: the padlock before the name — its icon (open / closed) is the only cue.
     lockFailed: 'The lock did not change: {why}',
+    unlockFailed: 'This preset is gone, but its lock could not be released: {why}', // ADR-0524 d3: sent again on the next read.
     saving: 'Saving…',
     saveFailed: 'Last save failed: {why}',
     dismissFailure: 'Dismiss',

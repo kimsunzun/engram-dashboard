@@ -59,12 +59,12 @@ function view<T>(q: UseQueryResult<T, Error>): LibraryQuery<T> {
 
 /**
  * A read with the instant (`Date.now()` ms) its data was last set — by an answer, also one equal to the last (whose `data` keeps its
- * identity), or by a put; 0 = never.
+ * identity), or by a put; 0 = never — and `errorUpdateCount`, how many of its reads failed (each failed read, a repeat included, adds one).
  */
-export type DatedQuery<T> = LibraryQuery<T> & { dataUpdatedAt: number }
+export type DatedQuery<T> = LibraryQuery<T> & { dataUpdatedAt: number; errorUpdateCount: number }
 
 function dated<T>(q: UseQueryResult<T, Error>): DatedQuery<T> {
-  return { ...view(q), dataUpdatedAt: q.dataUpdatedAt }
+  return { ...view(q), dataUpdatedAt: q.dataUpdatedAt, errorUpdateCount: q.errorUpdateCount }
 }
 
 function useBus<N extends keyof BusCommands>(
@@ -209,20 +209,24 @@ export interface CandidatesCheck {
 }
 
 /**
- * `preset.check` with `candidates` — the "+" popover's and ⇐'s dimming; `null` = no fetch. Nothing holds while the first answer for
- * these candidates is asked, nor while one is asked again after a library change or a reconnect (the trigger set re-reads every library
- * query — the old answer is dropped, not shown meanwhile); for new lists with the same candidates the last answer holds until the new
- * one lands.
+ * `preset.check` with `candidates` — the "+" popover's and ⇐'s dimming; `null` = no fetch. `source` = who asks (⇐'s source row —
+ * its number and stamp), part of the key, so a new source never takes another's answer, a failed one included. Nothing holds while the
+ * first answer for these candidates and source is asked, nor while one is asked again after a library change or a reconnect (the
+ * trigger set re-reads every library query — the old answer is dropped, not shown meanwhile); for new lists with the same candidates and
+ * source the last answer holds until the new one lands.
  */
 // ADR-0524 d5
-export function usePresetCandidates(args: PresetCheckArgs | null): CandidatesCheck {
+export function usePresetCandidates(args: PresetCheckArgs | null, source: string | null = null): CandidatesCheck {
   const q = useQuery({
-    queryKey: [ROOT, 'presetCandidates', args],
+    queryKey: [ROOT, 'presetCandidates', args, source],
     queryFn: () => agentClient.busCommand('preset.check', args as PresetCheckArgs),
     enabled: args !== null,
     placeholderData: (previous, previousQuery) => {
       const before = previousQuery?.queryKey[2] as PresetCheckArgs | null | undefined
-      const same = before?.path === args?.path && JSON.stringify(before?.candidates) === JSON.stringify(args?.candidates)
+      const same =
+        previousQuery?.queryKey[3] === source &&
+        before?.path === args?.path &&
+        JSON.stringify(before?.candidates) === JSON.stringify(args?.candidates)
       return same ? previous : undefined
     },
   })

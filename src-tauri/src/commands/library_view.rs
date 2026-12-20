@@ -221,7 +221,7 @@ fn screen_args(name: &str) -> Option<&'static [&'static str]> {
         ],
         "libraryView.setCollapse" => &["id", "open"],
         "libraryView.open" => &["number", "view_id", "slot_id"],
-        "libraryView.reveal" => &["number", "path"],
+        "libraryView.reveal" => &["number", "path", "preset"],
         "slot.focusLast" => &[
             "kind",
             "number",

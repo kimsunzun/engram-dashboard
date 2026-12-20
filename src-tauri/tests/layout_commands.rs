@@ -1060,7 +1060,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 35: `slot.focusLast` gains `slot_id` (ADR-0503 d8).
     // 36: the `agentPresets.showBlocked` summary names the Default slot by its new spelling (ADR-0520 decision 2).
     // 37: `libraryView.setLock` · the library view row's `locked` · `slot.focusLast`'s `prefer_unlocked` (ADR-0524).
-    assert_eq!(CATALOG_VERSION, 37);
+    // 38: `libraryView.reveal`'s `preset` · the `libraryView.setLock` summary names `path` with locked=true (ADR-0524).
+    assert_eq!(CATALOG_VERSION, 38);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -10114,6 +10115,112 @@ async fn set_lock_takes_the_shown_preset_refuses_nothing_to_lock_and_guards_a_na
     )
     .await;
     assert!(open["state"]["locked"].is_null());
+}
+
+// ADR-0524: the "N unsaved" row's one step — a preset reveal picks an unlocked library first and unlocks the one it picks only when
+//   every other open editor is locked; a refused reveal keeps the lock.
+#[tokio::test]
+async fn a_preset_reveal_picks_an_unlocked_library_and_unlocks_only_with_every_other_locked() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    for (slot, number) in [(a, 1), (b, 2)] {
+        apply::set_slot_content(
+            &world.state,
+            &Subs,
+            &Events,
+            view,
+            slot,
+            SlotContent::Library { number },
+        )
+        .unwrap();
+    }
+    world.report(a, 100);
+    world.report(b, 200);
+    let lock = |number: u32, path: &'static str| {
+        let (queue, receiver) = (&queue, &receiver);
+        async move {
+            ok_of(
+                receiver,
+                queue,
+                "libraryView.select",
+                json!({ "number": number, "paths": [path], "kinds": ["preset"] }),
+            )
+            .await;
+            ok_of(
+                receiver,
+                queue,
+                "libraryView.setLock",
+                json!({ "number": number, "locked": true }),
+            )
+            .await;
+        }
+    };
+    let locked_of = |number: u32| {
+        let (queue, receiver) = (&queue, &receiver);
+        async move {
+            ok_of(
+                receiver,
+                queue,
+                "libraryView.get",
+                json!({ "number": number }),
+            )
+            .await["state"]["locked"]
+                .clone()
+        }
+    };
+    lock(2, "team/B.yaml").await;
+    let shown = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "path": "team/P.yaml", "preset": true }),
+    )
+    .await;
+    assert_eq!(
+        shown["number"], 1,
+        "the unlocked library, though Library 2 was focused last"
+    );
+    assert_eq!(shown["state"]["selection_kinds"], json!(["preset"]));
+    assert_eq!(locked_of(2).await, "team/B.yaml");
+    lock(1, "team/P.yaml").await;
+    let shown = ok_of(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "path": "team/Q.yaml", "preset": true }),
+    )
+    .await;
+    let (picked, other) = if shown["number"] == 1 { (1, 2) } else { (2, 1) };
+    assert!(
+        shown["state"]["locked"].is_null(),
+        "every other locked: the picked one is unlocked"
+    );
+    assert_eq!(shown["state"]["selection"], json!(["team/Q.yaml"]));
+    assert!(!locked_of(other).await.is_null());
+    lock(picked, "team/Q.yaml").await;
+    let open: Vec<String> = std::iter::once("n".to_string())
+        .chain((1..512).map(|i| format!("n/f{i}")))
+        .collect();
+    ok_of(
+        &receiver,
+        &queue,
+        "libraryView.setLayout",
+        json!({ "number": picked, "expanded": open }),
+    )
+    .await;
+    let error = refused(
+        &receiver,
+        &queue,
+        "libraryView.reveal",
+        json!({ "number": picked, "path": "m/a/R.yaml", "preset": true }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(
+        locked_of(picked).await,
+        "team/Q.yaml",
+        "a refused reveal keeps the lock"
+    );
 }
 
 // The saved view state's size cap and the open-folder cap answer CONFLICT with the limit in args — and change nothing.

@@ -107,6 +107,11 @@ pub struct LibrarySelectionRow {
     pub paths: Vec<String>,
     /// The kinds of that selection as the screen reported them (empty = none known — also after a reveal, until it reports).
     pub kinds: Vec<String>,
+    /// The selection sequence value of that number's last selection change (module rules); `null` = not changed since the start.
+    /// With `number` it names one selection, so an editor's ⇐ asks its check again for a new source with the same paths.
+    // ADR-0524 d4
+    #[ts(type = "number | null")]
+    pub stamp: Option<u64>,
 }
 
 /// `library-views:selection` — the open library slots, the one whose selection changed most recently first (module rules — the
@@ -688,6 +693,7 @@ impl ViewManager {
                             number,
                             paths: state.selection,
                             kinds: state.selection_kinds,
+                            stamp,
                         },
                     ))
                 }
@@ -877,16 +883,25 @@ impl ViewManager {
     }
 
     /// `libraryView.reveal`'s state part: opens the folders above `path`, shows its folder (a recorded change of place) and
-    /// selects it. The kinds are unknown to the shell, so the selection's kinds are emptied until the screen reports them. Refused
-    /// (`Full`) when the open folders would pass [`MAX_PATHS`].
+    /// selects it. The kinds are unknown to the shell, so the selection's kinds are emptied until the screen reports them — unless
+    /// `preset`: the caller names `path` a preset, so the kinds become `preset` and its editor shows it, unlocked when no other
+    /// open library area's editor is unlocked (every one locked — ADR-0524). Refused (`Full`) when the open folders would pass
+    /// [`MAX_PATHS`]; a refusal changes nothing, the lock included.
     pub fn library_reveal_state(
         &mut self,
         number: u8,
         path: &str,
+        preset: bool,
     ) -> Result<ViewNews, ViewRefused> {
         let path = virtual_path("path", path)?;
         let above = ancestors(&path);
         let folder = above.last().cloned();
+        // ADR-0524: one step with the reveal, so a refused reveal keeps the lock and a lock set after the choice is seen here.
+        let mut others = LIBRARY_NUMBERS.filter(|other| *other != number);
+        let unlock = preset
+            && !others.any(|other| {
+                self.library_holder(other, None).is_some() && !self.library_locked(other)
+            });
         self.change_view(number, |state, history| {
             for folder in &above {
                 if !state.expanded.contains(folder) {
@@ -904,7 +919,14 @@ impl ViewManager {
             history.record(&state.folder, &folder);
             state.folder = folder;
             state.selection = vec![path];
-            state.selection_kinds = Vec::new();
+            state.selection_kinds = if preset {
+                vec!["preset".to_string()]
+            } else {
+                Vec::new()
+            };
+            if unlock {
+                state.locked = None;
+            }
             Ok(())
         })
     }
@@ -1142,7 +1164,7 @@ mod tests {
         let (mut mgr, _, _) = with_library(1);
         mgr.library_select(1, &["m/x.md".into()], &["instruction".into()])
             .unwrap();
-        mgr.library_reveal_state(1, "m\\skills\\review\\SKILL.md")
+        mgr.library_reveal_state(1, "m\\skills\\review\\SKILL.md", false)
             .unwrap();
         let state = mgr.library_view(1);
         assert_eq!(state.folder, place("m/skills/review"));
@@ -1275,7 +1297,7 @@ mod tests {
         let (mut mgr, _, _, _) = two_libraries();
         mgr.library_select(2, &["m/a.md".into()], &["instruction".into()])
             .unwrap();
-        mgr.library_reveal_state(1, "m/p.yaml").unwrap();
+        mgr.library_reveal_state(1, "m/p.yaml", false).unwrap();
         assert_eq!(numbers(&mgr.library_selection()), vec![1, 2]);
         let row = &mgr.library_selection().libraries[0];
         assert_eq!(row.paths, vec!["m/p.yaml"]);
@@ -1376,6 +1398,85 @@ mod tests {
         ));
     }
 
+    /// Locks library `number`'s editor on `path`, selected as one preset first.
+    fn lock_on(mgr: &mut ViewManager, number: u8, path: &str) {
+        mgr.library_select(number, &[path.into()], &["preset".into()])
+            .unwrap();
+        mgr.library_set_lock(number, true, None).unwrap();
+    }
+
+    // ADR-0524: a preset reveal selects the path as a preset and unlocks its editor only when no other open editor is unlocked;
+    //   a plain reveal never unlocks.
+    #[test]
+    fn a_preset_reveal_unlocks_only_when_every_other_open_editor_is_locked() {
+        let (mut mgr, _, _, _) = two_libraries();
+        lock_on(&mut mgr, 1, "m/a.yaml");
+        lock_on(&mut mgr, 2, "m/b.yaml");
+        mgr.library_reveal_state(2, "m/c.yaml", true).unwrap();
+        let shown = mgr.library_view(2);
+        assert_eq!(shown.locked, None);
+        assert_eq!(shown.selection, vec!["m/c.yaml"]);
+        assert_eq!(shown.selection_kinds, vec!["preset"]);
+        assert_eq!(mgr.library_view(1).locked.as_deref(), Some("m/a.yaml"));
+        lock_on(&mut mgr, 2, "m/c.yaml");
+        mgr.library_set_lock(1, false, None).unwrap();
+        mgr.library_reveal_state(2, "m/d.yaml", true).unwrap();
+        assert_eq!(
+            mgr.library_view(2).locked.as_deref(),
+            Some("m/c.yaml"),
+            "another open editor is unlocked"
+        );
+        mgr.library_set_lock(1, true, None).unwrap();
+        mgr.library_reveal_state(2, "m/e.yaml", false).unwrap();
+        assert_eq!(mgr.library_view(2).locked.as_deref(), Some("m/c.yaml"));
+        assert!(mgr.library_view(2).selection_kinds.is_empty());
+    }
+
+    // ADR-0524: the unlock is part of the reveal, so a reveal the open-folder cap refuses keeps the lock and the selection.
+    #[test]
+    fn a_refused_preset_reveal_keeps_the_lock() {
+        let (mut mgr, _, _) = with_library(1);
+        lock_on(&mut mgr, 1, "m/a.yaml");
+        let open: Vec<String> = std::iter::once("m".to_string())
+            .chain((1..MAX_PATHS).map(|i| format!("m/f{i}")))
+            .collect();
+        mgr.library_set_layout(
+            1,
+            LayoutChange {
+                expanded: Some(open),
+                ..LayoutChange::default()
+            },
+        )
+        .unwrap();
+        let before = mgr.library_view(1);
+        let refused = mgr.library_reveal_state(1, "n/a/p.yaml", true).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Full { .. }), "{refused:?}");
+        assert_eq!(mgr.library_view(1), before);
+        assert_eq!(before.locked.as_deref(), Some("m/a.yaml"));
+    }
+
+    // ADR-0524 d4: each row carries its number's stamp — a new selection change, the same paths included, is a new stamp.
+    #[test]
+    fn a_row_carries_the_stamp_of_its_last_selection_change() {
+        let (mut mgr, _, _, _) = two_libraries();
+        assert_eq!(mgr.library_selection().libraries[0].stamp, None);
+        mgr.library_select(1, &["m/a.md".into()], &["instruction".into()])
+            .unwrap();
+        mgr.library_select(2, &["m/a.md".into()], &["instruction".into()])
+            .unwrap();
+        let rows = mgr.library_selection().libraries;
+        assert_eq!((rows[0].number, rows[1].number), (2, 1));
+        assert!(rows[0].stamp > rows[1].stamp && rows[1].stamp.is_some());
+        let kept = rows[0].stamp;
+        mgr.library_select(2, &["m/a.md".into()], &["skill".into()])
+            .unwrap();
+        assert_eq!(
+            mgr.library_selection().libraries[0].stamp,
+            kept,
+            "kinds only"
+        );
+    }
+
     #[test]
     fn the_agent_preset_headers_are_one_shared_set() {
         let mut mgr = ViewManager::new();
@@ -1447,7 +1548,7 @@ mod tests {
         )
         .unwrap();
         let before = mgr.library_view(1);
-        let refused = mgr.library_reveal_state(1, "n/a/x.md").unwrap_err();
+        let refused = mgr.library_reveal_state(1, "n/a/x.md", false).unwrap_err();
         let ViewRefused::Full { args, .. } = refused else {
             panic!("{refused:?}")
         };
@@ -1456,7 +1557,7 @@ mod tests {
         assert_eq!(mgr.library_view(1), before);
         assert!(!mgr.library_history(1).can_back(), "no place was recorded");
         // A reveal under folders already open still works.
-        mgr.library_reveal_state(1, "m/f3/x.md").unwrap();
+        mgr.library_reveal_state(1, "m/f3/x.md", false).unwrap();
         assert_eq!(mgr.library_view(1).folder, place("m/f3"));
     }
 

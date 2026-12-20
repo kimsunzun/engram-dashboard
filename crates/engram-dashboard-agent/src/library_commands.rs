@@ -1619,7 +1619,13 @@ fn verb_preset_check(
         .map_err(|refusal| refusal_error("preset.check", refusal))
 }
 
-/// `preset.check`'s `candidates`: exactly one of `section` (`presets` · `skills`) and `paths`.
+/// The most `preset.check` `candidates.paths` a call may name — the shell's cap on a library selection (`MAX_PATHS`,
+/// src-tauri/src/layout/library_view.rs), which is what ⇐ sends; each path costs a full resolution under the library read lock.
+// ADR-0524 d5
+const MAX_CANDIDATE_PATHS: usize = 512;
+
+/// `preset.check`'s `candidates`: exactly one of `section` (`presets` · `skills`) and `paths` (at most
+/// [`MAX_CANDIDATE_PATHS`]).
 // ADR-0524 d5
 fn check_candidates(given: PresetCheckCandidates) -> Result<PresetCandidates, CommandError> {
     match (given.section, given.paths) {
@@ -1632,6 +1638,12 @@ fn check_candidates(given: PresetCheckCandidates) -> Result<PresetCandidates, Co
                 escape_controls(&word)
             ))),
         },
+        (None, Some(paths)) if paths.len() > MAX_CANDIDATE_PATHS => {
+            Err(CommandError::invalid_argument(format!(
+                "preset.check: candidates.paths holds {} paths, more than {MAX_CANDIDATE_PATHS}",
+                paths.len()
+            )))
+        }
         (None, Some(paths)) => Ok(PresetCandidates::Paths(paths)),
         _ => Err(CommandError::invalid_argument(
             "preset.check: candidates takes one of section and paths",
@@ -4488,6 +4500,30 @@ mod tests {
                 "{name} {args}: the port was called"
             );
         }
+    }
+
+    /// ADR-0524 d5: `candidates.paths` holds at most a selection's 512 paths — 512 reach the port, one more is refused before it.
+    #[test]
+    fn preset_check_candidate_paths_stop_at_the_selection_cap() {
+        let paths = |n: usize| (0..n).map(|i| format!("m/s{i}")).collect::<Vec<_>>();
+        let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
+        let library = FakeLibrary::answering(Ok(check));
+        call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "preset.check",
+            json!({ "path": "p.yaml", "candidates": { "paths": paths(MAX_CANDIDATE_PATHS) } }),
+        )
+        .expect("at the cap");
+        assert_eq!(library.calls().len(), 1);
+        let library = Arc::new(FakeLibrary::default());
+        let err = call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "preset.check",
+            json!({ "path": "p.yaml", "candidates": { "paths": paths(MAX_CANDIDATE_PATHS + 1) } }),
+        )
+        .expect_err("over the cap");
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert!(library.calls().is_empty(), "the port was called");
     }
 
     /// A blank value is refused before the port is called.

@@ -1092,7 +1092,9 @@ pub fn focus_last(
 
 /// `libraryView.reveal`: goes to `path` in library `number` — the folders above it opened, its folder shown (a recorded change
 /// of place), the item selected — and shows that library slot. No number = the find-and-focus choice among the open library
-/// slots, else the first closed number. A closed number opens in the first empty area of main's visible tab.
+/// slots, else the first closed number. A closed number opens in the first empty area of main's visible tab. `preset` = `path` is
+/// a preset its editor shows: the choice prefers an area whose editor is not locked, and the state part may unlock the chosen one
+/// (`library_reveal_state`) — all under one lock, so a refused reveal changes nothing (ADR-0524).
 // ADR-0428
 #[allow(clippy::too_many_arguments)]
 pub fn reveal_in_library(
@@ -1104,6 +1106,7 @@ pub fn reveal_in_library(
     control: &dyn WindowControl,
     number: Option<u8>,
     path: &str,
+    preset: bool,
     now_ms: u64,
 ) -> Result<(u8, SlotShown), ShowSlotError> {
     host.require_ui().map_err(TargetError::Apply)?;
@@ -1112,7 +1115,11 @@ pub fn reveal_in_library(
         let number = match number {
             Some(n) => n,
             None => {
-                match mgr.choose_slot(&Wanted::kind(super::find_focus::FocusKind::Library), None) {
+                let wanted = Wanted {
+                    prefer_unlocked: preset,
+                    ..Wanted::kind(super::find_focus::FocusKind::Library)
+                };
+                match mgr.choose_slot(&wanted, None) {
                     Some(Candidate {
                         identity: Identity::Library(n),
                         ..
@@ -1136,7 +1143,7 @@ pub fn reveal_in_library(
                 (view, slot, false)
             }
         };
-        let state_news = mgr.library_reveal_state(number, path)?;
+        let state_news = mgr.library_reveal_state(number, path, preset)?;
         if !reused {
             mgr.set_slot_content(view, slot, SlotContent::Library { number })
                 .map_err(applied)?;

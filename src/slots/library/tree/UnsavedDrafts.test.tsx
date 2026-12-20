@@ -61,35 +61,25 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     const rows = within(popover()).getAllByRole('listitem').map(li => li.textContent)
     expect(rows).toEqual(['team/a.yaml', 'team/b.yaml'])
     fireEvent.click(within(popover()).getByRole('button', { name: 'team/a.yaml' }))
-    await waitFor(() =>
-      expect(screenCommand.run.mock.calls).toEqual([
-        ['slot.focusLast', { kind: 'Library', prefer_unlocked: true }],
-        ['libraryView.reveal', { path: 'team/a.yaml' }],
-        ['libraryView.select', { number: 3, paths: ['team/a.yaml'], kinds: ['preset'] }],
-      ]),
-    )
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull())
+    // ADR-0524: one shell step — it picks an unlocked editor first and unlocks the picked one only with every other locked.
+    expect(screenCommand.run.mock.calls).toEqual([['libraryView.reveal', { path: 'team/a.yaml', preset: true }]])
   })
 
-  // ADR-0524: the shell picks an unlocked library slot first; with every one locked it picks one, which is unlocked to follow the row.
-  it('a press opens the row in the library slot find-and-focus picks, unlocked first, and unlocks it', async () => {
-    screenCommand.run.mockImplementation(async name =>
-      name === 'slot.focusLast'
-        ? { found: true, slot_id: 's2', layout: [{ slot_id: 's1', library: 1 }, { slot_id: 's2', library: 2 }] }
-        : {},
-    )
+  // ADR-0524: the unlock is the shell's, inside the reveal — a refused reveal (512 open folders) sends no unlock of its own and
+  //   says why on the popover's line.
+  it('a refused reveal sends nothing else and says why; the popover stays', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    screenCommand.run.mockImplementation(async () => {
+      throw new Error('revealing would hold more than 512 open tree folders')
+    })
     dirty('team/a.yaml')
     render(<UnsavedDrafts daemonId="d" />)
     await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
     fireEvent.click(button())
     fireEvent.click(within(popover()).getByRole('button', { name: 'team/a.yaml' }))
-    await waitFor(() =>
-      expect(screenCommand.run.mock.calls).toEqual([
-        ['slot.focusLast', { kind: 'Library', prefer_unlocked: true }],
-        ['libraryView.setLock', { number: 2, locked: false }],
-        ['libraryView.reveal', { number: 2, path: 'team/a.yaml' }],
-        ['libraryView.select', { number: 2, paths: ['team/a.yaml'], kinds: ['preset'] }],
-      ]),
-    )
+    await waitFor(() => expect(within(popover()).getByRole('alert').textContent).toContain('512 open tree folders'))
+    expect(screenCommand.run.mock.calls).toEqual([['libraryView.reveal', { path: 'team/a.yaml', preset: true }]])
   })
 
   it('[Save All] saves without asking; a failed row keeps its draft and says why in the popover', async () => {

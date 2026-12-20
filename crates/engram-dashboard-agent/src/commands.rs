@@ -727,7 +727,7 @@ declare_commands! {
     struct PresetCheckCandidates {
         /// `presets` | `skills` — every library item of that kind; the answer lists only the blocked ones.
         section: Option<String>,
-        /// Library paths — the answer has one row per path, in order.
+        /// Library paths, at most 512 — the answer has one row per path, in order.
         paths: Option<Vec<String>>,
     }
 
@@ -2052,7 +2052,8 @@ declare_commands! {
     /// library item of that kind, the answer listing only the blocked; `paths` = one row per path, with its kind): blocked
     /// `preset-cycle` or `skill-name-conflict` when the draft with it would show a cycle or a skill-name conflict (per
     /// backend) the draft alone does not — stricter than `preset.add`, which judges no conflict.
-    /// INVALID_ARGUMENT for `candidates` with neither or both, or a `section` other than presets · skills. CONFLICT
+    /// INVALID_ARGUMENT for `candidates` with neither or both, a `section` other than presets · skills, or more than 512
+    /// `paths`. CONFLICT
     /// `library-unavailable` (with `mount` when the preset's mount cannot be read).
     #[effect(Read)]
     #[since(9)]

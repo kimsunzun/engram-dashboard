@@ -760,6 +760,7 @@ export const ko = {
     saveTooltip: '저장 (Ctrl+S)',
     lock: '이 프리셋 고정',
     lockFailed: '고정을 바꾸지 못했습니다: {why}',
+    unlockFailed: '이 프리셋이 사라졌지만 고정을 풀지 못했습니다: {why}',
     saving: '저장 중…',
     saveFailed: '마지막 저장 실패: {why}',
     dismissFailure: '닫기',

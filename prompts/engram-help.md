@@ -208,8 +208,8 @@ Library areas (Library 1–4) and agent preset areas. Each library number has it
 
   {tool} libraryView.open --number <1-4> [<area>]
       Shows the area of that number if one is open (its tab shown, focus on it, its window forward); otherwise opens it in <area> or the first empty area of main's visible tab. Reply = reused · window · window_id · view_id · slot_id · state · layout
-  {tool} libraryView.reveal --path <path> [--number <1-4>]
-      Goes to an item's place: opens the folders above it, shows its folder and selects it, then shows that library area. Without number: the library area the user focused last (any window), else the first number not open
+  {tool} libraryView.reveal --path <path> [--number <1-4>] [--preset true]
+      Goes to an item's place: opens the folders above it, shows its folder and selects it, then shows that library area. Without number: the library area the user focused last (any window), else the first number not open. --preset true = the path is a preset to show in its editor: selected as a preset, an area whose editor is not locked is picked first, and with every other open editor locked the picked one is unlocked — in the same step, so a refused reveal keeps the lock
   {tool} libraryView.navigate --number <1-4> [--folder <path>]
       Shows that folder in the list (omitted = the top, the mounts). back records it
   {tool} libraryView.back --number <1-4>        {tool} libraryView.forward --number <1-4>
@@ -217,7 +217,7 @@ Library areas (Library 1–4) and agent preset areas. Each library number has it
   {tool} libraryView.select --number <1-4> --paths <list> [--kinds <list of folder|instruction|skill|hook|settings|preset|file>]
       Sets the selection (and its kinds). An editor's ⇐ adds the selection of the library area whose selection changed last
   {tool} libraryView.setLock --number <1-4> --locked <true|false> [--path <path>]
-      Locks that number's preset editor on the preset it shows — it stays while the selection changes — or unlocks it (it shows the selection again). INVALID_ARGUMENT nothing-to-lock (args code) = it shows no preset: select one preset first. --path with --locked false = unlock only while the lock still names that preset
+      Locks that number's preset editor on the preset it shows — it stays while the selection changes — or unlocks it (it shows the selection again). INVALID_ARGUMENT nothing-to-lock (args code) = it shows no preset: select one preset first. --path with --locked false = unlock only while the lock still names that preset; --path with --locked true is INVALID_ARGUMENT
   {tool} libraryView.setLayout --number <1-4> [--widths <list>] [--sort_column <kind|name|location|none>] [--sort_descending <true|false>] [--filter <list of instruction|skill|hook|settings|preset>] [--expanded <list>] [--show_builtin <true|false>]
       Changes the given parts only. filter [] = all kinds; expanded is the whole list of folders open in the tree
   {tool} libraryView.get --number <1-4>
@@ -442,7 +442,7 @@ Emptying the trash and deleting for good are done by the user in the library scr
   {tool} preset.save --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--base_rev <rev>]
       Replaces each list given, all or nothing; a list omitted stays as it is. <entries> = a JSON array of {"path": "…", "backend": "…"} (backend may be left out). An entry preset.get cannot show (a problem line) stays at its index in a list given; one past the new end goes to the end
   {tool} preset.check --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--candidates <{"section": "presets|skills"} | {"paths": [...]}>]
-      Judges that draft as preset.save would, without writing; a list omitted = the file's, judged as it is. candidates = also judges adding each one alone to the draft: code preset-cycle · skill-name-conflict (with args) when it would make a cycle or a skill-name conflict the draft alone does not have; section = every library item of that kind, answering only those with a code; paths = one row per path with its kind (null = no such item). Stricter than preset.add, which judges no conflict
+      Judges that draft as preset.save would, without writing; a list omitted = the file's, judged as it is. candidates = also judges adding each one alone to the draft: code preset-cycle · skill-name-conflict (with args) when it would make a cycle or a skill-name conflict the draft alone does not have; section = every library item of that kind, answering only those with a code; paths = one row per path with its kind (null = no such item), at most 512 (more is INVALID_ARGUMENT). Stricter than preset.add, which judges no conflict
   {tool} preset.previewFolder --folder <absolute folder> [--backend <claude|codex>]
       What each backend would load from that folder. Reads only
 

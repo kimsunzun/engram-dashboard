@@ -11,4 +11,9 @@ paths: Array<string>,
 /**
  * The kinds of that selection as the screen reported them (empty = none known — also after a reveal, until it reports).
  */
-kinds: Array<string>, };
+kinds: Array<string>, 
+/**
+ * The selection sequence value of that number's last selection change (module rules); `null` = not changed since the start.
+ * With `number` it names one selection, so an editor's ⇐ asks its check again for a new source with the same paths.
+ */
+stamp: number | null, };

@@ -11,7 +11,10 @@
 //   open; ⇐ asks when its source or the lists change (debounced as the draft check), a clean draft too, and waits for that answer —
 //   the answer gives each selected path's kind. Until an answer, and on a failed one, the popover dims only what it knows itself.
 //   A pick before the answer, or a ⇐ press between a list change and its answer, goes in and the draft's problem list shows any ⛔
-//   (ADR-0524 d6).
+//   (ADR-0524 d6). Known limits of the same kind:
+//   - a conflict that only changes which backend a same-name skill loads on, inside an already-conflicting group, is not dimmed.
+//   - a candidate on a mount gone since the daemon's last scan is judged from its catalog until the next scan.
+//   - different spellings (case) of one path in a hand-written preset file are not dimmed as already added.
 // The popover is placed by `FloatingLayer` (ADR-0493) and closes on a press outside it, Esc in its field or a relink pick; the
 //   focus goes back to where it came from — the "+" button, the relinked row — else the editor root, never <body>, so the editor's
 //   keys (Ctrl+Z …) keep working right after. A relink carries the `root_generation` read when the popover opened.
@@ -451,20 +454,20 @@ export function usePresetAdding({
   const summary = useLibrarySelection()
   // ADR-0524 d4: the slot whose selection changed last, any slot — the summary lists it first; this editor's own list too.
   const source = summary?.libraries.find(row => row.paths.length > 0) ?? null
-  const sourceKey = source === null ? null : JSON.stringify(source.paths)
+  // The source row's identity: its number and stamp name one selection change, so a new source with the same paths asks anew.
+  const sourceKey = source === null ? null : JSON.stringify([source.number, source.stamp, source.paths])
   const draft = agent === undefined && !readOnly
-  // ADR-0524 d5: ⇐'s check — the lists shown (a clean draft's too) with the source's paths, asked again when either changes.
-  const selectionArgs = useMemo<PresetCheckArgs | null>(
-    () =>
-      draft && presetPath !== null && lists !== null && sourceKey !== null
-        ? { path: presetPath, ...entryArgs(lists), candidates: { section: null, paths: JSON.parse(sourceKey) as string[] } }
-        : null,
-    [draft, presetPath, lists, sourceKey],
-  )
-  const settledArgs = useDebounced(selectionArgs, PRESET_CHECK_DELAY_MS)
-  const selectionCheck = usePresetCandidates(settledArgs)
+  // ADR-0524 d5: ⇐'s check — the lists shown (a clean draft's too) with the source's paths, asked again when either changes; the
+  //   source identity goes through the debounce and the query key beside it.
+  const selectionAsk = useMemo<{ args: PresetCheckArgs; source: string } | null>(() => {
+    if (!draft || presetPath === null || lists === null || sourceKey === null) return null
+    const [, , paths] = JSON.parse(sourceKey) as [number, number | null, string[]]
+    return { args: { path: presetPath, ...entryArgs(lists), candidates: { section: null, paths } }, source: sourceKey }
+  }, [draft, presetPath, lists, sourceKey])
+  const settled = useDebounced(selectionAsk, PRESET_CHECK_DELAY_MS)
+  const selectionCheck = usePresetCandidates(settled?.args ?? null, settled?.source ?? null)
   // Only an answer for the source shown now counts: it gives the kinds. Lists changed since it was asked (same source) still count.
-  const forSource = settledArgs !== null && JSON.stringify(settledArgs.candidates?.paths) === sourceKey
+  const forSource = settled !== null && settled.source === sourceKey
   const selectionAnswer = forSource ? selectionCheck.answer : null
   const selectionFailed = forSource ? selectionCheck.failed : null
   // An agent's ⇐ or pick and a picked relink finish after an await: they read the lists and the insertion point as they are then.

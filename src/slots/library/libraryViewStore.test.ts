@@ -202,7 +202,7 @@ describe('libraryViewStore — the drawing copy of the shell view state (ADR-042
 })
 
 describe('libraryViewStore — the selection summary the preset editor\'s ⇐ reads', () => {
-  const row = (number: number, kinds: string[]) => ({ number, paths: [], kinds })
+  const row = (number: number, kinds: string[]) => ({ number, paths: [], kinds, stamp: null })
 
   it('a read fills the summary; a newer notice replaces it and an older one is dropped', async () => {
     const answer = { ...read(3, [null, null, null, null]), selection: { revision: 3, libraries: [row(1, ['skill'])] } }

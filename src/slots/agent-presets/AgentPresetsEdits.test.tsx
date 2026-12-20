@@ -193,7 +193,7 @@ beforeEach(() => {
       })),
       library_collapse: {},
       agent_presets: { working_folder: false, presets: false },
-      selection: { revision: 1, libraries: shell.selection.map(([number, paths, kinds]) => ({ number, paths, kinds })) },
+      selection: { revision: 1, libraries: shell.selection.map(([number, paths, kinds]) => ({ number, paths, kinds, stamp: null })) },
     }
   })
 })

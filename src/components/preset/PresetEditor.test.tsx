@@ -203,6 +203,27 @@ describe('PresetEditor — the head and the sections drawn from preset.get', () 
   })
 })
 
+// ADR-0524 d3: the lock lets go of a preset that is gone — by the path read, every NOT_FOUND read; a failure shows and goes again.
+describe('PresetEditor — the lock', () => {
+  it('a locked preset that reads NOT_FOUND sends the guarded release; a failed one shows on its line and goes again on the next read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answer(`preset.get ${ROOT}`, new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found' } }))
+    const release = vi.fn(async (_path: string): Promise<void> => {
+      throw new Error('link lost')
+    })
+    await mount({ lock: { locked: true, toggle: async () => {}, release } })
+    expect(release.mock.calls).toEqual([[ROOT]])
+    expect(screen.getByText('This preset is gone, but its lock could not be released: link lost')).toBeTruthy()
+    release.mockImplementation(async () => {})
+    await act(async () => {
+      void invalidateLibrary()
+    })
+    await advance()
+    expect(release.mock.calls).toEqual([[ROOT], [ROOT]])
+    expect(screen.queryByText(/its lock could not be released/)).toBeNull()
+  })
+})
+
 describe('PresetEditor — edits, undo / redo and [Save]', () => {
   it('× removes a row into the draft: ● shows and Save lights; ↶ brings it back and clears ●; ↷ removes it again', async () => {
     await mount()

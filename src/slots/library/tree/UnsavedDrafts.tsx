@@ -3,10 +3,9 @@
 //   write failed (failure-reporting rule c). Its popover lists them by path — a press shows that preset in a library slot — with
 //   [Save All] (no confirm: the shell saves each in path order, a failed one keeps its draft and its row says why, rule a) and
 //   [Discard All] (asks, without "Do not ask me again", then the shell reverts every draft dirty at that moment).
-// A row opens in the library slot the shell's find-and-focus picks, preferring one whose editor is not locked (`slot.focusLast`
-//   `prefer_unlocked` — ADR-0524); with every one locked the chosen slot is unlocked, so its editor follows the selection. With none
-//   open, `libraryView.reveal` without a number opens one. Then the row is revealed and selected there as a preset (`libraryView.select`)
-//   so its editor shows.
+// A row opens with one shell step, `libraryView.reveal {path, preset: true}` (ADR-0524): the shell picks a library slot whose editor
+//   is not locked first (none open = it opens one), reveals the row there selected as a preset so its editor shows it, and unlocks the
+//   picked editor only when every other open one is locked — under one lock, so a refused reveal keeps the lock.
 // Screen only: the LLM cannot reach a person's draft (G52).
 // ADR-0525 · ADR-0338 decision 10
 
@@ -38,20 +37,9 @@ const POPOVER_STYLE: CSSProperties = {
 
 const BUTTON = 'rounded px-1 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
 
-/** Shows `path` as a preset in the library slot the shell's find-and-focus picks, an unlocked one first (ADR-0524). */
+/** Shows `path` as a preset in the library slot the shell picks, an unlocked one first (ADR-0524). */
 async function showPreset(path: string): Promise<void> {
-  const shown = await runLibraryScreenCommand('slot.focusLast', { kind: 'Library', prefer_unlocked: true })
-  const open = shown.found ? (shown.layout?.find(row => row.slot_id === shown.slot_id)?.library ?? null) : null
-  let number: number
-  if (open === null) {
-    number = (await runLibraryScreenCommand('libraryView.reveal', { path })).number
-  } else {
-    number = open
-    // Every slot locked: the chosen one follows the selection again (an unlocked one is left as it is).
-    await runLibraryScreenCommand('libraryView.setLock', { number, locked: false })
-    await runLibraryScreenCommand('libraryView.reveal', { number, path })
-  }
-  await runLibraryScreenCommand('libraryView.select', { number, paths: [path], kinds: ['preset'] })
+  await runLibraryScreenCommand('libraryView.reveal', { path, preset: true })
 }
 
 export default function UnsavedDrafts({ daemonId }: { daemonId: string | null }) {

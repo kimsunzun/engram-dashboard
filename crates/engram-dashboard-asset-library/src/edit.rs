@@ -2126,6 +2126,9 @@ impl Judged<'_> {
 /// appended to its kind's list shows a `preset-cycle` row or a conflict the draft alone does not — after the resolver's own
 /// dedup (a path listed again keeps its first place and widens its backends). Cycles follow the saved files (only the
 /// edited preset is the draft). Stricter than `preset.add`'s admission (`mismatch`), which judges no conflict.
+/// Known limits (ADR-0524 d6 — rare; the add goes in and the problem list shows ⛔):
+/// - a candidate that only changes which backend a same-name skill loads on, inside a group that already conflicts, is not blocked.
+/// - a candidate on a mount gone since the last scan is judged from the catalog until the next scan.
 // ADR-0524: a faster judgment must be pinned equal to this one on a fixture catalog by a test.
 fn judge_candidates(asked: &CheckCandidates, judged: &Judged<'_>) -> Vec<CandidateVerdict> {
     let base = resolve(&judged.target(), judged.lookup, judged.backends);

@@ -389,7 +389,9 @@ function RightPane(props: LibraryPaneProps) {
       toggle: async () => {
         await runLibraryScreenCommand('libraryView.setLock', { number, locked: locked === null })
       },
-      release: path => logFailure('libraryView.setLock', runLibraryScreenCommand('libraryView.setLock', { number, locked: false, path })),
+      release: async path => {
+        await runLibraryScreenCommand('libraryView.setLock', { number, locked: false, path })
+      },
     }
     return <PresetEditor key={shown} target={{ kind: 'preset', path: shown }} readOnly={!writable} lock={lock} />
   }
