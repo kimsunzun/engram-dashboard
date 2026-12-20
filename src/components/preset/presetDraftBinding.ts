@@ -14,7 +14,10 @@
 //   opened or read) answers why instead of waiting, and the save tries the open, the read or the write again first. A save's failure
 //   shows in this view only (failure-reporting rule a).
 // A draft the shell turns clean without moving its baseline (a revert here or elsewhere, Discard All, an undo back to it in another
-//   view) is read again: that baseline may be older than the file.
+//   view) is read again: that baseline may be older than the file. So is a draft that stays unsaved while the shell rewrote its
+//   baseline without a file rev (a structural reply that rewrote the file): only a read started at or after that `rev` lets the shell
+//   take the file's rev without the "original changed" hint (its one pass after a rewrite), and the read a `library-changed` started
+//   predates the rewrite.
 // A structural reply rewrites the undo history once per operation (`op`), whatever the `rev`; a view whose draft it displaced drops
 //   its history and opens the key again. A key the shell no longer holds (`draft-gone`) is opened again and read again, the changes
 //   it never took kept and written once it is loaded.
@@ -462,7 +465,11 @@ export class PresetDraftBinding {
     else this.adopt(takeEntry(this.state.view, entry, this.changes > this.written))
   }
 
-  /** Shows `next`; a draft the shell turned clean without moving its baseline is read again (that baseline may be older than the file). */
+  /**
+   * Shows `next`; a draft the shell turned clean without moving its baseline is read again (that baseline may be older than the file),
+   * and so is one that stays unsaved while its baseline moved without its file rev (a structural rewrite — the shell takes the rev
+   * of the file it wrote from a later read).
+   */
   private adopt(next: ViewDraft): void {
     const before = this.state.view
     if (next === before) return
@@ -472,6 +479,9 @@ export class PresetDraftBinding {
     }
     this.set({ view: next })
     if (isDirty(before) && !isDirty(next) && before.baseline !== null && sameJson(before.baseline, next.baseline)) this.host.reread()
+    else if (isDirty(next) && before.baseline !== null && before.baseRev === next.baseRev && !sameJson(before.baseline, next.baseline)) {
+      this.host.reread()
+    }
   }
 
   private refused(what: string, e: unknown): void {

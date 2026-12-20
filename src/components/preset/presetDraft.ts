@@ -231,6 +231,8 @@ export interface ViewDraft {
   at: number
   /** The shell's baseline in the wire shape — what `dirty` and the check compare with; `null` = not loaded. */
   baseline: WireLists | null
+  /** The file `rev` the shell's baseline was read or saved at (`base_rev`); a structural rewrite moves the baseline and leaves it. */
+  baseRev: string | null
   /** A save of the draft is under way (any view's). */
   saving: boolean
   /** A save got no answer — the next one sends every list. */
@@ -238,7 +240,7 @@ export interface ViewDraft {
 }
 
 export function emptyView(path: string): ViewDraft {
-  return { path, rev: 0, history: [], at: 0, baseline: null, saving: false, baselineUnknown: false }
+  return { path, rev: 0, history: [], at: 0, baseline: null, baseRev: null, saving: false, baselineUnknown: false }
 }
 
 /** The lists shown; `null` = not loaded yet. */
@@ -294,7 +296,15 @@ export function takeEntry(view: ViewDraft, entry: DraftSnapshot, keepLists = fal
       ? view
       : { ...view, saving: entry.saving, baselineUnknown: entry.baseline_unknown }
   }
-  const next = { ...view, path: entry.path, rev: entry.rev, baseline: entry.baseline, saving: entry.saving, baselineUnknown: entry.baseline_unknown }
+  const next = {
+    ...view,
+    path: entry.path,
+    rev: entry.rev,
+    baseline: entry.baseline,
+    baseRev: entry.base_rev,
+    saving: entry.saving,
+    baselineUnknown: entry.baseline_unknown,
+  }
   return entry.current === null || keepLists ? next : shown(next, listsFromWire(entry.current))
 }
 
@@ -308,6 +318,7 @@ export function showEntry(view: ViewDraft, entry: DraftSnapshot): ViewDraft {
     path: entry.path,
     rev: Math.max(view.rev, entry.rev),
     baseline: entry.baseline,
+    baseRev: entry.base_rev,
     saving: entry.saving,
     baselineUnknown: entry.baseline_unknown,
   }

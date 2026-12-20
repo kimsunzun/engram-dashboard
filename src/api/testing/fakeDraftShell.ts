@@ -31,6 +31,8 @@ export interface FakeEntry {
   baseline: WireLists | null
   baseRev: string | null
   baselineAt: number
+  /** The `rev` of the last structural rewrite of the baseline whose refresh pass is still open (the shell's `rewrite_at`). */
+  rewriteAt: number | null
   saving: boolean
   baselineUnknown: boolean
   views: number
@@ -138,6 +140,7 @@ export function createFakeDraftShell(): FakeDraftShell {
         baseline: lists,
         baseRev: 'r1',
         baselineAt: lastRev,
+        rewriteAt: null,
         saving: false,
         baselineUnknown: false,
         views: 0,
@@ -253,7 +256,7 @@ export function createFakeDraftShell(): FakeDraftShell {
         const path = String(args.path)
         let e = shell.entry(daemonId, path)
         if (!e) {
-          e = { daemonId, path, rev: 0, current: null, baseline: null, baseRev: null, baselineAt: 0, saving: false, baselineUnknown: false, views: 0 }
+          e = { daemonId, path, rev: 0, current: null, baseline: null, baseRev: null, baselineAt: 0, rewriteAt: null, saving: false, baselineUnknown: false, views: 0 }
           shell.entries.set(keyOf(daemonId, path), e)
         }
         e.views += 1
@@ -271,6 +274,15 @@ export function createFakeDraftShell(): FakeDraftShell {
             e.baselineUnknown = false
             e.rev = ++lastRev
             e.baselineAt = e.rev
+            mirror(e, true)
+          }
+          e.rewriteAt = null
+        } else if (e.rewriteAt !== null && e.current !== null && Number(args.seenRev) >= e.rewriteAt) {
+          // The first read at or after a structural rewrite: a file holding just that rewrite moves `baseRev` without the hint.
+          e.rewriteAt = null
+          if (sameJson(e.baseline, file.lists) && e.baseRev !== file.rev) {
+            e.baseRev = file.rev
+            e.rev = ++lastRev
             mirror(e, true)
           }
         }
@@ -329,10 +341,15 @@ export function createFakeDraftShell(): FakeDraftShell {
           if (e.current !== null) {
             const current = rewrite(e.current)
             const baseline = written.includes(pathKey(to)) ? rewrite(e.baseline as WireLists) : e.baseline
-            if (!sameJson(current, e.current) || !sameJson(baseline, e.baseline)) {
+            const baselineChanged = !sameJson(baseline, e.baseline)
+            if (!sameJson(current, e.current) || baselineChanged) {
               e.current = current
               e.baseline = baseline
               e.rev = ++lastRev
+              if (baselineChanged) {
+                e.baselineAt = e.rev
+                e.rewriteAt = e.rev
+              }
             }
           }
           if (to !== e.path) {

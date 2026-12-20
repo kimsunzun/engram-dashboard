@@ -6,6 +6,7 @@ import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from
 import { presetDrafts } from '../../api/presetDrafts'
 import { entryArgs, shownLists, type DraftLists } from './presetDraft'
 import { PresetDraftBinding, type BindingHost } from './presetDraftBinding'
+import { sendDraftMap } from './draftViews'
 
 const P = 'team/p.yaml'
 const lists = (skills: string[]): DraftLists => ({
@@ -208,5 +209,58 @@ describe('PresetDraftBinding — recovering a draft that cannot be opened or rea
     await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
     expect(shownSkills(binding)).toEqual(['team/b', 'team/c'])
     expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists(['team/b', 'team/c'])))
+  })
+})
+
+describe('PresetDraftBinding — a structural rewrite of the file under an unsaved draft', () => {
+  const relink = { mapping: [{ from: 'team/a', to: 'team/x', exact: true }], removed: [], written: [P], trashed: [] }
+
+  // The file as the next preset.get reads it; the reread answers it a microtask after it starts, as a cache refetch would.
+  async function dirtyView(disk: { file: PresetGetOk }) {
+    let bound: PresetDraftBinding | null = null
+    const binding = await loaded({
+      reread: () => {
+        const end = bound?.beginRead() ?? null
+        if (end === null) return
+        const answer = disk.file
+        queueMicrotask(() => end.done(answer))
+      },
+    })
+    bound = binding
+    removeFirst(binding)
+    await waitFor(() => expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists(['team/b', 'team/c']))))
+    return binding
+  }
+
+  it.each(['before', 'after'] as const)(
+    "the person's own relink shows no hint, though the read the library change started answers %s the rewrite",
+    async when => {
+      const disk = { file: file(['team/a', 'team/b', 'team/c']) }
+      const binding = await dirtyView(disk)
+      // library-changed rang as the daemon wrote the file: its read starts before the shell's rewrite.
+      const early = binding.beginRead()!
+      disk.file = file(['team/x', 'team/b', 'team/c'], 'r2')
+      if (when === 'before') {
+        early.done(disk.file)
+        await waitFor(() => expect(shell.callsOf('draft_refresh').slice(-1)[0]?.file).toMatchObject({ rev: 'r2' }))
+        await waitFor(() => expect(binding.getState().hint).toBe(true))
+      }
+      await sendDraftMap('d', relink)
+      if (when === 'after') early.done(disk.file)
+      await waitFor(() => expect(shell.entry('d', P)!.baseRev).toBe('r2'))
+      await waitFor(() => expect(binding.getState().hint).toBe(false))
+      expect(binding.dirty).toBe(true)
+      expect(shell.entry('d', P)!.baseline).toEqual(entryArgs(lists(['team/x', 'team/b', 'team/c'])))
+    },
+  )
+
+  it('a file that holds more than the rewrite keeps the hint', async () => {
+    const disk = { file: file(['team/a', 'team/b', 'team/c']) }
+    const binding = await dirtyView(disk)
+    disk.file = file(['team/x', 'team/b', 'team/c', 'team/outside'], 'r3')
+    await sendDraftMap('d', relink)
+    await waitFor(() => expect(shell.callsOf('draft_refresh').slice(-1)[0]?.file).toMatchObject({ rev: 'r3' }))
+    await waitFor(() => expect(binding.getState().hint).toBe(true))
+    expect(shell.entry('d', P)!.baseRev).toBe('r1')
   })
 })
