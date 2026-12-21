@@ -23,7 +23,7 @@ ADR-0505 decision 10 gives the keybindings file three commands (list, set, reset
 - ADR-0505 decisions 10 and 11 hold as written: the commands are on the existing bus and the shell reads and writes the file.
 
 ## Consequences / invariants
-- **The keybinding commands answer only while a window is loaded.** A tray-only session gets the bridge's `UNSUPPORTED`, as for every webview command, and cannot list, set or reset until a window loads.
+- **The keybinding commands answer only while a window is loaded.** A tray-only session gets the bridge's `UNKNOWN_COMMAND` until a window reports its command names, as for every webview command (`UNSUPPORTED` only when the host window goes away between lookup and delivery — `src-tauri/src/view_commands.rs`), and cannot list, set or reset until a window loads.
 - The shell never parses a row's key, area or command; adding an area or a command needs no shell change.
 - Row problems reach the LLM in `list`'s `problems` and in error replies; the shell reports only file-level states, which it alone sees.
 - Resolution skips a user row naming a `humanOnly` command before running it (TRD §4-4), and `set` refuses one.
