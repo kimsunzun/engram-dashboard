@@ -21,6 +21,7 @@ function fakeClient(initial: KeybindingsSnapshot | null = null) {
       return () => listeners.delete(l)
     },
     write: () => Promise.reject(new Error('not in this test')),
+    pull: () => Promise.reject(new Error('not in this test')),
     install: () => () => {},
   }
   return {

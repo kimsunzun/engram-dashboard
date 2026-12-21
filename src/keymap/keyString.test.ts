@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalKey } from './keyString'
+import { canonicalKey, KEY_EXAMPLE, KEY_FORM, quoteInput } from './keyString'
 
 const ok = (input: string) => {
   const r = canonicalKey(input)
@@ -54,5 +54,26 @@ describe('canonicalKey — refusals', () => {
       expect(r.ok, bad).toBe(false)
       if (!r.ok) expect(r.reason).toBe('malformed')
     }
+  })
+})
+
+describe('quoteInput and the malformed message', () => {
+  it('a malformed key quotes the input cut and escaped, then the form and an example', () => {
+    const long = canonicalKey(`ctrl+${'x'.repeat(100_000)}`)
+    if (long.ok) throw new Error('expected a refusal')
+    expect(long.message).toBe(`malformed key "ctrl+${'x'.repeat(59)}"… (100005 characters) — ${KEY_FORM}; ${KEY_EXAMPLE}`)
+    const controlKey = `ctrl+${String.fromCharCode(1)}`
+    const control = canonicalKey(controlKey)
+    if (control.ok) throw new Error('expected a refusal')
+    expect(control.message).toContain(`malformed key ${JSON.stringify(controlKey)} — `)
+    expect(control.message).not.toContain(String.fromCharCode(1))
+  })
+
+  it('quotes short text whole and cuts long text before quoting, never inside a surrogate pair, counting code points', () => {
+    expect(quoteInput('a"b')).toBe(JSON.stringify('a"b'))
+    const emoji = String.fromCodePoint(0x1f600)
+    expect(quoteInput(`${'a'.repeat(63)}${emoji}b`)).toBe(`"${'a'.repeat(63)}"… (65 characters)`)
+    expect(quoteInput(emoji.repeat(40))).toBe(`"${emoji.repeat(32)}"… (40 characters)`)
+    expect(quoteInput('\n'.repeat(100))).toBe(`${JSON.stringify('\n'.repeat(64))}… (100 characters)`)
   })
 })

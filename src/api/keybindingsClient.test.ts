@@ -223,3 +223,37 @@ describe('keybindingsClient — lifetime', () => {
     expect(f.calls).not.toContain('invoke:keybindings_get')
   })
 })
+
+describe('keybindingsClient — pull', () => {
+  function getIpc(answers: unknown[]): KeybindingsIpc {
+    return {
+      listen: async () => () => {},
+      invoke: async <T>(cmd: string): Promise<T> => {
+        if (cmd !== 'keybindings_get') throw new Error(`unexpected command ${cmd}`)
+        return answers.shift() as T
+      },
+    }
+  }
+
+  it('applies the answer and resolves it, notifying subscribers', async () => {
+    const client = createKeybindingsClient(getIpc([snap(3, ['a'])]))
+    const seen: number[] = []
+    client.subscribe(s => seen.push(s.rev))
+    await expect(client.pull()).resolves.toEqual(snap(3, ['a']))
+    expect(client.snapshot()).toEqual(snap(3, ['a']))
+    expect(seen).toEqual([3])
+  })
+
+  it('an answer older than the applied snapshot resolves the applied one', async () => {
+    const client = createKeybindingsClient(getIpc([snap(5, ['new']), snap(4, ['old'])]))
+    await client.pull()
+    await expect(client.pull()).resolves.toEqual(snap(5, ['new']))
+  })
+
+  it('rejects an answer of another shape and keeps the applied snapshot', async () => {
+    const client = createKeybindingsClient(getIpc([snap(2, ['a']), { rev: 9, file: 'bogus', bindings: [] }]))
+    await client.pull()
+    await expect(client.pull()).rejects.toThrow(/shape differs from the contract/)
+    expect(client.snapshot()).toEqual(snap(2, ['a']))
+  })
+})

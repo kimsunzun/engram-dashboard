@@ -108,6 +108,11 @@ export interface Command {
    */
   humanOnly?: string
   /**
+   * If present, no file row may bind this command to a key — the value is the reason, carried in the refusal (`keybindings.set`) and
+   * in the file row's problem (`keymap/rows.ts`). For commands whose arguments only an explicit caller can give.
+   */
+  noKeyRows?: string
+  /**
    * The key gate (ADR-0055, ADR-0527): read only by the keymap, never by [`run`] or [`runAsHuman`] — an explicit call has already
    * decided. False (or a throw) = the row is skipped and the next row, then outer areas, are tried; the key flows on if none applies.
    */

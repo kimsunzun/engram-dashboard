@@ -23,6 +23,14 @@ describe('judgeUserRows', () => {
     register({ id: 'slot.close', title: () => 'c', requires: ['viewId', 'slotId'], run: () => {} })
     register({ id: 'bus.cmd', title: () => 'b', help: { summary: 's', effect: 'write', required: ['name'] }, run: () => {} })
     register({ id: 'peers.trust', title: () => 't', humanOnly: 'a person approves trust', run: () => {} })
+    register({ id: 'keybindings.set', title: () => 'k', noKeyRows: 'takes structured arguments', run: () => {} })
+  })
+
+  it('reports a row naming a command that takes no key rows, with the reason', () => {
+    const { rows, problems } = judgeUserRows([{ key: 'f1', command: 'keybindings.set' }])
+    expect(rows).toEqual([])
+    expect(problems.map(p => [p.index, p.reason])).toEqual([[0, 'not_bindable']])
+    expect(problems[0].message).toContain('takes structured arguments')
   })
 
   it('applies good rows in canonical form (omitted area = global, area by its table spelling)', () => {
@@ -70,6 +78,22 @@ describe('judgeUserRows', () => {
     expect(problems[1].message).toContain('not supported yet')
     expect(problems[7].message).toContain('view')
     expect(rows.map(r => r.key)).toEqual(['ctrl+j'])
+  })
+
+  it('quotes an unknown area, an unknown command and a malformed key cut and escaped, and keeps the row as stored', () => {
+    const bad = [
+      { key: 'f1', command: 'tab.next', area: { a: 'x'.repeat(1000), b: 1 } },
+      { key: 'f1', command: 'tab.next', area: 'y'.repeat(1000) },
+      { key: 'f1', command: `${'z'.repeat(1000)}\n` },
+      { key: `ctrl+${'x'.repeat(1000)}`, command: 'tab.next' },
+    ]
+    const { problems } = judgeUserRows(bad)
+    expect(problems.map(p => p.reason)).toEqual(['unknown_area', 'unknown_area', 'unknown_command', 'malformed_key'])
+    expect(problems[0].message).toBe('unknown area an object with 2 keys')
+    expect(problems[1].message).toBe(`unknown area "${'y'.repeat(64)}"… (1000 characters)`)
+    expect(problems[2].message).toBe(`unknown command "${'z'.repeat(64)}"… (1001 characters)`)
+    expect(problems[3].message).toContain(`malformed key "ctrl+${'x'.repeat(59)}"… (1005 characters)`)
+    problems.forEach((p, i) => expect(p.row).toBe(bad[i]))
   })
 
   it('target names a key press can give are never missing (slotId, viewId, agentId, window)', () => {

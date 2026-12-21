@@ -319,6 +319,9 @@ export const ko = {
   },
   keybindings: {
     popupClose: '팝업 닫기',
+    listCommand: '단축키 목록',
+    setCommand: '단축키 지정',
+    resetCommand: '단축키 초기화',
     keyRunFailed: '단축키 {key}({command}) 실행 실패: {error}',
     dismissKeyRunFailed: '단축키 알림 닫기',
     rowsSkipped: 'keybindings.json의 일부 줄이 적용되지 않았습니다({count}개). 에이전트에게 keybindings.list로 확인해 달라고 하세요.',

@@ -5,7 +5,7 @@
 import type { KeybindingsSnapshot } from '../../src-tauri/bindings/KeybindingsSnapshot'
 import { getCommand, type CommandArgs } from '../commands/registry'
 import { AREA, matchArea, TARGET_ARG_NAMES, type AreaValue } from './areas'
-import { canonicalKey } from './keyString'
+import { canonicalKey, quoteInput, type KeyParse } from './keyString'
 
 export interface KeyRow {
   /** Canonical key string. */
@@ -75,6 +75,7 @@ export type RowProblemReason =
   | 'bad_command'
   | 'unknown_command'
   | 'human_only'
+  | 'not_bindable'
   | 'bad_args'
   | 'missing_arguments'
 
@@ -91,8 +92,19 @@ export interface UserRows {
   problems: RowProblem[]
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/**
+ * A value from outside as it goes into a message: a string by [`quoteInput`], an array or object by its type and size, a number,
+ * boolean or null as written.
+ */
+export function quoteValue(raw: unknown): string {
+  if (typeof raw === 'string') return quoteInput(raw)
+  if (Array.isArray(raw)) return `an array of ${raw.length}`
+  if (isPlainObject(raw)) return `an object with ${Object.keys(raw).length} keys`
+  return typeof raw === 'number' || typeof raw === 'boolean' || raw === null ? String(raw) : typeof raw
 }
 
 /**
@@ -108,23 +120,40 @@ export function missingArguments(commandId: string, args: CommandArgs | undefine
   )
 }
 
+/** A file row's key, canonicalized — `null` when it is not a string. */
+export function readRowKey(raw: Record<string, unknown>): KeyParse | null {
+  return typeof raw.key === 'string' ? canonicalKey(raw.key) : null
+}
+
+// ADR-0527: an omitted area is `global` (a VS Code rule without `when`).
+/** A file row's area by its table spelling — `undefined` when it is not an area value. */
+export function readRowArea(raw: Record<string, unknown>): AreaValue | undefined {
+  return raw.area === undefined ? AREA.global : matchArea(raw.area)
+}
+
+// ADR-0527 decision 5: rows compare by their canonical (area, key) pair.
+/** The lookup id of an (area, key) pair. */
+export function rowPairId(area: AreaValue, key: string): string {
+  return `${area}\n${key}`
+}
+
 function judge(raw: unknown, index: number): KeyRow | RowProblem {
   const problem = (reason: RowProblemReason, message: string): RowProblem => ({ index, row: raw, reason, message })
   if (!isPlainObject(raw)) return problem('not_an_object', 'a row must be an object { key, command, area }')
-  const key = typeof raw.key === 'string' ? canonicalKey(raw.key) : null
+  const key = readRowKey(raw)
   if (key === null || !key.ok) return problem('malformed_key', key?.message ?? 'key must be a string')
-  // ADR-0527: an omitted area is `global` (a VS Code rule without `when`).
-  const area = raw.area === undefined ? AREA.global : matchArea(raw.area)
-  if (area === undefined) return problem('unknown_area', `unknown area ${JSON.stringify(raw.area)}`)
+  const area = readRowArea(raw)
+  if (area === undefined) return problem('unknown_area', `unknown area ${quoteValue(raw.area)}`)
   const command = raw.command
   if (command !== null && typeof command !== 'string') return problem('bad_command', 'command must be a command id or null')
   if (raw.args !== undefined && !isPlainObject(raw.args)) return problem('bad_args', 'args must be an object')
   const args = raw.args as CommandArgs | undefined
   if (command !== null) {
     const cmd = getCommand(command)
-    if (cmd === undefined) return problem('unknown_command', `unknown command '${command}'`)
+    if (cmd === undefined) return problem('unknown_command', `unknown command ${quoteInput(command)}`)
     // ADR-0528 decision 4 · ADR-0394: a user row never runs a human-only command.
     if (cmd.humanOnly) return problem('human_only', `'${command}' runs only from a person's own action — ${cmd.humanOnly}`)
+    if (cmd.noKeyRows) return problem('not_bindable', `'${command}' cannot be bound to a key — ${cmd.noKeyRows}`)
     const missing = missingArguments(command, args)
     if (missing.length > 0) return problem('missing_arguments', `'${command}' needs ${missing.join(', ')} in args`)
   }
@@ -165,13 +194,13 @@ export interface RowIndex {
 export function indexRows(rows: readonly KeyRow[]): RowIndex {
   const map = new Map<string, KeyRow[]>()
   for (const row of rows) {
-    const id = `${row.area}\n${row.key}`
+    const id = rowPairId(row.area, row.key)
     const list = map.get(id)
     if (list) list.push(row)
     else map.set(id, [row])
   }
   for (const list of map.values()) list.sort((a, b) => b.order - a.order)
-  return { rowsFor: (area, key) => map.get(`${area}\n${key}`) ?? [] }
+  return { rowsFor: (area, key) => map.get(rowPairId(area, key)) ?? [] }
 }
 
 let cache: { version: number; user: readonly KeyRow[]; index: RowIndex } | null = null

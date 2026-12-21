@@ -59,7 +59,27 @@ export type KeyParse =
   /** `sequence` = the input holds a space, which v1 reserves for key sequences. */
   | { ok: false; reason: 'sequence' | 'malformed'; message: string }
 
-const EXAMPLE = 'e.g. "ctrl+shift+y", "escape", "shift+1"'
+/** The key grammar in words, for messages and help. */
+export const KEY_FORM =
+  'modifiers ctrl, alt, shift, meta joined by "+" and then one key (a letter, a digit, unshifted punctuation, or a named key such as escape, enter, tab, space, up, f1)'
+export const KEY_EXAMPLE = 'e.g. "ctrl+shift+y", "escape", "shift+1"'
+
+/** Input text longer than this many UTF-16 units is cut when it is quoted into a message. */
+export const MAX_QUOTED = 64
+
+/**
+ * `text` as it goes into a message: cut to [`MAX_QUOTED`] (never between the halves of a surrogate pair), then JSON-quoted so
+ * control characters are escaped; a cut text is followed by its full length in characters (code points). Used for every outside
+ * text quoted into a keymap message — keys here, area and command values through `rows.ts` [`quoteValue`].
+ */
+export function quoteInput(text: string): string {
+  if (text.length <= MAX_QUOTED) return JSON.stringify(text)
+  const last = text.charCodeAt(MAX_QUOTED - 1)
+  const end = last >= 0xd800 && last <= 0xdbff ? MAX_QUOTED - 1 : MAX_QUOTED
+  let characters = 0
+  for (const _ of text) characters++
+  return `${JSON.stringify(text.slice(0, end))}… (${characters} characters)`
+}
 
 /**
  * The canonical spelling of a key string, or why it is refused. Any letter case and modifier order are accepted, as are the aliases
@@ -70,7 +90,7 @@ export function canonicalKey(input: string): KeyParse {
     return {
       ok: false,
       reason: 'sequence',
-      message: `key sequences (keys separated by a space) are not supported yet — write one key with its modifiers, ${EXAMPLE}`,
+      message: `key sequences (keys separated by a space) are not supported yet — write one key with its modifiers, ${KEY_EXAMPLE}`,
     }
   }
   const lower = input.toLowerCase()
@@ -96,6 +116,6 @@ function malformed(input: string): KeyParse {
   return {
     ok: false,
     reason: 'malformed',
-    message: `malformed key "${input}" — modifiers ctrl, alt, shift, meta joined by "+" and then one key (a letter, a digit, unshifted punctuation, or a named key such as escape, enter, tab, space, up, f1); ${EXAMPLE}`,
+    message: `malformed key ${quoteInput(input)} — ${KEY_FORM}; ${KEY_EXAMPLE}`,
   }
 }

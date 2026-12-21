@@ -63,6 +63,7 @@ describe('AgentMonitoringPicker — keymap paused while open', () => {
     snapshot: () => null,
     subscribe: () => () => {},
     write: () => Promise.reject(new Error('unused')),
+    pull: () => Promise.reject(new Error('unused')),
     install: () => () => {},
   }
   let dispose: (() => void) | null = null

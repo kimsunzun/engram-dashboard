@@ -18,7 +18,7 @@ Editing rules — break any one and the screen breaks:
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
   {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*)
-  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open)
+  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open) · keyboard shortcuts (keybindings.*)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
   {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
 
@@ -263,6 +263,33 @@ To give just one window a different theme, use the window commands. window is th
       Sets a theme for that window only (theme names are case-insensitive). none must be typed in lowercase as is; it clears that window's theme so it follows theme.default. theme cannot be omitted. The reply has the same shape as window.getTheme
 
 A window theme is saved with that window in the screen state and survives restarts (a run whose restore.status saves is false does not save it), and goes away when the window closes. If the dashboard app is not running the two commands are UNKNOWN_COMMAND, and a missing window is CONFLICT. If window.setTheme is INTERNAL and the message says the theme was set but could not be sent to that window, the value remains (window.getTheme answers the new value). To change all windows at once, use settings.set theme.default.
+
+Keyboard shortcuts are rows of key + command + area. Your changes are saved in `<data_dir>/shell/config/keybindings.json` (the defaults are built in, not in the file) and apply in every window at once. The dashboard window runs these three, so while no window is open (started to the tray) they are UNKNOWN_COMMAND — open one with window.showAll.
+
+  {tool} keybindings.list [--area <area>] [--key <key>] [--command <id|prefix.>] [--changed true]
+      The rows in effect (a row hidden by a later one at the same key and area is left out): key · area · command (null = unbound) · args · user · shadows (the default command a user row hides). file is the file's state (ok · missing · newer · unusable · oversized · unreadable); problems are file rows not applied (index · row · reason · message). --command also finds user rows that hide that command; --changed true = only your rows
+  {tool} keybindings.set --key <key> (--command <id> [--args <json object>] | --unbind true) [--area <area>]
+      Writes one row and replaces your rows at that key and area. area omitted = global for a command; for --unbind, the one area where the key is bound now (bound in several = CONFLICT naming them, nowhere = NOT_FOUND). Reply = rev · changed (false = already so) · row · shadows (the default command it hides there) · deeper (rows for the key in deeper areas — they come first where focus is in them, and in an area the first row that applies wins: conditional true = only while that command can run; otherwise the remaining rows in that area are tried in order, and if none applies the key goes on to the outer areas) · warnings (terminals or inputs that lose the key, a command that works only with focus in a chat or terminal)
+  {tool} keybindings.reset [--key <key>] [--area <area>] [--command <id>]   or   {tool} keybindings.reset --all true
+      Removes your rows matching every filter given (filters combine: --key ctrl+tab --area terminal removes only that pair; give at least one), so the defaults apply again; --all true alone removes all of them. --command also removes your rows on that command's default keys (an unbind or another command there). Reply = rev · removed (rows as stored) · restored (defaults in effect again) · stillBlocked (your rows in deeper areas that can stop a covered default there — kept; reset them by key and area if meant; conditional true = only while that command can run)
+
+key = modifiers ctrl · alt · shift · meta joined by + and then one key: a letter, a digit, unshifted punctuation, or escape · enter · tab · space · backspace · delete · up · down · left · right · home · end · pageup · pagedown · insert · f1-f24. Any case and modifier order; a shifted symbol is written with its base key (shift+1). Key sequences (keys separated by a space) are not supported.
+
+area (case-insensitive; quote the ones with spaces). Where focus is, the deepest area with a row for the key decides:
+
+  global                 everywhere — the outermost
+  tabbar · agentlist · slot · chat · terminal · referenceGraph · popup
+  textInput              any text input — it keeps its editing keys (ctrl+c · ctrl+v · arrows · …)
+  chat > textInput       the chat input (likewise tabbar > textInput · agentlist > textInput for rename) — deeper than textInput
+
+An unbind row lets the key reach the focused element and stops the rows of outer areas for it — --area terminal --unbind true gives a key back to terminal programs.
+
+  {tool} keybindings.set --key ctrl+shift+y --command tab.next
+  {tool} keybindings.set --key ctrl+tab --unbind true --area terminal
+  {tool} keybindings.set --key f2 --command tab.switch --args '{"view":"<tab id>"}'
+  {tool} keybindings.reset --command tab.next
+
+A wrong key, area or argument is INVALID_ARGUMENT and the message states the form; a command that needs an argument a key press cannot supply is refused naming it — give it with --args. An unknown command id is NOT_FOUND with up to five close ids; a command only a person may run (peer approvals) is CONFLICT, and the keybindings.* commands themselves cannot be bound (INVALID_ARGUMENT). If keybindings.json was written by a newer version, cannot be read right now, or is over the size cap — or the rows would exceed it — set · reset are CONFLICT, nothing is written and the message says which (over the cap: shrink or remove the file by hand). If the file changed twice while the call ran it is CONFLICT — call again. When the file was unusable, the write keeps a copy aside and the reply's recovery gives its path. A hand edit of the file while the app runs applies at the next start, or at the next set · reset.
 
 data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it is decided from the folder holding the {tool} executable (for an agent, ENGRAM_CLI_EXE in env) — a distribution (release build) uses data/ under that folder; a debug build (target\debug etc.) uses .engram-dev in the first repo root found going up from there (a folder that has .git, or has [workspace] in Cargo.toml), and if there is no root, .engram-dev in that folder.
 ## library

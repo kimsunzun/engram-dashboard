@@ -37,6 +37,11 @@ export interface KeybindingsClient {
    * typed error ([`KeybindingsWriteError`]) as is.
    */
   write(expectedRev: number, rows: KeybindingsEntry[]): Promise<KeybindingsWritten>
+  /**
+   * `keybindings_get` now, applied by the same rule — resolves the snapshot this window holds afterwards (a newer one a notice already
+   * applied wins). A payload of another shape rejects.
+   */
+  pull(): Promise<KeybindingsSnapshot>
   /** Subscribe to notices → boot pull. Once per window. Returns = disposer. */
   install(): () => void
 }
@@ -95,6 +100,13 @@ export function createKeybindingsClient(ipc: KeybindingsIpc): KeybindingsClient 
       const written = await ipc.invoke<KeybindingsWritten>(CMD_WRITE, { expectedRev, rows })
       applyRaw(written.snapshot, CMD_WRITE)
       return written
+    },
+
+    async pull() {
+      const snap = snapshotOf(await ipc.invoke<unknown>(CMD_GET))
+      if (!snap) throw new Error(`[keybindings] ${CMD_GET}: the shape differs from the contract`)
+      apply(snap)
+      return applied ?? snap
     },
 
     install() {
