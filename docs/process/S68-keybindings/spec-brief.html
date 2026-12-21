@@ -11,7 +11,7 @@
 /* Layout: one reading column; figures span the column and scroll sideways only inside their own box. */
 :root {
   --bg: #12151b; --surface: #1a1e26; --surface2: #232935; --line: #333b4a; --line-strong: #4d5669;
-  --fg: #e7e9ee; --muted: #9aa3b4; --accent: #f0b54a; --accent-soft: rgba(240,181,74,.13); --pending: #8fa7cb;
+  --fg: #e7e9ee; --muted: #9aa3b4; --accent: #f0b54a; --accent-soft: rgba(240,181,74,.13); --pending: #8fa7cb; --done: #82c59c; --done-soft: rgba(130,197,156,.09);
   --font-body: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", Consolas, "D2Coding", monospace;
   color-scheme: dark;
@@ -94,6 +94,7 @@ details li { margin: 5px 0; }
 .lbl.acc { fill: var(--accent); }
 h3 { font-size: 16px; font-weight: 600; margin: 8px 0 0; }
 .pending { border: 1px dashed var(--pending); border-radius: 10px; padding: 14px 18px; background: rgba(143,167,203,.07); }
+section + .pending { margin-top: 36px; }
 .pending h2 { font-size: 15px; color: var(--pending); margin: 0 0 6px; }
 .pending ol { margin: 0; padding-left: 1.3em; max-width: 72ch; }
 .pending li + li { margin-top: 6px; }
@@ -113,21 +114,96 @@ details > div, details > table, details > .tbl { margin-top: 10px; }
 details table { font-size: 13.5px; }
 details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 .lookup { display: grid; gap: 12px; }
+.box.done { stroke: var(--done); fill: var(--done-soft); }
+.box.now { stroke: var(--accent); stroke-width: 2; fill: var(--accent-soft); }
+.box.later { fill: none; stroke: var(--line-strong); stroke-dasharray: 3 3; }
+.box.nextbox { fill: var(--surface); stroke: var(--accent); }
+.st { font-size: 12px; font-weight: 500; }
+.st.done { fill: var(--done); }
+.st.now { fill: var(--accent); }
+.st.wait { fill: var(--pending); }
+.st.ready { fill: var(--fg); }
+.st.later { fill: var(--muted); }
+.nxh { fill: var(--accent); font-size: 14px; font-weight: 600; }
+.nx { fill: var(--fg); font-size: 13px; }
 </style>
 </head>
 <body>
 <div class="wrap">
 
 <header>
-  <span class="status">TRD v6 기준 · 리뷰 통과 · 아직 구현 안 함 · 2026-12-20</span>
+  <span class="status">TRD v6 기준 · 구현 중 — U1 · U2 커밋, U3 리뷰 중 · 2026-12-21</span>
   <h1>S68 단축키 시스템 설계</h1>
   <p class="lead">단축키 하나는 <code>key</code> + <code>command</code> + <code>area</code> 한 줄(행)입니다. 각 창의 프론트가 keydown을 한 번 받아, <strong>포커스된 요소에서 바깥쪽으로 영역을 거슬러 올라가며 처음 걸리는 행 하나</strong>를 실행합니다. 기본 행은 코드에 있고 사용자가 바꾼 행만 <code>keybindings.json</code>에 있으며, 셸이 그 파일을 쓰고 모든 창에 알립니다. LLM은 <code>keybindings.list</code> · <code>set</code> · <code>reset</code> 세 명령으로 바꿉니다.</p>
   <ul class="why">
-    <li>지금은 전역 표 <code>BINDINGS</code>(<code>src/commands/keybindings.ts</code>)에 Ctrl+Tab 하나뿐이고, 그마저 포커스가 터미널이나 입력칸에 있으면 무시됩니다. 이 앱에선 거의 항상 그렇습니다.</li>
+    <li>S68 전에는 전역 표 <code>BINDINGS</code>(<code>src/commands/keybindings.ts</code>)에 Ctrl+Tab 하나뿐이었고, 그마저 포커스가 터미널이나 입력칸에 있으면 무시됐습니다. 이 앱에선 거의 항상 그렇습니다.</li>
     <li>나머지 키(채팅 Enter·Esc, 이름 변경 Enter·Esc, 팝업 Esc, 참조 그래프 노드 키)는 컴포넌트마다 손으로 달려 있어서 LLM이 보지도 바꾸지도 못합니다(T-42).</li>
     <li>이 설계는 그 키들을 키맵 하나로 옮기고, 터미널 · 입력칸 · 한글 IME에서도 같은 규칙으로 돌게 합니다. 기본 키 목록을 늘리는 일은 다음 주제입니다.</li>
   </ul>
 </header>
+
+<section id="progress">
+  <h2>어디까지 왔나 <span class="sec">TRD §11 · 2026-12-21</span></h2>
+  <p class="claim">구현 단위 9개 중 U1 · U2는 커밋됐고 U3는 코드 리뷰 중입니다. 화살표는 "앞 단위가 끝나야 시작"을 뜻합니다.</p>
+  <figure><div class="scroll"><svg viewBox="0 0 1000 418" style="min-width:820px" role="img" aria-label="2026-12-21 기준 구현 진행. U1과 U2는 완료되어 커밋됐다. U3는 코드 리뷰 3회차(수정) 중이고 커밋과 QA 전이다. U4, U6, U7은 U2 뒤라 지금 시작할 수 있다. U5는 사용자의 한글 IME 측정을 기다린다. U8은 U7 뒤, U9는 U8 뒤다.">
+<defs><marker id="fpa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
+<rect x="12" y="167" width="186" height="84" rx="6" class="box done"/>
+<text x="24" y="189" class="t">U1 셸 store</text>
+<text x="24" y="208" class="st done">완료 · 커밋 4d64471c</text>
+<text x="24" y="225" class="s">리뷰 · QA 통과</text>
+<text x="24" y="242" class="s">CI green</text>
+<rect x="222" y="167" width="200" height="84" rx="6" class="box done"/>
+<text x="234" y="189" class="t">U2 프론트 키맵 핵심</text>
+<text x="234" y="208" class="st done">완료 · 커밋 e9ab6d63</text>
+<text x="234" y="225" class="s">CI 수정 ba73f2a1</text>
+<text x="234" y="242" class="s">리뷰 · QA 통과 · CI green</text>
+<rect x="452" y="16" width="212" height="66" rx="6" class="box now"/>
+<text x="464" y="38" class="t">U3 LLM 명령</text>
+<text x="464" y="57" class="st now">진행 중 · 코드 리뷰 3회차</text>
+<text x="464" y="74" class="s">수정 회차 · 커밋 전 · QA 전</text>
+<rect x="452" y="96" width="212" height="66" rx="6" class="box "/>
+<text x="464" y="118" class="t">U4 터미널</text>
+<text x="464" y="137" class="st ready">시작 전 · 지금 시작 가능</text>
+<text x="464" y="154" class="s">U3와 병행</text>
+<rect x="452" y="176" width="212" height="66" rx="6" class="box pend"/>
+<text x="464" y="198" class="t">U5 채팅</text>
+<text x="464" y="217" class="st wait">시작 전 · 사용자 대기</text>
+<text x="464" y="234" class="s">한글 IME 측정 결과가 필요</text>
+<rect x="452" y="256" width="212" height="66" rx="6" class="box "/>
+<text x="464" y="278" class="t">U6 그래프</text>
+<text x="464" y="297" class="st ready">시작 전 · 지금 시작 가능</text>
+<text x="464" y="314" class="s">U3와 병행</text>
+<rect x="452" y="336" width="212" height="66" rx="6" class="box "/>
+<text x="464" y="358" class="t">U7 이름 변경</text>
+<text x="464" y="377" class="st ready">시작 전 · 지금 시작 가능</text>
+<text x="464" y="394" class="s">U8이 이것을 기다림</text>
+<rect x="716" y="336" width="124" height="66" rx="6" class="box later"/>
+<text x="728" y="358" class="t">U8 팝업</text>
+<text x="728" y="377" class="st later">시작 전</text>
+<text x="728" y="394" class="s">U7 뒤</text>
+<rect x="866" y="336" width="122" height="66" rx="6" class="box later"/>
+<text x="878" y="358" class="t">U9 키 표시</text>
+<text x="878" y="377" class="st later">시작 전</text>
+<text x="878" y="394" class="s">U8 뒤</text>
+<polyline points="198,209 220,209" class="arr" marker-end="url(#fpa)"/>
+<polyline points="422,209 436,209" class="arr"/>
+<polyline points="436,49 436,369" class="arr"/>
+<polyline points="436,49 450,49" class="arr" marker-end="url(#fpa)"/>
+<polyline points="436,129 450,129" class="arr" marker-end="url(#fpa)"/>
+<polyline points="436,209 450,209" class="arr" marker-end="url(#fpa)"/>
+<polyline points="436,289 450,289" class="arr" marker-end="url(#fpa)"/>
+<polyline points="436,369 450,369" class="arr" marker-end="url(#fpa)"/>
+<polyline points="664,369 714,369" class="arr" marker-end="url(#fpa)"/>
+<polyline points="840,369 864,369" class="arr" marker-end="url(#fpa)"/>
+<rect x="716" y="16" width="272" height="150" rx="8" class="box nextbox"/>
+<text x="732" y="42" class="nxh">다음</text>
+<text x="732" y="68" class="nx">· U3 수정 리뷰 → QA → 커밋</text>
+<text x="732" y="92" class="nx">· U4 · U6 · U7 바로 시작 가능</text>
+<text x="732" y="116" class="nx">· U5는 사용자 IME 측정 뒤</text>
+<text x="732" y="140" class="nx">· U8 → U9는 U7 뒤</text>
+</svg></div>
+  <figcaption>같은 파일을 고치는 단위는 차례로 갑니다. U7 → U8은 둘 다 <code>AgentList.tsx</code>를 고치기 때문입니다. U5가 기다리는 것은 Windows Microsoft 한글 IME(한글 모드)로 WebView2 창에서 Ctrl+Shift+Y · Ctrl+Tab · Esc · Enter의 keydown 값을 조합 전과 조합 중에 기록하는 수동 측정입니다(TRD §10, <code>docs/unverified-tests.md</code>).</figcaption></figure>
+</section>
 
 <div class="pending">
   <h2>사용자 결정을 기다리는 두 가지</h2>
@@ -197,7 +273,7 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 </svg></div>
   <figcaption>LLM 경로(위)와 키 누름 경로(아래)가 같은 키맵과 같은 명령 레지스트리를 씁니다. 창이 여러 개면 각자 키맵을 들고 있고, 셸의 스냅샷 방송이 그것들을 맞춥니다.</figcaption></figure>
   <p>LLM 명령이 셸이 아니라 프론트에 있는 이유: 응답이 "어떤 기본 행을 가렸나", "지금 실제로 도는 행", "비슷한 명령 id 후보"를 말해야 하는데, 기본 행과 명령 레지스트리(<code>src/commands/registry.ts</code>)가 프론트에 있습니다. 셸에는 그 정보가 없습니다(결정 A1).</p>
-  <p>대가가 하나 있습니다. 세 명령은 창이 하나라도 떠 있을 때만 답합니다. 트레이만 떠 있는 상태에서는 다른 webview 명령처럼 <code>UNSUPPORTED</code>가 돌아옵니다.</p>
+  <p>대가가 하나 있습니다. 세 명령은 창이 하나라도 떠 있을 때만 답합니다. 트레이만 떠 있는 상태에서는 다른 webview 명령처럼 <code>UNKNOWN_COMMAND</code>가 돌아옵니다. 창이 자기 명령 이름을 알리기 전이기 때문입니다. <code>UNSUPPORTED</code>는 명령을 찾은 뒤 배달하기 전에 그 창이 사라진 경우에만 나옵니다.</p>
 </section>
 
 <section>
@@ -628,10 +704,10 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <polyline points="228,132 392,132" class="arr" marker-end="url(#f6a)"/>
 <text x="311" y="125" class="lbl" text-anchor="middle">봉투 → host 창 하나</text>
 <rect x="306" y="152" width="180" height="28" rx="4" class="chip"/>
-<text x="396" y="170" class="chipt" text-anchor="middle">행 검증 · 새 행 목록 계산</text>
+<text x="396" y="170" class="chipt" text-anchor="middle">행 검증 · keep 번호 + 새 행</text>
 <polyline points="398,212 586,212" class="arr" marker-end="url(#f6a)"/>
 <text x="493" y="205" class="lbl" text-anchor="middle">keybindings_write</text>
-<text x="493" y="227" class="s" text-anchor="middle">(expectedRev, bindings)</text>
+<text x="493" y="227" class="s" text-anchor="middle">(expectedRev, rows)</text>
 <rect x="505" y="236" width="170" height="28" rx="4" class="chip"/>
 <text x="590" y="254" class="chipt" text-anchor="middle">rev · 디스크 관찰 비교</text>
 <polyline points="592,290 746,290" class="arr" marker-end="url(#f6a)"/>
@@ -648,14 +724,28 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <text x="750" y="412" class="s" text-anchor="middle">손 편집</text>
 <text x="750" y="430" class="s" text-anchor="middle">→ 지금은 아무 일 없음</text>
 </svg></div>
-  <figcaption>host 창은 들고 있던 스냅샷에서 새 행 목록 전체를 만들어 보냅니다. 셸은 배열인지와 크기 상한만 보고 행 내용은 해석하지 않습니다.</figcaption></figure>
+  <figcaption>host 창은 들고 있던 스냅샷을 기준으로 새 목록을 만들어 보냅니다. 남길 행은 스냅샷의 번호(<code>keep</code>)로, 새로 쓰거나 바꾸는 행만 내용(<code>row</code>)으로 보냅니다. 셸은 항목 모양 · 번호 · 크기 상한만 보고 행 내용은 해석하지 않습니다.</figcaption></figure>
   <ul class="plain">
-    <li><strong>파일</strong>: <code>&lt;data root&gt;/shell/config/keybindings.json</code>, <code>settings.json</code> 옆입니다. <code>{ "$version": 1, "bindings": [...] }</code>. <code>$version</code>은 옛 앱이 새 파일을 덮어쓰지 않게 하려고 있습니다. 쓰기는 자기가 건드리지 않는 행(모르는 필드, 프론트가 못 쓰는 행, 다른 쌍의 행)을 같은 JSON 값, 같은 순서로 남깁니다. 행을 지우는 것은 <code>set</code>이 쓰는 쌍의 행과 <code>reset</code> 필터에 맞는 행뿐입니다.</li>
+    <li><strong>파일</strong>: <code>&lt;data root&gt;/shell/config/keybindings.json</code>, <code>settings.json</code> 옆입니다. <code>{ "$version": 1, "bindings": [...] }</code>. <code>$version</code>은 옛 앱이 새 파일을 덮어쓰지 않게 하려고 있습니다. 쓰기는 자기가 건드리지 않는 행(모르는 필드, 프론트가 못 쓰는 행, 다른 쌍의 행)을 같은 JSON 값, 같은 순서로 남깁니다. 남길 행은 번호로만 오므로 셸이 저장된 원본을 그대로 씁니다. 행을 지우는 것은 <code>set</code>이 쓰는 쌍의 행과 <code>reset</code> 필터에 맞는 행뿐입니다.</li>
     <li><strong>창마다 keymap client</strong>: <code>settingsClient.install()</code>처럼 먼저 듣고 그다음 당겨 오며, 지금보다 <code>rev</code>가 큰 스냅샷만 적용합니다. host 창은 자기 쓰기 응답을 바로 적용합니다. <code>rev</code>는 셸 시작마다 0부터, 실제 변경마다 1씩 오릅니다.</li>
     <li><strong>파일 감시 없음</strong>(결정 A4): <code>notify</code> 같은 crate를 넣지 않고, 창 포커스 때 다시 읽지도 않습니다. <code>keybindings_get</code>은 셸이 읽었거나 마지막으로 쓴 상태를 답하므로 나중에 연 pop-out도 다른 창과 같은 행을 받습니다. VS Code · Claude Code · t3code는 손 편집을 바로 반영하는데, 여기는 일부러 그렇게 하지 않습니다.</li>
   </ul>
+  <details>
+    <summary>쓰기 목록의 모양 — <code>keep</code>과 <code>row</code> (TRD §3-2 · C30)</summary>
+    <p>항목은 둘 중 하나입니다. <code>{ keep: n }</code>은 host 창이 든 스냅샷(<code>expectedRev</code> 시점)의 n번 행을 저장된 원본 그대로 남기라는 뜻이고, <code>{ row: … }</code>는 새로 쓰거나 바꾸는 행입니다. 셸은 항목 모양, <code>keep</code> 번호, 크기 상한만 확인하고 행 내용은 해석하지 않습니다. 정확히 <code>keep</code> 0…n−1이 순서대로인 목록은 확인이라 아무것도 쓰지 않습니다.</p>
+    <p>번호로 보내는 이유: 행이 JavaScript를 거치면 손으로 고친 행의 2^53을 넘는 숫자가 망가지고, 돌려받은 행을 값으로 맞춰 보면 JavaScript가 같다고 보는 두 행을 구분하지 못합니다. 프론트가 바꾸지 않은 행을 다시 보낼 이유도 없습니다. 항목 모양이 틀리거나 번호가 범위 밖이거나 두 번 쓰이면 셸은 <code>Invalid</code>로 거절합니다. 프론트 버그이므로 LLM에는 <code>INTERNAL</code>로 갑니다.</p>
+    <pre class="ex"><span class="c"># host 창이 든 스냅샷(rev 7)의 사용자 행</span>
+  0  { key: "ctrl+tab", command: null,       area: "global" }
+  1  { key: "ctrl+r",   command: "tab.next", area: "global" }
+
+<span class="c"># keybindings.set { key: "ctrl+r", unbind: true } — 같은 (ctrl+r, global)의 1번을 바꿈</span>
+keybindings_write { expectedRev: 7, rows: [ { keep: 0 }, { row: { key: "ctrl+r", command: null, area: "global" } } ] }
+
+<span class="c"># 바뀐 게 없는 요청은 확인 — 전부 keep, 순서 그대로</span>
+keybindings_write { expectedRev: 7, rows: [ { keep: 0 }, { keep: 1 } ] }</pre>
+  </details>
   <h3>쓰기 전에 무엇을 확인하나</h3>
-  <figure><div class="scroll"><svg viewBox="0 0 960 650" style="min-width:760px" role="img" aria-label="keybindings_write는 rev와 셸이 기록한 디스크 관찰을 확인한 뒤에만 쓴다. rev가 다르거나 관찰이 바뀌었으면 다시 읽고 응답표 아니면 Stale을 돌려준다. Newer, Oversized, Unreadable이 Stale보다 먼저이고, 교체본이 크기 상한을 넘으면 OversizedProposal, 바뀐 게 없으면 쓰지 않는다.">
+  <figure><div class="scroll"><svg viewBox="0 0 960 726" style="min-width:760px" role="img" aria-label="keybindings_write는 rev와 셸이 기록한 디스크 관찰을 확인한 뒤에만 쓴다. rev가 다르거나 관찰이 바뀌었으면 다시 읽고 응답표 아니면 Stale을 돌려준다. Newer, Oversized, Unreadable이 Stale보다 먼저다. 쓰기 목록이 틀리면 Invalid, 전부 keep 그대로면 쓰지 않는 확인, 교체본이 크기 상한을 넘으면 OversizedProposal이다. 커밋은 rename 뒤에 staged 사본을 .corrupt로 옮긴다.">
 <defs><marker id="f7a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker><marker id="f7b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah acc"/></marker></defs>
 <rect x="180" y="14" width="360" height="46" rx="6" class="box acc"/>
 <text x="360" y="34" class="t" text-anchor="middle">keybindings_write 도착</text>
@@ -672,66 +762,77 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <polyline points="360,220 360,244" class="arr" marker-end="url(#f7a)"/>
 <text x="368" y="238" class="lbl">아니오</text>
 <rect x="180" y="246" width="360" height="52" rx="6" class="box"/>
-<text x="360" y="269" class="t" text-anchor="middle">새 행 목록 = 지금 행?</text>
-<text x="360" y="287" class="s" text-anchor="middle">바뀐 게 없는 set · reset</text>
+<text x="360" y="269" class="t" text-anchor="middle">쓰기 목록이 틀림?</text>
+<text x="360" y="287" class="s" text-anchor="middle">항목 모양 · keep 번호가 범위 밖이거나 두 번 쓰임</text>
 <polyline points="360,298 360,322" class="arr" marker-end="url(#f7a)"/>
 <text x="368" y="316" class="lbl">아니오</text>
 <rect x="180" y="324" width="360" height="52" rx="6" class="box"/>
-<text x="360" y="347" class="t" text-anchor="middle">교체본 전체가 크기 상한을 넘음?</text>
-<text x="360" y="365" class="s" text-anchor="middle">envelope 포함 직렬화 크기</text>
+<text x="360" y="347" class="t" text-anchor="middle">전부 keep, 0…n−1 순서 그대로?</text>
+<text x="360" y="365" class="s" text-anchor="middle">바뀐 게 없는 set · reset</text>
 <polyline points="360,376 360,400" class="arr" marker-end="url(#f7a)"/>
 <text x="368" y="394" class="lbl">아니오</text>
 <rect x="180" y="402" width="360" height="52" rx="6" class="box"/>
-<text x="360" y="425" class="t" text-anchor="middle">임시 파일 쓰기 · sync</text>
-<text x="360" y="443" class="s" text-anchor="middle">unusable이면 .corrupt 사본도 준비만 해 둠</text>
+<text x="360" y="425" class="t" text-anchor="middle">교체본 전체가 크기 상한을 넘음?</text>
+<text x="360" y="443" class="s" text-anchor="middle">envelope 포함 직렬화 크기</text>
 <polyline points="360,454 360,478" class="arr" marker-end="url(#f7a)"/>
+<text x="368" y="472" class="lbl">아니오</text>
 <rect x="180" y="480" width="360" height="52" rx="6" class="box"/>
-<text x="360" y="503" class="t" text-anchor="middle">rename 직전 다시 읽기 — 관찰이 바뀜?</text>
-<text x="360" y="521" class="s" text-anchor="middle">읽기 거절도 여기서 걸림</text>
+<text x="360" y="503" class="t" text-anchor="middle">임시 파일 쓰기 · sync</text>
+<text x="360" y="521" class="s" text-anchor="middle">unusable이면 확인한 바이트를 .corrupt.staged로 준비</text>
 <polyline points="360,532 360,556" class="arr" marker-end="url(#f7a)"/>
-<text x="368" y="550" class="lbl">아니오</text>
-<rect x="180" y="558" width="360" height="60" rx="6" class="box acc"/>
-<text x="360" y="585" class="t" text-anchor="middle">커밋 · rev+1 · 모든 창에 방송</text>
-<text x="360" y="603" class="s" text-anchor="middle">준비한 .corrupt 사본 교체 → rename · 새 관찰 기록</text>
+<rect x="180" y="558" width="360" height="52" rx="6" class="box"/>
+<text x="360" y="581" class="t" text-anchor="middle">rename 시도마다 직전에 다시 읽기 — 관찰이 바뀜?</text>
+<text x="360" y="599" class="s" text-anchor="middle">읽기 거절도 여기서 걸림 · busy 재시도 때도 매번</text>
+<polyline points="360,610 360,634" class="arr" marker-end="url(#f7a)"/>
+<text x="368" y="628" class="lbl">아니오</text>
+<rect x="180" y="636" width="360" height="78" rx="6" class="box acc"/>
+<text x="360" y="660" class="t" text-anchor="middle">커밋 · rev+1 · 모든 창에 방송</text>
+<text x="360" y="680" class="s" text-anchor="middle">rename → staged 사본을 .corrupt로 이동 · 새 관찰 기록</text>
+<text x="360" y="698" class="s" text-anchor="middle">이동이 실패해도 쓰기는 성공 · staged 파일을 남김</text>
 <polyline points="540,116 598,116" class="arr" marker-end="url(#f7a)"/>
 <text x="569" y="108" class="lbl" text-anchor="middle">예</text>
-<rect x="600" y="86" width="344" height="64" rx="6" class="box ub"/>
-<text x="772" y="108" class="t" text-anchor="middle">다시 읽기 → 응답표, 아니면 Stale</text>
-<text x="772" y="127" class="s" text-anchor="middle">공개 상태나 행이 바뀐 때만 rev+1 · 방송</text>
-<text x="772" y="144" class="s" text-anchor="middle">쓰지 않음</text>
+<rect x="600" y="84" width="344" height="64" rx="6" class="box ub"/>
+<text x="772" y="106" class="t" text-anchor="middle">다시 읽기 → 응답표, 아니면 Stale</text>
+<text x="772" y="124" class="s" text-anchor="middle">공개 상태나 행이 바뀐 때만 rev+1 · 방송</text>
+<text x="772" y="142" class="s" text-anchor="middle">쓰지 않음</text>
 <polyline points="540,194 598,194" class="arr" marker-end="url(#f7a)"/>
 <text x="569" y="186" class="lbl" text-anchor="middle">예</text>
 <rect x="600" y="162" width="344" height="64" rx="6" class="box"/>
 <text x="772" y="184" class="t" text-anchor="middle">Newer · Oversized · Unreadable</text>
-<text x="772" y="203" class="s" text-anchor="middle">안 씀 · newer·oversized는 절대 덮어쓰지 않음</text>
+<text x="772" y="202" class="s" text-anchor="middle">안 씀 · newer·oversized는 절대 덮어쓰지 않음</text>
 <text x="772" y="220" class="s" text-anchor="middle">같은 거절 반복은 rev 그대로</text>
-<polyline points="180,272 150,272" class="arr" marker-end="url(#f7a)"/>
-<text x="165" y="264" class="lbl" text-anchor="middle">예</text>
-<rect x="14" y="248" width="134" height="48" rx="6" class="box"/>
-<text x="81" y="269" class="t" text-anchor="middle">확인만</text>
-<text x="81" y="287" class="s" text-anchor="middle">안 씀 · changed: false</text>
-<polyline points="540,350 598,350" class="arr" marker-end="url(#f7a)"/>
-<text x="569" y="342" class="lbl" text-anchor="middle">예</text>
-<rect x="600" y="326" width="344" height="48" rx="6" class="box"/>
-<text x="772" y="347" class="t" text-anchor="middle">OversizedProposal</text>
-<text x="772" y="365" class="s" text-anchor="middle">안 씀 · 파일 상태와 rev 그대로</text>
-<polyline points="540,506 598,506" class="arr" marker-end="url(#f7a)"/>
-<text x="569" y="498" class="lbl" text-anchor="middle">예</text>
-<rect x="600" y="474" width="344" height="64" rx="6" class="box ub"/>
-<text x="772" y="496" class="t" text-anchor="middle">임시 파일·준비 사본 버림 → 응답표, 아니면 Stale</text>
-<text x="772" y="515" class="s" text-anchor="middle">기존 .corrupt 사본은 그대로</text>
-<text x="772" y="532" class="s" text-anchor="middle"></text>
-<rect x="600" y="560" width="344" height="76" rx="8" class="box ub"/>
-<text x="614" y="582" class="t">Stale을 받은 프론트</text>
-<text x="614" y="602" class="s">한 번 다시 받아 같은 의도로 재계산 → 재시도</text>
-<text x="614" y="622" class="lbl acc">두 번째 Stale → LLM에 CONFLICT</text>
+<polyline points="540,272 598,272" class="arr" marker-end="url(#f7a)"/>
+<text x="569" y="264" class="lbl" text-anchor="middle">예</text>
+<rect x="600" y="248" width="344" height="48" rx="6" class="box"/>
+<text x="772" y="270" class="t" text-anchor="middle">Invalid</text>
+<text x="772" y="288" class="s" text-anchor="middle">안 씀 · rev 그대로 · LLM엔 INTERNAL</text>
+<polyline points="180,350 150,350" class="arr" marker-end="url(#f7a)"/>
+<text x="165" y="342" class="lbl" text-anchor="middle">예</text>
+<rect x="14" y="326" width="134" height="48" rx="6" class="box"/>
+<text x="81" y="347" class="t" text-anchor="middle">확인만</text>
+<text x="81" y="365" class="s" text-anchor="middle">안 씀 · changed: false</text>
+<polyline points="540,428 598,428" class="arr" marker-end="url(#f7a)"/>
+<text x="569" y="420" class="lbl" text-anchor="middle">예</text>
+<rect x="600" y="404" width="344" height="48" rx="6" class="box"/>
+<text x="772" y="426" class="t" text-anchor="middle">OversizedProposal</text>
+<text x="772" y="444" class="s" text-anchor="middle">안 씀 · 파일 상태와 rev 그대로</text>
+<polyline points="540,584 598,584" class="arr" marker-end="url(#f7a)"/>
+<text x="569" y="576" class="lbl" text-anchor="middle">예</text>
+<rect x="600" y="552" width="344" height="64" rx="6" class="box ub"/>
+<text x="772" y="574" class="t" text-anchor="middle">임시 파일 버림 → 응답표, 아니면 Stale</text>
+<text x="772" y="592" class="s" text-anchor="middle">staged 사본도 버림 · 기존 .corrupt는 그대로</text>
+<rect x="600" y="636" width="344" height="78" rx="8" class="box ub"/>
+<text x="614" y="658" class="t">Stale을 받은 프론트</text>
+<text x="614" y="678" class="s">한 번 다시 받아 같은 의도로 재계산 → 재시도</text>
+<text x="614" y="698" class="lbl acc">두 번째 Stale → LLM에 CONFLICT</text>
 </svg></div>
-  <figcaption>"디스크 관찰"은 셸이 마지막으로 읽거나 쓴 결과입니다. 바이트, 파일 없음(<code>absent</code>), 크기 상한 초과(<code>overflow</code>), IO 실패 뒤 모름(<code>unknown</code>) 중 하나입니다. Stale이 나는 경우는 둘뿐입니다. <code>rev</code>가 다르거나 파일이 이 관찰과 다를 때입니다. 응답표(<code>Newer</code> · <code>Oversized</code> · <code>Unreadable</code>)는 세 확인 지점 모두에서 Stale보다 먼저입니다.</figcaption></figure>
+  <figcaption>"디스크 관찰"은 셸이 마지막으로 읽거나 쓴 결과입니다. 바이트, 파일 없음(<code>absent</code>), 크기 상한 초과(<code>overflow</code>), IO 실패 뒤 모름(<code>unknown</code>) 중 하나입니다. Stale이 나는 경우는 둘뿐입니다. <code>rev</code>가 다르거나 파일이 이 관찰과 다를 때입니다. 응답표(<code>Newer</code> · <code>Oversized</code> · <code>Unreadable</code>)는 세 확인 지점 모두에서 Stale보다 먼저입니다. 커밋한 쓰기의 응답은 새 스냅샷과 <code>recovery</code>입니다. 못 쓰는 파일의 바이트를 옮겨 두었으면 그 위치(<code>.corrupt</code>, 이동이 실패했으면 staged 파일)를 알려 줍니다.</figcaption></figure>
   <ul class="plain">
     <li>디스크 검사 덕분에 손 편집은 덮어써지지 않습니다. 다음 <code>set</code>/<code>reset</code>이 손 편집을 발견하면 다시 읽어 모든 창에 퍼뜨리고, 그 위에서 요청을 다시 계산합니다. 그 요청이 결국 아무것도 쓰지 않거나 CONFLICT로 끝나도 손 편집은 반영됩니다.</li>
-    <li>바뀐 게 없는 <code>set</code>/<code>reset</code>도 확인 요청으로 셸을 거칩니다. 그래야 낡은 화면을 기준으로 "성공"을 답하는 일이 없습니다.</li>
+    <li>바뀐 게 없는 <code>set</code>/<code>reset</code>도 확인 요청(전부 <code>keep</code>, 순서 그대로)으로 셸을 거칩니다. 그래야 낡은 화면을 기준으로 "성공"을 답하는 일이 없습니다. 이미 효과가 같은 <code>set</code>은 저장된 행을 다시 보내지 않고 <code>keep</code>으로 남깁니다.</li>
+    <li><strong>창이 든 행만 보고 내린 거절도 확인 쓰기 뒤에 답합니다.</strong> 영역 없는 unbind의 <code>NOT_FOUND</code>나 모호함 <code>CONFLICT</code>, 아무것도 가리키지 않는 <code>command</code> 필터의 <code>reset</code> <code>NOT_FOUND</code>가 그렇습니다. <code>keybindings_get</code>은 파일을 다시 읽지 않으므로, 이 확인 쓰기가 있어야 셸의 디스크 검사가 손 편집을 먼저 반영합니다. Stale이면 다시 받아 계산하고, 그 결과는 성공이나 다른 거절이 될 수 있습니다. 파일 상태(<code>newer</code> · <code>oversized</code> · <code>unreadable</code>) 때문에 내리는 거절은 창의 스냅샷을 보고 정하지 않습니다. 쓰기에 대한 셸의 답이 그대로 거절이 됩니다.</li>
     <li>공백만 바꾼 손 편집도 관찰이 바뀐 것입니다. 상태와 행이 같으니 아무것도 공개하지 않고(<code>rev</code> 그대로, 방송 없음) Stale을 한 번 돌려주며, 재시도는 통과합니다.</li>
-    <li><code>missing</code>이나 <code>unusable</code>이어도 <code>rev</code>가 맞고 관찰이 그대로면 Stale 없이 진행합니다. <code>missing</code>이면 새 파일을 만들고, <code>unusable</code>이면 확인한 바이트를 <code>.corrupt</code> 사본으로 준비했다가 쓰기가 커밋될 때만 기존 사본과 바꿉니다. 거절되거나 Stale로 끝난 시도는 기존 <code>.corrupt</code>를 건드리지 않습니다. 할 일이 없는 <code>reset</code>은 확인으로 끝나고 파일도 사본도 만들지 않습니다.</li>
+    <li><code>missing</code>이나 <code>unusable</code>이어도 <code>rev</code>가 맞고 관찰이 그대로면 Stale 없이 진행합니다. <code>missing</code>이면 새 파일을 만들고, <code>unusable</code>이면 확인한 바이트를 <code>keybindings.json.corrupt.staged</code>로 준비해 두고(이름이 있으면 새 <code>.staged.N</code>, 덮거나 지우지 않음), 새 파일이 rename으로 자리 잡은 뒤에야 <code>.corrupt</code>로 옮깁니다. 이 이동이 실패해도 쓰기는 성공이고 staged 파일이 남으며 warn 로그를 남깁니다. 거절되거나 Stale로 끝나거나 rename이 실패한 시도는 기존 <code>.corrupt</code>를 건드리지 않습니다. 할 일이 없는 <code>reset</code>은 확인으로 끝나고 파일도 사본도 만들지 않습니다.</li>
     <li>남는 틈: rename 직전 마지막 확인과 rename 사이에 편집기가 저장하면 그 저장은 사라집니다. IO 락은 편집기를 묶을 수 없습니다. VS Code 저장도 같은 틈이 있고, 마무리 보고에서 수용 여부를 확인합니다(B15).</li>
   </ul>
 </section>
@@ -751,7 +852,7 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
       <p>쓰기. 바인딩하거나(<code>command</code>) 풀거나(<code>unbind</code>) 둘 중 하나.</p>
       <dl><dt>인자</dt><dd><code>key</code> <code>command?</code> <code>unbind?</code> <code>area?</code> <code>args?</code>(객체)</dd>
       <dt>area 생략</dt><dd>바인딩은 <code>global</code>. unbind는 지금 그 키가 묶인 영역 하나, 여러 개면 CONFLICT와 후보, 없으면 NOT_FOUND</dd>
-      <dt>응답</dt><dd><code>rev</code>, <code>changed</code>, 쓴 행, <code>shadows</code>, <code>deeper</code>(더 깊은 영역에서 이 키를 가진 행), <code>warnings</code></dd>
+      <dt>응답</dt><dd><code>rev</code>, <code>changed</code>, 쓴 행, <code>shadows</code>, <code>deeper</code>(더 깊은 영역에서 이 키를 가진 행. <code>when</code>이 있는 명령의 행은 <code>conditional: true</code>. 한 영역에서는 처음 적용되는 행이 이기므로, 그 <code>when</code>이 거짓이면 같은 영역의 남은 행을 차례로 보고, 하나도 적용되지 않으면 키가 바깥 영역으로 넘어감), <code>warnings</code>, 못 쓰는 파일을 옮겨 뒀으면 <code>recovery</code></dd>
       <dt>changed</dt><dd>저장된 행 목록이 바뀌면 <code>true</code>. 이미 효과가 같아도 그 쌍의 중복이나 예전 대체 행을 합치면 목록이 바뀌므로 쓰고 <code>true</code>입니다. 확인(바뀐 게 없음)일 때만 <code>false</code></dd></dl>
     </div>
     <div class="card">
@@ -759,7 +860,7 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
       <p>쓰기. 필터에 맞는 사용자 행을 지웁니다. 필터도 <code>all</code>도 없으면 거절합니다.</p>
       <dl><dt>인자</dt><dd><code>key?</code> <code>area?</code> <code>command?</code> <code>all?</code></dd>
       <dt>command 필터</dt><dd>그 명령을 가리키는 사용자 행 + 그 명령의 기본 행 자리(key, area)에 있는 사용자 행까지</dd>
-      <dt>응답</dt><dd><code>rev</code>, <code>removed</code>, <code>restored</code>(다시 살아난 기본 행), <code>stillBlocked</code>(더 깊은 영역에 남아 막는 사용자 행)</dd></dl>
+      <dt>응답</dt><dd><code>rev</code>, <code>removed</code>, <code>restored</code>(다시 살아난 기본 행), <code>stillBlocked</code>(더 깊은 영역에 남아 막을 수 있는 사용자 행. <code>when</code>이 있는 명령의 행은 그 <code>when</code>이 참일 때만 막으므로 <code>conditional: true</code> — 행 순서로 본 가능성이고, 지금 상태를 확인한 것은 아님), <code>recovery</code>는 <code>set</code>과 같음</dd></dl>
     </div>
   </div>
   <pre class="ex"><span class="c"># Ctrl+Tab 기본 동작 끄기 — area 생략, 지금 묶인 곳이 global 하나라 global</span>
@@ -779,8 +880,9 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
     <li><strong>경고 대상</strong>: 행의 영역이 터미널까지 닿고(<code>global</code>, <code>slot</code>, <code>terminal</code>) 키가 TUI가 쓰는 계열(<code>ctrl+글자</code>, <code>alt+글자</code>, <code>escape</code>, <code>tab</code>, <code>shift+tab</code>, <code>enter</code>, <code>f2</code>–<code>f4</code>, <code>f7</code>–<code>f9</code>)일 때. 수식키 없이 글자를 치는 키는 어느 영역이든 경고합니다.</li>
     <li><strong>키가 줄 수 없는 인자</strong>: 명령이 꼭 필요한 인자를 선언합니다(버스 명령은 <code>help.required</code>, 창 전용 명령은 새 <code>Command.requires</code>). 행의 <code>args</code>도 키 누름도 그 인자를 줄 수 없으면(<code>tab.switch</code>에 <code>view</code> 없음) <code>set</code>이 거절하고, 파일 행이면 problem으로 보고합니다. <code>agentId</code>처럼 포커스에 따라 생기는 인자는 받아 주되 어디서 동작하는지 경고합니다.</li>
     <li><strong>사람 전용 명령</strong>(<code>humanOnly</code>, 지금은 <code>peers.*</code> 신뢰 동작)은 사용자 행에서 절대 실행되지 않고 <code>set</code>도 거절합니다. 에이전트가 신뢰 승인을 Enter에 묶어 사람이 타이핑하다 승인하게 만드는 보안 구멍을 막습니다. 기본 행(코드)은 가리킬 수 있습니다.</li>
-    <li><strong>오류</strong>: 인자 실수는 <code>INVALID_ARGUMENT</code>(webview 오류 코드 목록에 새로 추가), 모르는 명령 id는 <code>NOT_FOUND</code>와 가까운 id 최대 5개, 모호한 unbind · 사람 전용 · 두 번째 Stale · newer/unreadable 파일은 <code>CONFLICT</code>입니다. 파일이 크기 상한을 넘었거나(<code>Oversized</code>) 쓸 행 목록이 상한을 넘으면(<code>OversizedProposal</code>) 역시 <code>CONFLICT</code>지만, 재시도 안내 대신 크기 문제라고 따로 적습니다. 디스크 쓰기 실패는 <code>INTERNAL</code>입니다.</li>
-    <li>셸 쪽 Tauri 명령은 둘뿐입니다. <code>keybindings_get</code> → <code>KeybindingsSnapshot { rev, file, bindings }</code>, <code>keybindings_write { expectedRev, bindings }</code> → 새 스냅샷 또는 <code>Stale</code> · <code>Newer</code> · <code>Oversized</code> · <code>Unreadable</code> · <code>OversizedProposal</code> · <code>Internal</code>. <code>OversizedProposal</code>은 envelope까지 직렬화한 교체본이 크기 상한을 넘을 때이고, 사본을 만들거나 커밋하기 전에 확인하며 파일 상태와 <code>rev</code>는 그대로입니다.</li>
+    <li><strong>키로 실행할 수 없는 명령</strong>: <code>keybindings.*</code> 세 명령은 <code>Command.noKeyRows</code>(이유)를 선언합니다. <code>set</code>은 <code>INVALID_ARGUMENT</code>로 거절하고, 파일 행이면 <code>not_bindable</code> problem입니다. 가까운 id 후보에서 이 셋을 빼는 것은 <code>set</code>뿐입니다. <code>list</code> · <code>reset</code>에서는 필터로 쓸 수 있으므로 후보에 남습니다.</li>
+    <li><strong>오류</strong>: 인자 실수는 <code>INVALID_ARGUMENT</code>(webview 오류 코드 목록에 새로 추가), 모르는 명령 id는 <code>NOT_FOUND</code>와 가까운 id 최대 5개, 모호한 unbind · 사람 전용 · 두 번째 Stale · newer/unreadable 파일은 <code>CONFLICT</code>입니다. 파일이 크기 상한을 넘었거나(<code>Oversized</code>) 쓸 행 목록이 상한을 넘으면(<code>OversizedProposal</code>) 역시 <code>CONFLICT</code>지만, 재시도 안내 대신 크기 문제라고 따로 적습니다. 셸이 쓰기 목록을 <code>Invalid</code>로 거절한 것(프론트 버그)과 디스크 쓰기 실패는 <code>INTERNAL</code>입니다.</li>
+    <li>셸 쪽 Tauri 명령은 둘뿐입니다. <code>keybindings_get</code> → <code>KeybindingsSnapshot { rev, file, bindings }</code>, <code>keybindings_write { expectedRev, rows }</code> → <code>{ snapshot, recovery }</code> 또는 <code>Stale</code> · <code>Newer</code> · <code>Oversized</code> · <code>Unreadable</code> · <code>OversizedProposal</code> · <code>Invalid</code> · <code>Internal</code>. <code>rows</code>의 모양은 「파일과 모든 창의 갱신」의 「쓰기 목록의 모양」에 있습니다. <code>OversizedProposal</code>은 envelope까지 직렬화한 교체본이 크기 상한을 넘을 때이고, 사본을 만들거나 커밋하기 전에 확인하며 파일 상태와 <code>rev</code>는 그대로입니다.</li>
   </ul>
 </section>
 
@@ -788,8 +890,8 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
   <h2>실패가 보이는 곳과 키 표시 <span class="sec">TRD §7 · §8</span></h2>
   <ul class="plain">
     <li><strong>키로 실행한 명령이 실패</strong>하면 그 창에 band(<code>NoticeOverlay</code>)가 뜹니다. 키, 명령 제목, 오류 글을 보여 주고, 키를 누르고 있어도 키·명령마다 하나만 갱신합니다. 명령이 예상된 실패로 선언한 것(<code>agent.interrupt</code>의 "턴이 아직 안 열림" 거절)은 warn 로그만 남깁니다. 건너뛴 행은 실패가 아닙니다.</li>
-    <li><strong>파일 행이 적용되지 않으면</strong>(모르는 영역 · 명령, 잘못된 키, 사람 전용, 필요한 인자 없음) <code>set</code>이 그 쌍을 쓰거나 <code>reset</code>이 지우기 전까지 행은 파일에 그대로 두고, <code>list</code>의 <code>problems</code>와 각 창의 닫을 수 있는 band로 알립니다. 영구 로그에는 남지 않고 창 콘솔에만 남습니다(셸이 행을 해석하지 않으므로).</li>
-    <li><strong>파일 자체 문제</strong>(<code>newer</code> · <code>oversized</code> · <code>unusable</code> · <code>unreadable</code>)는 셸 로그와 같은 band로 알립니다. <code>unusable</code> 파일은 쓰기가 받아들여질 때만 <code>keybindings.json.corrupt</code> 사본을 새 파일과 함께 커밋합니다. 거절된 시도는 예전 사본을 그대로 둡니다. <code>settings.json</code>은 사본을 바로 바꾸는데, 여기서는 그렇게 하지 않습니다. <code>newer</code>와 <code>oversized</code> 파일은 덮어쓰지 않습니다. <code>oversized</code>는 <code>$version</code>을 알 수 없기 때문입니다.</li>
+    <li><strong>파일 행이 적용되지 않으면</strong>(모르는 영역 · 명령, 잘못된 키, 사람 전용, <code>keybindings.*</code> 명령(<code>not_bindable</code>), 필요한 인자 없음) <code>set</code>이 그 쌍을 쓰거나 <code>reset</code>이 지우기 전까지 행은 파일에 그대로 두고, <code>list</code>의 <code>problems</code>와 각 창의 닫을 수 있는 band로 알립니다. 영구 로그에는 남지 않고 창 콘솔에만 남습니다(셸이 행을 해석하지 않으므로).</li>
+    <li><strong>파일 자체 문제</strong>(<code>newer</code> · <code>oversized</code> · <code>unusable</code> · <code>unreadable</code>)는 셸 로그와 같은 band로 알립니다. <code>unusable</code> 파일은 쓰기가 받아들여져 새 파일이 자리 잡은 뒤에만 <code>keybindings.json.corrupt</code>로 옮깁니다. 거절되거나 실패한 시도는 예전 사본을 그대로 둡니다. 옮긴 곳은 <code>set</code>/<code>reset</code> 응답의 <code>recovery</code>로 LLM에 알리고, 창에 band는 띄우지 않습니다. <code>settings.json</code>은 사본을 바로 바꾸는데, 여기서는 그렇게 하지 않습니다. <code>newer</code>와 <code>oversized</code> 파일은 덮어쓰지 않습니다. <code>oversized</code>는 <code>$version</code>을 알 수 없기 때문입니다.</li>
     <li><strong>키 표시</strong>: 슬롯 우클릭 메뉴, 트리 행 메뉴, 탭 바 툴팁에 그 자리에서 그 명령을 실제로 실행할 키를 보여 줍니다. 메뉴는 오른쪽 정렬 <code>Ctrl+Shift+Y</code>, 툴팁은 <code>제목 (Ctrl+T)</code>, 번역하지 않습니다. 표시 전용으로 아무도 읽지 않던 <code>Command.keybinding</code>은 없앱니다.</li>
   </ul>
 </section>
@@ -842,12 +944,13 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
       <tbody>
         <tr><td><code>ok</code></td><td>정상</td><td>적용</td><td>—</td></tr>
         <tr><td><code>missing</code></td><td>파일 없음</td><td>사용자 행 없음</td><td>새 파일을 만듦. 할 일 없는 <code>reset</code>은 확인으로 끝나고 파일을 만들지 않음</td></tr>
-        <tr><td><code>newer</code></td><td><code>$version</code> &gt; 1</td><td>적용 안 함</td><td><code>Newer</code>, 절대 덮어쓰지 않음</td></tr>
-        <tr><td><code>unusable</code></td><td>JSON 아님, 올바르지 않은 UTF-8, 최상위 모양 틀림</td><td>적용 안 함</td><td>덮어씀. 확인한 바이트를 <code>.corrupt</code> 사본으로 준비했다가 커밋 때만 교체</td></tr>
+        <tr><td><code>newer</code></td><td>최상위 <code>$version</code> &gt; 1. 읽을 때마다 원본 바이트를 훑어 찾음(키가 중복되거나 전체 해석이 실패하는 파일도)</td><td>적용 안 함</td><td><code>Newer</code>, 절대 덮어쓰지 않음</td></tr>
+        <tr><td><code>unusable</code></td><td>JSON 아님, 올바르지 않은 UTF-8, 최상위 모양 틀림</td><td>적용 안 함</td><td>덮어씀. 확인한 바이트를 <code>.corrupt.staged</code>로 준비했다가 새 파일이 자리 잡은 뒤 <code>.corrupt</code>로 옮김</td></tr>
         <tr><td><code>oversized</code></td><td>크기 상한 초과 (제한된 읽기로 깨진 파일과 구분)</td><td>적용 안 함</td><td><code>Oversized</code>, 덮어쓰지도 사본을 만들지도 않음</td></tr>
         <tr><td><code>unreadable</code></td><td>IO 실패</td><td>마지막으로 잘 읽은 행 유지</td><td><code>Unreadable</code>, 안 씀</td></tr>
       </tbody></table></div>
-    <p><code>rev</code>가 다르거나 관찰이 바뀐 요청은 먼저 파일을 다시 읽습니다. 공개 상태나 행이 바뀐 경우에만 <code>rev</code>를 올리고 방송합니다. <code>missing</code>이면 행 없는 스냅샷을 내서 파일과 함께 지워진 행이 계속 지워진 상태로 남습니다. <code>unreadable</code>이면 마지막으로 잘 읽은 행을 유지합니다. 그다음 응답표(<code>Newer</code> → <code>Oversized</code> → <code>Unreadable</code>)에 걸리지 않으면 <code>Stale</code>을 돌려줍니다. 같은 관찰에서 같은 거절이 반복되면 아무것도 공개하지 않고 <code>rev</code>도 그대로입니다. 교체본이 상한을 넘으면 상태와 상관없이 <code>OversizedProposal</code>입니다.</p>
+    <p><code>rev</code>가 다르거나 관찰이 바뀐 요청은 먼저 파일을 다시 읽습니다. 공개 상태나 행이 바뀐 경우에만 <code>rev</code>를 올리고 방송합니다. <code>missing</code>이면 행 없는 스냅샷을 내서 파일과 함께 지워진 행이 계속 지워진 상태로 남습니다. <code>unreadable</code>이면 마지막으로 잘 읽은 행을 유지합니다. 그다음 응답표(<code>Newer</code> → <code>Oversized</code> → <code>Unreadable</code>)에 걸리지 않으면 <code>Stale</code>을 돌려줍니다. 같은 관찰에서 같은 거절이 반복되면 아무것도 공개하지 않고 <code>rev</code>도 그대로입니다. 교체본이 상한을 넘으면 상태와 상관없이 <code>OversizedProposal</code>입니다. 목록 항목 모양이 틀리거나 <code>keep</code> 번호가 범위 밖이거나 두 번 쓰이면 <code>Invalid</code>(안 씀, <code>rev</code> 그대로)입니다.</p>
+    <p>락 순서는 settings와 같습니다(IO → announce → state). 방송하는 동안에는 알림 순서 락(announce)만 잡고 있어서 이벤트가 <code>rev</code> 순서로 나갑니다. IO · state 락은 그 전에 풉니다.</p>
   </details>
 
   <details>
@@ -863,18 +966,18 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
   </details>
 
   <details>
-    <summary>구현 단위와 파일 (TRD §11)</summary>
+    <summary>구현 단위와 파일 (TRD §11) — 진행 상태는 맨 위 그림</summary>
     <div class="tbl"><table>
       <thead><tr><th>단위</th><th>내용</th><th>순서</th></tr></thead>
       <tbody>
         <tr><td>U1 셸 store</td><td>새 <code>src-tauri/src/keybindings/</code>, <code>commands/keybindings.rs</code>, <code>lib.rs</code>, <code>view_commands.rs</code>(<code>INVALID_ARGUMENT</code>, 실패 warn 로그), ts-rs bindings</td><td>먼저</td></tr>
-        <tr><td>U2 프론트 키맵 핵심</td><td>IME 측정으로 시작. 문법 · 후보 · 영역과 사슬 · 팝업 등록 · 리졸버 · 기본 행 진입점 · 표시 라벨, keymap client, <code>keybindings.ts</code> 재작성, <code>registry.ts</code>(<code>when(ctx)</code>, <code>requires</code>, <code>quietKeyFailures</code>), 실패 band</td><td>U1 뒤</td></tr>
-        <tr><td>U3 LLM 명령</td><td><code>keybindings.list/set/reset</code>, <code>contributions.ts</code>, <code>prompts/engram-help.md</code></td><td>U2 뒤</td></tr>
+        <tr><td>U2 프론트 키맵 핵심</td><td>IME 측정은 U5 전으로 미룸(규칙 3은 측정 전까지 key로 동작 · T-223). 문법 · 후보 · 영역과 사슬 · 팝업 등록 · 리졸버 · 기본 행 진입점 · 표시 라벨, keymap client, <code>keybindings.ts</code> 재작성, <code>registry.ts</code>(<code>when(ctx)</code>, <code>requires</code>, <code>quietKeyFailures</code>), 실패 band</td><td>U1 뒤</td></tr>
+        <tr><td>U3 LLM 명령</td><td><code>keybindings.list/set/reset</code>, <code>contributions.ts</code>, <code>prompts/engram-help.md</code>. 셸 쓰기 목록을 <code>keep</code> 번호 + 새 행으로 만듦(C30)</td><td>U2 뒤</td></tr>
         <tr><td>U4 터미널</td><td><code>TerminalSlot.tsx</code> hook + <code>data-agent-id</code></td><td>U2 뒤, U3와 병렬</td></tr>
-        <tr><td>U5 채팅</td><td><code>RichSlot.tsx</code>, <code>interruptKey.ts</code> 삭제, <code>agent.interrupt</code>의 <code>when</code>, <code>chat.send</code></td><td>U2 뒤, 병렬</td></tr>
+        <tr><td>U5 채팅</td><td><code>RichSlot.tsx</code>, <code>interruptKey.ts</code> 삭제, <code>agent.interrupt</code>의 <code>when</code>, <code>chat.send</code></td><td>U2 뒤, U3 · U4와 병렬</td></tr>
         <tr><td>U6 그래프</td><td><code>ReferenceGraphSlot.tsx</code> + 표식 + 행</td><td>U2 뒤, 병렬</td></tr>
         <tr><td>U7 이름 변경</td><td><code>TabBar.tsx</code>, <code>AgentList.tsx</code></td><td>U2 뒤</td></tr>
-        <tr><td>U8 팝업</td><td><code>AgentMonitoringPicker.tsx</code>(Modal, 포커스 복귀), <code>monitoringPickerStore.ts</code>, <code>slotFocus.ts</code>(일회성 예약), <code>RichSlot.tsx</code> · <code>TerminalSlot.tsx</code>(mount 때 가져감), <code>UsageSlot.tsx</code>, <code>SlotContextMenu.tsx</code>, <code>AgentList.tsx</code> 행 메뉴</td><td>U4 · U5 · U7 뒤</td></tr>
+        <tr><td>U8 팝업</td><td><code>AgentMonitoringPicker.tsx</code>(공용 <code>Modal</code>로, 포커스 복귀), <code>monitoringPickerStore.ts</code>(<code>open</code> 때 <code>document.activeElement</code> 기록), <code>UsageSlot.tsx</code>, <code>SlotContextMenu.tsx</code>(<code>runItem</code>이 항목 실행 전에 포커스를 돌려줌), <code>AgentList.tsx</code> 행 메뉴. <code>slotContentCommands.ts</code>는 바뀌지 않음</td><td>U7 뒤 (<code>AgentList.tsx</code>)</td></tr>
         <tr><td>U9 표시</td><td><code>SlotContextMenu.tsx</code>/<code>slotMenu.ts</code>, <code>AgentList.tsx</code> 행 메뉴, <code>TabBar.tsx</code> 툴팁</td><td>U8 뒤</td></tr>
       </tbody></table></div>
     <p>코딩 전에 영역 목록과 사슬 규칙, unbind 의미, 프론트가 맡는 명령, 사람 전용 행, non-modal 팝업 등록과 <code>global</code> Esc 행, picker의 Modal 전환을 ADR로 남깁니다(ADR-0237 보완 줄 포함).</p>
