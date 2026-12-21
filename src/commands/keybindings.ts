@@ -85,9 +85,8 @@ function warnProblems(snap: KeybindingsSnapshot): void {
 export function installKeybindings(source: KeybindingsClient = keybindingsClient): () => void {
   client = source
   const onKeyDown = (e: KeyboardEvent): void => {
-    // Keys aimed at a terminal belong to the terminal pre-key hook (TRD S68 §4-6, added in U4): it resolves them through
-    //   `handleKeydown` and can stop xterm from sending a consumed key to the PTY, which this listener cannot. Until U4 lands,
-    //   terminal keys reach xterm untouched, as before.
+    // ADR-0505: keys aimed at a terminal are resolved by its pre-key hook (`TerminalSlot.tsx`) through `handleKeydown` — skipped here
+    //   so one keydown is resolved once.
     if (e.target instanceof Element && e.target.closest('.xterm')) return
     handleKeydown(e)
   }
