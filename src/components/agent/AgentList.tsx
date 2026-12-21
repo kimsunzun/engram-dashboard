@@ -9,7 +9,7 @@
 //! with stopPropagation to show the item-targeted menu (activate/open/kill/rename/delete). Actions flow only through agentClient / viewStore (backend-authoritative invoke→emit) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Tree, type NodeRendererProps } from 'react-arborist'
 
 import { agentClient } from '../../api/clientFactory'
@@ -23,6 +23,7 @@ import { isFailureBlocked, rowGlyphColor, rowGlyphIcon, rowPhase } from './statu
 import { failureLine } from './failureKinds'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { t } from '../../i18n'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
 import './agentGlyph.css'
 
@@ -124,6 +125,19 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
     phase === 'pending'
       ? t('agent.glyphPending')
       : (err ?? failureTitle ?? (isReserved ? t('agent.doubleClickToActivate') : data.cwd))
+  const editing = editingId === data.id
+  // ADR-0505: Enter/Esc in the name field are the keymap's `agentlist > textInput` rows (`rename.commit` / `rename.cancel`,
+  //   `keymap/coreBindings.ts`); the open field provides their handlers — from the row, so a row remounted by virtualization provides them again.
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!editing || input === null) return
+    const releaseCommit = provideWidgetHandler(input, 'rename.commit', () => commitEdit(data))
+    const releaseCancel = provideWidgetHandler(input, 'rename.cancel', cancelEdit)
+    return () => {
+      releaseCommit()
+      releaseCancel()
+    }
+  }, [editing, inputRef, commitEdit, cancelEdit, data])
   return (
     <div
       ref={dragHandle}
@@ -158,15 +172,12 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       onDoubleClick={() => {
         if (data.kind === 'reserved') activateReserved(data.id)
       }}
-      // ★Inline-edit keys (Enter commit / Escape cancel) are handled on this row div, not the input★: inside react-window virtualization a conditionally mounted <input>'s onKeyDown does not fire synthetic events — React 19 event delegation fails to attach a keydown
-      //   listener to the re-mounted root from the 2nd time on (a react-window+jsdom interaction; click/blur/change are fine). This always-rendered row div registers keydown from the initial mount; input keys bubble here. Only while editing does stopPropagation
-      //   stop react-arborist key navigation from eating typed keys (same as the TabBar bubble block). The keymap's window capture listener runs
-      //   before it, so keymap rows are unaffected (TRD S68 §9).
+      // ★While editing, a key stops at this row div★: react-arborist's tree container (`default-container.tsx`) acts on Space, arrows, Home/End, PageUp/Down and type-ahead with `preventDefault` and
+      //   `tree.focus`, moves focus on Tab/Shift+Tab, and opens siblings on `*`, eating typed keys and blurring the input — its `tree.isEditing` guard does not see our own `editingId`. On the row div, not the input: inside react-window virtualization a conditionally
+      //   mounted <input>'s onKeyDown gets no synthetic keydown (React 19 delegation on the re-mounted root; seen in jsdom). The keymap's window capture listener runs before it, so Enter/Esc rows are unaffected.
       onKeyDown={e => {
         if (editingId !== data.id) return
         e.stopPropagation()
-        if (e.key === 'Enter') commitEdit(data)
-        else if (e.key === 'Escape') cancelEdit()
       }}
       // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason is one line on mouse-over)★: same verdict as the glyph (`isFailureBlocked`) so they cannot disagree; the inline action-failure message (err) is the just-pressed control's result and takes precedence.
       title={rowTitle}
@@ -223,14 +234,14 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
         <glyph.Icon size={12} fill={glyph.fill} />
       </span>
       {/* cwd is not shown (title only). */}
-      {editingId === data.id ? (
+      {editing ? (
         <input
           data-agent-rename-input={data.id}
           value={draft}
           autoFocus
           ref={inputRef}
           onChange={e => setDraft(e.target.value)}
-          // ★Enter/Escape routing is owned by the row div onKeyDown★ (comment above — avoids react-window+React19 keydown delegation); keys bubble up there. Only blur commit is owned by the input.
+          // Enter/Esc are keymap rows (handlers provided by this row, above); only the blur commit is the input's own.
           onBlur={() => commitEdit(data)}
           onClick={e => e.stopPropagation()}
           onDoubleClick={e => e.stopPropagation()}
@@ -570,6 +581,7 @@ export default function AgentList() {
     // ★Structure = label (fixed) outside + only the tree in the area below★ (same as AgentMonitoringPicker, ADR-0053): the label is a flex sibling outside the scroll so it stays fixed. react-arborist (react-window) owns its virtualized scroll,
     //   so it is not wrapped in ScrollArea (scroll-ownership conflict). ★Pane-background marker = this outer flex container (data-agent-list)★: a pane-background right-click bubbles to the parent unified slot menu (ADR-0064); only a row right-click is stopPropagation'd by the row handler.
     <div
+      // ADR-0526: also the keymap's `agentlist` area marker (`src/keymap/areas.ts`).
       data-agent-list="1"
       data-testid="agent-list"
       style={{

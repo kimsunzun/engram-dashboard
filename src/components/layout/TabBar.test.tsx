@@ -32,6 +32,10 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.Engram.T
 import TabBar from './TabBar'
 // ADR-0462: registers `settings.open`, which the ⚙ button runs.
 import '../../commands/settingsCommands'
+// ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
+import '../../keymap/coreBindings'
+import type { KeybindingsClient } from '../../api/keybindingsClient'
+import { installKeybindings } from '../../commands/keybindings'
 import type { ViewMeta } from '../../api/layoutTypes'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { localDrag } from './dock/localDrag'
@@ -39,6 +43,23 @@ import { TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 
 afterEach(cleanup)
+
+// ADR-0505: Enter/Esc in a rename field are keymap rows — the window listener is installed as in the app (no user rows).
+const keymapClient: KeybindingsClient = {
+  snapshot: () => null,
+  subscribe: () => () => {},
+  write: () => Promise.reject(new Error('not in this test')),
+  pull: () => Promise.reject(new Error('not in this test')),
+  install: () => () => {},
+}
+let disposeKeymap: (() => void) | null = null
+beforeEach(() => {
+  disposeKeymap = installKeybindings(keymapClient)
+})
+afterEach(() => {
+  disposeKeymap?.()
+  disposeKeymap = null
+})
 
 const TABS: ViewMeta[] = [
   { id: 'v1', name: 'View 1', named: true },
@@ -259,6 +280,7 @@ describe('TabBar', () => {
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   it('committing an unchanged name (Enter) → onRename not called (no-op)', () => {
@@ -266,6 +288,7 @@ describe('TabBar', () => {
     const input = openEditForV1()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   // TRD S26-window-chrome §3-1 — confirming an auto name with exactly those characters still counts as having set the name.
@@ -288,6 +311,7 @@ describe('TabBar', () => {
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   // Unchanged text is sent only with Enter.
@@ -329,6 +353,7 @@ describe('TabBar', () => {
     bar.rerender({ tabs: [{ id: 'v1', name: 'LLM name', named: true }, bar.tabs[1]] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   // Tauri `drag.js` blocks the default action of a press on the draggable area (focus move), so the input does not blur; imitated by a document bubble-phase listener attached first that also cuts off later listeners (jsdom moves no focus on press).
@@ -385,16 +410,7 @@ describe('TabBar', () => {
     bar.rerender({ tabs: [{ id: 'v1', name: 'new', named: true }] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
-  })
-
-  it('input keystrokes during edit stop at the input — a document keydown listener does not receive them (stopPropagation)', () => {
-    renderBar('v1')
-    const input = openEditForV1()
-    const outside = vi.fn()
-    document.addEventListener('keydown', outside)
-    fireEvent.keyDown(input, { key: 'a' })
-    document.removeEventListener('keydown', outside)
-    expect(outside).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   it('inactive tab name double-click gesture → switches to that tab on press · enters edit', () => {
@@ -1442,5 +1458,73 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
     bar.rerender({ tabs: [ABCD[3], ABCD[0], ABCD[1]] })
     expect(screen.getAllByTestId('tab')).toEqual([d, a, b])
+  })
+})
+
+// ADR-0505: Enter/Esc in the name field are the keymap's `tabbar > textInput` rows, resolved by the window listener installed above.
+describe('TabBar — rename keys through the keymap', () => {
+  const AUTO: ViewMeta[] = [
+    { id: 'v1', name: 'Agent tree', named: false },
+    { id: 'v2', name: 'View 2', named: true },
+  ]
+
+  it.each([
+    ['enter', {}],
+    ['shift+enter', { shiftKey: true }],
+    ['ctrl+enter', { ctrlKey: true }],
+    ['alt+enter', { altKey: true }],
+  ])('%s commits as a deliberate Enter (an untouched auto name is sent) and is consumed', (_key, mods) => {
+    const { onRename } = renderBar('v1', AUTO)
+    const input = openEditForV1()
+    expect(fireEvent.keyDown(input, { key: 'Enter', ...mods })).toBe(false)
+    expect(onRename).toHaveBeenCalledTimes(1)
+    expect(onRename).toHaveBeenCalledWith('v1', 'Agent tree')
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+  })
+
+  it.each([
+    ['escape', {}],
+    ['shift+escape', { shiftKey: true }],
+  ])('%s cancels (no rename, the field closes) and is consumed', (_key, mods) => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    fireEvent.change(input, { target: { value: 'Whatever' } })
+    expect(fireEvent.keyDown(input, { key: 'Escape', ...mods })).toBe(false)
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+  })
+
+  it.each([
+    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
+    ['meta+enter', { key: 'Enter', metaKey: true }],
+    ['ctrl+escape', { key: 'Escape', ctrlKey: true }],
+  ])('%s, a combination outside the default rows, neither commits nor cancels', (_key, init) => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    fireEvent.change(input, { target: { value: 'Renamed' } })
+    expect(fireEvent.keyDown(input, init)).toBe(true)
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tab-rename-input')).toBe(input)
+  })
+
+  it('a composing Enter (IME) stays with the field — no commit; a plain Enter then commits', () => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    fireEvent.change(input, { target: { value: 'Renamed' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tab-rename-input')).toBe(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onRename).toHaveBeenCalledWith('v1', 'Renamed')
+  })
+
+  it('typed keys reach the field: a letter, Space, arrows, Home/End and Backspace are not consumed and the edit stays', () => {
+    renderBar('v1')
+    const input = openEditForV1()
+    for (const key of ['a', ' ', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Backspace']) {
+      expect(fireEvent.keyDown(input, { key }), key).toBe(true)
+    }
+    expect(screen.getByTestId('tab-rename-input')).toBe(input)
+    expect(document.activeElement).toBe(input)
   })
 })

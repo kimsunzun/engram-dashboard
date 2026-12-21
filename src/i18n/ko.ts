@@ -319,6 +319,8 @@ export const ko = {
   },
   keybindings: {
     popupClose: '팝업 닫기',
+    renameCommit: '이름 변경 확정',
+    renameCancel: '이름 변경 취소',
     listCommand: '단축키 목록',
     setCommand: '단축키 지정',
     resetCommand: '단축키 초기화',

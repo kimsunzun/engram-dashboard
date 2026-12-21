@@ -25,6 +25,7 @@ import { Plus, Settings, X } from 'lucide-react'
 import type { ViewMeta } from '../../api/layoutTypes'
 import { fireAndForget } from '../../commands/dispatch'
 import { t } from '../../i18n'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
 import { TAB_ADD_GAP, TAB_BUTTON_SIZE, TAB_HEAD_GAP, TAB_HEAD_PAD, TAB_MIN_ACTIVE_W, TAB_STANDARD_W } from './tabStrip/layout'
@@ -116,6 +117,19 @@ export default function TabBar({
     if (editingId !== null && !ids.includes(editingId)) setEditingId(null)
   }, [editingId, ids])
   const metaById = new Map(tabs.map(tab => [tab.id, tab]))
+  // ADR-0505: Enter/Esc in the name field are the keymap's `tabbar > textInput` rows (`rename.commit` / `rename.cancel`,
+  //   `keymap/coreBindings.ts`); the open field provides their handlers. No deps: the handlers close over this render's draft.
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    const tab = editingId === null ? undefined : metaById.get(editingId)
+    if (input === null || tab === undefined) return
+    const releaseCommit = provideWidgetHandler(input, 'rename.commit', () => commitEdit(tab, true))
+    const releaseCancel = provideWidgetHandler(input, 'rename.cancel', cancelEdit)
+    return () => {
+      releaseCommit()
+      releaseCancel()
+    }
+  })
   const source = useTabDragSource({
     label,
     tabs: ids,
@@ -254,6 +268,7 @@ export default function TabBar({
   return (
     <div
       data-testid="tab-bar"
+      // ADR-0526: the keymap's `tabbar` area marker — its `window` target argument is read from here (`src/keymap/areas.ts`).
       data-window-label={label}
       style={{
         display: 'flex',
@@ -373,13 +388,6 @@ export default function TabBar({
                     // Calling select() from an inline callback ref here would rerun on every render and break typing (FIX 1).
                     ref={inputRef}
                     onChange={e => setDraft(e.target.value)}
-                    onKeyDown={e => {
-                      // ★Bubble block★: a key during editing stops at the input, so a document-level listener does not see it. The keymap's window
-                      //   capture listener runs before this (`src/commands/keybindings.ts`), so keymap rows such as Ctrl+Tab still fire while renaming.
-                      e.stopPropagation()
-                      if (e.key === 'Enter') commitEdit(tab, true)
-                      else if (e.key === 'Escape') cancelEdit()
-                    }}
                     onBlur={() => commitEdit(tab, false)}
                     style={{
                       // ★Fit to content width★: with field-sizing:content the input takes only the draft text's width (a default input is fixed at the ~160px size attribute width); the browser measures real glyph width, so CJK · proportional fonts are exact (WebView2 = Chromium 123+). minWidth guards empty / one character, maxWidth is the upper limit.

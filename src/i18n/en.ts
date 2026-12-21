@@ -359,6 +359,8 @@ export const en = {
   //   file sentences claim rests on the shell's contract (`src-tauri/bindings/KeybindingsFile.ts` · `KeybindingsSnapshot.ts`).
   keybindings: {
     popupClose: 'Close popup',
+    renameCommit: 'Confirm rename',
+    renameCancel: 'Cancel rename',
     listCommand: 'List keyboard shortcuts',
     setCommand: 'Set a keyboard shortcut',
     resetCommand: 'Reset keyboard shortcuts',
