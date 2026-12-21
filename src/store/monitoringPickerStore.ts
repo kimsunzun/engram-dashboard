@@ -16,6 +16,12 @@ export interface MonitoringPickerTarget {
 interface MonitoringPickerState {
   /** Target coordinates if open, null if closed. The picker decides whether to mount by this value. */
   target: MonitoringPickerTarget | null
+  /**
+   * ADR-0531: `document.activeElement` when the picker went from closed to open — on every path (slot menu, key, LLM), read before the
+   * picker's modal layer makes the window inert. A replacement open keeps it (it would otherwise be the picker's own search field).
+   * The picker returns focus to it after Esc or a backdrop press. Cleared on close.
+   */
+  opener: Element | null
   /** Monotonic counter, +1 on every open(). WindowLayout passes it as `key={openId}` so AgentMonitoringPicker remounts fresh on every open (no stale query/activeIndex flash, ADR-0067). The value is preserved while closed, so the key changes at the next open. */
   openId: number
   /** Open the popup — fix the target by carrying the right-clicked slot's coordinates (called from the §5 command). */
@@ -24,9 +30,15 @@ interface MonitoringPickerState {
   close: () => void
 }
 
-export const useMonitoringPickerStore = create<MonitoringPickerState>((set, get) => ({
+export const useMonitoringPickerStore = create<MonitoringPickerState>(set => ({
   target: null,
+  opener: null,
   openId: 0,
-  open: (viewId, slotId) => set({ target: { viewId, slotId }, openId: get().openId + 1 }),
-  close: () => set({ target: null }),
+  open: (viewId, slotId) =>
+    set(s => ({
+      target: { viewId, slotId },
+      opener: s.target === null ? document.activeElement : s.opener,
+      openId: s.openId + 1,
+    })),
+  close: () => set({ target: null, opener: null }),
 }))

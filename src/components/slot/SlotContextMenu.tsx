@@ -2,12 +2,15 @@
 // ★One menu component★ (ADR-0064 §5): content (AgentList, etc.) no longer owns its own pane menu.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, SyntheticEvent } from 'react'
+import type { CSSProperties, RefObject, SyntheticEvent } from 'react'
 
 import { fireAndForget } from '../../commands/dispatch'
 import type { CommandArgs } from '../../commands/registry'
 import type { ResolvedSlotMenuItem, SlotMenuCtx } from '../../commands/slotMenu'
 import { useLanguage } from '../../i18n/react'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { registerOpenPopup } from '../../keymap/openPopups'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 
 /** Keeps the menu from sitting flush against the window edge. */
 const MENU_MARGIN = 4
@@ -62,6 +65,72 @@ export function flyoutPosition(
   return { top, left: clampedLeft }
 }
 
+/**
+ * ADR-0531: focus back to `opener` when it can take it — connected, not the body, no `[inert]` ancestor — and only if it did take it
+ * (a disabled or hidden element refuses); otherwise to a `[tabindex="-1"]` descendant of `frame` (a rich slot's root), if any;
+ * otherwise focus is left where it is. Shared by both menus and the agent monitoring picker.
+ */
+export function returnFocus(opener: Element | null, frame: Element | null): void {
+  if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected && opener.closest('[inert]') === null) {
+    opener.focus()
+    if (document.activeElement === opener) return
+  }
+  frame?.querySelector<HTMLElement>('[tabindex="-1"]')?.focus()
+}
+
+/**
+ * ADR-0530, ADR-0533: a menu that takes the focus — the slot menu and the agent-tree row menu — and registers as an open popup while open. Call it in a component mounted only while the menu
+ * is open, with `ref` on the menu element (`tabIndex` -1, carrying `data-engram-overlay`). On mount it focuses the menu itself, not its
+ * first item (a container row opens its flyout on focus); a `focusin` outside the menu closes it; its `popup` area row runs
+ * `popup.close`, which this provides; a press outside it closes it too. Once the focus has landed in it, it is also a registered open
+ * popup (its own owner, no terminal or text input in it), so the `global` Esc row still closes it when its focused element went away
+ * and focus fell to the body without a `focusin` (a removed row, a hidden tab); every close here leaves the registry at once, before
+ * the parent's close commits. On unmount focus goes back to what had it before the menu opened ([`returnFocus`], the slot's frame as fallback) only while focus is still inside the menu or on
+ * the body, so an item that moved focus itself (the rename field it mounted) keeps it. Returns that focus return, for an item to run
+ * before it acts.
+ */
+export function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void): () => void {
+  // Read in render, before the menu takes the focus.
+  const [opener] = useState(() => document.activeElement)
+  const frame = useRef<Element | null>(null)
+  const latestClose = useRef(onClose)
+  latestClose.current = onClose
+  useEffect(() => {
+    const menu = ref.current
+    if (!menu) return
+    frame.current = menu.closest(SLOT_FRAME_SELECTOR)
+    menu.focus()
+    let unregister: (() => void) | null = null
+    const dismiss = () => {
+      unregister?.()
+      latestClose.current()
+    }
+    // ADR-0533: only a menu the focus landed in meets the registration conditions (ADR-0530 C26).
+    if (menu.contains(document.activeElement)) unregister = registerOpenPopup(menu, dismiss)
+    const onFocusIn = (e: FocusEvent) => {
+      if (!menu.contains(e.target as Node)) dismiss()
+    }
+    // Presses inside the menu are exempt, so an item's mousedown does not close it before its click runs. Capture phase — pressing the
+    //   window-drag area never reaches the bubble phase (`layout/titleRow/dragRegion.ts`).
+    const onDown = (e: MouseEvent) => {
+      if (!menu.contains(e.target as Node)) dismiss()
+    }
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('mousedown', onDown, true)
+    const release = provideWidgetHandler(menu, 'popup.close', dismiss)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('mousedown', onDown, true)
+      release()
+      unregister?.()
+      // Runs after the menu left the DOM, so focus that was inside it is on the body by now.
+      const active = document.activeElement
+      if (active === null || active === document.body || menu.contains(active)) returnFocus(opener, frame.current)
+    }
+  }, [ref, opener])
+  return () => returnFocus(opener, frame.current)
+}
+
 interface SlotContextMenuProps {
   x: number
   y: number
@@ -73,6 +142,8 @@ interface SlotContextMenuProps {
 
 export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const restoreFocus = useMenuFocus(ref, onClose)
+  const run = (id: string) => runItem(id, ctx, onClose, restoreFocus)
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: y, left: x })
   // ADR-0373: a language switch changes the titles and so the menu size — measure again.
   const lang = useLanguage()
@@ -85,21 +156,14 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
     // items.length is in deps: if the item count changes while the menu stays open at the same x/y, the height changes and needs re-measuring (`items` is a new array every render, so length is a stable trigger).
   }, [x, y, items.length, lang])
 
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
-    }
-    // Capture phase — pressing the window-drag area never reaches the bubble phase (`layout/titleRow/dragRegion.ts`).
-    document.addEventListener('mousedown', handler, true)
-    return () => document.removeEventListener('mousedown', handler, true)
-  }, [onClose])
-
   // ★Its role is drawing only — there is no keyboard navigation (arrows, Home/End, type-ahead)★ (known gap · this whole menu).
   return (
     <div
       ref={ref}
       role="menu"
-      // ADR-0237: while open, the chat area's Esc does not interrupt the turn (marker of `interruptKey.ts`) — this menu does not close on Esc, but an Esc pressed with the menu up must not interrupt the turn behind it.
+      tabIndex={-1}
+      // ADR-0526: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc in the menu runs its `popup.close` row. ADR-0237: also
+      //   keeps the chat area's Esc from interrupting the turn while the menu is up (`interruptKey.ts`).
       data-engram-overlay="1"
       style={{
         position: 'fixed',
@@ -113,6 +177,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
         boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
+        outline: 'none',
       }}
     >
       {items.map(item => (
@@ -120,7 +185,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
           {item.separatorBefore && (
             <div role="separator" style={{ height: '1px', background: 'var(--border)', margin: '2px 0' }} />
           )}
-          <MenuRow item={item} ctx={ctx} onClose={onClose} />
+          <MenuRow item={item} ctx={ctx} run={run} />
         </div>
       ))}
     </div>
@@ -142,7 +207,10 @@ function commandArgs(ctx: SlotMenuCtx): CommandArgs {
   return { viewId: ctx.viewId, slotId: ctx.slotId, agentId: ctx.agentId, content: ctx.content }
 }
 
-function runItem(id: string, ctx: SlotMenuCtx, onClose: () => void) {
+function runItem(id: string, ctx: SlotMenuCtx, onClose: () => void, restoreFocus: () => void) {
+  // ADR-0531: focus goes back to the menu's opener before the item runs, so a command that records the focused element (the agent
+  //   monitoring picker's store) records the opener, not this menu.
+  restoreFocus()
   // ADR-0064/0055: reuse the palette/keybinding/LLM helper — do not re-implement the sync throw, async reject and thenable-swallow safety net.
   fireAndForget(id, commandArgs(ctx))
   onClose()
@@ -159,7 +227,7 @@ function evaluate(item: ResolvedSlotMenuItem, what: 'checked' | 'enabled', fn: (
 }
 
 /** One action row — top level and submenu children draw the same thing. */
-function LeafRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: SlotMenuCtx; onClose: () => void }) {
+function LeafRow({ item, ctx, run }: { item: ResolvedSlotMenuItem; ctx: SlotMenuCtx; run: (id: string) => void }) {
   const checkedFn = item.checked
   const enabledFn = item.enabled
   const checked = checkedFn ? evaluate(item, 'checked', () => checkedFn(ctx)) : undefined
@@ -174,7 +242,7 @@ function LeafRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: Slot
       onMouseLeave={enabled ? highlightOff : undefined}
       onClick={e => {
         e.stopPropagation()
-        if (enabled) runItem(item.id, ctx, onClose)
+        if (enabled) run(item.id)
       }}
     >
       {checked !== undefined && (
@@ -188,7 +256,7 @@ function LeafRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: Slot
 }
 
 /** Children run through the same dispatch path as a leaf (§5 — a submenu is presentation only). */
-function MenuRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: SlotMenuCtx; onClose: () => void }) {
+function MenuRow({ item, ctx, run }: { item: ResolvedSlotMenuItem; ctx: SlotMenuCtx; run: (id: string) => void }) {
   const isContainer = !!item.children && item.children.length > 0
   const rowRef = useRef<HTMLDivElement>(null)
   const flyoutRef = useRef<HTMLDivElement>(null)
@@ -206,7 +274,7 @@ function MenuRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: Slot
     )
   }, [isContainer, open, lang])
 
-  if (!isContainer) return <LeafRow item={item} ctx={ctx} onClose={onClose} />
+  if (!isContainer) return <LeafRow item={item} ctx={ctx} run={run} />
 
   return (
     <div
@@ -254,7 +322,7 @@ function MenuRow({ item, ctx, onClose }: { item: ResolvedSlotMenuItem; ctx: Slot
           }}
         >
           {item.children!.map(child => (
-            <LeafRow key={child.id} item={child} ctx={ctx} onClose={onClose} />
+            <LeafRow key={child.id} item={child} ctx={ctx} run={run} />
           ))}
         </div>
       )}

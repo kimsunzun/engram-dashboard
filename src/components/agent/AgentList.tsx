@@ -24,6 +24,7 @@ import { failureLine } from './failureKinds'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { t } from '../../i18n'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
+import { useMenuFocus } from '../slot/SlotContextMenu'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
 import './agentGlyph.css'
 
@@ -37,6 +38,8 @@ type RowMenu = {
   agentId: string
   kind: 'running' | 'reserved'
 }
+
+type RowMenuItem = { id: string; label: string; disabled: boolean; action: () => void }
 
 /** A row's action failure, untranslated — the message is made where shown (`rowErrorText`) so it follows a language switch (ADR-0373). `err` is the raw error as text. */
 type RowError =
@@ -182,8 +185,11 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       // ★A row whose glyph diverged diverges on hover too (ADR-0173 — the reason is one line on mouse-over)★: same verdict as the glyph (`isFailureBlocked`) so they cannot disagree; the inline action-failure message (err) is the just-pressed control's result and takes precedence.
       title={rowTitle}
       onContextMenu={e => {
-        e.preventDefault()
         e.stopPropagation() // ★the row menu wins (ADR-0064)★: stop here so the parent unified slot menu does not appear.
+        // ADR-0530: a menu takes the focus on open, and the rename field's blur commits the draft — so a context menu in the field opens
+        //   no row menu (the field keeps its native one).
+        if (inputRef.current?.contains(e.target as Node)) return
+        e.preventDefault()
         setSelectedAgent(data.id)
         setRowMenu({ x: e.clientX, y: e.clientY, agentId: data.id, kind: data.kind })
       }}
@@ -284,8 +290,8 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
 }
 
 export default function AgentList() {
-  const rowMenuRef = useRef<HTMLDivElement>(null)
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null)
+  const closeRowMenu = () => setRowMenu(null)
   // ★react-arborist (react-window) requires explicit width/height★: track the container's measured size with ResizeObserver; jsdom has no ResizeObserver, so the initial value is non-zero and rows draw from the first render (tests observe data-agent-row).
   const treeContainerRef = useRef<HTMLDivElement>(null)
   const [dimensions, setDimensions] = useState({ width: 240, height: 400 })
@@ -338,28 +344,6 @@ export default function AgentList() {
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-
-  // Close on outside click of the row menu (mousedown outside its own ref closes it). Clicks inside the container are exempt so an
-  //   item's mousedown does not close the menu first and swallow onClick (same guard as SlotContextMenu).
-  useEffect(() => {
-    if (!rowMenu) return
-    const h = (e: MouseEvent) => {
-      const t = e.target as Node
-      if (rowMenuRef.current && !rowMenuRef.current.contains(t)) setRowMenu(null)
-    }
-    // Capture phase — pressing the window-drag area never reaches the bubble phase (`layout/titleRow/dragRegion.ts`).
-    document.addEventListener('mousedown', h, true)
-    return () => document.removeEventListener('mousedown', h, true)
-  }, [rowMenu])
-
-  useEffect(() => {
-    if (!rowMenu) return
-    const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRowMenu(null)
-    }
-    document.addEventListener('keydown', h)
-    return () => document.removeEventListener('keydown', h)
-  }, [rowMenu])
 
   // ★Close the menu when the target disappears★: rowMenu outlives its row (kill/deleteProfile/last agent removed → empty transition); once the target leaves flatRows reset to null so a menu aimed at a departed agentId is never rendered.
   useEffect(() => {
@@ -519,7 +503,7 @@ export default function AgentList() {
 
   const menuNode = rowMenu ? flatRows.find(r => r.id === rowMenu.agentId) : undefined
   // ADR-0373: `id` is the React key — a label is translated text and must not be one.
-  const rowMenuItems: Array<{ id: string; label: string; disabled: boolean; action: () => void }> = !rowMenu
+  const rowMenuItems: RowMenuItem[] = !rowMenu
     ? []
     : rowMenu.kind === 'reserved'
       ? [
@@ -679,33 +663,54 @@ export default function AgentList() {
 
       {/* ── Row right-click menu ───────────────────────────────────────── */}
       {rowMenu && (
-        <div
-          ref={rowMenuRef}
-          // ADR-0237: this Esc closes the menu — while open, a marker so the chat area's Esc does not interrupt the turn (`interruptKey.ts`).
-          data-engram-overlay="1"
-          style={MENU_STYLE(rowMenu.x, rowMenu.y)}
-        >
-          {rowMenuItems.map(item => (
-            <div
-              key={item.id}
-              style={MENU_ITEM_STYLE(item.disabled)}
-              onMouseEnter={e => {
-                if (!item.disabled) e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 20%, transparent)'
-              }}
-              onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-              onClick={e => {
-                e.stopPropagation()
-                if (!item.disabled) {
-                  item.action()
-                  setRowMenu(null)
-                }
-              }}
-            >
-              {item.label}
-            </div>
-          ))}
-        </div>
+        <AgentRowMenu x={rowMenu.x} y={rowMenu.y} items={rowMenuItems} onClose={closeRowMenu} />
       )}
+    </div>
+  )
+}
+
+/** The open row menu — mounted only while open, so it takes the focus on open and returns it on close (`useMenuFocus`, ADR-0530). */
+function AgentRowMenu({
+  x,
+  y,
+  items,
+  onClose,
+}: {
+  x: number
+  y: number
+  items: RowMenuItem[]
+  onClose: () => void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  useMenuFocus(menuRef, onClose)
+  return (
+    <div
+      ref={menuRef}
+      tabIndex={-1}
+      // ADR-0526: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc in the menu runs its `popup.close` row. ADR-0237: also
+      //   keeps the chat area's Esc from interrupting the turn while the menu is up (`interruptKey.ts`).
+      data-engram-overlay="1"
+      style={MENU_STYLE(x, y)}
+    >
+      {items.map(item => (
+        <div
+          key={item.id}
+          style={MENU_ITEM_STYLE(item.disabled)}
+          onMouseEnter={e => {
+            if (!item.disabled) e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 20%, transparent)'
+          }}
+          onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+          onClick={e => {
+            e.stopPropagation()
+            if (!item.disabled) {
+              item.action()
+              onClose()
+            }
+          }}
+        >
+          {item.label}
+        </div>
+      ))}
     </div>
   )
 }
@@ -724,6 +729,7 @@ function MENU_STYLE(x: number, y: number): React.CSSProperties {
     boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
     fontFamily: 'var(--font-ui)',
     fontSize: '12px',
+    outline: 'none',
   }
 }
 function MENU_ITEM_STYLE(disabled: boolean): React.CSSProperties {

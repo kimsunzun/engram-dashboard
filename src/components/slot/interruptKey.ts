@@ -8,7 +8,8 @@ export type InterruptEscScope = 'slot' | 'input'
 export const ESC_SCOPE: InterruptEscScope = 'slot'
 
 /**
- * Marker of an overlay under which Esc does not interrupt the turn while open. The two closed by a document-global Esc (agent picker · tree row menu) and the right-click menu attach it to their root — that Esc closes the overlay.
+ * Marker of an overlay under which Esc does not interrupt the turn while open. The slot right-click menu, the tree row menu and the usage popup attach it to
+ * their root; the keymap's `popup` row closes them on Esc (ADR-0530). The agent monitoring picker is a `Modal` and does not carry it (ADR-0531).
  */
 export const OVERLAY_SELECTOR = '[data-engram-overlay]'
 

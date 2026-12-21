@@ -1,5 +1,5 @@
-// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup and the PC
-//   connection tab's dialogs. A new modal adds no portal, stack, trap or shortcut code of its own.
+// The one modal of this frontend (ADR-0484) — every modal renders through it: the restore question, main's approval popup, the PC
+//   connection tab's dialogs and the agent monitoring picker (ADR-0531). A new modal adds no portal, stack, trap or shortcut code of its own.
 // ★It renders in the window's top layer★ through a portal to the document body, never inside a slot (ADR-0429), capped at the window
 //   with its own scroll (ADR-0431).
 // ★While one is open the rest of the window is inert★ through this window's modal stack (`modalStack.ts` `useModalLayer`): only the

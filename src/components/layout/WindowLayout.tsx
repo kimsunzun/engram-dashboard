@@ -313,7 +313,9 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           (slot.assignRunningAgent) opens it through monitoringPickerStore, and on-select flows to assign_agent (§5).
           When closed (target=null) nothing is rendered.
           key={openId}: the key changes on every open() for a fresh remount → query/activeIndex are
-          reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067). */}
+          reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067).
+          ADR-0531: keep it mounted while closed and keyed by openId only — its focus return runs in the same instance's effect after close,
+          so mounting it only while open, or a key that changes on close, would drop the return silently. */}
       {tabs && <AgentMonitoringPicker key={openId} />}
     </div>
   )

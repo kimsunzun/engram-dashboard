@@ -12,12 +12,12 @@ import { keymapIndex, userRowsOf } from '../keymap/rows'
 import { currentViewId, useViewStore } from '../store/viewStore'
 import { runFromKey } from './dispatch'
 
-/** The holds that keep shortcuts from firing — one per open modal (and the agent monitoring picker until S68 U8); shortcuts fire only while none is held. */
+/** The holds that keep shortcuts from firing — one per open modal; shortcuts fire only while none is held. */
 const pauses = new Set<symbol>()
 
 /**
  * Stops shortcut firing in this window until the returned release is called (calling it again does nothing). Owners = the shared
- * `Modal` (ADR-0484) and, until S68 U8 moves it onto `Modal` and drops this call, the agent monitoring picker — each holds its own pause, so one closing does not resume shortcuts under another still open. If a
+ * `Modal` (ADR-0484), one hold per open modal, so one closing does not resume shortcuts under another still open. If a
  * modal blocked only the mouse, shortcuts would change the screen beneath it. Both entry points check it first. Separate per window
  * (this module is one per webview).
  */

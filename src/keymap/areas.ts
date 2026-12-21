@@ -43,6 +43,9 @@ export function matchArea(raw: unknown): AreaValue | undefined {
   return matchDeclaredSpelling(raw, AREA_VALUES)
 }
 
+/** The `slot` area's marker — a slot's frame (`LayoutLeaf.tsx`); focus return falls back into it (`SlotContextMenu.tsx` `returnFocus`). */
+export const SLOT_FRAME_SELECTOR = '.engram-slot-frame[data-slot-id]'
+
 /**
  * Element areas and their markers, checked on each ancestor of the key target. A component's marker attribute carries a one-line
  * comment pointing here.
@@ -54,7 +57,7 @@ const MARKERS: readonly { area: BaseArea; selector: string }[] = [
   { area: AREA.popup, selector: '[data-engram-overlay]' },
   { area: AREA.agentlist, selector: '[data-agent-list]' },
   { area: AREA.tabbar, selector: '[data-window-label]' },
-  { area: AREA.slot, selector: '.engram-slot-frame[data-slot-id]' },
+  { area: AREA.slot, selector: SLOT_FRAME_SELECTOR },
 ]
 
 /** The popup area's marker — `popup.close` asks whether a target is inside any popup. */

@@ -7,12 +7,27 @@ import type { ResolvedSlotMenuItem } from '../../commands/slotMenu'
 import { setLanguage } from '../../i18n'
 
 const dispatchMock = vi.hoisted(() => ({ fireAndForget: vi.fn() }))
-vi.mock('../../commands/dispatch', () => ({
+// Only the menu's path is stubbed; the keymap's own path (`runFromKey`) stays real for the Esc row.
+vi.mock('../../commands/dispatch', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../commands/dispatch')>()),
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
 }))
 
 import SlotContextMenu, { ANCHOR_GAP, clampMenuPosition, flyoutPosition } from './SlotContextMenu'
 import { OVERLAY_SELECTOR } from './interruptKey'
+// ADR-0530: registers `popup.close` and its `popup` Esc row.
+import '../../keymap/coreBindings'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { installKeybindings } from '../../commands/keybindings'
+import { register } from '../../commands/registry'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { topmostOpenPopup } from '../../keymap/openPopups'
+
+// A competing user `global` Esc row (tried before the default `global` row): while its `when` holds it runs instead of `popup.close`
+//   there, so it shows which row a key took.
+const globalEsc = vi.hoisted(() => ({ live: false, ran: vi.fn() }))
+register({ id: 'test.globalEsc', title: () => 'global esc', when: () => globalEsc.live, run: globalEsc.ran })
+const COMPETING: KeybindingsSnapshot = { rev: 1, file: 'ok', bindings: [{ key: 'escape', area: 'global', command: 'test.globalEsc' }] }
 
 function item(id: string, over: Partial<ResolvedSlotMenuItem> = {}): ResolvedSlotMenuItem {
   return { id, title: id, run: vi.fn(), group: 'slot-ops', separatorBefore: false, ...over }
@@ -38,6 +53,201 @@ describe('SlotContextMenu — overlay marker (ADR-0237)', () => {
       />,
     )
     expect(document.querySelector(OVERLAY_SELECTOR)).toBe(container.firstElementChild)
+  })
+})
+
+// ADR-0530 decision 4: the menu takes the focus, closes when it leaves, closes on Esc through its `popup` row, and returns the focus on close.
+describe('SlotContextMenu — focus and Esc', () => {
+  const keymapClient: KeybindingsClient = {
+    snapshot: () => COMPETING,
+    subscribe: () => () => {},
+    write: () => Promise.reject(new Error('unused')),
+    pull: () => Promise.reject(new Error('unused')),
+    install: () => () => {},
+  }
+  let disposeKeymap: (() => void) | null = null
+  beforeEach(() => {
+    disposeKeymap = installKeybindings(keymapClient)
+  })
+  afterEach(() => {
+    disposeKeymap?.()
+    disposeKeymap = null
+    globalEsc.live = false
+    globalEsc.ran.mockClear()
+    document.body.replaceChildren()
+  })
+
+  const button = (label: string, parent: HTMLElement = document.body) => {
+    const b = document.createElement('button')
+    b.textContent = label
+    parent.appendChild(b)
+    return b
+  }
+  const menuEl = () => document.querySelector('[role="menu"][data-engram-overlay]') as HTMLElement
+  const openMenu = (onClose: () => void = vi.fn(), items = [item('slot.close')], container?: HTMLElement) =>
+    render(
+      <SlotContextMenu x={0} y={0} items={items} ctx={{ viewId: 'v1', slotId: 's1', agentId: null }} onClose={onClose} />,
+      container ? { container } : undefined,
+    )
+
+  it('takes the focus on the menu element itself, not an item — a container row keeps its flyout closed', () => {
+    openMenu(vi.fn(), [item('container:c', { title: 'c', children: [item('kid')] }), item('slot.close')])
+    expect(document.activeElement).toBe(menuEl())
+    expect(document.querySelector('[data-slot-menu-flyout="container:c"]')).toBeNull()
+  })
+
+  it('Esc in the menu closes it through its popup row, ahead of a user global Esc row (the key is consumed)', () => {
+    globalEsc.live = true
+    const onClose = vi.fn()
+    openMenu(onClose)
+    expect(fireEvent.keyDown(menuEl(), { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(globalEsc.ran).not.toHaveBeenCalled()
+  })
+
+  it('is the topmost registered open popup only while open', () => {
+    expect(topmostOpenPopup()).toBeUndefined()
+    const view = openMenu()
+    expect(topmostOpenPopup()?.element).toBe(menuEl())
+    view.unmount()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('a menu that could not take the focus at open does not register', () => {
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, opts?: FocusOptions) {
+      if (!this.matches('[role="menu"]')) focus.call(this, opts)
+    })
+    openMenu()
+    expect(document.activeElement).not.toBe(menuEl())
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('an outside focusin takes it out of the registry before the parent\'s close commits', () => {
+    const outside = button('outside')
+    const onClose = vi.fn()
+    openMenu(onClose)
+    expect(topmostOpenPopup()?.element).toBe(menuEl())
+    act(() => outside.focus())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(menuEl()).not.toBeNull()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('an outside press takes it out of the registry before the parent\'s close commits', () => {
+    const outside = button('outside')
+    const onClose = vi.fn()
+    openMenu(onClose)
+    fireEvent.mouseDown(outside)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(menuEl()).not.toBeNull()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('its focused row removed drops the focus to the body without a focusin — Esc there closes it through the global row', () => {
+    const onClose = vi.fn()
+    const ctx = { viewId: 'v1', slotId: 's1', agentId: null }
+    const view = render(
+      <SlotContextMenu
+        x={0}
+        y={0}
+        items={[item('container:c', { title: 'c', children: [item('kid')] }), item('slot.close')]}
+        ctx={ctx}
+        onClose={onClose}
+      />,
+    )
+    const containerRow = screen.getByText('c').closest('[role="menuitem"]') as HTMLElement
+    act(() => containerRow.focus())
+    view.rerender(<SlotContextMenu x={0} y={0} items={[item('slot.close')]} ctx={ctx} onClose={onClose} />)
+    expect(document.activeElement).toBe(document.body)
+    expect(onClose).not.toHaveBeenCalled()
+    // A live user global Esc row shadows the default there — the key went the global path.
+    globalEsc.live = true
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(globalEsc.ran).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+    globalEsc.live = false
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('focus moving outside closes it, and the focus stays where it went', () => {
+    const outside = button('outside')
+    const onClose = vi.fn()
+    openMenu(onClose)
+    act(() => outside.focus())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('on close with the focus inside the menu, it goes back to the element that had it before opening', () => {
+    const opener = button('opener')
+    act(() => opener.focus())
+    const view = openMenu()
+    expect(document.activeElement).toBe(menuEl())
+    view.unmount()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('on close with the focus already elsewhere (an item moved it), the focus is not taken back', () => {
+    const opener = button('opener')
+    const field = button('moved-to')
+    act(() => opener.focus())
+    const view = openMenu()
+    act(() => field.focus())
+    view.unmount()
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('on close with the opener gone, the tabIndex -1 element of the slot\'s frame takes the focus', () => {
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.setAttribute('data-slot-id', 's1')
+    const root = document.createElement('div')
+    root.tabIndex = -1
+    frame.appendChild(root)
+    const opener = button('opener', frame)
+    const menuHost = document.createElement('div')
+    frame.appendChild(menuHost)
+    document.body.appendChild(frame)
+    expect(frame.matches(SLOT_FRAME_SELECTOR)).toBe(true)
+    act(() => opener.focus())
+    const view = openMenu(vi.fn(), [item('slot.close')], menuHost)
+    opener.remove()
+    view.unmount()
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('on close with the opener refusing the focus (disabled), the tabIndex -1 element of the slot\'s frame takes it', () => {
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.setAttribute('data-slot-id', 's1')
+    const root = document.createElement('div')
+    root.tabIndex = -1
+    frame.appendChild(root)
+    const opener = button('opener', frame)
+    const menuHost = document.createElement('div')
+    frame.appendChild(menuHost)
+    document.body.appendChild(frame)
+    expect(frame.matches(SLOT_FRAME_SELECTOR)).toBe(true)
+    act(() => opener.focus())
+    const view = openMenu(vi.fn(), [item('slot.close')], menuHost)
+    opener.disabled = true
+    view.unmount()
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('an item returns the focus to the opener before it runs — a command that records the focused element sees the opener', () => {
+    const opener = button('opener')
+    act(() => opener.focus())
+    let focusedAtRun: Element | null = null
+    dispatchMock.fireAndForget.mockImplementationOnce(() => {
+      focusedAtRun = document.activeElement
+    })
+    openMenu()
+    expect(document.activeElement).toBe(menuEl())
+    fireEvent.click(screen.getByText('slot.close'))
+    expect(focusedAtRun).toBe(opener)
   })
 })
 

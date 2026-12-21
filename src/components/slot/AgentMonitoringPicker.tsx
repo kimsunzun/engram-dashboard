@@ -2,20 +2,35 @@
 // ★Role★: slot right-click "agent monitoring" (slot.assignRunningAgent) opens this popup, with monitoringPickerStore.open(viewId, slotId) carrying the target; it draws a search box + running-agent filter list, and picking one assigns it. No placement state of its own — on-select flows through viewStore.assignAgent (assign_agent), the §5 single control surface (ADR-0067 invariant).
 // ★Target = the right-clicked slot (explicit)★: the (viewId, slotId) in the store, independent of focus (focus-steal blocked at the source); opening does not touch focused_slot_id (ADR-0067 focus invariant).
 // ★No optimistic update (ADR-0035)★: assignAgent only invokes assign_agent; the popup closes right after sending and the slot swap is drawn by the backend-authoritative layout:updated emit.
-// ★Single mount per window★: WindowLayout mounts one and it renders nothing when target is null (same fixed-overlay pattern as SlotContextMenu). ★Style = variables only★ (same discipline as AgentList — e-ink contrast, zero color literals).
+// ★Single mount per window★: WindowLayout mounts one and it renders nothing when target is null. ★Style = variables only★ (same discipline as AgentList — e-ink contrast, zero color literals).
+// ADR-0531: ★a modal through the shared `Modal`★ — Tab trap, the rest of the window inert, the keymap paused — so its keys (arrows,
+//   Enter, Esc) stay its own and are no keymap rows; it carries no overlay marker. ★Focus return★: after Esc or a backdrop press focus
+//   goes back to the element the store recorded when the picker opened (else into the target slot's frame); after a selection it is
+//   not moved (pending a user decision, ADR-0531 decision 5).
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
-import { pauseKeybindings } from '../../commands/keybindings'
+import { Modal } from '../ui/Modal'
 import { ScrollArea } from '../ui/scroll-area'
 import { useAgentStore } from '../../store/agentStore'
-import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
+import { useMonitoringPickerStore, type MonitoringPickerTarget } from '../../store/monitoringPickerStore'
 import { useViewStore } from '../../store/viewStore'
 import { filterMonitoringCandidates } from './monitoringPickerFilter'
+import { returnFocus } from './SlotContextMenu'
 import { t } from '../../i18n'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+
+/** The frame of slot `slotId` in tab `viewId` (`LayoutLeaf.tsx`, under the tab canvas's `[data-view-id]` in `WindowLayout.tsx`). */
+function slotFrame({ viewId, slotId }: MonitoringPickerTarget): Element | null {
+  for (const frame of document.querySelectorAll<HTMLElement>(SLOT_FRAME_SELECTOR)) {
+    if (frame.dataset.slotId === slotId && frame.closest('[data-view-id]')?.getAttribute('data-view-id') === viewId) return frame
+  }
+  return null
+}
 
 export default function AgentMonitoringPicker() {
   const target = useMonitoringPickerStore(s => s.target)
+  const opener = useMonitoringPickerStore(s => s.opener)
   const close = useMonitoringPickerStore(s => s.close)
   const agents = useAgentStore(s => s.agents)
   // ADR-0061: the display name derives from the profile's display_name like the tree (filterMonitoringCandidates joins); profiles come from the same store as agents (single source with mergeTreeNodes).
@@ -25,35 +40,31 @@ export default function AgentMonitoringPicker() {
   // Keyboard-selection highlight (Enter to assign) — a list index. Reset to 0 when the query changes.
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const labelId = useId()
+  // ADR-0531: set by a dismissal (Esc, backdrop) only — a selection leaves focus where it is.
+  const returnTo = useRef<{ opener: Element | null; target: MonitoringPickerTarget } | null>(null)
 
   const candidates = filterMonitoringCandidates(agents, profiles, query)
-
-  // Auto-focus the search box after mount. key={openId} makes every open() a fresh remount (monitoringPickerStore.openId), so useState initial values reset query/activeIndex — only focus here.
-  useEffect(() => {
-    if (!target) return
-    // The ref is settled at this point even without requestAnimationFrame.
-    inputRef.current?.focus()
-  }, [target])
 
   useEffect(() => {
     setActiveIndex(0)
   }, [query])
 
-  // ADR-0484: the keymap is paused while the picker is open, as under `Modal` — its backdrop blocks the window, so a shortcut (Ctrl+Tab)
-  //   must not change the screen beneath it. Taken after commit, before paint; released on close and unmount.
-  useLayoutEffect(() => (target ? pauseKeybindings() : undefined), [target])
-
-  // Close on Esc — attach the listener only while open (prevents leaks). Separate from the input keydown (also catches a global Esc outside the backdrop).
+  // ADR-0531: a passive effect after the close — the `Modal` has unmounted by now and `modalStack.ts`'s layout cleanup has lifted the
+  //   window's inert, which would otherwise refuse the focus.
   useEffect(() => {
-    if (!target) return
-    const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close()
-    }
-    document.addEventListener('keydown', h)
-    return () => document.removeEventListener('keydown', h)
-  }, [target, close])
+    if (target || returnTo.current === null) return
+    const shown = returnTo.current
+    returnTo.current = null
+    returnFocus(shown.opener, slotFrame(shown.target))
+  }, [target])
 
   if (!target) return null
+
+  const dismiss = () => {
+    returnTo.current = { opener, target }
+    close()
+  }
 
   // ADR-0067: on-select placement = viewStore.assignAgent (right-clicked slot coordinates) → invoke(assign_agent) → emit; no optimistic update. Failure is a console warning (no toast, like AgentList openInFocusedSlot); the popup closes either way.
   const selectAgent = (agentId: string) => {
@@ -76,47 +87,29 @@ export default function AgentMonitoringPicker() {
       const chosen = candidates[activeIndex]
       if (chosen) selectAgent(chosen.id)
     }
-    // Escape is handled by the global listener above.
+    // Esc is the Modal's (`onEscape`).
   }
 
   return (
-    // Backdrop — click closes (the popup body stops propagation). Fixed full cover + translucent rgba (a lightness dim, theme-independent, so no variable). zIndex above SlotContextMenu (1000/1001).
-    <div
-      data-monitoring-picker-backdrop="1"
-      // ADR-0237: this Esc closes the popup — while open, a marker so the chat area's Esc does not interrupt the turn (`interruptKey.ts`).
-      data-engram-overlay="1"
-      onClick={close}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.4)',
-        zIndex: 2000,
-        display: 'flex',
-        alignItems: 'flex-start',
-        justifyContent: 'center',
-        paddingTop: '12vh',
-      }}
+    <Modal
+      testId="agent-monitoring-picker"
+      labelledBy={labelId}
+      maxWidth={480}
+      fill
+      onEscape={dismiss}
+      onBackdrop={dismiss}
+      initialFocus={inputRef}
+      // When a modal stacked over the picker closes, put the focus back on the search input — a stacked modal whose host returns no
+      //   focus would otherwise leave it on the body.
+      onTopAgain={() => inputRef.current?.focus()}
     >
       <div
         data-monitoring-picker="1"
-        onClick={e => e.stopPropagation()}
-        style={{
-          width: 'min(480px, 90vw)',
-          maxHeight: '60vh',
-          display: 'flex',
-          flexDirection: 'column',
-          background: 'var(--bg-secondary)',
-          color: 'var(--text)',
-          border: '1px solid var(--border)',
-          borderRadius: '6px',
-          boxShadow: '0 8px 32px rgba(0,0,0,0.4)',
-          fontFamily: 'var(--font-ui)',
-          fontSize: '13px',
-          overflow: 'hidden',
-        }}
+        style={{ maxHeight: '60vh', display: 'flex', flexDirection: 'column', fontSize: '13px' }}
       >
-        {/* Label — assign a running agent to the right-clicked slot */}
+        {/* Label — assign a running agent to the right-clicked slot; the dialog's name (`labelledBy`). */}
         <div
+          id={labelId}
           style={{
             padding: '6px 10px',
             borderBottom: '1px solid var(--border)',
@@ -130,7 +123,7 @@ export default function AgentMonitoringPicker() {
           {t('agent.monitoringLabel')}
         </div>
 
-        {/* Search box — auto-focus (effect above) */}
+        {/* Search box — takes the focus when the picker opens (`initialFocus`) */}
         <input
           ref={inputRef}
           data-monitoring-picker-search="1"
@@ -201,6 +194,6 @@ export default function AgentMonitoringPicker() {
           )}
         </ScrollArea>
       </div>
-    </div>
+    </Modal>
   )
 }

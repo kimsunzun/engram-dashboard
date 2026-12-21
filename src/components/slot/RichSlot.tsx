@@ -377,6 +377,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
       // Empty state: the root is the alignment container (justify-center), centering the [mascot·text·input box] group as a whole.
       // relative = anchor of the absent overlay (absolute inset-0). The tone comes as one class (richBranding.css; claude is '').
       // tabIndex -1: the root receives focus by click · code only (outside tab order), so Esc reaches this area from a body-margin press (ADR-0237); conversation text focuses the scroll viewport first, but keydown still bubbles here.
+      // ADR-0531: it is also the focus-return fallback of the picker and the slot menus (`returnFocus` takes the frame's first `[tabindex="-1"]`) — keep it on the root.
       tabIndex={-1}
       onKeyDownCapture={onRootKeyDownCapture}
       className={[

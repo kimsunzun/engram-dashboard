@@ -1,63 +1,114 @@
-// ADR-0237: the agent monitoring popup's backdrop carries an overlay marker only while open — that Esc is the key that closes the popup, so
-//   the chat area behind it must not interrupt the turn.
+// ADR-0531: the agent monitoring picker renders through the shared `Modal` — its own keys, the keymap paused, no overlay marker — and
+//   returns focus to the element focused when it opened after Esc or a backdrop press, never after a selection.
 
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Assignment (on-select) is not this test's concern — blocked so no shell invoke gets in.
+const assignAgent = vi.hoisted(() => vi.fn(async () => undefined))
+// Assignment goes no further than this stub — no shell invoke.
 vi.mock('../../store/viewStore', () => ({
-  useViewStore: { getState: () => ({ assignAgent: vi.fn(async () => undefined), layouts: {} }) },
+  useViewStore: { getState: () => ({ assignAgent, layouts: {} }) },
   // Read by the keymap's focused-slot fallback (`commands/keybindings.ts`) — no tab here.
   currentViewId: () => null,
 }))
 
 import AgentMonitoringPicker from './AgentMonitoringPicker'
-import { OVERLAY_SELECTOR } from './interruptKey'
+import SlotContextMenu from './SlotContextMenu'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { useAgentStore } from '../../store/agentStore'
+import type { AgentInfo } from '../../api/types'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
+import { t } from '../../i18n'
+import { Modal } from '../ui/Modal'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
-const backdrop = (): Element | null => document.querySelector('[data-monitoring-picker-backdrop="1"]')
+const running = (id: string, cwd: string) =>
+  ({ id, name: '', cwd, status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo
+
+/** As `WindowLayout.tsx` mounts it — a fresh picker for every open (`key={openId}`). */
+function Host() {
+  const openId = useMonitoringPickerStore(s => s.openId)
+  return <AgentMonitoringPicker key={openId} />
+}
+
+const overlay = () => screen.queryByTestId('agent-monitoring-picker')
+const search = () => document.querySelector('[data-monitoring-picker-search="1"]') as HTMLInputElement
+const open = () => act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
 
 beforeEach(() => {
+  assignAgent.mockClear()
   useAgentStore.setState({ agents: [], profiles: [] })
-  useMonitoringPickerStore.setState({ target: null })
+  useMonitoringPickerStore.setState({ target: null, opener: null })
 })
 afterEach(() => {
   cleanup()
-  useMonitoringPickerStore.setState({ target: null })
+  useMonitoringPickerStore.setState({ target: null, opener: null })
+  document.body.replaceChildren()
 })
 
-describe('AgentMonitoringPicker — overlay marker (ADR-0237)', () => {
-  it('when closed there is no marker, and when opened the backdrop carries the marker', () => {
-    render(<AgentMonitoringPicker />)
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
-    act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
-    expect(backdrop()).not.toBeNull()
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBe(backdrop())
+describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => {
+  it('opens as a modal dialog named by its label, with focus in the search field and no overlay marker', () => {
+    render(<Host />)
+    expect(overlay()).toBeNull()
+    open()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toBe(t('agent.monitoringLabel'))
+    expect(document.activeElement).toBe(search())
+    expect(document.querySelector('[data-engram-overlay]')).toBeNull()
   })
 
-  it('when closed by document Esc the marker also disappears', () => {
-    render(<AgentMonitoringPicker />)
-    act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
-    fireEvent.keyDown(document, { key: 'Escape' })
+  it('Esc in the search field closes it', () => {
+    render(<Host />)
+    open()
+    fireEvent.keyDown(search(), { key: 'Escape' })
     expect(useMonitoringPickerStore.getState().target).toBeNull()
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
+    expect(overlay()).toBeNull()
   })
 
-  it('when closed by pressing the backdrop the marker also disappears', () => {
-    render(<AgentMonitoringPicker />)
-    act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
-    fireEvent.click(backdrop()!)
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
+  it('a press on the backdrop closes it; a press inside the box does not', () => {
+    render(<Host />)
+    open()
+    fireEvent.mouseDown(search())
+    expect(overlay()).not.toBeNull()
+    fireEvent.mouseDown(overlay()!)
+    expect(useMonitoringPickerStore.getState().target).toBeNull()
+    expect(overlay()).toBeNull()
+  })
+
+  it('arrows (Alt+Down included) and Enter pick a candidate as before', () => {
+    useAgentStore.setState({ agents: [running('a1', 'C:/one'), running('a2', 'C:/two'), running('a3', 'C:/three')] })
+    render(<Host />)
+    open()
+    fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    fireEvent.keyDown(search(), { key: 'ArrowDown', altKey: true })
+    fireEvent.keyDown(search(), { key: 'ArrowUp' })
+    fireEvent.keyDown(search(), { key: 'Enter' })
+    expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2')
+    expect(useMonitoringPickerStore.getState().target).toBeNull()
+  })
+
+  it('a modal stacked over it and closed again gives the focus back to the search field, and Esc still closes the picker', () => {
+    render(<Host />)
+    open()
+    const stacked = render(
+      <Modal testId="stacked" labelledBy="stacked-title">
+        <p id="stacked-title">stacked</p>
+        <button>ok</button>
+      </Modal>,
+    )
+    expect(document.activeElement).not.toBe(search())
+    stacked.unmount()
+    expect(document.activeElement).toBe(search())
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(useMonitoringPickerStore.getState().target).toBeNull()
   })
 })
 
-// ADR-0484: until the picker renders through `Modal`, it holds the keymap pause itself while open, so a shortcut does not change the
-//   screen beneath its backdrop.
+// ADR-0484: `Modal` holds the keymap pause while the picker is open, so a shortcut does not change the screen beneath it.
 describe('AgentMonitoringPicker — keymap paused while open', () => {
   const noRows: KeybindingsClient = {
     snapshot: () => null,
@@ -89,24 +140,185 @@ describe('AgentMonitoringPicker — keymap paused while open', () => {
   }
 
   it('with the picker open Ctrl+Tab does nothing, its own Esc still closes it, and afterwards Ctrl+Tab runs again', () => {
-    render(<AgentMonitoringPicker />)
-    act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
-    const input = document.querySelector('[data-monitoring-picker="1"] input') as HTMLInputElement
-    expect(document.activeElement).toBe(input)
-    const blocked = ctrlTab(input)
+    render(<Host />)
+    open()
+    expect(document.activeElement).toBe(search())
+    ctrlTab(search())
     expect(tabNext).not.toHaveBeenCalled()
-    expect(blocked.defaultPrevented).toBe(false)
-    fireEvent.keyDown(input, { key: 'Escape' })
+    // The Modal's Tab trap takes Ctrl+Tab as a Tab (key `Tab`) and keeps the focus inside.
+    expect(document.activeElement).toBe(search())
+    fireEvent.keyDown(search(), { key: 'Escape' })
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     ctrlTab(document.body)
     expect(tabNext).toHaveBeenCalledTimes(1)
   })
 
   it('unmounting while open releases the hold', () => {
-    const view = render(<AgentMonitoringPicker />)
-    act(() => useMonitoringPickerStore.getState().open('v1', 's1'))
+    const view = render(<Host />)
+    open()
     view.unmount()
     ctrlTab(document.body)
     expect(tabNext).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ADR-0531 decision 4–5: focus goes back after Esc or a backdrop press — to the element focused when the picker opened, else into the
+//   target slot's frame — and is not moved after a selection.
+describe('AgentMonitoringPicker — focus return', () => {
+  /** Tab `v1` with slot `s1`: a frame holding a rich-slot-like root (`tabIndex` -1) and the opener button. */
+  function slotFixture({ richRoot = true }: { richRoot?: boolean } = {}) {
+    const view = document.createElement('div')
+    view.setAttribute('data-view-id', 'v1')
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.setAttribute('data-slot-id', 's1')
+    const root = document.createElement('div')
+    root.tabIndex = -1
+    if (richRoot) frame.appendChild(root)
+    const opener = document.createElement('button')
+    opener.textContent = 'opener'
+    frame.appendChild(opener)
+    view.appendChild(frame)
+    document.body.appendChild(view)
+    expect(frame.matches(SLOT_FRAME_SELECTOR)).toBe(true)
+    return { view, frame, root, opener }
+  }
+
+  it('Esc returns focus to the element focused when it opened', () => {
+    const { opener } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    expect(document.activeElement).toBe(search())
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('a backdrop press returns focus the same way', () => {
+    const { opener } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    fireEvent.mouseDown(overlay()!)
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('opened from the slot menu: Esc returns focus to the element focused before the menu opened', () => {
+    __resetRegistryForTest()
+    // Stand-in for `slotContentCommands.ts`'s command: it only opens the picker at the menu's coordinates.
+    register({
+      id: 'slot.assignRunningAgent',
+      title: () => 'monitor',
+      run: args => useMonitoringPickerStore.getState().open(String(args?.viewId), String(args?.slotId)),
+    })
+    const { frame, opener } = slotFixture()
+    const menuHost = document.createElement('div')
+    frame.appendChild(menuHost)
+    render(<Host />)
+    act(() => opener.focus())
+    const menu = render(
+      <SlotContextMenu
+        x={0}
+        y={0}
+        items={[{ id: 'slot.assignRunningAgent', title: 'Monitor', run: vi.fn(), group: 'content', separatorBefore: false }]}
+        ctx={{ viewId: 'v1', slotId: 's1', agentId: null }}
+        onClose={() => menu.unmount()}
+      />,
+      { container: menuHost },
+    )
+    expect(document.activeElement).toBe(menuHost.firstElementChild)
+    fireEvent.click(screen.getByText('Monitor'))
+    expect(document.activeElement).toBe(search())
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('a second open while it is open keeps the first opener — Esc goes there, not to the replaced search field', () => {
+    const { opener } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    const first = search()
+    open()
+    expect(search()).not.toBe(first)
+    expect(document.activeElement).toBe(search())
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('the opener is gone → the tabIndex -1 element of the target slot\'s frame', () => {
+    const { opener, root } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    opener.remove()
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('the opener refuses the focus (disabled) → the frame fallback', () => {
+    const { opener, root } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    opener.disabled = true
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('the opener sits under an [inert] ancestor → the frame fallback', () => {
+    const { opener, root } = slotFixture()
+    const wrap = document.createElement('div')
+    opener.replaceWith(wrap)
+    wrap.appendChild(opener)
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    wrap.setAttribute('inert', '')
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('the frame fallback lands in the target tab\'s frame, not in another tab\'s frame with the same slot id', () => {
+    const other = document.createElement('div')
+    other.setAttribute('data-view-id', 'v2')
+    const otherFrame = document.createElement('div')
+    otherFrame.className = 'engram-slot-frame'
+    otherFrame.setAttribute('data-slot-id', 's1')
+    const otherRoot = document.createElement('div')
+    otherRoot.tabIndex = -1
+    otherFrame.appendChild(otherRoot)
+    other.appendChild(otherFrame)
+    document.body.appendChild(other)
+    expect(otherFrame.matches(SLOT_FRAME_SELECTOR)).toBe(true)
+    const { opener, root } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    opener.remove()
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('the opener is gone and the frame has no tabIndex -1 element → focus stays on the body', () => {
+    const { opener } = slotFixture({ richRoot: false })
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    opener.remove()
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('after a selection focus is not moved — it stays on the body', () => {
+    useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
+    const { opener } = slotFixture()
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    fireEvent.click(document.querySelector('[data-monitoring-candidate="a1"]')!)
+    expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
+    expect(useMonitoringPickerStore.getState().target).toBeNull()
+    expect(document.activeElement).toBe(document.body)
   })
 })

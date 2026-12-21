@@ -2,6 +2,7 @@
 // Real `usageStore` with values planted by `setState` (the merge rule is measured in `usageStore.test.ts`) and the real `usageSlot.*` commands — measures that ⟳ · display toggle reach store and layout writes through the command.
 // Both clocks are fake: `Date` by fake timer, `performance.now` by spy. jsdom has no layout, so widths come from a fake ResizeObserver (slot width · ⟳ area width + natural widths of two stages).
 
+import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -31,7 +32,14 @@ import usageLinksSource from '../../../src-tauri/capabilities/usage-links.json?r
 import '../../commands/usageCommands' // side-effect: usageSlot.* registration
 import { useUsageStore } from '../../store/usageStore'
 import UsageSlot, { USAGE_PAGE_URL } from './UsageSlot'
-import { ANCHOR_GAP } from './SlotContextMenu'
+import SlotContextMenu, { ANCHOR_GAP } from './SlotContextMenu'
+// ADR-0530: Esc reaches the popup through keymap rows — `popup.close` and its `popup` / `global` Esc rows, the window listener installed
+//   as in the app (no user rows). A key is fired at the focused element, its real target.
+import '../../keymap/coreBindings'
+import { installKeybindings } from '../../commands/keybindings'
+import { topmostOpenPopup } from '../../keymap/openPopups'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { register } from '../../commands/registry'
 import { formatAge, formatClock, formatResetAt, STALE_AFTER_SECS, statusLine, statusSentence } from './usageFormat'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
@@ -80,14 +88,33 @@ beforeEach(() => {
   client.getUsageSnapshot.mockClear()
   client.refreshUsageLimits.mockClear()
   opener.openUrl.mockClear()
+  disposeKeymap = installKeybindings(keymapClient)
 })
 
 afterEach(() => {
+  disposeKeymap?.()
+  disposeKeymap = null
+  globalEsc.live = false
+  globalEsc.ran.mockClear()
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
   delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver
 })
+
+// A competing user `global` Esc row (tried before the default `global` row): while its `when` holds it runs instead of `popup.close`
+//   there, so it shows which row a key took.
+const globalEsc = { live: false, ran: vi.fn() }
+register({ id: 'test.globalEsc', title: () => 'global esc', when: () => globalEsc.live, run: globalEsc.ran })
+const COMPETING: KeybindingsSnapshot = { rev: 1, file: 'ok', bindings: [{ key: 'escape', area: 'global', command: 'test.globalEsc' }] }
+const keymapClient: KeybindingsClient = {
+  snapshot: () => COMPETING,
+  subscribe: () => () => {},
+  write: () => Promise.reject(new Error('not in this test')),
+  pull: () => Promise.reject(new Error('not in this test')),
+  install: () => () => {},
+}
+let disposeKeymap: (() => void) | null = null
 
 function snap(vendor: AgentBackendKind, over: Partial<UsageLimitSnapshot> = {}): UsageLimitSnapshot {
   return {
@@ -657,7 +684,7 @@ describe('popup', () => {
     seed(snap('claude'))
     mount(true, false)
     openPopup()
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(summary())
   })
@@ -1008,7 +1035,7 @@ describe('popup company head', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
     }
     openPopup()
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     openPopup()
     fireEvent.mouseDown(document.body)
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -1219,7 +1246,7 @@ describe('⟳ of the small display', () => {
     fireEvent.click(refreshButton()!)
     expect(screen.queryByRole('dialog')).not.toBeNull()
     expect(client.refreshUsageLimits).toHaveBeenCalledWith('claude')
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(refreshButton())
   })
@@ -1323,7 +1350,7 @@ describe('display toggle row of the popup', () => {
     expect(document.activeElement).toBe(claude)
     expect(q('[data-usage-hint]', summary())).not.toBeNull()
     expect(refreshButton()).toBeNull()
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(summary())
   })
@@ -1583,12 +1610,29 @@ describe('popup position · focus · Esc', () => {
     expect(document.activeElement).toBe(outside)
   })
 
-  it('Esc closes when focus is in the popup or summary', () => {
+  it('Esc inside the popup closes it through its popup row, ahead of a user global Esc row — focus back on the summary button', () => {
+    globalEsc.live = true
+    seed(snap('claude'))
+    mount(true, false)
+    const popup = openPopup()
+    expect(fireEvent.keyDown(popup, { key: 'Escape' })).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(globalEsc.ran).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(summary())
+  })
+
+  it('Esc on the summary button closes it through the global row, and the focus stays there', () => {
     seed(snap('claude'))
     mount(true, false)
     openPopup()
     act(() => summary().focus())
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // A live user global Esc row shadows the default there — the key goes the global path.
+    globalEsc.live = true
+    fireEvent.keyDown(summary(), { key: 'Escape' })
+    expect(globalEsc.ran).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).not.toBeNull()
+    globalEsc.live = false
+    expect(fireEvent.keyDown(summary(), { key: 'Escape' })).toBe(false)
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(summary())
   })
@@ -1599,9 +1643,72 @@ describe('popup position · focus · Esc', () => {
     const popup = openPopup()
     act(() => popup.blur())
     expect(document.activeElement).toBe(document.body)
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(summary())
+  })
+
+  // ADR-0530: the popup is a `popup` area (Esc inside it runs that row) and registers while open, so the `global` row reaches it from
+  //   its summary row and the body; it unregisters on close and when it unmounts open.
+  it('carries the popup area marker and is the topmost registered popup only while open', () => {
+    seed(snap('claude'))
+    mount(true, false)
+    expect(topmostOpenPopup()).toBeUndefined()
+    const popup = openPopup()
+    expect(popup.matches('[data-engram-overlay]')).toBe(true)
+    expect(topmostOpenPopup()?.element).toBe(popup)
+    fireEvent.keyDown(popup, { key: 'Escape' })
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  // ADR-0530: a right-click on the summary opens the slot menu, which takes the focus — the popup closes on that focusin and leaves the
+  //   registry; once the menu closes too, nothing is left for the `global` Esc row.
+  it('the slot menu opened over the open popup closes it, and after the menu closes the registry is empty — Esc on the body does nothing', () => {
+    seed(snap('claude'))
+    function SlotHost() {
+      const [menu, setMenu] = useState(false)
+      return (
+        <div
+          className="engram-slot-frame"
+          data-slot-id="s1"
+          onContextMenu={e => {
+            e.preventDefault()
+            setMenu(true)
+          }}
+        >
+          <UsageSlot content={usage(true, false)} viewId="v1" slotId="s1" />
+          {menu && (
+            <SlotContextMenu
+              x={0}
+              y={0}
+              items={[{ id: 'slot.close', title: 'Close', run: vi.fn(), group: 'slot-ops', separatorBefore: false }]}
+              ctx={{ viewId: 'v1', slotId: 's1', agentId: null }}
+              onClose={() => setMenu(false)}
+            />
+          )}
+        </div>
+      )
+    }
+    render(<SlotHost />)
+    openPopup()
+    fireEvent.mouseDown(summary())
+    fireEvent.contextMenu(summary())
+    const menu = screen.getByRole('menu')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(topmostOpenPopup()?.element).toBe(menu)
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(topmostOpenPopup()).toBeUndefined()
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true)
+  })
+
+  it('unmounting the slot with the popup open unregisters it — Esc on the body then reaches nothing', () => {
+    seed(snap('claude'))
+    const view = mount(true, false)
+    openPopup()
+    view.unmount()
+    expect(topmostOpenPopup()).toBeUndefined()
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true)
   })
 
   it('while querying ⟳ spins, and even after the query ends it spins until that turn\'s boundary (animationiteration) · a press during the tail = a new query + from the start (ADR-0261)', async () => {

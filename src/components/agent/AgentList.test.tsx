@@ -70,8 +70,9 @@ import { useLanguage } from '../../i18n/react'
 import { OVERLAY_SELECTOR } from '../slot/interruptKey'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
 import '../../keymap/coreBindings'
-import type { KeybindingsClient } from '../../api/keybindingsClient'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
 import { installKeybindings } from '../../commands/keybindings'
+import { register } from '../../commands/registry'
 import type { AgentInfo, AgentProfile, Capabilities } from '../../api/types'
 import type { LayoutNode } from '../../api/layoutTypes'
 
@@ -132,8 +133,13 @@ afterEach(() => {
 })
 
 // ADR-0505: Enter/Esc in a rename field are keymap rows — the window listener is installed as in the app (no user rows).
+// A competing user `global` Esc row (tried before the default `global` row): while its `when` holds it runs instead of `popup.close`
+//   there, so it shows which row a key took.
+const globalEsc = { live: false, ran: vi.fn() }
+register({ id: 'test.globalEsc', title: () => 'global esc', when: () => globalEsc.live, run: globalEsc.ran })
+const COMPETING: KeybindingsSnapshot = { rev: 1, file: 'ok', bindings: [{ key: 'escape', area: 'global', command: 'test.globalEsc' }] }
 const keymapClient: KeybindingsClient = {
-  snapshot: () => null,
+  snapshot: () => COMPETING,
   subscribe: () => () => {},
   write: () => Promise.reject(new Error('not in this test')),
   pull: () => Promise.reject(new Error('not in this test')),
@@ -146,6 +152,8 @@ beforeEach(() => {
 afterEach(() => {
   disposeKeymap?.()
   disposeKeymap = null
+  globalEsc.live = false
+  globalEsc.ran.mockClear()
 })
 
 // ── statusGlyphIcon: every branch (pure, ADR-0062) ─────────────────────────────────
@@ -484,13 +492,14 @@ describe('background right-click = no own menu (bubbles to the unified slot menu
 
 // ── Row right-click menu: kill · rename wired / restart disabled (ADR-0061 enrichment) ──────────
 describe('row right-click menu', () => {
-  it('carries the overlay marker only while open (ADR-0237) — it disappears with it when a document Esc closes it', () => {
+  it('carries the overlay marker only while open (ADR-0237) — it disappears with it when Esc closes it', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
     expect(document.querySelector(OVERLAY_SELECTOR)?.textContent).toContain('Stop')
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // ADR-0530: the menu holds the focus, so Esc lands in it and runs its `popup` row.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
   })
 
@@ -919,14 +928,113 @@ describe('row right-click stopPropagation (the row menu wins over the unified me
 })
 
 // ── Close an open row menu with Escape ──────────────────────────────────────────────
+// ADR-0530 decision 4: the row menu takes the focus on open, closes on Esc through its `popup` row and when the focus leaves, and on
+//   close returns the focus only while it is still in the menu or on the body.
 describe('close the row menu with Escape', () => {
+  const treeItem = (id: string) => document.querySelector(`[data-agent-row="${id}"]`)!.closest('[role="treeitem"]') as HTMLElement
+  const rowMenu = () => document.querySelector('[data-engram-overlay]') as HTMLElement | null
+
   it('row menu open → Escape → closed', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
     expect(screen.getByText('Open')).toBeTruthy()
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByText('Open')).toBeNull()
+  })
+
+  it('the menu takes the focus on open, and Esc runs its popup row ahead of a user global Esc row and returns the focus to the row', () => {
+    globalEsc.live = true
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    const row = treeItem('a1')
+    act(() => row.focus())
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    expect(document.activeElement).toBe(rowMenu())
+    expect(fireEvent.keyDown(rowMenu()!, { key: 'Escape' })).toBe(false)
+    expect(rowMenu()).toBeNull()
+    expect(globalEsc.ran).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('focus falling to the body without a focusin (its tab hidden) leaves the menu open — Esc on the body closes it through the global row', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    const row = treeItem('a1')
+    act(() => row.focus())
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    act(() => rowMenu()!.blur())
+    expect(document.activeElement).toBe(document.body)
+    expect(rowMenu()).not.toBeNull()
+    // A live user global Esc row shadows the default there — the key went the global path.
+    globalEsc.live = true
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(globalEsc.ran).toHaveBeenCalledTimes(1)
+    expect(rowMenu()).not.toBeNull()
+    globalEsc.live = false
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false)
+    expect(rowMenu()).toBeNull()
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('a context menu inside the rename field opens no menu and keeps the edit with its draft — no rename runs', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    const outerMenu = vi.fn()
+    render(
+      <div onContextMenu={outerMenu}>
+        <AgentList />
+      </div>,
+    )
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'draft name' } })
+    // Not default-prevented: the field keeps its native menu.
+    expect(fireEvent.contextMenu(input)).toBe(true)
+    expect(rowMenu()).toBeNull()
+    expect(outerMenu).not.toHaveBeenCalled()
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-agent-rename-input="a1"]')).toBe(input)
+    expect(input.value).toBe('draft name')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('a context menu elsewhere on the editing row (its icon) opens the row menu as before', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    expect(document.querySelector('[data-agent-rename-input="a1"]')).not.toBeNull()
+    const glyph = document.querySelector('[data-agent-row="a1"] [data-agent-glyph]') as HTMLElement
+    expect(fireEvent.contextMenu(glyph)).toBe(false)
+    expect(rowMenu()).not.toBeNull()
+  })
+
+  it('focus moving outside the menu closes it, and the focus stays where it went', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(
+      <>
+        <AgentList />
+        <button data-testid="outside">outside</button>
+      </>,
+    )
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    expect(rowMenu()).not.toBeNull()
+    const outside = screen.getByTestId('outside')
+    act(() => outside.focus())
+    expect(rowMenu()).toBeNull()
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('Rename keeps the focus in its new field — the closing menu does not take it back', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    act(() => treeItem('a1').focus())
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
   })
 })
 
