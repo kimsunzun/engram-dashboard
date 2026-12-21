@@ -601,7 +601,8 @@ function GraphView({ slotId }: { slotId: string }) {
       <div
         ref={canvasRef}
         className="rg-canvas"
-        // ADR-0526: the keymap's `referenceGraph` area marker — the area chain reads it (`src/keymap/areas.ts`).
+        // ADR-0526: the keymap's `referenceGraph` area marker — the area chain reads it (`src/keymap/areas.ts`), and so does the slot
+        //   menu's key-label place (`SlotContextMenu.tsx`).
         data-reference-graph=""
       >
         <ReactFlow<GraphFlowNode, RoutedFlowEdge>

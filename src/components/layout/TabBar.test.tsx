@@ -32,9 +32,13 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.Engram.T
 import TabBar from './TabBar'
 // ADR-0462: registers `settings.open`, which the ⚙ button runs.
 import '../../commands/settingsCommands'
+// Registers `tab.close` and `tab.create`, whose keys the close and + tooltips show.
+import '../../commands/tabCommands'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
 import '../../keymap/coreBindings'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
+import { t } from '../../i18n'
 import { installKeybindings } from '../../commands/keybindings'
 import type { ViewMeta } from '../../api/layoutTypes'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
@@ -45,13 +49,7 @@ import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 afterEach(cleanup)
 
 // ADR-0505: Enter/Esc in a rename field are keymap rows — the window listener is installed as in the app (no user rows).
-const keymapClient: KeybindingsClient = {
-  snapshot: () => null,
-  subscribe: () => () => {},
-  write: () => Promise.reject(new Error('not in this test')),
-  pull: () => Promise.reject(new Error('not in this test')),
-  install: () => () => {},
-}
+const keymapClient = fakeKeybindingsClient().client
 let disposeKeymap: (() => void) | null = null
 beforeEach(() => {
   disposeKeymap = installKeybindings(keymapClient)
@@ -1526,5 +1524,80 @@ describe('TabBar — rename keys through the keymap', () => {
     }
     expect(screen.getByTestId('tab-rename-input')).toBe(input)
     expect(document.activeElement).toBe(input)
+  })
+})
+
+// R12: the close, + and ⚙ tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
+describe('TabBar — key labels in tooltips', () => {
+  const renderWith = (keybindings: KeybindingsClient) =>
+    render(
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={keybindings} />,
+    )
+  const closeOf = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-close"]')!
+
+  it('with no key for their commands the tooltips are the titles alone', () => {
+    renderWith(fakeKeybindingsClient(null).client)
+    expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
+    expect(screen.getByTestId('tab-settings').title).toBe(t('settings.open'))
+  })
+
+  it('a bound key follows the title in the tooltip format "Title (Ctrl+T)"', () => {
+    renderWith(
+      fakeKeybindingsClient(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+w', area: 'tabbar', command: 'tab.close' },
+          { key: 'ctrl+t', command: 'tab.create' },
+          { key: 'ctrl+shift+s', command: 'settings.open' },
+        ]),
+      ).client,
+    )
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
+    expect(screen.getByTestId('tab-settings').title).toBe(`${t('settings.open')} (Ctrl+Shift+S)`)
+  })
+
+  it('the tab bar\'s own row is shown before a global one, and a key a tabbar row takes for another command is not shown', () => {
+    renderWith(
+      fakeKeybindingsClient(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+n', area: 'tabbar', command: 'tab.create' },
+          { key: 'ctrl+t', command: 'tab.create' },
+          { key: 'ctrl+shift+s', command: 'settings.open' },
+          { key: 'ctrl+shift+s', area: 'tabbar', command: 'tab.close' },
+        ]),
+      ).client,
+    )
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+N)`)
+    expect(screen.getByTestId('tab-settings').title).toBe(t('settings.open'))
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+Shift+S)`)
+  })
+
+  it('follows a keybindings change without a remount: a rebind shows the new key, an unbind shows none', () => {
+    const keys = fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+t', command: 'tab.create' }]))
+    renderWith(keys.client)
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
+    act(() => keys.set(keybindingsSnapshot(2, [{ key: 'ctrl+shift+n', command: 'tab.create' }])))
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+Shift+N)`)
+    act(() => keys.set(keybindingsSnapshot(3, [{ key: 'ctrl+shift+n', command: 'tab.create' }, { key: 'ctrl+shift+n', command: null }])))
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
+  })
+
+  it('a close key is shown only on the tab it closes: the active tab for a row without view, the named tab for one with it', () => {
+    const { rerender } = render(
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close' }])).client} />,
+    )
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
+    expect(closeOf('v2').title).toBe(t('tab.close', { name: 'View 2' }))
+    rerender(
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close', args: { view: 'v2' } }])).client} />,
+    )
+    expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
+    expect(closeOf('v2').title).toBe(`${t('tab.close', { name: 'View 2' })} (Ctrl+W)`)
+  })
+
+  it("a row whose window is another window's is not shown", () => {
+    renderWith(fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+t', command: 'tab.create', args: { window: 'slot-popup-1' } }])).client)
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
   })
 })

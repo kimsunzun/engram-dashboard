@@ -60,6 +60,23 @@ const MARKERS: readonly { area: BaseArea; selector: string }[] = [
   { area: AREA.slot, selector: SLOT_FRAME_SELECTOR },
 ]
 
+/** The markers of the areas a slot's content can hold — every element area but `slot` itself and the transient `popup`. */
+const CONTENT_AREA_SELECTOR = MARKERS.filter(m => m.area !== AREA.slot && m.area !== AREA.popup)
+  .map(m => m.selector)
+  .join(', ')
+
+/**
+ * The innermost keyboard-area element at or under `root` — following the first content-area marker at each level (a terminal's
+ * `.xterm`, the graph's canvas, a chat root, the agent tree root); `null` = none. A slot menu's key labels read their place from it.
+ */
+export function innermostAreaElement(root: Element): Element | null {
+  let found: Element | null = root.matches(CONTENT_AREA_SELECTOR) ? root : null
+  for (let next = root.querySelector(CONTENT_AREA_SELECTOR); next !== null; next = next.querySelector(CONTENT_AREA_SELECTOR)) {
+    found = next
+  }
+  return found
+}
+
 /** The popup area's marker — `popup.close` asks whether a target is inside any popup. */
 export const POPUP_SELECTOR = '[data-engram-overlay]'
 

@@ -2,36 +2,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { KeybindingsClient, KeybindingsSnapshot } from '../api/keybindingsClient'
+import type { KeybindingsSnapshot } from '../api/keybindingsClient'
+import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { __resetRegistryForTest, register, type RunContext } from './registry'
 import { installKeybindings, pauseKeybindings } from './keybindings'
 import { useThemeStore } from '../store/themeStore'
-
-/** A keybindings client whose snapshot the test sets. */
-function fakeClient(initial: KeybindingsSnapshot | null = null) {
-  let current = initial
-  const listeners = new Set<(s: KeybindingsSnapshot) => void>()
-  const client: KeybindingsClient = {
-    snapshot: () => current,
-    subscribe(l) {
-      listeners.add(l)
-      if (current) l(current)
-      return () => listeners.delete(l)
-    },
-    write: () => Promise.reject(new Error('not in this test')),
-    pull: () => Promise.reject(new Error('not in this test')),
-    install: () => () => {},
-  }
-  return {
-    client,
-    set(s: KeybindingsSnapshot) {
-      current = s
-      for (const l of [...listeners]) l(s)
-    },
-  }
-}
 
 let dispose: (() => void) | null = null
 const releases: (() => void)[] = []
@@ -62,7 +39,7 @@ function fire(target: EventTarget, init: KeyboardEventInit = { key: 'Tab', code:
   return e
 }
 
-const install = (client = fakeClient().client) => {
+const install = (client = fakeKeybindingsClient().client) => {
   dispose = installKeybindings(client)
 }
 
@@ -184,7 +161,7 @@ describe('installKeybindings (installed listener wiring/lifecycle)', () => {
   it('no longer fires after the disposer is called', () => {
     const spy = vi.fn()
     register({ id: 'tab.next', title: () => 'next', run: spy })
-    const d = installKeybindings(fakeClient().client)
+    const d = installKeybindings(fakeKeybindingsClient().client)
     d()
     fire(document.body)
     expect(spy).not.toHaveBeenCalled()
@@ -193,7 +170,7 @@ describe('installKeybindings (installed listener wiring/lifecycle)', () => {
   it('StrictMode-style install→dispose→install → fires exactly once (no duplicate registration leak)', () => {
     const spy = vi.fn()
     register({ id: 'tab.next', title: () => 'next', run: spy })
-    const d1 = installKeybindings(fakeClient().client)
+    const d1 = installKeybindings(fakeKeybindingsClient().client)
     d1()
     install()
     fire(document.body)
@@ -245,7 +222,7 @@ describe('installKeybindings — user rows from the keybindings file', () => {
   it('a user unbind of ctrl+tab lets the key through; a user row binds another key', () => {
     const spy = vi.fn()
     register({ id: 'tab.next', title: () => 'next', run: spy })
-    const f = fakeClient()
+    const f = fakeKeybindingsClient()
     install(f.client)
     f.set({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: null }, { key: 'ctrl+shift+y', command: 'tab.next' }] })
     expect(fire(document.body).defaultPrevented).toBe(false)
@@ -257,7 +234,7 @@ describe('installKeybindings — user rows from the keybindings file', () => {
   it('rows with problems get one console warn line per applied snapshot', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     register({ id: 'tab.next', title: () => 'next', run: () => {} })
-    const f = fakeClient()
+    const f = fakeKeybindingsClient()
     install(f.client)
     const snap: KeybindingsSnapshot = { rev: 2, file: 'ok', bindings: [{ key: 'ctrl+k', command: 'gone' }] }
     f.set(snap)

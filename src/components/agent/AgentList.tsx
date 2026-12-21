@@ -565,7 +565,8 @@ export default function AgentList() {
     // ★Structure = label (fixed) outside + only the tree in the area below★ (same as AgentMonitoringPicker, ADR-0053): the label is a flex sibling outside the scroll so it stays fixed. react-arborist (react-window) owns its virtualized scroll,
     //   so it is not wrapped in ScrollArea (scroll-ownership conflict). ★Pane-background marker = this outer flex container (data-agent-list)★: a pane-background right-click bubbles to the parent unified slot menu (ADR-0064); only a row right-click is stopPropagation'd by the row handler.
     <div
-      // ADR-0526: also the keymap's `agentlist` area marker (`src/keymap/areas.ts`).
+      // ADR-0526: also the keymap's `agentlist` area marker (`src/keymap/areas.ts`), and the slot menu's key-label place
+      //   (`SlotContextMenu.tsx`).
       data-agent-list="1"
       data-testid="agent-list"
       style={{

@@ -215,6 +215,7 @@ const SlotBody = memo(function SlotBody({
   return (
     <div
       ref={borderRef}
+      // The slot menu reads its key labels' place from the content here, its first child, before the menu (`SlotContextMenu.tsx`).
       data-slot-border=""
       style={{
         position: 'absolute',

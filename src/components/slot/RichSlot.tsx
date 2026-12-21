@@ -387,6 +387,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
       ]
         .filter(Boolean)
         .join(' ')}
+      // Also the keymap's `chat` area marker (`src/keymap/areas.ts`) and the slot menu's key-label place (`SlotContextMenu.tsx`).
       data-rich-live="1" // For checking in cdp eval whether the live RichSlot is mounted
       data-agent-id={agentId}
       // Same token is on the marker too — keep it here: when a conversation starts the marker folds away and this is the only DOM telling the backend (ADR-0145).

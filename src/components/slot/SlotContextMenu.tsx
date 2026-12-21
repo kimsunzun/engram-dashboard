@@ -4,16 +4,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, RefObject, SyntheticEvent } from 'react'
 
+import type { KeybindingsClient } from '../../api/keybindingsClient'
 import { fireAndForget } from '../../commands/dispatch'
 import type { CommandArgs } from '../../commands/registry'
 import type { ResolvedSlotMenuItem, SlotMenuCtx } from '../../commands/slotMenu'
 import { useLanguage } from '../../i18n/react'
-import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { innermostAreaElement, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { useKeyLabels, usePlaceChain, type PlaceTarget } from '../../keymap/labels'
 import { registerOpenPopup } from '../../keymap/openPopups'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 
 /** Keeps the menu from sitting flush against the window edge. */
 const MENU_MARGIN = 4
+
+/** The menu and the flyout are never wider than the window (their titles wrap), so placement can keep them inside it. */
+const MENU_MAX_WIDTH = `calc(100vw - ${2 * MENU_MARGIN}px)`
 
 /**
  * Gap between the anchor (opening point) and the menu rectangle — ★larger than the double-click recognition radius★ (ADR-0143 decision 4). Windows treats a second click inside a rectangle around the first as a double-click; its width/height are `SM_CXDOUBLECLK`/`SM_CYDOUBLECLK` (default 4px), so the radius is 2px — 4x here covers a user-doubled tolerance (registry `DoubleClickWidth`).
@@ -55,10 +60,15 @@ export function flyoutPosition(
   vw: number,
   vh: number,
 ): { top: number; left: number } {
-  const overflowRight = anchorRight + fw > vw
+  const fitsRight = anchorRight + fw <= vw
   const fitsLeft = anchorLeft - fw >= MENU_MARGIN
-  const left = overflowRight && fitsLeft ? anchorLeft - fw : anchorRight
-  // Extreme-case defense for when it still overflows after flipping.
+  // Neither side fits: the wider one, so that pulled into the window below it covers as little of its row as it can.
+  const left = fitsRight
+    ? anchorRight
+    : fitsLeft || anchorLeft > vw - anchorRight
+      ? anchorLeft - fw
+      : anchorRight
+  // Pulled into the window when it still overflows (its width is capped at the window's, `MENU_MAX_WIDTH`).
   const clampedLeft = Math.max(MENU_MARGIN, Math.min(left, Math.max(MENU_MARGIN, vw - fw - MENU_MARGIN)))
   const top =
     anchorTop + fh > vh ? Math.max(MENU_MARGIN, Math.min(anchorTop, vh - fh - MENU_MARGIN)) : anchorTop
@@ -138,11 +148,45 @@ interface SlotContextMenuProps {
   items: ResolvedSlotMenuItem[]
   ctx: SlotMenuCtx
   onClose: () => void
+  /** The keybindings whose keys the items show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
+  keybindings?: KeybindingsClient
 }
 
-export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotContextMenuProps) {
+/** The leaf's border element (`LayoutLeaf.tsx` `data-slot-border`) — it holds the slot's content and then this menu. */
+function slotBorderOf(menu: Element): Element | null {
+  return menu.closest('[data-slot-border]')
+}
+
+/**
+ * The place whose keys the items show (R12): the slot content's innermost keyboard area (a terminal's `.xterm`, the graph canvas, a
+ * chat root, the agent tree), else the content root (the border's first child), else the slot's frame.
+ */
+function slotPlaceOf(menu: Element): Element | null {
+  const first = slotBorderOf(menu)?.firstElementChild
+  const content = first && first !== menu ? first : null
+  return (content && innermostAreaElement(content)) ?? content ?? menu.closest(SLOT_FRAME_SELECTOR)
+}
+
+/** The slot (and its agent) the menu was opened on — a key acts on it only with these values, from the row or the slot's chain. */
+function slotTarget(ctx: SlotMenuCtx): PlaceTarget {
+  return {
+    slotId: { value: ctx.slotId },
+    ...(ctx.viewId ? { viewId: { value: ctx.viewId } } : {}),
+    ...(ctx.agentId ? { agentId: { value: ctx.agentId } } : {}),
+  }
+}
+
+export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings }: SlotContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   const restoreFocus = useMenuFocus(ref, onClose)
+  // R12: each item shows the key that would run its command in the slot the menu was opened on; a keybindings change redraws the
+  //   open menu too (it subscribes as any reader does).
+  const labels = useKeyLabels(keybindings)
+  // The content can be replaced under the open menu (LayoutLeaf swaps it), so the place is read again when the border's tree changes.
+  const chain = usePlaceChain(ref, slotPlaceOf, slotBorderOf)
+  const target = slotTarget(ctx)
+  const keyOf = (id: string) => labels(id, chain, target)
+  const shownKeys = items.flatMap(item => item.children ?? [item]).map(item => keyOf(item.id) ?? '').join('\n')
   const run = (id: string) => runItem(id, ctx, onClose, restoreFocus)
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: y, left: x })
   // ADR-0373: a language switch changes the titles and so the menu size — measure again.
@@ -153,8 +197,8 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
     if (!ref.current) return
     const rect = ref.current.getBoundingClientRect()
     setPos(clampMenuPosition(x, y, rect.width, rect.height, window.innerWidth, window.innerHeight))
-    // items.length is in deps: if the item count changes while the menu stays open at the same x/y, the height changes and needs re-measuring (`items` is a new array every render, so length is a stable trigger).
-  }, [x, y, items.length, lang])
+    // items.length is in deps: if the item count changes while the menu stays open at the same x/y, the height changes and needs re-measuring (`items` is a new array every render, so length is a stable trigger). The shown keys change the width.
+  }, [x, y, items.length, lang, shownKeys])
 
   // ★Its role is drawing only — there is no keyboard navigation (arrows, Home/End, type-ahead)★ (known gap · this whole menu).
   return (
@@ -174,6 +218,10 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
         borderRadius: '4px',
         zIndex: 1000,
         minWidth: '150px',
+        // Its natural width wherever it sits: a fixed box with no width shrinks to the room left of the window edge, so a menu measured
+        //   near the right edge would never flip (the keys widen it).
+        width: 'max-content',
+        maxWidth: MENU_MAX_WIDTH,
         boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
@@ -185,7 +233,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose }: SlotConte
           {item.separatorBefore && (
             <div role="separator" style={{ height: '1px', background: 'var(--border)', margin: '2px 0' }} />
           )}
-          <MenuRow item={item} ctx={ctx} run={run} />
+          <MenuRow item={item} ctx={ctx} run={run} keyOf={keyOf} />
         </div>
       ))}
     </div>
@@ -226,18 +274,27 @@ function evaluate(item: ResolvedSlotMenuItem, what: 'checked' | 'enabled', fn: (
   }
 }
 
-/** One action row — top level and submenu children draw the same thing. */
-function LeafRow({ item, ctx, run }: { item: ResolvedSlotMenuItem; ctx: SlotMenuCtx; run: (id: string) => void }) {
+interface RowProps {
+  item: ResolvedSlotMenuItem
+  ctx: SlotMenuCtx
+  run: (id: string) => void
+  /** The key label an item's command shows (`null` = none). */
+  keyOf: (id: string) => string | null
+}
+
+/** One action row — top level and submenu children draw the same thing; its key, if any, right-aligned (VS Code). */
+function LeafRow({ item, ctx, run, keyOf }: RowProps) {
   const checkedFn = item.checked
   const enabledFn = item.enabled
   const checked = checkedFn ? evaluate(item, 'checked', () => checkedFn(ctx)) : undefined
   const enabled = enabledFn ? evaluate(item, 'enabled', () => enabledFn(ctx)) : true
+  const key = keyOf(item.id)
   return (
     <div
       data-slot-menu-item={item.id}
       {...(checked === undefined ? { role: 'menuitem' } : { role: 'menuitemcheckbox', 'aria-checked': checked })}
       {...(enabled ? {} : { 'aria-disabled': true, 'data-slot-menu-disabled': '' })}
-      style={enabled ? ROW_STYLE : DISABLED_ROW_STYLE}
+      style={{ ...(enabled ? ROW_STYLE : DISABLED_ROW_STYLE), display: 'flex', alignItems: 'center', gap: '12px' }}
       onMouseEnter={enabled ? highlightOn : undefined}
       onMouseLeave={enabled ? highlightOff : undefined}
       onClick={e => {
@@ -245,36 +302,44 @@ function LeafRow({ item, ctx, run }: { item: ResolvedSlotMenuItem; ctx: SlotMenu
         if (enabled) run(item.id)
       }}
     >
-      {checked !== undefined && (
-        <span aria-hidden="true" style={{ display: 'inline-block', width: '1.2em' }}>
-          {checked ? '✓' : ''}
+      <span>
+        {checked !== undefined && (
+          <span aria-hidden="true" style={{ display: 'inline-block', width: '1.2em' }}>
+            {checked ? '✓' : ''}
+          </span>
+        )}
+        {item.title}
+      </span>
+      {key !== null && (
+        <span data-slot-menu-key="" style={{ marginLeft: 'auto', opacity: 0.6, whiteSpace: 'nowrap' }}>
+          {key}
         </span>
       )}
-      {item.title}
     </div>
   )
 }
 
 /** Children run through the same dispatch path as a leaf (§5 — a submenu is presentation only). */
-function MenuRow({ item, ctx, run }: { item: ResolvedSlotMenuItem; ctx: SlotMenuCtx; run: (id: string) => void }) {
+function MenuRow({ item, ctx, run, keyOf }: RowProps) {
   const isContainer = !!item.children && item.children.length > 0
   const rowRef = useRef<HTMLDivElement>(null)
   const flyoutRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number } | null>(null)
-  // ADR-0373: the flyout's size follows its titles' language — measure again on a switch.
-  const lang = useLanguage()
+  // ADR-0373: a language switch redraws the row, so the flyout below is measured again.
+  useLanguage()
 
+  // Measured after every render, not on chosen deps: the row moves and widens with the parent menu (its re-clamp, its keys, its titles)
+  //   and the flyout with its children's keys. Equal coordinates keep the state, so this settles.
   useLayoutEffect(() => {
     if (!isContainer || !open || !rowRef.current || !flyoutRef.current) return
     const anchor = rowRef.current.getBoundingClientRect()
     const fly = flyoutRef.current.getBoundingClientRect()
-    setFlyoutPos(
-      flyoutPosition(anchor.left, anchor.right, anchor.top, fly.width, fly.height, window.innerWidth, window.innerHeight),
-    )
-  }, [isContainer, open, lang])
+    const next = flyoutPosition(anchor.left, anchor.right, anchor.top, fly.width, fly.height, window.innerWidth, window.innerHeight)
+    setFlyoutPos(prev => (prev !== null && prev.top === next.top && prev.left === next.left ? prev : next))
+  })
 
-  if (!isContainer) return <LeafRow item={item} ctx={ctx} run={run} />
+  if (!isContainer) return <LeafRow item={item} ctx={ctx} run={run} keyOf={keyOf} />
 
   return (
     <div
@@ -318,11 +383,13 @@ function MenuRow({ item, ctx, run }: { item: ResolvedSlotMenuItem; ctx: SlotMenu
             borderRadius: '4px',
             zIndex: 1001,
             minWidth: '150px',
+            width: 'max-content',
+            maxWidth: MENU_MAX_WIDTH,
             boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
           }}
         >
           {item.children!.map(child => (
-            <LeafRow key={child.id} item={child} ctx={ctx} run={run} />
+            <LeafRow key={child.id} item={child} ctx={ctx} run={run} keyOf={keyOf} />
           ))}
         </div>
       )}

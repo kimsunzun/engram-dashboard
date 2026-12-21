@@ -3,35 +3,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { setLanguage, t } from '../../i18n'
 import { __resetKeyFailuresForTest, reportKeyFailure } from '../../keymap/keyFailures'
 import { KeybindingsFileNotice, KeyFailureNotices } from './KeybindingNotices'
 import NoticeOverlay from './NoticeOverlay'
-
-function fakeClient(initial: KeybindingsSnapshot | null) {
-  let current = initial
-  const listeners = new Set<(s: KeybindingsSnapshot) => void>()
-  const client: KeybindingsClient = {
-    snapshot: () => current,
-    subscribe(l) {
-      listeners.add(l)
-      if (current) l(current)
-      return () => listeners.delete(l)
-    },
-    write: () => Promise.reject(new Error('unused')),
-    pull: () => Promise.reject(new Error('unused')),
-    install: () => () => {},
-  }
-  return {
-    client,
-    set(s: KeybindingsSnapshot) {
-      current = s
-      for (const l of [...listeners]) l(s)
-    },
-  }
-}
 
 beforeEach(() => {
   __resetRegistryForTest()
@@ -86,7 +63,7 @@ describe('KeyFailureNotices', () => {
 
 describe('KeybindingsFileNotice', () => {
   it('draws nothing for an ok or missing file without problems', () => {
-    const f = fakeClient({ rev: 0, file: 'missing', bindings: [] })
+    const f = fakeKeybindingsClient({ rev: 0, file: 'missing', bindings: [] })
     render(<KeybindingsFileNotice client={f.client} />)
     expect(screen.queryByRole('status')).toBeNull()
     act(() => f.set({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: 'tab.next' }] }))
@@ -94,7 +71,7 @@ describe('KeybindingsFileNotice', () => {
   })
 
   it('names the count of skipped rows and points to the agent', () => {
-    const f = fakeClient({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: 'gone' }, { key: 'a b', command: null }] })
+    const f = fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+tab', command: 'gone' }, { key: 'a b', command: null }] })
     render(<KeybindingsFileNotice client={f.client} />)
     expect(screen.getByRole('status').firstElementChild?.textContent).toBe(t('keybindings.rowsSkipped', { count: '2' }))
   })
@@ -105,13 +82,13 @@ describe('KeybindingsFileNotice', () => {
     ['oversized', 'keybindings.fileOversized'],
     ['unreadable', 'keybindings.fileUnreadable'],
   ] as const)('file %s shows its sentence', (file, key) => {
-    render(<KeybindingsFileNotice client={fakeClient({ rev: 3, file, bindings: [] }).client} />)
+    render(<KeybindingsFileNotice client={fakeKeybindingsClient({ rev: 3, file, bindings: [] }).client} />)
     expect(screen.getByRole('status').firstElementChild?.textContent).toBe(t(key))
   })
 
   it('switching ui.language with the band open redraws it in the new language', () => {
     act(() => setLanguage('en'))
-    render(<KeybindingsFileNotice client={fakeClient({ rev: 3, file: 'newer', bindings: [] }).client} />)
+    render(<KeybindingsFileNotice client={fakeKeybindingsClient({ rev: 3, file: 'newer', bindings: [] }).client} />)
     const english = t('keybindings.fileNewer')
     act(() => setLanguage('ko'))
     expect(t('keybindings.fileNewer')).not.toBe(english)
@@ -120,7 +97,7 @@ describe('KeybindingsFileNotice', () => {
 
   it('closing hides it until the shell publishes another snapshot', () => {
     const bad = [{ key: 'ctrl+tab', command: 'gone' }]
-    const f = fakeClient({ rev: 1, file: 'ok', bindings: bad })
+    const f = fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: bad })
     render(<KeybindingsFileNotice client={f.client} />)
     fireEvent.click(screen.getByLabelText(t('keybindings.dismissFileNotice')))
     expect(screen.queryByRole('status')).toBeNull()

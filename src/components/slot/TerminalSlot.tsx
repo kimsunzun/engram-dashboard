@@ -325,7 +325,8 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
 
   return (
     <div
-      // ADR-0526: the keymap's `terminal` area reads its `agentId` from here (`src/keymap/areas.ts`).
+      // ADR-0526: the keymap's `terminal` area reads its `agentId` from here (`src/keymap/areas.ts`); the `.xterm` that xterm opens
+      //   inside it is the area marker and the slot menu's key-label place (`SlotContextMenu.tsx`).
       data-agent-id={agentId ?? undefined}
       style={{
         width: '100%',
