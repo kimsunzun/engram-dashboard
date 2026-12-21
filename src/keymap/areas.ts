@@ -45,7 +45,7 @@ export function matchArea(raw: unknown): AreaValue | undefined {
 
 /**
  * Element areas and their markers, checked on each ancestor of the key target. A component's marker attribute carries a one-line
- * comment pointing here. `referenceGraph`'s marker is laid on the graph canvas by the graph unit; until then the area never appears.
+ * comment pointing here.
  */
 const MARKERS: readonly { area: BaseArea; selector: string }[] = [
   { area: AREA.terminal, selector: '.xterm' },

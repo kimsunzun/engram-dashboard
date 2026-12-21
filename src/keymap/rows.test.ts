@@ -137,7 +137,8 @@ describe('every default row names a registered command', () => {
     __resetRegistryForTest()
     __resetDefaultKeybindingsForTest()
     vi.resetModules()
-    // ADR-0064 §4: the manifest alone loads every owner module, the keymap's own rows (popup.close, rename.commit/cancel) included.
+    // ADR-0064 §4: the manifest alone loads every owner module — the keymap's own rows (popup.close, rename.commit/cancel) and the
+    //   owners' rows (tab.next, referenceGraph.activateNode/focusNode) included.
     await import('../commands/contributions')
     const registry = await import('../commands/registry')
     const rows = await import('./rows')
@@ -149,6 +150,8 @@ describe('every default row names a registered command', () => {
       expect(defaults.some(r => r.key === 'enter' && r.area === area && r.command === 'rename.commit'), area).toBe(true)
       expect(defaults.some(r => r.key === 'escape' && r.area === area && r.command === 'rename.cancel'), area).toBe(true)
     }
+    expect(defaults.some(r => r.key === 'enter' && r.area === 'referenceGraph' && r.command === 'referenceGraph.activateNode')).toBe(true)
+    expect(defaults.some(r => r.key === 'space' && r.area === 'referenceGraph' && r.command === 'referenceGraph.focusNode')).toBe(true)
     for (const row of defaults) {
       if (row.command !== null) expect(registry.getCommand(row.command), row.command).toBeDefined()
     }

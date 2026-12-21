@@ -19,7 +19,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
 import {
@@ -36,8 +35,10 @@ import {
 import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { GraphShowRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
+import type { KeyContext } from '../../commands/registry'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
+import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { fitTargetIds, fitViewport, MAX_ZOOM, MIN_ZOOM, planViewport, sameViewport, survivor, type Size } from './anchor'
 import { diffGraph } from './diff'
 import GraphNodeView, { kindColour, type GraphFlowNode } from './GraphNode'
@@ -98,13 +99,6 @@ function reasonMessage(args: unknown): string | null {
     const m = (args as { message: unknown }).message
     if (typeof m === 'string') return m
   }
-  return null
-}
-
-/** What a key on a focused node does: Enter = click, Space or Shift+Enter = double-click (focus mode). */
-export function nodeKeyAction(key: string, shift: boolean): 'click' | 'focus' | null {
-  if (key === 'Enter') return shift ? 'focus' : 'click'
-  if (key === ' ') return 'focus'
   return null
 }
 
@@ -497,16 +491,36 @@ function GraphView({ slotId }: { slotId: string }) {
     applyShowRef.current(held.request, held.retried)
   }, [graph])
 
-  /** Keyboard on a focused node: Enter = click, Space or Shift+Enter = double-click (focus mode). React Flow's own selection stays off. */
-  const onCanvasKeyDown = (event: ReactKeyboardEvent) => {
-    const action = nodeKeyAction(event.key, event.shiftKey)
-    if (action === null) return
-    const id = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')?.dataset.id
-    if (id === undefined || !graphRef.current?.nodes.has(id)) return
-    event.preventDefault()
-    if (action === 'click') dispatch({ type: 'click', id })
-    else onFocus(id)
-  }
+  const onFocusRef = useRef(onFocus)
+  onFocusRef.current = onFocus
+  // ADR-0505: keys on a focused node are the keymap's `referenceGraph` rows — `referenceGraph.activateNode` = a click,
+  //   `referenceGraph.focusNode` = a double-click (focus mode) (`commands/referenceGraphCommands.ts`). React Flow's own selection
+  //   stays off. The handlers sit on React Flow's node container, which holds the node wrappers (the focusable element, `data-id` =
+  //   node id) and nothing else, so a key on the pane, the minimap or the focus chip finds no handler and goes on.
+  useEffect(() => {
+    const container = canvasRef.current?.querySelector('.react-flow__nodes')
+    if (!container) {
+      console.error('[referenceGraph] node keys not wired: .react-flow__nodes not found in the canvas')
+      return
+    }
+    /** The focused node; null for a node the latest graph dropped while React Flow still shows it. */
+    const nodeOf = (ctx: KeyContext): string | null => {
+      const id = ctx.target?.closest<HTMLElement>('.react-flow__node')?.dataset.id
+      return id !== undefined && graphRef.current?.nodes.has(id) ? id : null
+    }
+    const releaseActivate = provideWidgetHandler(container, 'referenceGraph.activateNode', ctx => {
+      const id = nodeOf(ctx)
+      if (id !== null) dispatch({ type: 'click', id })
+    })
+    const releaseFocus = provideWidgetHandler(container, 'referenceGraph.focusNode', ctx => {
+      const id = nodeOf(ctx)
+      if (id !== null) onFocusRef.current(id)
+    })
+    return () => {
+      releaseActivate()
+      releaseFocus()
+    }
+  }, [])
 
   const onRefresh = () => {
     setRefreshing(true)
@@ -584,7 +598,12 @@ function GraphView({ slotId }: { slotId: string }) {
             : t('referenceGraph.refreshFailed', { err: banner.err })}
         </div>
       )}
-      <div ref={canvasRef} className="rg-canvas" onKeyDown={onCanvasKeyDown}>
+      <div
+        ref={canvasRef}
+        className="rg-canvas"
+        // ADR-0526: the keymap's `referenceGraph` area marker — the area chain reads it (`src/keymap/areas.ts`).
+        data-reference-graph=""
+      >
         <ReactFlow<GraphFlowNode, RoutedFlowEdge>
           nodes={nodes}
           edges={edges}

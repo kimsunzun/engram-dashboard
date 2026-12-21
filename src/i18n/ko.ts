@@ -155,6 +155,8 @@ export const ko = {
     tipUnused: '미사용',
     tipMore: '외 {count}개',
     showCommand: '참조 그래프에서 보기',
+    activateNodeCommand: '그래프 노드 선택',
+    focusNodeCommand: '그래프 노드 포커스',
   },
   /**
    * Usage limit slot (TRD S21 usage-limit-slot §1-8). The daemon and wire carry only status codes and numbers; the text is made here (PRD R28·R31).

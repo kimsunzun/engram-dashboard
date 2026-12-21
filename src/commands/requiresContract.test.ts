@@ -122,6 +122,8 @@ const FIXTURE_FAILURES: Record<string, RegExp> = {
   'popup.close': /runs only from a key/,
   'rename.commit': /runs only from a key/,
   'rename.cancel': /runs only from a key/,
+  'referenceGraph.activateNode': /runs only from a key/,
+  'referenceGraph.focusNode': /runs only from a key/,
 }
 
 let windowOnly: string[] = []

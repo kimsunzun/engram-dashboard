@@ -170,6 +170,8 @@ export const en = {
     tipUnused: 'Unused',
     tipMore: '+{count} more', // Tooltip problem lines past the cap.
     showCommand: 'Show in reference graph', // Title of the command referenceGraph.show (LLM path; command list).
+    activateNodeCommand: 'Select graph node', // Title of referenceGraph.activateNode — a key on a focused node, as a click.
+    focusNodeCommand: 'Focus graph node', // Title of referenceGraph.focusNode — a key on a focused node, as a double-click.
   },
   /**
    * Usage-limit slot. The daemon and the wire carry only status codes and numbers; the text is
