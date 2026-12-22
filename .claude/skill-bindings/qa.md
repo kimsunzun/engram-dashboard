@@ -338,7 +338,7 @@ for i in $(seq 30); do node scripts/cdp.mjs eval "!!document.querySelector('[dat
 
 - Launch `npm run dev` as a harness background task and write down its output file path — do not use `nohup` · `&` · `disown`. The next line waits for 1420.
 - The `npm run dev` · wait-for-1420 lines run only for a debug build and only when 1420 is empty. If this worktree's vite already holds it, use it as is. A release build skips both lines.
-- Write down the last two lines of the launch line, `LOG=` · `PID=` — cleanup uses the PID. `LAUNCH_FAILED` is a live-run FAIL. Without `vite=200` · `cdp=200` · `PAGE_READY`, that part did not come up — do not measure.
+- Write down the last two lines of the launch line, `LOG=` · `PID=` — cleanup uses the PID. `LAUNCH_FAILED` is a live-run FAIL. If a wait line you ran does not print its marker (`vite=200` · `cdp=200` · `PAGE_READY`), that part did not come up — do not measure. A tray-only start has no page: skip the last two.
 - Environment variables reach the app only through `-EnvVars` (WMI launch, so they are not inherited). Do not change `-Command` to `-File` — several values get crushed into one.
 - App arguments go in `-Args '<arguments>'` (tray-only start = the client with `-Args '--hidden'`). For an exe that hands over and exits (`engram-tray.exe`), add `-NoWait` — it prints `EXIT=<code>` instead of `PID=`; find the app's PID with the third line of "Pre-launch check".
 - The daemon the app launches via WMI does not receive `ENGRAM_DATA_DIR` and uses the default folder — debug = the repository's `.engram-dev` (the real folder · auto-restore agents come back to life), release = `data` beside the exe.
