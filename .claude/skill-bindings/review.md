@@ -2,7 +2,7 @@
 
 ## 바꾸는 규칙
 
-- **「Intensity selection triggers = changed LOC · risk area · new vs refactor · auto-generated/trivial. The heavier, the higher. If unsure, one intensity up.」** (§Intensity table)
+- **「The default intensity for the `doc` stage (general documents) is light — do not attach cross-family.」** (§Intensity table — 「If an intensity argument or the project binding raises it, follow that intensity.」)
   - 대신: `doc`-stage reviews and reviews of reference (`docs/reference/**`) · promise-comment work default to light (1 lead reviewer · no Codex). Full only when the user raises it in words.
   - 이유: user decision 2026-12-01 「레퍼런스는 코덱스 리뷰 안받아도됨. 지금 하고 있는 문서 작업도 마찬가지」 (reference does not need a Codex review; the same for the document work now underway).
 

@@ -41,8 +41,8 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - qa measures the working tree — it does not wait for commit · push. Main commits after qa.
 - At start, qa writes the tree it measured as a fingerprint and puts it in the report — the tree id made by adding only the payload's changed-file list onto a copy of the index, plus HEAD (the real index is not touched). Only the list is added, so untracked folders unrelated to the change do not mix in. Paths that exist in neither the working tree nor the index (the old path of a staged rename) are filtered out by `ls-files`:
   ```bash
-  cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx"
-  git ls-files -z -c -o --exclude-standard -- <changed-file list> | GIT_INDEX_FILE="$QA_TMP/fp.idx" xargs -0 -r git add -A -- && T="$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree)" && echo "HEAD=$(git rev-parse HEAD) TREE=$T"
+  ( set -o pipefail; cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx" &&
+  git ls-files -z -c -o --exclude-standard -- <changed-file list> | GIT_INDEX_FILE="$QA_TMP/fp.idx" xargs -0 -r git add -A -- && T="$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree)" && echo "HEAD=$(git rev-parse HEAD) TREE=$T" )
   ```
 - If no `HEAD=` line is printed, the fingerprint failed — put the printed error in the report. Do not discard the error output.
 - After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
@@ -123,7 +123,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - Version = `claude --version` · `codex --version` (uses no tokens).
 - Record file = `$LOCALAPPDATA/engram-qa/lanes.tsv` (per PC · outside the repository). A line = `<lane>` · `<CLI version>` · `<SHA>` tab-separated. `<SHA>` = the base HEAD that run measured — if the working tree had uncommitted changes, append ` +uncommitted` after it. If a lane is PASS, overwrite that lane's line with the one-liner below; if FAIL, leave it as is. Git Bash `grep` does not read `\t` as a tab — do not delete with `grep`:
   ```bash
-  L="$LOCALAPPDATA/engram-qa/lanes.tsv"; N='<lane>'; mkdir -p "$(dirname "$L")"; touch "$L"; { awk -F'\t' -v n="$N" '$1 != n' "$L"; printf '%s\t%s\t%s\n' "$N" '<CLI version>' '<SHA>'; } > "$L.new" && mv "$L.new" "$L"
+  L="$LOCALAPPDATA/engram-qa/lanes.tsv"; N='<lane>'; mkdir -p "$(dirname "$L")"; touch "$L"; { awk -F'\t' -v n="$N" '$1 != n' "$L" && printf '%s\t%s\t%s\n' "$N" '<CLI version>' '<SHA>'; } > "$L.new" && mv "$L.new" "$L"
   ```
 - Write a lane that did not turn on as "n/a — paths unrelated · version same (<version>)".
 - No CLI · not logged in is no-means PARTIAL (skeleton §4) — do not write it as FAIL and do not attach a label.
@@ -252,15 +252,15 @@ Break in the working tree — this project allows the working-tree mutation of f
 ### Isolated copy
 
 ```bash
-git worktree add --detach "$QA_TMP/wt" HEAD
-git -c core.safecrlf=false diff HEAD --binary | git -C "$QA_TMP/wt" apply --allow-empty
-git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt"
+( set -o pipefail; git worktree add --detach "$QA_TMP/wt" HEAD &&
+git -c core.safecrlf=false diff HEAD --binary | git -C "$QA_TMP/wt" apply --allow-empty &&
+git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt" && echo COPY_OK )
 ```
 
 - The copy = HEAD with the working tree's changes (tracked-file diff · non-ignored untracked files) laid on it — qa runs before commit. Call with `--root "$QA_TMP/wt"`, and `--file` is a path relative to the copy.
 - `qa-mutate.json` crosses over as committed at HEAD. If this change edited that file, the script rejects — report as the flow says.
 - `--allow-empty` lets an empty diff through when there are no tracked-file changes (only untracked additions · rerun after commit) — without it, it dies with exit code 128.
-- If `apply` fails otherwise, stop the mutation check and report — do not measure with a copy missing the change.
+- If `COPY_OK` is not printed, stop the mutation check and report — do not measure with a copy missing the change.
 - A ` M` file differing only in line endings does not show in `git diff` and does not cross to the copy — the content is the same. `-c core.safecrlf=false` only silences the LF→CRLF warning printed per such file (errors are still printed).
 - Rust does a cold build in the copy's `target/` — check the disk first ("Temp folder").
 - For the frontend, run `npm ci` first by split run in the copy — the copy has no `node_modules`.
@@ -330,20 +330,20 @@ If it dies with `os error 5`, it differs per piece — do not kill the process h
 ```bash
 DAEMON_EXE='<DAEMON_EXE printed by the build>' powershell -NoProfile -Command "& './scripts/launch-detached.ps1' -Exe \$env:DAEMON_EXE -LogFile '$QA_TMP/daemon.log' -EnvVars 'ENGRAM_DATA_DIR=$QA_TMP/data','RUST_LOG=engram_dashboard_agent=debug,engram_dashboard_daemon=debug'"
 npm run dev
-curl -s -o /dev/null --retry 60 --retry-delay 1 --retry-connrefused --max-time 120 http://localhost:1420
+curl -s -o /dev/null -w 'vite=%{http_code}\n' --retry 60 --retry-delay 1 --retry-connrefused --max-time 120 http://localhost:1420
 CLIENT_EXE='<CLIENT_EXE printed by the build>' powershell -NoProfile -Command "& './scripts/launch-detached.ps1' -Exe \$env:CLIENT_EXE -LogFile '$QA_TMP/app.log' -EnvVars 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223','ENGRAM_DATA_DIR=$QA_TMP/data','WEBVIEW2_USER_DATA_FOLDER=$QA_TMP/webview'"
 curl -s -o /dev/null -w 'cdp=%{http_code}\n' --retry 60 --retry-delay 1 --retry-connrefused --max-time 120 http://127.0.0.1:9223/json/version
-for i in $(seq 30); do node scripts/cdp.mjs eval "!!document.querySelector('[data-slot-id]')" 2>/dev/null | grep -qx true && break; sleep 1; done
+for i in $(seq 30); do node scripts/cdp.mjs eval "!!document.querySelector('[data-slot-id]')" 2>/dev/null | grep -qx true && { echo PAGE_READY; break; }; sleep 1; done
 ```
 
 - Launch `npm run dev` as a harness background task and write down its output file path — do not use `nohup` · `&` · `disown`. The next line waits for 1420.
 - The `npm run dev` · wait-for-1420 lines run only for a debug build and only when 1420 is empty. If this worktree's vite already holds it, use it as is. A release build skips both lines.
-- Write down the last two lines of the launch line, `LOG=` · `PID=` — cleanup uses the PID. `LAUNCH_FAILED` is a live-run FAIL.
+- Write down the last two lines of the launch line, `LOG=` · `PID=` — cleanup uses the PID. `LAUNCH_FAILED` is a live-run FAIL. Without `vite=200` · `cdp=200` · `PAGE_READY`, that part did not come up — do not measure.
 - Environment variables reach the app only through `-EnvVars` (WMI launch, so they are not inherited). Do not change `-Command` to `-File` — several values get crushed into one.
 - App arguments go in `-Args '<arguments>'` (tray-only start = the client with `-Args '--hidden'`). For an exe that hands over and exits (`engram-tray.exe`), add `-NoWait` — it prints `EXIT=<code>` instead of `PID=`; find the app's PID with the third line of "Pre-launch check".
 - The daemon the app launches via WMI does not receive `ENGRAM_DATA_DIR` and uses the default folder — debug = the repository's `.engram-dev` (the real folder · auto-restore agents come back to life), release = `data` beside the exe.
 - For a release build, change `$QA_TMP/data` in the two launch lines to `$QA_TMP/release/data` — it is the same folder even if the app relaunches the daemon.
-- Measure daemon-restart scenes (after 「다시 연결」 (Reconnect)) only with the release build — in debug the new daemon goes to the real folder. Stop the daemon with its `taskkill` line in "GUI cleanup" — no app command stops it (ADR-0451).
+- Measure daemon-restart scenes (after 「다시 연결」 (Reconnect)) only with the release build — in debug the new daemon goes to the real folder. Stop the daemon with its `taskkill` line in "GUI cleanup" — no bus or CLI command stops it; the tray's Stop daemon and Quit are for the user (ADR-0451).
 - Daemon log = `logs/` under the data folder (`$QA_TMP/data` · release `$QA_TMP/release/data`).
 - If you relaunch with the same data folder, the main window is blocked by the 「복원할까요?」 (Restore?) modal — answer with `node scripts/cdp.mjs eval "window.__TAURI__.core.invoke('restore_answer', { accept: true })"` only when it is this qa's data folder and the qa is not measuring restore behavior (modal display · accept · reject). If the qa measures restore behavior, do not answer. Do not answer a modal in another folder — ask the user.
 
@@ -387,7 +387,7 @@ Before deleting, compare the working tree with the start — the start state (`s
 - Files that were staged at start (`M ` → `MM`) are also printed — `git checkout --` reverts to the index, so the staged content remains.
 - Then compare. If `STATUS_SAME` is not printed, put the diff in the report:
   ```bash
-  git status --porcelain | diff "$QA_TMP/status.start" - && echo STATUS_SAME
+  ( set -o pipefail; git status --porcelain | diff "$QA_TMP/status.start" - ) && echo STATUS_SAME
   ```
 
 Then delete:
@@ -400,7 +400,7 @@ bash ~/.claude/references/recycle.sh '<BAT= path printed by the split run>'… t
 git worktree prune; fi
 ```
 
-- The first two lines take out folder links (junction · symlink): `git worktree remove` and `robocopy /MIR` follow a link and delete what it points to. On `STOP`, delete nothing and report the links.
+- The first two lines are the folder-link rule of `~/.claude/references/worker-rules.md`. On `STOP`, delete nothing and report the links.
 
 - Delete with the recycle command — `rm` is blocked by the global PreToolUse hook (only the cache folders inside Engram `target` · `node_modules` · `dist` · `__pycache__` pass). Two places do not use the recycle command — `git worktree remove --force`, which detaches the copy from git, and the `robocopy /MIR` emptying below. A line of `recycled` · `skip (missing)` each means done. If the command is missing or blocked, do not fall back to another command; report the remaining paths.
 - The `BAT=` path is a backslash Windows path — wrap it in single quotes. If not wrapped, bash eats the `\` and it becomes a nonexistent path, which looks as if it became `skip (missing)`.

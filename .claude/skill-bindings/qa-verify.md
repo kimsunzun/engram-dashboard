@@ -43,11 +43,11 @@ This is the local version of backend-job step `Gate: ts-rs bindings are in sync 
 
 ```bash
 B="crates/engram-dashboard-protocol/bindings crates/engram-dashboard-agent/bindings src-tauri/bindings"
-git ls-files -co -- $B | while read -r f; do echo "$(git hash-object "$f") $f"; done > "$QA_TMP/bindings.before"
+git ls-files -co -- $B | while read -r f; do echo "$(git hash-object "$f") $f"; done > "$QA_TMP/bindings.before"; wc -l < "$QA_TMP/bindings.before"
 ```
 
 - Do not add `--exclude-standard` — ignored generated files must also enter the comparison (the same reason CI uses `git add -N -f`).
-- After running the backend job, take the snapshot again into `bindings.after` with the same command; PASS if `diff "$QA_TMP/bindings.before" "$QA_TMP/bindings.after"` is empty.
+- After running the backend job, take the snapshot again into `bindings.after` with the same command; PASS if `diff "$QA_TMP/bindings.before" "$QA_TMP/bindings.after"` is empty and the printed line count is not 0 (0 = nothing was measured).
 - If there is a diff, it is FAIL — regenerated files are output, so do not revert them; report the list.
 - Do not measure with `git add -N` — it changes the user's index.
 
@@ -58,10 +58,10 @@ The license gate reads `node_modules` (CI runs `npm ci` in this job · `skip` be
 - Run `npm ci` by split run only when `npm ls --depth=0` prints missing (`missing`) · mismatched (`invalid`).
 - If this worktree's vite is running, do not run `npm ci` — it dies with `EPERM` because of `esbuild.exe` held by vite, and `node_modules` is left half deleted. Check = `qa.md` "Pre-launch check" fourth line (regardless of port). If it is running, do not kill it; tell the user.
 - If the change touches `package.json` · `package-lock.json` (`git diff --name-only <baseline>`), also run `npm ci` by split run in a separately made copy `$QA_TMP/npm` — if the installed packages are intact, the condition above skips `npm ci` and the mismatch does not show. Do not run `npm ci` in the user's tree for this reason.
-- Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the three lines of `qa.md` "Mutation check" › "Isolated copy", and leave it for `qa.md` "Cleanup" — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
+- Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the block of `qa.md` "Mutation check" › "Isolated copy", and leave it for `qa.md` "Cleanup" — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
 - If `npm ci` dies with `EUSAGE` (`package.json` · `package-lock.json` mismatch), it is FAIL whether in the user's tree or the copy — it is a repository defect where CI also dies at the same place.
 
-Then extract the bash steps of `ci.yml` and run them as they are in a subshell of the current shell (the harness's `rg` is a shell function, so a fresh `bash` does not have it), with the fingerprint index of `qa.md` "Full regression = local" — a gate that lists files through git does not see new untracked files otherwise:
+Then extract the bash steps of `ci.yml` and run each as it is in its own `bash -eo pipefail`, as CI does (`BASH_ENV` passes in the harness's `rg`, which is a shell function), with the fingerprint index of `qa.md` "Full regression = local" — a gate that lists files through git does not see new untracked files otherwise:
 
 ```bash
 PYTHONIOENCODING=utf-8 py -c "
@@ -76,10 +76,12 @@ for s in w['jobs']['gates']['steps']:
     n += 1
     open('%s/gate-%02d.sh' % (sys.argv[1], n), 'w', encoding='utf-8').write('# ' + name + '\n' + s['run'])
 " "$QA_TMP"
-[ -s "$QA_TMP/fp.idx" ] && for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; export GIT_INDEX_FILE="$QA_TMP/fp.idx"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done || echo "FAIL no fp.idx — make the fingerprint first (qa.md)"
+if [ ! -s "$QA_TMP/fp.idx" ]; then echo "FAIL no fp.idx — make the fingerprint first (qa.md)"; else
+declare -f rg > "$QA_TMP/rg.sh"
+for f in "$QA_TMP"/gate-*.sh; do RUNNER_TEMP="$QA_TMP" GIT_INDEX_FILE="$QA_TMP/fp.idx" BASH_ENV="$QA_TMP/rg.sh" bash --noprofile --norc -eo pipefail "$f" > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done; fi
 ```
 
-- Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
+- Do not `source` a step in the current shell — the Bash tool runs its command inside an `&&` list, where bash ignores `set -e`, so a step whose middle command fails prints `rc=0`. Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
 - Tool missing = PARTIAL — PCRE2 of `rg` (`rg --pcre2-version`) · `cargo-about` 0.9.2 · `npm ci` failure caused by the environment (network · no npm · cannot run because the vite above is running).
 - This block executes the `ci.yml` shell of the checkout — run it only in a local checkout you trust.
 

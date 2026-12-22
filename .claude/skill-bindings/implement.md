@@ -62,7 +62,7 @@ Sections:
 
 The checks implement flow §2 asks the binding to name:
 
-- The gates-job block of `qa-verify.md`, after the `$QA_TMP` and `fp.idx` lines of `qa.md` ("Temp folder" · "Full regression = local"). It includes `cargo fmt --check`. The license step counts only when `Cargo.lock` · `package-lock.json` changed.
+- The gates-job block of `qa-verify.md`, after the `$QA_TMP` and `fp.idx` lines of `qa.md` ("Temp folder" · "Full regression = local"). It includes `cargo fmt --check`. The license step counts only when `Cargo.lock` · `package-lock.json` changed. When the results are written up, delete your `$QA_TMP` with the recycle command.
 - If a test gained, lost or moved an OS `cfg` or `std::os` use, update the file lists of platform gates 4 · 6 in `ci.yml` in the same change — a failing gate prints the difference. Production OS code goes into `platform` instead.
 - If a changed file contains `ts(export`, that crate's tests ("Per-module commands") — the `bindings/*.ts` they regenerate go into the same change.
 
