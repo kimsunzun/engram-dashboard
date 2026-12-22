@@ -5,7 +5,8 @@ import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from
 import '../../commands/slotCommands'
 import '../../commands/tabCommands'
 import { run, runAsHuman } from '../../commands/registry'
-import { useViewStore } from '../../store/viewStore'
+import { askedLeave, register as registerPanel } from '../../slots/settings/leaveCheck'
+import { useViewStore, type CachedView } from '../../store/viewStore'
 import { beforeClosing, closeAsking, resetDraftQuestionForTest, tabCanvas } from './draftClose'
 import DraftQuestionHost from './DraftQuestionHost'
 import { sendDraftMap, useUnsavedTabs } from './draftViews'
@@ -360,6 +361,93 @@ describe('the close gestures', () => {
     await runAsHuman('window.close', { window: 'main' })
     expect(dialog()).toBeNull()
     expect(controlWindow).toHaveBeenCalledWith('main', 'close', false, 'user')
+  })
+
+  /** A settings panel with unsaved edits in slot `ps1` of tab `v1`, the only tab of the pop-out `slot-popup-1` as the store knows it. */
+  function settingsPanelInPopout(): () => void {
+    useViewStore.setState({
+      windows: {
+        'slot-popup-1': { windowId: 'w-1', number: 2, tabs: [{ id: 'v1', name: 'v1', named: true }], active: 'v1', version: 1 },
+      },
+      layouts: { v1: { layout: { type: 'slot', id: 'ps1', content: { type: 'empty' } } } as unknown as CachedView },
+    })
+    const unregister = registerPanel('ps1', {
+      hasPendingEdits: () => true,
+      patch: () => ({ port: '1' }),
+      inFlight: () => [],
+      save: async () => ({ outcome: 'ok' }),
+    })
+    return () => {
+      askedLeave()?.settle(false)
+      unregister()
+      useViewStore.setState({ windows: {}, layouts: {} })
+    }
+  }
+
+  // ADR-0512 · ADR-0338 decision 10: the leave seam hands the command the window_id in place of the label.
+  it("a person's ✕ of a pop-out the store knows asks about the unsaved settings, then the dirty draft, one at a time; [Cancel] in either keeps the window", async () => {
+    render(<DraftQuestionHost />)
+    const controlWindow = vi.fn(async () => ({ close: null }))
+    useViewStore.setState({ controlWindow } as never)
+    const a = await view(P)
+    await edit(a.binding)
+    const done = settingsPanelInPopout()
+    window.location.hash = '#/popup?window=slot-popup-1'
+    try {
+      const press = () => runAsHuman('window.close', { window: 'slot-popup-1' }) as Promise<unknown>
+      const first = press()
+      await waitFor(() => expect(askedLeave()).not.toBeNull())
+      expect(dialog()).toBeNull()
+      act(() => askedLeave()!.settle(false))
+      await first
+      expect(dialog()).toBeNull()
+
+      const second = press()
+      await waitFor(() => expect(askedLeave()).not.toBeNull())
+      act(() => askedLeave()!.settle(true))
+      await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
+      expect(askedLeave()).toBeNull()
+      fireEvent.click(screen.getByTestId('draft-close-cancel'))
+      await second
+      expect(controlWindow).not.toHaveBeenCalled()
+
+      const third = press()
+      await waitFor(() => expect(askedLeave()).not.toBeNull())
+      act(() => askedLeave()!.settle(true))
+      await waitFor(() => expect(dialog()).not.toBeNull())
+      fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      await third
+      expect(controlWindow).toHaveBeenCalledWith('w-1', 'close', false, 'user')
+    } finally {
+      window.location.hash = ''
+      done()
+    }
+  })
+
+  it("a person's tab.close asks about the unsaved settings, then the dirty draft that tab shows; the LLM's tab.close asks nothing", async () => {
+    render(<DraftQuestionHost />)
+    const closeTab = vi.fn(async () => {})
+    useViewStore.setState({ closeTab } as never)
+    const a = await view(P)
+    await edit(a.binding)
+    wrap(a.element, { 'data-testid': 'tab-canvas', 'data-view-id': 'v1' })
+    const done = settingsPanelInPopout()
+    try {
+      const human = runAsHuman('tab.close', { window: 'main', view: 'v1' }) as Promise<unknown>
+      await waitFor(() => expect(askedLeave()).not.toBeNull())
+      expect(dialog()).toBeNull()
+      act(() => askedLeave()!.settle(true))
+      await waitFor(() => expect(dialog()).not.toBeNull())
+      fireEvent.click(screen.getByTestId('draft-close-cancel'))
+      await human
+      expect(closeTab).not.toHaveBeenCalled()
+      await run('tab.close', { window: 'main', view: 'v1' })
+      expect(closeTab).toHaveBeenCalledWith('main', 'v1')
+      expect(dialog()).toBeNull()
+      expect(askedLeave()).toBeNull()
+    } finally {
+      done()
+    }
   })
 
   // The tab ✕ itself goes through WindowLayout's click wiring (WindowLayout.test).

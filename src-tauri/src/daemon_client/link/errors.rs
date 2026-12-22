@@ -13,6 +13,7 @@ pub(crate) const UNSENT_ON_DISCONNECT: &str =
     "daemon disconnected — command not sent (safe to resend)";
 
 /// The message of a command that got no answer because of a disconnect — the only axis telling it from [`UNSENT_ON_DISCONNECT`] is "did it go out on the wire", which is exactly retry safety (for one that went out there is no way to know whether the daemon executed it).
+/// ★The frontend matches this text★ (`SHELL_SENT_OUTCOME_UNKNOWN` in `src/api/tauriTransport.ts`, pinned by `tauriTransport.test.ts`) to read it as outcome unknown — change both together.
 pub(crate) const SENT_OUTCOME_UNKNOWN: &str =
     "daemon disconnected — command sent, no reply received (outcome unknown; do not blindly retry side-effecting commands)";
 

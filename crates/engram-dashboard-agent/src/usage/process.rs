@@ -999,7 +999,7 @@ mod tests {
 
     /// The root of the test below (this test binary re-executed) — a no-op unless [`SLOW_EXIT_READY`] is set. It launches
     ///   [`slow_exit_helper`] as its own child, so the helper is a grandchild without a shell in between: `cmd /c` would split a test
-    ///   binary path that contains spaces.
+    ///   binary path that contains spaces. The helper shares this root's stderr and runs `--nocapture`, so its panic reaches it.
     #[cfg(windows)]
     #[test]
     #[ignore = "test child process role — launched by drop_waits_for_a_slow_exiting_grandchild"]
@@ -1014,10 +1014,10 @@ mod tests {
                 "--exact",
                 "usage::process::tests::slow_exit_helper",
                 "--test-threads=1",
+                "--nocapture",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .spawn()
             .expect("launch the slow-exiting helper");
         thread::sleep(Duration::from_secs(60));
@@ -1045,12 +1045,13 @@ mod tests {
     /// ADR-0454: drop returns only after a slow-to-exit grandchild has exited, not when the root has and the group's count reads 0.
     ///   Margin: the helper exits ~0.1 s after the kill (measured), well within [`KILL_WAIT`] (2 s) — past it drop would return
     ///   with the warning and this test would fail. The pass direction is deterministic; the count-only check failed this with high
-    ///   probability, not with certainty.
+    ///   probability, not with certainty. The root and the helper run `--nocapture` into the probe's stderr, so a failed launch shows
+    ///   its cause in the ready timeout's message (the probe's stderr tail).
     #[cfg(windows)]
     #[test]
     fn drop_waits_for_a_slow_exiting_grandchild() {
         use engram_dashboard_platform::process::{process_creation_time, ProcessIdentity};
-        use engram_dashboard_platform::testing::{wait_until, HeldProcess};
+        use engram_dashboard_platform::testing::HeldProcess;
 
         let root = TempRoot::new("probe-slow-exit");
         let ready = root.path().join("ready");
@@ -1062,6 +1063,7 @@ mod tests {
                 "--exact",
                 "usage::process::tests::slow_exit_parent",
                 "--test-threads=1",
+                "--nocapture",
             ]
             .map(str::to_owned)
             .to_vec(),
@@ -1073,9 +1075,21 @@ mod tests {
             env_remove: Vec::new(),
         };
         let child = OsProbeChild::spawn(&cmd, far()).expect("start");
-        let helper: u32 = wait_until("the helper's ready file", || {
-            std::fs::read_to_string(&ready).ok()?.trim().parse().ok()
-        });
+        let until = Instant::now() + Duration::from_secs(10);
+        let helper: u32 = loop {
+            let pid = std::fs::read_to_string(&ready)
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            if let Some(pid) = pid {
+                break pid;
+            }
+            assert!(
+                Instant::now() < until,
+                "no ready file from the helper within 10 s — the root's stderr tail: {:?}",
+                child.stderr_tail()
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
         let start = process_creation_time(helper).expect("the helper's start time");
         let held = HeldProcess::pin(ProcessIdentity {
             pid: helper,

@@ -1,24 +1,31 @@
-// The PC connection tab's dialog parts: the plain button and the labelled field of the add and edit dialogs. Their confirms (a new ID
-//   key, removing a PC) are the shared `components/ui/ConfirmDialog.tsx`.
+// The PC connection tab's dialog parts: the plain button and the labelled field of the add and edit dialogs; the leave prompt
+//   (`../LeavePrompt.tsx`) uses the button too. The tab's confirms (a new ID key, removing a PC) are the shared
+//   `components/ui/ConfirmDialog.tsx`.
 
-import { type ReactNode, type Ref } from 'react'
+import { useContext, type ReactNode, type Ref } from 'react'
 
-import { muted } from './peerUi'
+import { HOLD_MS, MoveClockContext, muted } from './peerUi'
 
-/** The plain button of the add and edit dialogs (Close, Cancel). */
+/**
+ * The plain button of a dialog — the dismiss button (Close, Cancel). `guarded` = a press within
+ * [`HOLD_MS`] of the last move ([`MoveClock`]) is refused, as [`Btn`]'s.
+ */
 export function PlainButton({
   onClick,
   children,
   off,
+  guarded,
   testId,
   buttonRef,
 }: {
   onClick: () => void
   children: ReactNode
   off?: boolean
+  guarded?: boolean
   testId?: string
   buttonRef?: Ref<HTMLButtonElement>
 }) {
+  const clock = useContext(MoveClockContext)
   return (
     <button
       ref={buttonRef}
@@ -26,7 +33,9 @@ export function PlainButton({
       aria-disabled={off || undefined}
       data-testid={testId}
       onClick={() => {
-        if (!off) onClick()
+        if (off) return
+        if (guarded && performance.now() - clock.last < HOLD_MS) return
+        onClick()
       }}
       style={{
         background: 'var(--bg)',

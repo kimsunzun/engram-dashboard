@@ -1,5 +1,5 @@
 // ADR-0493: the shared confirmation dialog — the default button and its keys, Esc and the backdrop, the third button, the danger look,
-//   the move hold, "Do not ask me again" over the real settings client (only the Tauri IPC is fake), and `useConfirm`'s skip.
+//   the move hold, the wait of a confirmed act and its notice (`waiting` · `notice`), "Do not ask me again" over the real settings client (only the Tauri IPC is fake), and `useConfirm`'s skip.
 // The settings client is one module instance for the file, so each push carries a higher `rev`.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -35,6 +35,7 @@ vi.mock('../../api/settingsClient', async importOriginal => {
 import { settingsClient } from '../../api/settingsClient'
 import { t } from '../../i18n'
 import { ConfirmDialog, useConfirm, type ConfirmAnswer, type ConfirmOptions } from './ConfirmDialog'
+import { SHOW_AFTER_MS, useDaemonWait } from './daemonWait'
 import { MODAL_GUARD_MS } from './Modal'
 
 let rev = 0
@@ -140,15 +141,16 @@ describe('the default button and the keys', () => {
     expect(answered).toHaveBeenCalledWith('confirm')
   })
 
-  it('Esc and a primary press on the backdrop answer cancel', () => {
-    render(<Host defaultAnswer="confirm" />)
-    fireEvent.keyDown(screen.getByTestId('c-confirm'), { key: 'Escape' })
-    expect(answered).toHaveBeenLastCalledWith('cancel')
-    cleanup()
+  // ADR-0518
+  it('Esc answers cancel; a press on the backdrop answers nothing and the dialog stays', () => {
     render(<Host defaultAnswer="confirm" />)
     fireEvent.mouseDown(screen.getByTestId('c-overlay'), { button: 0 })
-    expect(answered).toHaveBeenLastCalledWith('cancel')
-    expect(answered).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByTestId('c-overlay'))
+    expect(answered).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    fireEvent.keyDown(screen.getByTestId('c-confirm'), { key: 'Escape' })
+    expect(answered.mock.calls).toEqual([['cancel']])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('is an alertdialog named by its title and described by its body, on the modal stack with shortcuts paused', () => {
@@ -223,6 +225,68 @@ describe('the move hold', () => {
     expect(isOff(screen.getByTestId('c-confirm'))).toBe(true)
     fireEvent.click(screen.getByTestId('c-confirm'))
     expect(answered).not.toHaveBeenCalled()
+  })
+})
+
+describe('the wait of the confirmed act', () => {
+  let settle!: () => void
+  /** A host that keeps the dialog open while the confirmed act waits, as the PC connection tab does. */
+  function Waiter() {
+    const wait = useDaemonWait()
+    const [done, setDone] = useState(false)
+    return (
+      <ConfirmDialog
+        testId="c"
+        title="Remove it?"
+        confirmLabel="Remove"
+        notice={done ? <p role="status">It was refused.</p> : undefined}
+        waiting={{ wait, busyLabel: 'Removing…' }}
+        onAnswer={answer => {
+          answered(answer)
+          if (answer !== 'confirm') return
+          void wait.run(() => new Promise<void>(resolve => (settle = resolve))).then(() => setDone(true))
+        }}
+      />
+    )
+  }
+
+  it('the confirm button is off at once and says the busy label after 1 s; Cancel says Close; then both are back with the notice', async () => {
+    render(<Waiter />)
+    const confirm = screen.getByTestId('c-confirm')
+    const cancel = screen.getByTestId('c-cancel')
+    expect(cancel.textContent).toBe(t('confirm.cancel'))
+    fireEvent.click(confirm)
+    expect(isOff(confirm)).toBe(true)
+    expect(isOff(cancel)).toBe(false)
+    expect(cancel.textContent).toBe(t('confirm.close'))
+    fireEvent.click(confirm)
+    expect(answered.mock.calls).toEqual([['confirm']])
+    await advance(SHOW_AFTER_MS - 1)
+    expect(confirm.textContent).toBe('Remove')
+    await advance(1)
+    expect(confirm.textContent).toBe('Removing…')
+    expect(screen.queryByRole('status')).toBeNull()
+    await act(async () => settle())
+    expect(screen.getByRole('status').textContent).toBe('It was refused.')
+    expect(isOff(confirm)).toBe(false)
+    expect(confirm.textContent).toBe('Remove')
+    expect(cancel.textContent).toBe(t('confirm.cancel'))
+  })
+
+  it('while it waits Esc, the backdrop and Enter anywhere but on Close answer nothing; Close answers cancel', () => {
+    render(<Waiter />)
+    const confirm = screen.getByTestId('c-confirm')
+    fireEvent.click(confirm)
+    answered.mockClear()
+    const dialog = screen.getByRole('alertdialog')
+    fireEvent.keyDown(screen.getByTestId('c-cancel'), { key: 'Escape' })
+    fireEvent.keyDown(confirm, { key: 'Enter' })
+    fireEvent.keyDown(dialog, { key: 'Enter' })
+    fireEvent.mouseDown(screen.getByTestId('c-overlay'), { button: 0 })
+    expect(answered).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByTestId('c-cancel'), { key: 'Enter' })
+    fireEvent.click(screen.getByTestId('c-cancel'))
+    expect(answered.mock.calls).toEqual([['cancel'], ['cancel']])
   })
 })
 

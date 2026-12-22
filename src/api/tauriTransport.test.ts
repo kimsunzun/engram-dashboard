@@ -12,6 +12,8 @@ const h = vi.hoisted(() => {
     subscribeOutputCalls: 0,
     forwardReply: null as unknown,
     forwardShouldReject: false,
+    // The shell's rejection value for forward_daemon_command (a Rust `Err(String)` arrives as the bare string); `undefined` = none.
+    forwardRejection: undefined as unknown,
     // ★Imitate a Rust emit★: Rust emitting connected right before the daemon_connect/daemon_ensure invoke resolves. Default true; false = only the invoke resolves with no emit (state stays down = single source of truth).
     emitConnectedOnConnect: true,
     // Makes the daemon_connect invoke wait forever (close generation guard test); holds the resolve function.
@@ -97,6 +99,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
   }
   if (cmd === 'forward_daemon_command') {
     if (h.state.forwardShouldReject) throw new Error('connection lost')
+    if (h.state.forwardRejection !== undefined) throw h.state.forwardRejection
     return h.state.forwardReply
   }
   if (cmd === 'get_usage_snapshot') return h.state.usageSnapshotReply
@@ -119,8 +122,11 @@ vi.mock('@tauri-apps/api/window', () => ({
 }))
 
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import linkErrorsSource from '../../src-tauri/src/daemon_client/link/errors.rs?raw'
+import daemonClientSource from '../../src-tauri/src/daemon_client/mod.rs?raw'
+import { OutcomeUnknownError } from './agentClient'
 import { ProtocolClient } from './protocolClient'
-import { TauriTransport } from './tauriTransport'
+import { SHELL_SENT_OUTCOME_UNKNOWN, TauriTransport } from './tauriTransport'
 import type { InboundMessage } from './transport'
 
 const AGENT = '12345678-9abc-def0-1234-56789abcdef0'
@@ -179,6 +185,7 @@ beforeEach(() => {
   h.state.subscribeOutputCalls = 0
   h.state.forwardReply = null
   h.state.forwardShouldReject = false
+  h.state.forwardRejection = undefined
   h.state.emitConnectedOnConnect = true
   h.state.connectGate = null
   h.state.connectionStateReply = status('down')
@@ -552,7 +559,40 @@ describe('TauriTransport reply plane (③-a, HIGH-2)', () => {
     const r = t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } })
     await expect(r as Promise<void>).rejects.toThrow('connection lost')
   })
+
+  it('send → the shell\'s sent-without-reply rejection becomes OutcomeUnknownError with the same text', async () => {
+    const t = new TauriTransport()
+    await t.start()
+    h.state.forwardRejection = SHELL_SENT_OUTCOME_UNKNOWN
+    const r = t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } }) as Promise<void>
+    await expect(r).rejects.toBeInstanceOf(OutcomeUnknownError)
+    await expect(r).rejects.toThrow(SHELL_SENT_OUTCOME_UNKNOWN)
+    // Screens show String(e) — it stays the bare text the shell sent.
+    expect(String(await r.catch((e: unknown) => e))).toBe(SHELL_SENT_OUTCOME_UNKNOWN)
+  })
+
+  it.each([
+    ['not sent on disconnect', 'UNSENT_ON_DISCONNECT'],
+    ['not connected', 'NOT_CONNECTED'],
+  ])('send → the shell\'s %s rejection stays as it came (nothing was sent)', async (_label, constName) => {
+    const text = rustStr(constName)
+    const t = new TauriTransport()
+    await t.start()
+    h.state.forwardRejection = text
+    await expect(t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } }) as Promise<void>).rejects.toBe(text)
+  })
+
+  it('SHELL_SENT_OUTCOME_UNKNOWN is byte-identical to the shell\'s SENT_OUTCOME_UNKNOWN', () => {
+    expect(rustStr('SENT_OUTCOME_UNKNOWN')).toBe(SHELL_SENT_OUTCOME_UNKNOWN)
+  })
 })
+
+/** A `&str` constant's text as declared in the shell's link error texts or the daemon client module (one-line string, no escapes). */
+function rustStr(name: string): string {
+  const m = new RegExp(`const ${name}: &str =\\s*"([^"]*)";`).exec(linkErrorsSource + daemonClientSource)
+  if (!m) throw new Error(`${name} not found in the shell source`)
+  return m[1]
+}
 
 describe('TauriTransport output plane (③-b, HIGH-1)', () => {
   it('output Channel.onmessage (raw frame) → decodeOutputFrame → output InboundMessage', async () => {

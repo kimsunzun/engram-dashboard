@@ -414,12 +414,63 @@ impl Live {
         );
     }
 
+    /// A [`Reap`] for the started agent `id` — taken right after the start, before the scene's first assert.
+    fn reap_on_drop(&self, id: AgentId) -> Reap<'_> {
+        Reap {
+            live: self,
+            id,
+            done: false,
+        }
+    }
+
     async fn end(self) {
         let manager = self.manager.clone();
         tokio::task::spawn_blocking(move || manager.shutdown_all())
             .await
             .expect("shutdown_all");
         self.mcp.shutdown().await;
+    }
+}
+
+/// Kills and reaps one started agent: through [`Reap::now`] at the scene's own reap, or on drop when the scene (or that reap)
+/// panicked first — otherwise the child would keep running into the next scene and hold the scene root.
+struct Reap<'a> {
+    live: &'a Live,
+    id: AgentId,
+    done: bool,
+}
+
+impl Reap<'_> {
+    /// The scene's own reap, asserted ([`Live::kill_and_reap`]). Marked done only once it succeeded, so a failed reap still
+    /// gets the drop's fallback.
+    fn now(mut self) {
+        self.live.kill_and_reap(self.id);
+        self.done = true;
+    }
+}
+
+impl Drop for Reap<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        // The scene is unwinding: a panic here would abort the test process, so failures are printed instead.
+        if let Err(e) = self.live.manager.kill_agent(self.id) {
+            eprintln!("reap on drop: kill_agent {} failed: {e:?}", self.id);
+        }
+        if !wait_until(Duration::from_secs(20), || {
+            !self
+                .live
+                .manager
+                .list_agents()
+                .iter()
+                .any(|a| a.id == self.id)
+        }) {
+            eprintln!(
+                "reap on drop: the killed session {} was not reaped",
+                self.id
+            );
+        }
     }
 }
 
@@ -665,6 +716,7 @@ async fn claude_l4_folder_entries_and_a_library_skill_load() {
     }];
     let id = profile.id;
     let (info, events) = live.start(&profile);
+    let reap = live.reap_on_drop(id);
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     #[cfg(windows)]
     {
@@ -680,7 +732,7 @@ async fn claude_l4_folder_entries_and_a_library_skill_load() {
     );
     let answer = events.text_after(from);
     println!("L4 answer: {answer}");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     assert!(answer.contains(&memory_marker), "L4: CLAUDE.md: {answer}");
@@ -766,6 +818,7 @@ async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
     }];
     let id = profile.id;
     let (info, notices, events) = live.start_reporting(&profile);
+    let reap = live.reap_on_drop(id);
     assert_skip_notices(&notices, &gone, &absent, "L5");
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     let instructions =
@@ -796,13 +849,14 @@ async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
     );
     let answer = events.text_after(from);
     println!("L5 answer: {answer}");
-    live.kill_and_reap(id);
+    reap.now();
 
     let (info, notices, _events) = live.restart_reporting(id);
+    let reap = live.reap_on_drop(id);
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     let again =
         std::fs::read_to_string(vol.join("instructions.md")).expect("L5 again: instructions.md");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     assert!(
@@ -878,6 +932,7 @@ async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
     }];
     let id = profile.id;
     let (info, notices, events) = live.start_reporting(&profile);
+    let reap = live.reap_on_drop(id);
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     assert_skill_linked_from(&vol, &b, &skill, &notices, "L6");
     #[cfg(windows)]
@@ -893,7 +948,7 @@ async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
     );
     let answer = events.text_after(from);
     println!("L6 answer: {answer}");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     assert!(
@@ -1091,6 +1146,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
         }];
         let id = profile.id;
         let (info, notices, events) = live.start_reporting(&profile);
+        let reap = live.reap_on_drop(id);
         assert_skip_notices(&notices, &gone, &absent, scene);
         let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
         let instructions = std::fs::read_to_string(vol.join("instructions.md"))
@@ -1108,7 +1164,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
             let line = command_line_holding(
                 &dunce::canonicalize(&work).expect("canonicalize the working folder"),
             );
-            live.kill_and_reap(id);
+            reap.now();
             assert!(ready, "{scene}: the TUI did not come up (no OSC 7501 idle)");
             #[cfg(windows)]
             {
@@ -1128,7 +1184,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
                 .and_then(|p| p.backend_session_id)
                 .expect("L5 JSON: the codex thread id was not recorded");
             println!("L5 JSON created codex thread {thread} in ~/.codex — removing it is the user's call");
-            live.kill_and_reap(id);
+            reap.now();
             let developer = rollout_developer_texts(&thread.to_string());
             assert!(
                 developer
@@ -1171,6 +1227,7 @@ async fn codex_l6_a_preset_in_one_mount_reaches_codex_with_a_skill_from_another(
     }];
     let id = profile.id;
     let (info, notices, events) = live.start_reporting(&profile);
+    let reap = live.reap_on_drop(id);
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     assert_skill_linked_from(&vol, &b, &skill, &notices, "L6 codex");
     let from = live.one_turn(
@@ -1185,7 +1242,7 @@ async fn codex_l6_a_preset_in_one_mount_reaches_codex_with_a_skill_from_another(
         .and_then(|p| p.backend_session_id)
         .expect("L6 codex: the codex thread id was not recorded");
     println!("L6 codex created codex thread {thread} in ~/.codex — removing it is the user's call");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     let developer = rollout_developer_texts(&thread.to_string());

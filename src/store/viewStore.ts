@@ -341,6 +341,12 @@ export function selectView(state: ViewState, viewId: string | null): CachedView 
   return viewId ? (state.layouts[viewId] ?? null) : null
 }
 
+/** The slot ids of tab `viewId` as this webview holds its layout — none before the layout arrives (then none of its slots is drawn here). */
+export function tabSlotIds(viewId: string): string[] {
+  const cached = useViewStore.getState().layouts[viewId]
+  return cached === undefined ? [] : slotIds(cached.layout)
+}
+
 // ── deciding which window this webview is (§3-3/§3-4, G7) ────────────────────────────────────────────────
 /**
  * Decides this webview window's label from the URL hash: for the popup route (`#/popup?window=<label>`) that label, for any other hash `"main"`.

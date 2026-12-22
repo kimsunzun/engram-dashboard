@@ -14,7 +14,9 @@ import { CommandFailure, run, runAsHuman } from './registry'
 import { LaunchRefusedError } from '../api/agentClient'
 import { useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
 import { useViewStore } from '../store/viewStore'
-import type { WindowTabsPayload } from '../store/viewStore'
+import type { CachedView, WindowTabsPayload } from '../store/viewStore'
+import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
+import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from '../slots/settings/settingsTabs'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
 
 const POPUP = 'slot-popup-0a1b2c3d-1'
@@ -681,5 +683,106 @@ describe('agent.spawnInto — the spawn_into answer and refusal', () => {
     expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a2'])
     expect(busCommand).not.toHaveBeenCalled()
     info.mockRestore()
+  })
+})
+
+// ADR-0512: a person's tab close, pop-out close and settings switch are in-page leaves — asked about through `runAsHuman` with the targets
+//   resolved before the prompt; agents (`run`) never ask.
+describe('the in-page leave seam (person)', () => {
+  const dirty: Registration = {
+    hasPendingEdits: () => true,
+    patch: () => ({ port: '1' }),
+    inFlight: () => [],
+    save: async () => ({ outcome: 'ok' }),
+  }
+  const cached = (slotId: string, content: Record<string, unknown> = { type: 'empty' }) =>
+    ({ layout: { type: 'slot', id: slotId, content } }) as unknown as CachedView
+  const tabsOf = (ids: string[]) => ids.map(id => ({ id, name: id, named: true }))
+  let unregister: () => void = () => {}
+  beforeEach(() => {
+    unregister = registerPanel('s1', dirty)
+  })
+  afterEach(() => {
+    askedLeave()?.settle(false)
+    unregister()
+    __resetSettingsTabsForTest()
+    useViewStore.setState({ layouts: {} })
+  })
+
+  it('tab.close (view omitted): asks about the active tab resolved before the prompt and closes that tab even if another became active', async () => {
+    shellWith(payload(POPUP, POPUP_ID, 2, ['v1', 'v2'], 'v1'))
+    useViewStore.setState({ layouts: { v1: cached('s1'), v2: cached('s2') } })
+    const result = runAsHuman('tab.close', { window: POPUP }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    shellWith(payload(POPUP, POPUP_ID, 2, ['v1', 'v2'], 'v2'))
+    askedLeave()!.settle(true)
+    await result
+    expect(closeTabSpy).toHaveBeenCalledWith(POPUP, 'v1')
+  })
+
+  it('tab.close cancelled closes nothing', async () => {
+    useViewStore.setState({ layouts: { v1: cached('s1') } })
+    const result = runAsHuman('tab.close', { view: 'v1' }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    askedLeave()!.settle(false)
+    await expect(result).resolves.toBeUndefined()
+    expect(closeTabSpy).not.toHaveBeenCalled()
+  })
+
+  it('window.close of a pop-out: asks about every slot of its tabs, then closes that window by its window_id', async () => {
+    useViewStore.setState({
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: tabsOf(['v1', 'v2']), active: 'v1', version: 1 } },
+      layouts: { v1: cached('s0'), v2: cached('s1') },
+    })
+    // A panel in the other tab (not the active one) is asked about too.
+    const unregisterOther = registerPanel('s0', dirty)
+    const result = runAsHuman('window.close', { window: POPUP }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId).sort()).toEqual(['s0', 's1']))
+    unregisterOther()
+    expect(controlWindowSpy).not.toHaveBeenCalled()
+    askedLeave()!.settle(true)
+    await result
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false, 'user')
+  })
+
+  it("main's close (hide all) and the automatic if_empty close never ask", async () => {
+    useViewStore.setState({
+      windows: {
+        main: { windowId: 'main', number: 1, tabs: tabsOf(['v1']), active: 'v1', version: 1 },
+        [POPUP]: { windowId: POPUP_ID, number: 2, tabs: tabsOf(['v2']), active: 'v2', version: 1 },
+      },
+      layouts: { v1: cached('s1'), v2: cached('s1') },
+    })
+    await runAsHuman('window.close', { window: 'main' })
+    await runAsHuman('window.close', { window: POPUP_ID, if_empty: true })
+    expect(askedLeave()).toBeNull()
+    expect(controlWindowSpy.mock.calls).toEqual([
+      ['main', 'close', false, 'user'],
+      [POPUP_ID, 'close', true, 'user'],
+    ])
+  })
+
+  it('layout.setSlotContent: a settings slot switched to another panel asks; the same shown panel again does not; an agent never asks', async () => {
+    const panel = (id: string, order: number) => ({ id, title: () => id, order, panel: () => null }) as unknown as OpenableSettingsTab
+    registerSettingsTab(panel('pc_connection', 1))
+    registerSettingsTab(panel('other', 2))
+    const setSlotContent = vi.fn(async () => undefined)
+    useViewStore.setState({ layouts: { v1: cached('s1', { type: 'settings', tab: 'pc_connection' }) }, setSlotContent })
+    const to = (content: Record<string, unknown>) => ({ viewId: 'v1', slotId: 's1', content })
+
+    await runAsHuman('layout.setSlotContent', to({ type: 'settings', tab: 'pc_connection' }))
+    expect(askedLeave()).toBeNull()
+    expect(setSlotContent).toHaveBeenCalledTimes(1)
+
+    await run('layout.setSlotContent', to({ type: 'empty' }))
+    expect(askedLeave()).toBeNull()
+    expect(setSlotContent).toHaveBeenCalledTimes(2)
+
+    const result = runAsHuman('layout.setSlotContent', to({ type: 'settings', tab: 'other' })) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    expect(setSlotContent).toHaveBeenCalledTimes(2)
+    askedLeave()!.settle(true)
+    await result
+    expect(setSlotContent).toHaveBeenLastCalledWith('v1', 's1', { type: 'settings', tab: 'other' })
   })
 })

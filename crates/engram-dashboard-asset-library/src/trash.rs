@@ -1798,10 +1798,12 @@ fn judge_in_files(
             EntryKind::File | EntryKind::Link => Judged::Remove(found.path.clone()),
         };
     }
-    match store.check_names(&mount.folder, &row_path(id, &path)) {
+    let judged = match store.check_names(&mount.folder, &row_path(id, &path)) {
         Ok(NameWalk::Present(_)) => remaining(
             LIBRARY_READ_FAILED,
-            json!({ "why": "the bundle's record cannot be read, and this is none of its files" }),
+            json!({
+                "why": "the bundle's record is missing or cannot be read, and this is none of its files"
+            }),
         ),
         Ok(NameWalk::Link(_)) => remaining(PATH_THROUGH_LINK, json!({})),
         Ok(NameWalk::Missing(_) | NameWalk::NotAFolder(_)) => match mount_gone(store, mount) {
@@ -1809,7 +1811,17 @@ fn judge_in_files(
             None => Judged::Answered(not_found(row)),
         },
         Err(e) => remaining(LIBRARY_READ_FAILED, json!({ "why": e.to_string() })),
+    };
+    if let Judged::Answered(Emptied::Remaining(why)) = &judged {
+        tracing::debug!(
+            mount = mount.name.as_str(),
+            bundle = id.as_str(),
+            path = %escape_controls(&row.path),
+            code = why.code.as_str(),
+            "library trash: row remaining; bundle record missing or unreadable"
+        );
     }
+    judged
 }
 
 /// Why the mount folder of `mount` reads as gone or unusable — a pulled volume after its bounded stat — as
@@ -1946,8 +1958,7 @@ fn is_git_folder(path: &Path) -> bool {
 }
 
 /// Replaces `file` with `bytes`: a fresh base temp name beside it made create-new (a taken name — a file or a link
-/// planted there — draws another, never opened), filled and synced, then renamed over `file`. Not base
-/// `write_atomic`, whose temp open follows a link already at the temp name.
+/// planted there — draws another, never opened), filled and synced, then renamed over `file`.
 fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut made = None;
     for _ in 0..DRAWS {

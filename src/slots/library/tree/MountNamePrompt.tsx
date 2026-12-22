@@ -62,7 +62,6 @@ export function MountNamePrompt({ testId, title, folder, initialName, confirmLab
       maxWidth={420}
       fill
       initialFocus={field}
-      onBackdrop={busy ? undefined : onClose}
       onEscape={busy ? undefined : onClose}
     >
       <form

@@ -2,6 +2,8 @@
 // Consumers (human clicks · global keydown · window.__engramCmd) all go through the single run(id, args, context?) (§5).
 // ★Stay DOM-free★: a pure Map, unit-tested headless (vitest); DOM/Tauri dependence lives in adapters (*Commands.ts) and the keybinding listener.
 
+import { confirmLeave } from '../slots/settings/leaveCheck'
+
 /** Each handler destructures only the keys it needs (no variadic arguments, ADR-0055). */
 export type CommandArgs = Record<string, unknown>
 
@@ -71,6 +73,14 @@ export interface CommandHelp {
   agentArgs?: string[]
 }
 
+/** What a person's call of a command removes from the page ([`Command.leaves`]). */
+export interface LeaveTarget {
+  /** The slots whose panels the call removes. */
+  slots: string[]
+  /** The call's arguments with every target the command would resolve when it runs made explicit. */
+  args: CommandArgs
+}
+
 export interface Command {
   /** Globally unique id (e.g. 'tab.next'). Consumers direct execution by this id alone. */
   id: string
@@ -98,6 +108,12 @@ export interface Command {
   humanOnly?: string
   /** Exposure/executability condition (a later when-context is outside the skeleton, ADR-0055). */
   when?: () => boolean
+  /**
+   * ADR-0512: the slots a person's call would remove from the page — [`runAsHuman`] asks the in-page leave seam (`confirmLeave`) about
+   * them first and then runs the command with the `args` resolved here, so the prompt cannot change the target. `null` = this call
+   * removes none. Only [`runAsHuman`] reads it; [`run`] (agents, the bus) never asks.
+   */
+  leaves?: (args?: CommandArgs) => LeaveTarget | null | Promise<LeaveTarget | null>
   /** Route to an existing store action/invoke. The return is passed through as is — some are Promises (e.g. layout createTab → Promise<id>), so cdp/call sites must be able to await. */
   run: (args?: CommandArgs, context?: RunContext) => unknown
 }
@@ -144,9 +160,20 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
 /**
  * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget`, the copy template, the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx` — and the screen's link helpers `showInReferenceGraph` in `commands/referenceGraphCommands.ts` and `showAgentLink` in `commands/agentLinks.ts`); not passing the `humanOnly` gate is why it exists.
  * ★Do not expose this to `__engramCmd` (`store/eventBus.ts`) or the bus bridge (`commands/viewCommandBridge.ts`)★ — exposing it gives the gate of [`run`] a bypass. ★No gate measures that prohibition (call-site discipline)★ — `commands/registry.test.ts` only shows the two entry points behave differently.
+ * ★A command that declares [`Command.leaves`] waits for the in-page leave seam★ (ADR-0512) and so returns a Promise — of its result, or
+ * `undefined` when the person cancels (a resolve, not a rejection: `fireAndForget` logs nothing). For every other command it returns
+ * the handler's own result unchanged, at once — a Promise only when the handler itself returns one.
  */
 export function runAsHuman(id: string, args?: CommandArgs): unknown {
-  return resolve(id).run(args, { human: true })
+  const cmd = resolve(id)
+  const leaves = cmd.leaves
+  if (leaves === undefined) return cmd.run(args, { human: true })
+  return (async () => {
+    // The targets are resolved once, before the prompt, and the command runs with them after it.
+    const target = await leaves(args)
+    if (target !== null && !(await confirmLeave(target.slots))) return undefined
+    return cmd.run(target === null ? args : target.args, { human: true })
+  })()
 }
 
 /**

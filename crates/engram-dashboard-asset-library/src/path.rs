@@ -48,7 +48,7 @@ pub enum PathError {
     /// `built-in` (`built-in/<id>` for an id that was never one).
     #[error("'engram:/' is the old built-in spelling; write {0:?}")]
     OldBuiltinSpelling(String),
-    #[error("path is not under the library root")]
+    #[error("path is not under the mount folder")]
     NotUnderRoot,
     #[error("path is not valid UTF-8")]
     NotUtf8,

@@ -7,7 +7,7 @@ use engram_dashboard_transport::testing::ManualClock;
 
 use super::*;
 use crate::ask_user::fakes::{
-    eventually, next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown, PATIENCE,
+    eventually, next_dialog, no_dialog, FakeApp, FakeDialogs, FakeLanguage, Shown,
 };
 use crate::ask_user::{NoAppRoute, DIALOG_RATE};
 use crate::link::peer::testing::{pc, source, FakeOps};
@@ -587,7 +587,7 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
                 name_was: None,
             },
             "Allow agent \u{201C}lead\u{201D} to add PC \u{201C}office\u{201D}?",
-            "에이전트 「lead」에서 PC 「office」를 추가하도록 허용하시겠습니까?",
+            "에이전트 「lead」에서 PC 「office」을(를) 추가하도록 허용하시겠습니까?",
         ),
         (
             text::Asked::SetNetwork {
@@ -646,7 +646,7 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
         );
         assert_eq!(
             [&q.ko.approve, &q.ko.deny, &q.ko.deny_and_stop],
-            ["허용", "거부", "거부 및 다시 묻지 않음"]
+            ["허용", "거부", "거부하고 다시 묻지 않기"]
         );
         assert!(
             q.en.body.contains(
@@ -657,7 +657,7 @@ fn every_agent_request_reads_as_one_allow_sentence_with_three_choices_in_both_la
         );
         assert!(
             q.ko.body
-                .contains("「거부 및 다시 묻지 않음」은 데몬을 다시 시작할 때까지 유지됩니다."),
+                .contains("「거부하고 다시 묻지 않기」는 데몬을 다시 시작할 때까지 유지됩니다."),
             "{}",
             q.ko.body
         );
@@ -777,6 +777,29 @@ fn the_rename_question_shows_the_old_and_the_new_name() {
     assert!(shown.body.contains(&pc(0x22).grouped()), "{}", shown.body);
 }
 
+/// ADR-0506 decision 4: a PC ignored this run still counts as one that tried to link — ignoring it before asking to add it does not
+///   take the note off the add question.
+#[test]
+fn the_add_question_marks_a_pc_ignored_this_run() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        crate::link::peer::testing::knock(state, pc(0x33));
+        state.knocks.ignore(&pc(0x33), false).unwrap();
+        assert!(state.knocks.list().is_empty(), "its row went");
+    });
+    rig.approvals
+        .request(add(0x33, "Office"), agent("a1"))
+        .unwrap();
+    let shown = next_dialog(&rig.shown);
+    assert!(
+        shown
+            .body
+            .contains("that PC tried to link to this one while it was not on the trusted list"),
+        "{}",
+        shown.body
+    );
+}
+
 /// The add question marks a PC that knocked uninvited, and a name another ID held earlier this run.
 #[test]
 fn the_add_question_marks_a_knocker_and_a_reused_name() {
@@ -785,9 +808,7 @@ fn the_add_question_marks_a_knocker_and_a_reused_name() {
     rig.approvals.sync_state(&rig.ops.snapshot());
     rig.ops.with(|state| {
         state.peers.clear();
-        state
-            .knocks
-            .push(crate::link::peer::testing::knock(pc(0x33)));
+        crate::link::peer::testing::knock(state, pc(0x33));
     });
     rig.approvals
         .request(add(0x33, "Office"), agent("a1"))
@@ -925,9 +946,10 @@ fn start_fresh_answers_only_the_adopt_request() {
     );
 }
 
-/// While the adopt question is open, an agent's regenerate request says it abandons the saved identity.
+/// While the adopt question is open, an agent's regenerate request says it starts fresh: a new ID and an empty list, the saved identity
+///   left as it is (`PeerStore::start_fresh`).
 #[test]
-fn a_regenerate_request_during_adopt_says_it_abandons_the_saved_identity() {
+fn a_regenerate_request_during_adopt_says_it_starts_fresh_and_keeps_the_saved_identity() {
     let rig = rig();
     rig.ops.with(|state| {
         state.status = PeerStatus::AdoptOrFresh {
@@ -944,10 +966,305 @@ fn a_regenerate_request_during_adopt_says_it_abandons_the_saved_identity() {
         shown.heading
     );
     assert!(
-        shown.body.contains("abandons the identity"),
+        shown.body.contains("a new ID and an empty trusted list"),
         "{}",
         shown.body
     );
+    assert!(shown.body.contains("stays as it is"), "{}", shown.body);
+    assert!(!shown.body.contains("abandons"), "{}", shown.body);
+}
+
+fn adopt_or_fresh(state: &mut crate::link::peer::testing::FakeState) {
+    state.status = PeerStatus::AdoptOrFresh {
+        machines: vec!["m".to_string()],
+    };
+}
+
+/// T-221: a new-key request asked as "start fresh" (the adopt question was open) and approved after an adopt in between applies nothing —
+///   no new key replaces the adopted one — and is asked again as a new request saying what approving does now; approving that one
+///   makes the new key.
+#[test]
+fn a_fresh_start_request_approved_after_an_adopt_is_asked_again_as_a_new_key() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::Ready;
+        state.id = Some(pc(0xCC));
+    });
+
+    let answered = rig.approvals.answer(&first.id, Decision::Approve).unwrap();
+    let Answered::Reasked {
+        now: KeyChange::NewKey,
+        again: Ok(again),
+    } = answered
+    else {
+        panic!("asked again as a new key: {answered:?}");
+    };
+    assert!(!again.existing);
+    assert_ne!(again.id, first.id, "a new request id");
+    assert!(
+        !rig.ops.calls().contains(&"regenerate".to_string()),
+        "no new key replaced the adopted one: {:?}",
+        rig.ops.calls()
+    );
+    assert_eq!(
+        rig.ops.snapshot().id,
+        Some(pc(0xCC)),
+        "the adopted ID stays"
+    );
+    let pending = rig.approvals.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, again.id);
+    assert_eq!(pending[0].agent, Some(agent("a1")), "the same agent asks");
+    assert!(
+        !pending[0].text.heading.contains("instead of adopting"),
+        "the question now shows a new key: {}",
+        pending[0].text.heading
+    );
+
+    assert!(matches!(
+        rig.approvals.answer(&again.id, Decision::Approve),
+        Ok(Answered::Applied(Applied::Regenerated(_)))
+    ));
+    assert!(rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
+/// T-221, the other way: a request asked as a new key and approved after the adopt question opened does not start fresh — it is asked
+///   again as "start fresh instead of adopting", and approving that starts fresh.
+#[test]
+fn a_new_key_request_approved_after_the_adopt_question_opened_is_asked_again_as_a_fresh_start() {
+    let rig = rig();
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    rig.ops.with(adopt_or_fresh);
+
+    let answered = rig.approvals.answer(&first.id, Decision::Approve).unwrap();
+    let Answered::Reasked {
+        now: KeyChange::Fresh,
+        again: Ok(again),
+    } = answered
+    else {
+        panic!("asked again as a fresh start: {answered:?}");
+    };
+    assert!(
+        !rig.ops.calls().contains(&"startFresh".to_string()),
+        "{:?}",
+        rig.ops.calls()
+    );
+    let row = rig
+        .approvals
+        .pending()
+        .into_iter()
+        .find(|row| row.id == again.id)
+        .expect("the request asked again");
+    assert!(
+        row.text.heading.contains("instead of adopting"),
+        "{}",
+        row.text.heading
+    );
+    assert_eq!(
+        rig.approvals.answer(&again.id, Decision::Approve),
+        Ok(Answered::Applied(Applied::Fresh(pc(0xDD))))
+    );
+}
+
+/// An approval of a new-key request whose operation still stands performs it — no question again.
+#[test]
+fn a_new_key_request_whose_operation_still_stands_is_applied() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let request = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    assert_eq!(
+        rig.approvals.answer(&request.id, Decision::Approve),
+        Ok(Answered::Applied(Applied::Fresh(pc(0xDD))))
+    );
+    assert!(
+        rig.approvals
+            .pending()
+            .iter()
+            .all(|row| row.kind != Kind::RegenerateKey),
+        "nothing asked again"
+    );
+}
+
+/// The re-ask keeps "deny and don't ask again": an agent stopped meanwhile is not asked again — the approval still applies nothing.
+#[test]
+fn a_changed_new_key_request_of_a_stopped_agent_is_not_asked_again() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let other = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    // Taken out of the pending list as if answered first, so the stop below cannot drop it.
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let stop = {
+        let mut inner = lock(&rig.approvals.inner);
+        let at = inner.pending.iter().position(|r| r.id == first.id).unwrap();
+        rig.approvals
+            .consume(&mut inner, at, Decision::Approve, rig.clock.now())
+    };
+    rig.approvals
+        .answer(&other.id, Decision::DenyAndStop)
+        .unwrap();
+    assert_eq!(
+        rig.approvals.carry_out(&stop, Decision::Approve),
+        Answered::Reasked {
+            now: KeyChange::NewKey,
+            again: Err(Refusal::Stopped),
+        }
+    );
+    assert!(rig.approvals.pending().is_empty());
+    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
+/// The OS dialog's approval takes the same path: the request is asked again, nothing applied.
+#[test]
+fn a_changed_new_key_request_approved_in_the_dialog_is_asked_again() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let shown = next_dialog(&rig.shown);
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    shown.answer(ApprovalAnswer::Approve);
+    eventually("asked again", || {
+        let pending = rig.approvals.pending();
+        pending.len() == 1 && pending[0].id != first.id
+    });
+    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+    // ADR-0519: the dialog that asks again shows why first (once the dialog rate lets it open).
+    rig.clock.advance(DIALOG_RATE);
+    rig.approvals.route_changed();
+    let again = next_dialog(&rig.shown);
+    assert!(
+        again.body.starts_with(&format!("{ASKED_AGAIN}\n\n")),
+        "{}",
+        again.body
+    );
+}
+
+/// A pending request's question body, in English and in Korean.
+fn bodies(rig: &Rig, id: &str) -> (String, String) {
+    let inner = lock(&rig.approvals.inner);
+    let text = &inner
+        .pending
+        .iter()
+        .find(|r| r.id == id)
+        .expect("pending")
+        .text;
+    (text.en.body.clone(), text.ko.body.clone())
+}
+
+const ASKED_AGAIN: &str =
+    "Asked again — approving the earlier question would have done something else, so nothing was changed.";
+// hangul-ok-begin — the Korean copy of the re-ask sentence (ADR-0519)
+const ASKED_AGAIN_KO: &str =
+    "다시 묻습니다 — 앞의 질문을 승인했다면 다른 작업이 실행되었을 것이므로 아무것도 바꾸지 않았습니다.";
+// hangul-ok-end
+
+/// ADR-0519: a question asked again as a new request leads with why, in both languages; the first asking does not, a re-ask that
+///   found the same change already waiting leaves that question as it was, and a re-ask refused asks nothing.
+#[test]
+fn only_a_question_asked_again_as_a_new_request_leads_with_why() {
+    let rig = rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let (en, ko) = bodies(&rig, &first.id);
+    assert!(
+        !en.contains(ASKED_AGAIN) && !ko.contains(ASKED_AGAIN_KO),
+        "{en}"
+    );
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let Ok(Answered::Reasked {
+        again: Ok(again), ..
+    }) = rig.approvals.answer(&first.id, Decision::Approve)
+    else {
+        panic!("asked again");
+    };
+    assert!(!again.existing);
+    let (en, ko) = bodies(&rig, &again.id);
+    assert!(en.starts_with(&format!("{ASKED_AGAIN}\n\n")), "{en}");
+    assert!(ko.starts_with(&format!("{ASKED_AGAIN_KO}\n\n")), "{ko}");
+    assert_eq!(en.matches(ASKED_AGAIN).count(), 1, "one sentence: {en}");
+
+    // The same change already waits: that question stays as it was asked.
+    let rig = self::rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let taken = {
+        let mut inner = lock(&rig.approvals.inner);
+        let at = inner.pending.iter().position(|r| r.id == first.id).unwrap();
+        rig.approvals
+            .consume(&mut inner, at, Decision::Approve, rig.clock.now())
+    };
+    let waiting = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let before = bodies(&rig, &waiting.id);
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    assert_eq!(
+        rig.approvals.carry_out(&taken, Decision::Approve),
+        Answered::Reasked {
+            now: KeyChange::NewKey,
+            again: Ok(Requested {
+                id: waiting.id.clone(),
+                existing: true,
+            }),
+        }
+    );
+    assert_eq!(bodies(&rig, &waiting.id), before);
+    assert!(!before.0.contains(ASKED_AGAIN), "{}", before.0);
+
+    // Not asked again: no question carries it.
+    let rig = self::rig();
+    rig.ops.with(adopt_or_fresh);
+    let first = rig
+        .approvals
+        .request(Change::RegenerateKey, agent("a1"))
+        .unwrap();
+    let other = rig.approvals.request(add(1, "pc1"), agent("a1")).unwrap();
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let taken = {
+        let mut inner = lock(&rig.approvals.inner);
+        let at = inner.pending.iter().position(|r| r.id == first.id).unwrap();
+        rig.approvals
+            .consume(&mut inner, at, Decision::Approve, rig.clock.now())
+    };
+    rig.approvals
+        .answer(&other.id, Decision::DenyAndStop)
+        .unwrap();
+    assert!(matches!(
+        rig.approvals.carry_out(&taken, Decision::Approve),
+        Answered::Reasked {
+            again: Err(Refusal::Stopped),
+            ..
+        }
+    ));
+    assert!(lock(&rig.approvals.inner).pending.iter().all(|r| !r
+        .text
+        .en
+        .body
+        .contains(ASKED_AGAIN)));
 }
 
 /// ADR-0372: every question is written in Korean too, and the Korean text is not the English one.
@@ -1355,7 +1672,7 @@ fn a_network_question_shows_same_network_from_and_to() {
             ..NetworkPatch::default()
         },
         "Same network: off → on — announced as \"DESKTOP-1\"",
-        "같은 네트워크: 끔 → 켬 — \"DESKTOP-1\"(으)로 알림",
+        "같은 네트워크: 끔 → 켬 — \"DESKTOP-1\"로 알림",
     );
 }
 
@@ -1497,7 +1814,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
     }
     for line in [
         "주소 조회 서버 — n0 공용 서버(기본값)",
-        "같은 네트워크 — \"DESKTOP-1\"(으)로 알림",
+        "같은 네트워크 — \"DESKTOP-1\"로 알림",
     ] {
         assert!(
             q.ko.body.contains(line),
@@ -1548,7 +1865,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
 }
 
 /// The accept-list question shows the switch and each method with its value; a value kept while its method is off reads as kept, and
-///   "turns peer links on" is said only when the switch is on.
+///   "turns on connections to other PCs" is said only when the switch is on.
 #[test]
 fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_the_switch_is_on() {
     let off = NetworkSettings {
@@ -1574,7 +1891,11 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
             q.en.body
         );
     }
-    assert!(!q.en.body.contains("turns peer links on"), "{}", q.en.body);
+    assert!(
+        !q.en.body.contains("turns on connections to other PCs"),
+        "{}",
+        q.en.body
+    );
     assert!(q.en.body.contains("stay off until"), "{}", q.en.body);
     assert!(
         q.ko.body
@@ -1589,7 +1910,11 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         ..off.clone()
     };
     let q = text::accept_list_question(false, &[], Some(&switch_only), "r1");
-    assert!(!q.en.body.contains("turns peer links on"), "{}", q.en.body);
+    assert!(
+        !q.en.body.contains("turns on connections to other PCs"),
+        "{}",
+        q.en.body
+    );
 
     let on = NetworkSettings {
         enabled: true,
@@ -1609,13 +1934,17 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
         q.en.body
     );
     assert!(
-        q.en.body.contains("Accepting turns peer links on"),
+        q.en.body
+            .contains("Accepting turns on connections to other PCs"),
         "{}",
         q.en.body
     );
     let damaged = text::accept_list_question(true, &[], Some(&on), "r1");
     assert!(
-        !damaged.en.body.contains("turns peer links on"),
+        !damaged
+            .en
+            .body
+            .contains("turns on connections to other PCs"),
         "{}",
         damaged.en.body
     );
@@ -1854,504 +2183,6 @@ fn the_turn_on_question_names_what_same_network_announces_and_a_rename_since_ref
 }
 // hangul-ok-end
 
-// ── incoming cards (ADR-0466 d6) ──
-
-use crate::link::peer::accept::{AcceptWindow, ACCEPT_WINDOW, WINDOW_CLOSED};
-use crate::link::peer::nearby::NearbyPc;
-use crate::link::peer::runtime::EndpointView;
-use crate::link::peer::testing::knock_at;
-
-/// Opens the accept-new window on the fake (its endpoint up) at the fake's time; returns its generation.
-fn open_window(rig: &Rig) -> u64 {
-    rig.ops
-        .with(|s| s.endpoint = EndpointView::Up { addrs: Vec::new() });
-    rig.ops.accept_new(true).unwrap().unwrap().generation
-}
-
-fn close_window(rig: &Rig) {
-    rig.ops.accept.with(AcceptWindow::close);
-}
-
-/// The fake's time moved on by `secs`.
-fn later(rig: &Rig, secs: u64) -> Instant {
-    let mut at = Instant::now();
-    rig.ops.with(|s| {
-        s.now += Duration::from_secs(secs);
-        at = s.now;
-    });
-    at
-}
-
-/// PC `byte` knocked first at `first` and last at `last`.
-fn knocked(rig: &Rig, byte: u8, first: Instant, last: Instant) {
-    rig.ops.with(|s| {
-        s.knocks.retain(|k| k.id != pc(byte));
-        s.knocks.push(knock_at(pc(byte), first, last));
-    });
-}
-
-fn sync(rig: &Rig) {
-    rig.approvals.sync_state(&rig.ops.snapshot());
-}
-
-/// The incoming cards waiting: (PC, the name shown, the window's generation, request id), oldest first.
-fn cards(rig: &Rig) -> Vec<(PeerId, String, u64, String)> {
-    lock(&rig.approvals.inner)
-        .pending
-        .iter()
-        .filter_map(|r| match &r.asked {
-            Asked::Incoming {
-                generation,
-                id,
-                name,
-            } => Some((*id, name.clone(), *generation, r.id.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-fn card_pcs(rig: &Rig) -> Vec<PeerId> {
-    cards(rig).into_iter().map(|(id, ..)| id).collect()
-}
-
-fn request_of(rig: &Rig, byte: u8) -> String {
-    cards(rig)
-        .into_iter()
-        .find(|(id, ..)| *id == pc(byte))
-        .map(|(.., request)| request)
-        .expect("a card for that PC")
-}
-
-/// Only a knock at or after the window opened makes a card, at most `MAX_INCOMING` of them, the oldest knocks first; the cards are
-///   listed as `incoming` and never shown in the OS dialog (app only).
-#[test]
-fn cards_come_only_from_knocks_inside_an_open_window_at_most_three_oldest_first() {
-    let rig = rig();
-    let before = rig.ops.state.lock().unwrap().now;
-    knocked(&rig, 1, before, before);
-    sync(&rig);
-    assert!(cards(&rig).is_empty(), "the window is closed");
-
-    later(&rig, 1);
-    open_window(&rig);
-    sync(&rig);
-    assert!(cards(&rig).is_empty(), "PC 1 last knocked before it opened");
-
-    let t = later(&rig, 1);
-    // First heard: PC 5 earliest, then 3, 4, 2 — the order cards are admitted in.
-    knocked(
-        &rig,
-        2,
-        t + Duration::from_secs(4),
-        t + Duration::from_secs(9),
-    );
-    knocked(
-        &rig,
-        3,
-        t + Duration::from_secs(2),
-        t + Duration::from_secs(9),
-    );
-    knocked(
-        &rig,
-        4,
-        t + Duration::from_secs(3),
-        t + Duration::from_secs(9),
-    );
-    knocked(&rig, 5, before, t + Duration::from_secs(9));
-    sync(&rig);
-    assert_eq!(card_pcs(&rig), [pc(5), pc(3), pc(4)]);
-    let rows = rig.approvals.pending();
-    assert!(rows
-        .iter()
-        .all(|r| r.kind == Kind::Incoming && r.agent.is_none()));
-    assert!(
-        rows.iter().all(|r| r.expires_in.is_none()),
-        "the window bounds them"
-    );
-    no_dialog(&rig.shown);
-}
-
-/// ★Admission is stable★: an admitted card stays while later (even older) knocks wait and while its own knock leaves the 32-row list.
-#[test]
-fn an_admitted_card_survives_other_knocks_at_the_cap_and_its_knock_leaving_the_list() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    for byte in 1..=3 {
-        knocked(&rig, byte, t, t);
-    }
-    sync(&rig);
-    assert_eq!(card_pcs(&rig), [pc(1), pc(2), pc(3)]);
-
-    let earlier = t - Duration::from_secs(60);
-    rig.ops.with(|s| s.knocks.clear());
-    knocked(&rig, 8, earlier, t + Duration::from_secs(1));
-    knocked(&rig, 9, earlier, t + Duration::from_secs(1));
-    sync(&rig);
-    assert_eq!(
-        card_pcs(&rig),
-        [pc(1), pc(2), pc(3)],
-        "no card was replaced"
-    );
-}
-
-/// A rotating-key flood stays at the cap.
-#[test]
-fn a_rotating_key_flood_stays_at_the_cap() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    for byte in 1..=30 {
-        knocked(&rig, byte, t, t);
-        sync(&rig);
-    }
-    assert_eq!(cards(&rig).len(), MAX_INCOMING);
-    assert_eq!(rig.approvals.pending().len(), MAX_INCOMING);
-}
-
-/// Every card is withdrawn when its window closes (whatever closed it — the state shows no window, or another opening), and a new
-///   opening asks again with its own generation.
-#[test]
-fn every_card_is_withdrawn_when_its_window_closes_and_a_new_opening_asks_again() {
-    let rig = rig();
-    let first = open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    let old_request = request_of(&rig, 1);
-
-    close_window(&rig);
-    sync(&rig);
-    assert!(cards(&rig).is_empty(), "closed: withdrawn");
-
-    // Closed and opened again between two reads: the card of the earlier opening goes, the new opening asks for itself.
-    open_window(&rig);
-    sync(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    let (_, _, generation, _) = cards(&rig)[0].clone();
-    close_window(&rig);
-    let third = open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    let now = cards(&rig);
-    assert_eq!(now.len(), 1);
-    assert_eq!(now[0].2, third);
-    assert!(first < generation && generation < third);
-    assert_ne!(now[0].3, old_request);
-}
-
-/// The name is frozen when the card is admitted — the nearby name, else the ID end — and approving adds the PC under it.
-#[test]
-fn approving_a_card_adds_the_pc_under_the_name_it_showed() {
-    let rig = rig();
-    rig.ops.with(|s| {
-        s.nearby = vec![NearbyPc {
-            id: pc(1),
-            name: Some("laptop".to_string()),
-            addrs: Vec::new(),
-            last_seen: SystemTime::now(),
-        }]
-    });
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    knocked(&rig, 2, t, t);
-    sync(&rig);
-    let names: Vec<String> = cards(&rig).into_iter().map(|(_, name, ..)| name).collect();
-    assert_eq!(names, ["laptop".to_string(), pc(2).end()]);
-    let card = rig
-        .approvals
-        .pending()
-        .into_iter()
-        .find(|r| r.id == request_of(&rig, 1))
-        .unwrap();
-    assert_eq!(
-        card.text.heading,
-        "\u{201C}laptop\u{201D} asked to connect. Add this PC?"
-    );
-    assert!(
-        card.text.body.contains(&pc(1).grouped()),
-        "{}",
-        card.text.body
-    );
-
-    // The name nearby changes after admission — the card keeps the one it showed.
-    rig.ops
-        .with(|s| s.nearby[0].name = Some("other".to_string()));
-    sync(&rig);
-    let answered = rig
-        .approvals
-        .answer(&request_of(&rig, 1), Decision::Approve)
-        .unwrap();
-    assert_eq!(answered, Answered::Applied(Applied::Done));
-    assert_eq!(rig.ops.calls(), ["acceptNew true", "acceptIncoming laptop"]);
-}
-
-/// A card's name that is taken by a listed PC (any case) or breaks the name rule falls back to the ID end, then `-2` — the card shows
-///   the name its add stores.
-#[test]
-fn a_clashing_or_invalid_card_name_falls_back_to_the_id_end() {
-    let rig = rig();
-    let end = pc(1).end();
-    rig.ops.with(|s| {
-        s.peers = vec![
-            TrustedPeer {
-                id: pc(7),
-                name: "LAPTOP".to_string(),
-                address: None,
-                permission: Permission::Mail,
-            },
-            TrustedPeer {
-                id: pc(8),
-                name: end.clone(),
-                address: None,
-                permission: Permission::Mail,
-            },
-        ];
-        s.nearby = vec![
-            NearbyPc {
-                id: pc(1),
-                name: Some("laptop".to_string()),
-                addrs: Vec::new(),
-                last_seen: SystemTime::now(),
-            },
-            NearbyPc {
-                id: pc(2),
-                name: Some("my pc".to_string()),
-                addrs: Vec::new(),
-                last_seen: SystemTime::now(),
-            },
-        ];
-    });
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    knocked(&rig, 2, t, t);
-    sync(&rig);
-    let shown: Vec<String> = cards(&rig).into_iter().map(|(_, name, ..)| name).collect();
-    assert_eq!(
-        shown,
-        [format!("{end}-2"), pc(2).end()],
-        "the card shows what is stored"
-    );
-    let card = rig
-        .approvals
-        .pending()
-        .into_iter()
-        .find(|r| r.id == request_of(&rig, 1))
-        .unwrap();
-    assert_eq!(
-        card.text.heading,
-        format!("\u{201C}{end}-2\u{201D} asked to connect. Add this PC?")
-    );
-    for byte in [1, 2] {
-        rig.approvals
-            .answer(&request_of(&rig, byte), Decision::Approve)
-            .unwrap();
-    }
-    assert_eq!(
-        rig.ops.calls()[1..],
-        [
-            format!("acceptIncoming {end}-2"),
-            format!("acceptIncoming {}", pc(2).end())
-        ]
-    );
-}
-
-/// A close that comes first refuses the answer — nothing added; an answer that passed the window's check first is added once, though
-///   the window closes while it is being added.
-#[test]
-fn an_approve_racing_a_close_adds_only_when_it_passed_the_window_first() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    knocked(&rig, 2, t, t);
-    sync(&rig);
-    let (first, second) = (request_of(&rig, 1), request_of(&rig, 2));
-
-    // Answer first: held inside the add, after the window's check.
-    let (release, held) = std::sync::mpsc::channel();
-    *rig.ops.hold_add.lock().unwrap() = Some(held);
-    let approvals = rig.approvals.clone();
-    let answering = std::thread::spawn(move || approvals.answer(&first, Decision::Approve));
-    eventually("the add is held", || {
-        rig.ops
-            .add_entered
-            .load(std::sync::atomic::Ordering::SeqCst)
-    });
-    // Bounded: an add held under the window's lock would block this close for good.
-    let (closed_tx, closed) = std::sync::mpsc::channel();
-    let ops = rig.ops.clone();
-    std::thread::spawn(move || {
-        ops.accept.with(AcceptWindow::close);
-        let _ = closed_tx.send(());
-    });
-    closed
-        .recv_timeout(PATIENCE)
-        .expect("the close did not wait for the add — the window's lock is not held across it");
-    release.send(()).unwrap();
-    assert_eq!(
-        answering.join().unwrap(),
-        Ok(Answered::Applied(Applied::Done))
-    );
-    *rig.ops.hold_add.lock().unwrap() = None;
-
-    // Close first: the second card's answer finds its window closed.
-    assert_eq!(
-        rig.approvals.answer(&second, Decision::Approve),
-        Ok(Answered::Failed(PeerError::Conflict(
-            WINDOW_CLOSED.to_string()
-        )))
-    );
-    let added: Vec<PeerId> = rig
-        .ops
-        .state
-        .lock()
-        .unwrap()
-        .peers
-        .iter()
-        .map(|p| p.id)
-        .collect();
-    assert_eq!(
-        added,
-        [pc(1)],
-        "added once, and only the one that passed first"
-    );
-}
-
-/// The deadline itself is checked when an approved card is added — the actor may not have closed the window yet.
-#[test]
-fn an_approve_after_the_deadline_adds_nothing_though_the_window_is_not_closed_yet() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    later(&rig, ACCEPT_WINDOW.as_secs());
-    assert!(rig.ops.snapshot().accept_new.is_some(), "still open");
-    assert_eq!(
-        rig.approvals
-            .answer(&request_of(&rig, 1), Decision::Approve),
-        Ok(Answered::Failed(PeerError::Conflict(
-            WINDOW_CLOSED.to_string()
-        )))
-    );
-    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
-}
-
-/// A card withdrawn when its window closed is gone — a late answer finds nothing and adds no PC.
-#[test]
-fn an_answer_after_withdrawal_adds_no_pc() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    let request = request_of(&rig, 1);
-    close_window(&rig);
-    sync(&rig);
-    assert_eq!(
-        rig.approvals.answer(&request, Decision::Approve),
-        Err(NoRequest::Unknown)
-    );
-    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
-}
-
-/// Ignore — and "don't ask again" on a card — holds that PC off for the rest of that window only: no new card while its knocks go on,
-///   no run-wide hold written, and the next window asks again.
-#[test]
-fn ignoring_a_card_holds_that_pc_off_for_the_rest_of_the_window_only() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    knocked(&rig, 2, t, t);
-    sync(&rig);
-    assert_eq!(
-        rig.approvals.answer(&request_of(&rig, 1), Decision::Deny),
-        Ok(Answered::Denied)
-    );
-    assert_eq!(
-        rig.approvals
-            .answer(&request_of(&rig, 2), Decision::DenyAndStop),
-        Ok(Answered::Denied)
-    );
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    knocked(&rig, 2, t, t);
-    sync(&rig);
-    assert!(cards(&rig).is_empty(), "ignored for this window");
-    {
-        let inner = lock(&rig.approvals.inner);
-        assert!(inner.held_back.is_empty(), "no shared hold");
-        assert!(inner.stopped.is_empty());
-    }
-
-    close_window(&rig);
-    sync(&rig);
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    knocked(&rig, 2, t, t);
-    sync(&rig);
-    assert_eq!(
-        card_pcs(&rig),
-        [pc(1), pc(2)],
-        "asked again in the next window"
-    );
-    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
-}
-
-/// A card whose PC got listed another way (the add dialog) is no longer wanted.
-#[test]
-fn a_card_whose_pc_is_listed_now_is_withdrawn() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    rig.ops
-        .add(TrustedPeer {
-            id: pc(1),
-            name: "office".to_string(),
-            address: None,
-            permission: Permission::Mail,
-        })
-        .unwrap();
-    sync(&rig);
-    assert!(cards(&rig).is_empty());
-}
-
-/// An agent's request to allow new PCs reads as one sentence and, approved, opens the window.
-#[test]
-fn an_agents_request_to_allow_new_pcs_opens_the_window_when_approved() {
-    let rig = rig();
-    rig.ops
-        .with(|s| s.endpoint = EndpointView::Up { addrs: Vec::new() });
-    let requested = rig
-        .approvals
-        .request(Change::AcceptNew, agent("a1"))
-        .unwrap();
-    let shown = next_dialog(&rig.shown);
-    assert_eq!(
-        shown.heading,
-        "Allow agent \u{201C}lead\u{201D} to allow new PCs?"
-    );
-    assert_eq!(rig.approvals.pending()[0].kind, Kind::AcceptNew);
-    assert!(
-        rig.ops.snapshot().accept_new.is_none(),
-        "not before the answer"
-    );
-    rig.approvals
-        .answer(&requested.id, Decision::Approve)
-        .unwrap();
-    assert!(rig.ops.snapshot().accept_new.is_some());
-}
-
 /// The announced name compared when an enable is approved is the effective one: with no computer name it is `PC-` + the ID end, so a
 ///   new key between the question and the approval refuses it.
 #[test]
@@ -2381,43 +2212,91 @@ fn a_new_key_between_ask_and_approve_refuses_an_enable_whose_announced_name_move
     );
 }
 
-/// An approved card's PC is not admitted again in that window — also from a snapshot read before its add finished (the knock still in
-///   it, the PC not yet listed).
+/// ADR-0506 decision 2 · ADR-0507: a PC that tried to connect raises no question — its knock is a row only, never a request or a dialog.
 #[test]
-fn an_approved_card_is_not_admitted_again_from_a_snapshot_read_before_its_add() {
-    let rig = rig();
-    open_window(&rig);
-    let t = later(&rig, 1);
-    knocked(&rig, 1, t, t);
-    sync(&rig);
-    let stale = rig.ops.snapshot();
-    rig.approvals
-        .answer(&request_of(&rig, 1), Decision::Approve)
-        .unwrap();
-    rig.approvals.sync_state(&stale);
-    assert!(
-        cards(&rig).is_empty(),
-        "no second card for the PC just added"
-    );
-}
-
-/// TRD §3-1: an approved agent request to allow new PCs that meets the endpoint not up fails as `peer.acceptNew --open true` does —
-///   no window opens.
-#[test]
-fn an_approved_request_to_allow_new_pcs_fails_while_the_endpoint_is_not_up() {
+fn a_knock_raises_no_question() {
     let rig = rig();
     rig.ops
-        .with(|s| s.endpoint = EndpointView::Up { addrs: Vec::new() });
-    let requested = rig
-        .approvals
-        .request(Change::AcceptNew, agent("a1"))
-        .unwrap();
-    rig.ops.with(|s| s.endpoint = EndpointView::Off);
-    assert_eq!(
-        rig.approvals.answer(&requested.id, Decision::Approve),
-        Ok(Answered::Failed(PeerError::Blocked(
-            crate::link::peer::runtime::LINK_NOT_RUNNING.to_string()
-        )))
-    );
-    assert!(rig.ops.snapshot().accept_new.is_none(), "no window opened");
+        .with(|state| crate::link::peer::testing::knock(state, pc(0x33)));
+    rig.approvals.sync_state(&rig.ops.snapshot());
+    assert!(rig.approvals.pending().is_empty());
+    no_dialog(&rig.shown);
 }
+
+// hangul-ok-begin — the Korean particles after a name (ADR-0509)
+/// ADR-0509: at each place a name is followed by a Korean particle, the particle follows the name's last character — a final consonant,
+///   none, a ㄹ final (으로/로) — and a name ending in a Latin letter, or no name, takes the pair form; a quoted name is read inside its
+///   quotes.
+#[test]
+fn a_korean_particle_after_a_name_follows_its_last_character() {
+    let peer = |name: &str| TrustedPeer {
+        id: pc(0x11),
+        name: name.to_string(),
+        address: None,
+        permission: Permission::Mail,
+    };
+    let ko = |asked: &text::Asked<'_>| {
+        let q = text::change_question(asked, "a1", Some("lead"), None, "r1");
+        format!("{}\n{}", q.ko.heading, q.ko.body)
+    };
+    for (name, object, topic) in [
+        ("본점", "을", "은"),
+        ("회사", "를", "는"),
+        ("서울", "을", "은"),
+        ("office", "을(를)", "은(는)"),
+    ] {
+        let p = peer(name);
+        let text = ko(&text::Asked::Add {
+            peer: &p,
+            knocked: false,
+            name_was: Some(pc(0x22)),
+        });
+        assert!(
+            text.contains(&format!("PC 「{name}」{object} 추가하도록")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("이름 \"{name}\"{topic} 다른 PC")),
+            "{text}"
+        );
+    }
+    let lan_on = NetworkSettings {
+        lan: true,
+        ..NetworkSettings::default()
+    };
+    for (name, direction) in [
+        ("본점", "으로"),
+        ("회사", "로"),
+        ("서울", "로"),
+        ("office", "(으)로"),
+    ] {
+        let announced = ko(&text::Asked::Enable {
+            from: &lan_on,
+            lan_name: Some(name),
+        });
+        assert!(
+            announced.contains(&format!("\"{name}\"{direction} 알림")),
+            "{announced}"
+        );
+        let renamed = ko(&text::Asked::Rename {
+            id: pc(0x11),
+            from_name: Some(name),
+            to_name: Some("new"),
+            from_address: None,
+            to_address: None,
+        });
+        assert!(
+            renamed.contains(&format!("name@{name}{direction} 적은 주소")),
+            "{renamed}"
+        );
+    }
+    let unknown = ko(&text::Asked::Rename {
+        id: pc(0x11),
+        from_name: None,
+        to_name: Some("new"),
+        from_address: None,
+        to_address: None,
+    });
+    assert!(unknown.contains("name@(으)로 적은 주소"), "{unknown}");
+}
+// hangul-ok-end

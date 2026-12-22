@@ -86,6 +86,7 @@ import { localDrag } from './dock/localDrag'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 import { buildTabDragType, buildTabDragValue } from './dock/tabDragData'
 import { useViewStore } from '../../store/viewStore'
+import { register as registerPanel } from '../../slots/settings/leaveCheck'
 import type { ViewSnapshot } from '../../api/layoutTypes'
 
 function slotSnap(viewId: string, version: number): ViewSnapshot {
@@ -1108,9 +1109,13 @@ describe('WindowLayout — title row', () => {
     const close = screen.getByTestId('caption-close')
     expect(close.getAttribute('aria-label')).toBe('Close window')
     fireEvent.click(close)
-    expect(closeCalls()).toEqual([
-      ['window_control', { window: 'slot-popup-4', action: 'close', ifEmpty: false, origin: 'user' }],
-    ])
+    // ADR-0512: a person's pop-out close goes through the leave seam first (async) and closes the window it resolved before it, by
+    //   its window_id.
+    await waitFor(() =>
+      expect(closeCalls()).toEqual([
+        ['window_control', { window: 'wid-slot-popup-4', action: 'close', ifEmpty: false, origin: 'user' }],
+      ]),
+    )
   })
 
   it('the title row follows the focused · maximized of the window fact (window:frame)', async () => {
@@ -1279,12 +1284,44 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
     expect(invokeMock).toHaveBeenCalledWith('switch_tab', { window: 'main', view: 'v2' })
   })
 
+  // ADR-0512: the tab ✕ is an in-page leave — the prompt this window mounts asks about the tab's panels with pending edits.
+  it('tab × of a tab holding a panel with pending edits asks: Cancel keeps the tab and gives the focus back to its ×, Discard closes it', async () => {
+    const unregister = registerPanel('s-v1', {
+      hasPendingEdits: () => true,
+      patch: () => ({ port: '1' }),
+      inFlight: () => [],
+      save: async () => ({ outcome: 'ok' }),
+    })
+    try {
+      render(<WindowLayout label="main" />)
+      await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
+      await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
+      // A browser click focuses the button it presses; `fireEvent.click` does not, so the press is focused by hand.
+      screen.getAllByTestId('tab-close')[0].focus()
+      fireEvent.click(screen.getAllByTestId('tab-close')[0])
+      await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
+      expect(document.activeElement).toBe(screen.getByTestId('leave-prompt-cancel'))
+      fireEvent.click(screen.getByTestId('leave-prompt-cancel'))
+      await waitFor(() => expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull())
+      // Cancel gives the focus back to the tab ✕ that asked.
+      expect(document.activeElement).toBe(screen.getAllByTestId('tab-close')[0])
+      expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
+      fireEvent.click(screen.getAllByTestId('tab-close')[0])
+      await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
+      fireEvent.click(screen.getByTestId('leave-prompt-discard'))
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' }))
+    } finally {
+      unregister()
+    }
+  })
+
   it('tab × click → closeTab(label, view) invoke', async () => {
     render(<WindowLayout label="main" />)
     await waitFor(() => expect(screen.getByTestId('tab-bar')).toBeTruthy())
     const closeBtns = screen.getAllByTestId('tab-close')
     fireEvent.click(closeBtns[0]) // v1 close
-    expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' })
+    // ADR-0512: the tab ✕ goes through the leave seam first (async).
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' }))
   })
 
   it('tab × of a tab showing an unsaved preset draft asks first (ADR-0338 decision 10): [Cancel] keeps the tab, [Don\'t save] closes it', async () => {
@@ -1315,6 +1352,27 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       fireEvent.click(screen.getByTestId('draft-close-cancel'))
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
       expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
+      // ADR-0512: with unsaved settings in the same tab, that question comes first, then the draft's — never both at once.
+      const unregister = registerPanel('s-v1', {
+        hasPendingEdits: () => true,
+        patch: () => ({ port: '1' }),
+        inFlight: () => [],
+        save: async () => ({ outcome: 'ok' }),
+      })
+      try {
+        await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
+        fireEvent.click(closeOf('v1'))
+        await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
+        expect(screen.queryByTestId('draft-close-overlay')).toBeNull()
+        fireEvent.click(screen.getByTestId('leave-prompt-discard'))
+        await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
+        expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
+        fireEvent.click(screen.getByTestId('draft-close-cancel'))
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+        expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
+      } finally {
+        unregister()
+      }
       fireEvent.click(closeOf('v1'))
       await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
       fireEvent.click(screen.getByTestId('draft-close-alternative'))

@@ -1,4 +1,4 @@
-// The close questions (ADR-0338 decision 10 · ADR-0525 · ui-rules R7): a person's tab ✕, slot close, or a pop-out's in-app title-bar ✕
+// The close questions (ADR-0338 decision 10 · ADR-0525 · ui-rules R7): a person's tab ✕ (or `tab.close`), slot close, or a pop-out's in-app title-bar ✕
 //   that closes a view of a dirty draft asks "Save changes to <name>?" [Save] [Don't save] [Cancel] inside that gesture, before the
 //   shell command — one question per draft, also when another view still shows it. [Save] asks the shell to save and goes on only when
 //   it saved what the view showed (`saved` with `same`) or there was nothing to save; [Don't save] reverts the draft. When either
@@ -16,7 +16,7 @@ import { viewsIn } from './draftViews'
 import type { PresetDraftBinding } from './presetDraftBinding'
 import { closeSaveText } from './presetWords'
 
-/** How the person answered: [Save] · [Don't save] · [Cancel] (Esc and the backdrop included). */
+/** How the person answered: [Save] · [Don't save] · [Cancel] (Esc included). */
 export type CloseAnswer = 'save' | 'discard' | 'cancel'
 
 export interface DraftQuestion {

@@ -18,12 +18,14 @@
 //     shows it (`useModalGuard`). The plain no is marked as the default answer (`data-default-answer`, where the dialog's first Tab
 //     lands), and the third answer, a no that stops asking included, is guarded like a yes.
 //   What is held: every answer that says yes (Allow, Add, Accept, Adopt, Start fresh), a confirm's acting button, and every control
-//     that turns exposure on — the switch "Connect with other PCs", a connection method switched on, "Allow new PCs" (an agent may
-//     only request these — ADR-0463 d4, ADR-0466 d5). What is not: the answers that say no and every control that turns something
-//     off ("Stop allowing", a switch turned off) — a mis-aimed one only narrows what this PC accepts.
+//     that turns exposure on — the switch "Connect with other PCs", a connection method switched on (an agent may only request
+//     these — ADR-0463 d4). What is not: the answers that say no and every control that turns something off (a switch turned off) —
+//     a mis-aimed one only narrows what this PC accepts.
 // ★Text from outside is data★: PC names, agent names, IDs, the daemon's lines and errors are React text nodes only (no HTML), each in a
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
+// ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]); a refusal
+//   reads as that operation's head, an action chosen by code and reason, and the daemon's detail as the cause ([`refusalLine`]).
 // ★Style = variables only (theme-compliant)★ like the other slot contents.
 
 // ADR-0394
@@ -32,10 +34,12 @@ import { createContext, useContext, useEffect, useRef, useState, type CSSPropert
 
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { runAsHuman } from '../../../commands/registry'
+import { useDaemonWait, WaitLabel, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS, useModalGuard } from '../../../components/ui/Modal'
 import { type MoveClock } from '../../../components/ui/moveHold'
-import { t } from '../../../i18n'
-import type { StringKey } from '../../../i18n'
+import { getLanguage, t } from '../../../i18n'
+import { applyParticles } from '../../../i18n/koParticle'
+import type { PlainKey, StringKey } from '../../../i18n'
 import { useViewStore } from '../../../store/viewStore'
 
 /** How long the buttons that say yes stay held after the request cards change — the shared modal's guard, so every hold is one length. */
@@ -73,9 +77,12 @@ export function Outside({ children, mono }: { children: string; mono?: boolean }
   )
 }
 
-/** A translated template whose `{word}` values stay isolated text nodes (a value is never parsed as markup or as a placeholder). */
+/**
+ * A translated template whose `{word}` values stay isolated text nodes (a value is never parsed as markup or as a placeholder). A
+ * Korean particle right after a value takes the form that value needs (`applyParticles`, ADR-0509) — only the text beside the node changes.
+ */
 export function Sentence({ text, values }: { text: string; values: Record<string, string> }) {
-  const parts = text.split(/(\{\w+\})/g)
+  const parts = applyParticles(text, values, getLanguage()).split(/(\{\w+\})/g)
   return (
     <>
       {parts.map((part, i) => {
@@ -143,8 +150,16 @@ export function StateWord({ word }: { word: string }) {
 export type Notice =
   | { kind: 'done' }
   | { kind: 'moved'; fields: string }
+  /** A new ID from a new key that replaced this PC's key (`id_change: new_key`) — every other PC must remove the old ID. */
   | { kind: 'regenerated'; id: string }
-  | { kind: 'failed'; message: string }
+  /** A new ID from a fresh start (`id_change: fresh`) — the identity saved under the other machine stays, so no old ID is to be removed. */
+  | { kind: 'fresh'; id: string }
+  | { kind: 'failed'; refusal: Refusal }
+  /** One of this app's own lines, by its key (a no-answer line, a plain "already gone"). */
+  | { kind: 'line'; key: LineKey }
+
+/** The lines a notice carries by key — each without placeholders. */
+export type LineKey = Extract<StringKey, `pcLink.noAnswer${string}`> | 'pcLink.noLongerWaiting' | 'pcLink.ignoreGone'
 
 export function NoticeLine({ notice }: { notice: Notice | undefined }) {
   if (!notice) return null
@@ -159,8 +174,14 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
     case 'regenerated':
       body = <Sentence text={t('peers.regenerated', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
       break
+    case 'fresh':
+      body = <Sentence text={t('peers.startedFresh', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
+      break
     case 'failed':
-      body = <Sentence text={t('peers.failed', { message: '{message}' })} values={{ message: notice.message }} />
+      body = <RefusalText refusal={notice.refusal} />
+      break
+    case 'line':
+      body = t(notice.key)
       break
   }
   return (
@@ -170,16 +191,158 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
   )
 }
 
-/** What one command's answer means for the human — read per command, never by a field that several answers share. */
+// ── refusals: data, worded at render (ADR-0519) ──────────────────────────────
+
+/** Which action a peer command call is — the head of its refusal line. One daemon command serves several (`peers.setNetwork`). */
+export type PeerOp =
+  | 'add'
+  | 'redial'
+  | 'addCancel'
+  | 'rename'
+  | 'setAddress'
+  /** The Edit dialog's address, sent after its rename succeeded in the same Save. */
+  | 'setAddressAfterRename'
+  | 'remove'
+  | 'networkSwitch'
+  | 'lanName'
+  | 'methods'
+  | 'answer'
+  | 'ignore'
+  | 'newKey'
+
+const OP_HEAD = {
+  add: 'pcLink.refusedAdd',
+  redial: 'pcLink.refusedRedial',
+  addCancel: 'pcLink.refusedAddCancel',
+  rename: 'pcLink.refusedRename',
+  setAddress: 'pcLink.refusedSetAddress',
+  setAddressAfterRename: 'pcLink.refusedSetAddressAfterRename',
+  remove: 'pcLink.refusedRemove',
+  networkSwitch: 'pcLink.refusedSetting',
+  lanName: 'pcLink.refusedSetting',
+  methods: 'pcLink.refusedSetting',
+  answer: 'pcLink.refusedAnswer',
+  ignore: 'pcLink.refusedIgnore',
+  newKey: 'pcLink.refusedNewKey',
+} as const satisfies Record<PeerOp, PlainKey>
+
+/** The operations that send a value the person typed — an `INVALID_ARGUMENT` refusal of one asks to check it. */
+const INPUT_OPS: ReadonlySet<string> = new Set<PeerOp>(['add', 'rename', 'setAddress', 'setAddressAfterRename', 'lanName', 'methods'])
+
+/**
+ * The daemon's refusal reasons (`args.reason`) this build words — the vocabulary on `refused()` in the daemon's peer commands; a new
+ * word goes there and here together. A word not here, or on a code it does not go with, reads as no reason.
+ */
+type RefusalReason = 'link_off' | 'link_down' | 'reasked' | 'applied_failed'
+
+/** The heads of a `reasked` refusal by its `reask` outcome. */
+const REASK_HEAD = {
+  asked: 'pcLink.reaskedAsked',
+  pending: 'pcLink.reaskedPending',
+  not_asked: 'pcLink.reaskedNotAsked',
+} as const satisfies Record<string, PlainKey>
+
+function reasonOf(refusal: Refusal): RefusalReason | undefined {
+  const word = refusal.args?.reason
+  if (word === 'applied_failed') return word
+  return refusal.code === 'CONFLICT' && (word === 'link_off' || word === 'link_down' || word === 'reasked') ? word : undefined
+}
+
+/** An approved request used up whose apply failed — the answer was recorded, so no line that says otherwise replaces it. */
+function appliedFailed(refusal: Refusal): boolean {
+  return reasonOf(refusal) === 'applied_failed'
+}
+
+/** The request a re-asked refusal names — asked again as, or already waiting as — else `undefined`. */
+function reaskedAs(notice: Notice): string | undefined {
+  if (notice.kind !== 'failed' || reasonOf(notice.refusal) !== 'reasked') return undefined
+  const request = notice.refusal.args?.request
+  return typeof request === 'string' ? request : undefined
+}
+
+/**
+ * A refusal's line as keys: `head` = which action did not happen (by the tagged operation; an untagged or unknown one has the generic
+ * head), `action` = what to do, when the code and reason tell it. Some reasons replace the head and have no action.
+ */
+export function refusalLine(refusal: Refusal): { head: PlainKey; action?: PlainKey } {
+  const reason = reasonOf(refusal)
+  if (reason === 'applied_failed') return { head: 'pcLink.refusedAppliedFailed' }
+  if (reason === 'reasked') {
+    const reask = refusal.args?.reask
+    const head = typeof reask === 'string' ? lookup(REASK_HEAD, reask) : undefined
+    if (head !== undefined) return { head }
+  }
+  const head = (refusal.tag === undefined ? undefined : lookup(OP_HEAD, refusal.tag)) ?? 'pcLink.refusedOther'
+  let action: PlainKey | undefined
+  switch (refusal.code) {
+    case 'CONFLICT':
+      action = reason === 'link_off' ? 'pcLink.refusalLinkOff' : reason === 'link_down' ? 'pcLink.refusalLinkDown' : undefined
+      break
+    case 'INVALID_ARGUMENT':
+      action = refusal.tag !== undefined && INPUT_OPS.has(refusal.tag) ? 'pcLink.refusalCheckValue' : undefined
+      break
+    case 'NOT_FOUND':
+      action = 'pcLink.refusalNotListed'
+      break
+    case 'INTERNAL':
+      action = 'pcLink.refusalTryAgain'
+      break
+  }
+  return action === undefined ? { head } : { head, action }
+}
+
+/** A refusal's line: its head, its action, then the daemon's detail as the cause — outside text, English in every language. */
+function RefusalText({ refusal }: { refusal: Refusal }) {
+  const { head, action } = refusalLine(refusal)
+  return (
+    <>
+      {t(head)}
+      {action !== undefined && ` ${t(action)}`}
+      {refusal.detail !== '' && (
+        <>
+          {' '}
+          <Outside>{refusal.detail}</Outside>
+        </>
+      )}
+    </>
+  )
+}
+
+/** A settled run's line, as a leave that waited for it shows it: the caller's line when set, else the refusal's. */
+export function RunLine({ result }: { result: RunResult }) {
+  const { refusal, label } = result
+  // ADR-0519: an approval used up wins over the caller's not-found line.
+  if (refusal !== undefined && (label === undefined || appliedFailed(refusal))) return <RefusalText refusal={refusal} />
+  return label === undefined ? null : <>{t(label)}</>
+}
+
+/**
+ * Calls one peer command as operation `op`. A rejection is rethrown as the same object — its class and fields kept, so the
+ * `instanceof` and `code` checks still work — with `tag` = `op`, which [`refusalOf`] reads; one that is not an object becomes an
+ * `Error` with its text.
+ */
+// ADR-0519
+export async function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T>> {
+  try {
+    return await call()
+  } catch (e) {
+    throw Object.assign(typeof e === 'object' && e !== null ? e : new Error(String(e)), { tag: op })
+  }
+}
+
+/**
+ * What one command's answer means for the human — read from the answer, never from what was pressed or the peer state (another window
+ * may still show a state this one has left): a new ID comes with `id_change`, the operation the daemon performed — it decides a
+ * [Make a new ID key…] or an approved agent request by the state at that moment.
+ */
 export function noticeOf(command: string, answer: unknown): Notice {
-  const a = (answer ?? {}) as { id?: unknown; moved?: unknown }
+  const a = (answer ?? {}) as { id?: unknown; id_change?: unknown; moved?: unknown }
   switch (command) {
     case 'peers.regenerateKey':
-      return typeof a.id === 'string' ? { kind: 'regenerated', id: a.id } : { kind: 'done' }
     case 'peers.approve':
       if (Array.isArray(a.moved) && a.moved.length > 0) return { kind: 'moved', fields: a.moved.join(', ') }
-      // An approved new key or a fresh identity answers the new ID; no other approve carries one.
-      if (typeof a.id === 'string') return { kind: 'regenerated', id: a.id }
+      // A new key and a fresh identity answer the new ID with its `id_change` (`new_key` | `fresh`); no other answer carries one.
+      if (typeof a.id === 'string') return a.id_change === 'fresh' ? { kind: 'fresh', id: a.id } : { kind: 'regenerated', id: a.id }
       return { kind: 'done' }
     default:
       return { kind: 'done' }
@@ -337,35 +500,62 @@ export function CopyButton({ text }: { text: string }) {
   )
 }
 
-/** What a slot command came to. */
-export type Done = { ok: boolean; notice: Notice }
+/**
+ * What a slot command came to. `noAnswer` = no answer in time — the command may have been applied; `notFound` = the daemon found
+ * nothing to act on (`NOT_FOUND`) and the caller gave that its own line.
+ */
+export type Done = { outcome: 'ok' | 'failed' | 'noAnswer' | 'notFound'; notice: Notice }
 
-/** Runs one human-only command and says what it came to — the caller's `runAsHuman` with its busy state. */
-export type RunCommand = (id: string, args?: Record<string, unknown>) => Promise<Done>
+/** How a command waits for the daemon (`components/ui/daemonWait.tsx`): its lock group and the caller's lines. */
+export type ActOn = {
+  wait: DaemonWait
+  /** The control that started it — only that one shows its "<Verb>ing…" label ([`WaitLabel`]). */
+  tag?: string
+  /** The line shown when no answer came in time — also the run's label in its wait scope (`RunResult`). */
+  noAnswer: LineKey
+  /** The line shown when the daemon answers `NOT_FOUND` (also the run's label there); without it that answer is a failure. */
+  notFound?: LineKey
+  /** Called once the group admits the command, before it is sent — never for a press while the group waits. */
+  admitted?: () => void
+  /** Called inside the run when the command succeeded, before the run settles in its wait scope. */
+  ok?: () => void
+}
+
+/** Runs one human-only command as operation `op` on a lock group — `null` when the group already waits (nothing sent). */
+export type RunCommand = (op: PeerOp, id: string, args: Record<string, unknown>, on: ActOn) => Promise<Done | null>
 
 /**
- * The actions of a screen: `act(scope, id, args)` runs one human-only command through `runAsHuman` (busy while it runs) and keeps
- * what it came to as the notice of `scope` (`null` = the caller shows it). It never throws — a failure is `{ ok: false }`.
+ * The actions of a screen: `act(scope, op, id, args, on)` runs one human-only command as operation `op` ([`peerCall`]) through
+ * `runAsHuman` on the lock group of `on` and keeps what it came to as the notice of `scope` (`null` = the caller shows it). It never
+ * throws — a failure is a `failed` outcome; `null` when the group already waits (nothing sent, no notice touched).
  */
 export function useHumanAct<S extends string>() {
-  const [busy, setBusy] = useState(false)
   const [notices, setNotices] = useState<Partial<Record<S, Notice>>>({})
-  const setNotice = (scope: S, notice: Notice | undefined) => setNotices(n => ({ ...n, [scope]: notice }))
-  const act = async (scope: S | null, id: string, args?: Record<string, unknown>): Promise<Done> => {
-    setBusy(true)
-    if (scope) setNotice(scope, undefined)
-    let done: Done
-    try {
-      done = { ok: true, notice: noticeOf(id, await runAsHuman(id, args)) }
-    } catch (e) {
-      done = { ok: false, notice: { kind: 'failed', message: e instanceof Error ? e.message : String(e) } }
-    } finally {
-      setBusy(false)
+  /** Sets the notice of `scope`, or derives it from the one shown now. */
+  const setNotice = (scope: S, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) =>
+    setNotices(n => ({ ...n, [scope]: typeof notice === 'function' ? notice(n[scope]) : notice }))
+  const act = async (scope: S | null, op: PeerOp, id: string, args: Record<string, unknown> | undefined, on: ActOn): Promise<Done | null> => {
+    const send = async (): Promise<Done> => {
+      on.admitted?.()
+      if (scope) setNotice(scope, undefined)
+      const answer = await peerCall(op, () => runAsHuman(id, args))
+      on.ok?.()
+      return { outcome: 'ok', notice: noticeOf(id, answer) }
     }
+    let done: Done
+    const result = await on.wait.run(send, on.tag, { noAnswerLabel: on.noAnswer, notFoundLabel: on.notFound })
+    if ('busy' in result) return null
+    if ('ok' in result) done = result.ok
+    else if ('noAnswer' in result) done = { outcome: 'noAnswer', notice: { kind: 'line', key: on.noAnswer } }
+    // A `NOT_FOUND` is still a refusal to the waiting piece (a leave waiting on it must not read it as sent); only its line is the
+    //   caller's — ADR-0519: not when an approval was used up.
+    else if (on.notFound !== undefined && result.failed.refusal.code === 'NOT_FOUND' && !appliedFailed(result.failed.refusal)) {
+      done = { outcome: 'notFound', notice: { kind: 'line', key: on.notFound } }
+    } else done = { outcome: 'failed', notice: result.failed }
     if (scope) setNotice(scope, done.notice)
     return done
   }
-  return { busy, notices, setNotice, act }
+  return { notices, setNotice, act }
 }
 
 /**
@@ -424,15 +614,17 @@ export function useRevealNew(ref: RefObject<HTMLElement | null>, requests: PeerS
 
 /**
  * The request cards in order with their answered placeholders ([`merged`]). An answer that succeeds leaves a placeholder with the
- * outcome in the card's place for [`ANSWERED_MS`]; one that fails keeps the card and hands the reason to `setNotice`.
- * `ghosts` belongs to the caller, so its hold key can count the placeholders.
+ * outcome in the card's place for [`ANSWERED_MS`]; one that fails, gets no answer or finds the request no longer waiting hands its line
+ * to `setNotice` — the card stays, its answers on again, while the request is listed. The caller keeps the section showing that line
+ * while it is set, also once the last card has gone; the next admitted answer clears it. ★Each request's answers are one lock group★
+ * (`ListedRequest`): nothing else waits with them. `ghosts` belongs to the caller, so its hold key can count the placeholders.
  */
 export function RequestList({
   requests,
   ghosts,
   setGhosts,
   held,
-  busy,
+  shownWhile,
   run,
   setNotice,
 }: {
@@ -440,23 +632,37 @@ export function RequestList({
   ghosts: Ghost[]
   setGhosts: (update: (ghosts: Ghost[]) => Ghost[]) => void
   held: boolean
-  busy: boolean
+  /** While the owner showing the outcomes is mounted — a card's run outlives the card ([`DaemonWaitOptions.shownWhile`]). */
+  shownWhile: () => boolean
   run: RunCommand
-  setNotice: (notice: Notice | undefined) => void
+  /** `request` = the request the line is about (absent when clearing). */
+  setNotice: (notice: Notice | undefined, request?: string) => void
 }) {
+  // ★The outcome is shown by the caller, not by the card★: a push can take the row away before the reply (the daemon consumes a request
+  //   before applying it), and the placeholder or the line must still come — so the card's run stays in the wait scope after the card goes.
   const answer = async (
+    wait: DaemonWait,
     r: PeerStateRequest,
     index: number,
     card: HTMLElement | null,
     verdict: Ghost['verdict'],
     command: string,
     args: Record<string, unknown>,
+    tag: AnswerTag,
   ) => {
     const height = card?.getBoundingClientRect().height ?? 0
-    setNotice(undefined)
-    const done = await run(command, args)
-    if (!done.ok) {
-      setNotice(done.notice)
+    const done = await run('answer', command, args, {
+      wait,
+      tag,
+      noAnswer: 'pcLink.noAnswerAnswer',
+      notFound: 'pcLink.noLongerWaiting',
+      admitted: () => setNotice(undefined),
+    })
+    if (done === null) return
+    if (done.outcome !== 'ok') {
+      // ADR-0519: a re-asked line is about the request it names, so it stays while that one is listed — the push that lists it can
+      //   come after the reply, and a line about the gone request would go at once (`useClearOnNew`).
+      setNotice(done.notice, reaskedAs(done.notice) ?? r.request)
       return
     }
     const ghost: Ghost = { id: r.request, index, height, verdict, heading: r.heading, kind: r.kind, summary: r.summary, notice: done.notice }
@@ -470,17 +676,33 @@ export function RequestList({
         'ghost' in item ? (
           <GhostCard key={`~${item.ghost.id}`} ghost={item.ghost} />
         ) : (
-          <RequestCard
+          <ListedRequest
             key={item.request.request}
             request={item.request}
             held={held}
-            busy={busy}
-            answer={(card, verdict, command, args) => void answer(item.request, index, card, verdict, command, args)}
+            shownWhile={shownWhile}
+            answer={(wait, ...a) => void answer(wait, item.request, index, ...a)}
           />
         ),
       )}
     </>
   )
+}
+
+/** One listed request card with its own lock group. */
+function ListedRequest({
+  request,
+  held,
+  shownWhile,
+  answer,
+}: {
+  request: PeerStateRequest
+  held: boolean
+  shownWhile: () => boolean
+  answer: (wait: DaemonWait, ...a: Parameters<Answer>) => void
+}) {
+  const wait = useDaemonWait({ shownWhile })
+  return <RequestCard request={request} held={held} wait={wait} answer={(...a) => answer(wait, ...a)} />
 }
 
 export function GhostCard({ ghost }: { ghost: Ghost }) {
@@ -503,19 +725,26 @@ export function GhostCard({ ghost }: { ghost: Ghost }) {
   )
 }
 
-type Answer = (card: HTMLElement | null, verdict: Ghost['verdict'], command: string, args: Record<string, unknown>) => void
+/** Which answer button was pressed — its `WaitLabel` tag. The plain no of a dialog (✕, Esc) is `no`. */
+export type AnswerTag = 'yes' | 'no' | 'third'
+
+type Answer = (card: HTMLElement | null, verdict: Ghost['verdict'], command: string, args: Record<string, unknown>, tag: AnswerTag) => void
 
 export function RequestCard({
   request: r,
   held,
-  busy,
+  wait,
+  off,
   answer,
   asDialog,
   headingId,
 }: {
   request: PeerStateRequest
   held: boolean
-  busy: boolean
+  /** The lock group of this request's answers — they are off while it waits. */
+  wait: DaemonWait
+  /** Every answer off (the popup's question whose row has gone). */
+  off?: boolean
   answer: Answer
   /** The buttons in their dialog form ([`RequestButtons`]). */
   asDialog?: boolean
@@ -545,29 +774,33 @@ export function RequestCard({
           ),
         )}
       </div>
-      {/* An incoming card has no asker: the PC that tried to connect is named in the daemon's heading and lines. */}
-      {r.kind !== 'incoming' && (
-        <div style={{ ...muted, marginTop: 4 }}>
-          {r.agent_id !== null ? (
-            // The system-written id first, then the agent's own name (quoted by the daemon) — as the dialog does.
-            r.agent_name !== null ? (
-              <Sentence text={t('peers.askedBy', { id: '{id}', name: '{name}' })} values={{ id: r.agent_id.slice(0, 8), name: r.agent_name }} />
-            ) : (
-              <Sentence text={t('peers.askedByNoName', { id: '{id}' })} values={{ id: r.agent_id.slice(0, 8) }} />
-            )
+      <div style={{ ...muted, marginTop: 4 }}>
+        {r.agent_id !== null ? (
+          // The system-written id first, then the agent's own name (quoted by the daemon) — as the dialog does.
+          r.agent_name !== null ? (
+            <Sentence text={t('peers.askedBy', { id: '{id}', name: '{name}' })} values={{ id: r.agent_id.slice(0, 8), name: r.agent_name }} />
           ) : (
-            t('peers.askedBySystem')
-          )}
-          {r.origin !== null && (
-            <>
-              {' · '}
-              <Sentence text={t('peers.origin', { pc: '{pc}' })} values={{ pc: r.origin }} />
-            </>
-          )}
-        </div>
-      )}
+            <Sentence text={t('peers.askedByNoName', { id: '{id}' })} values={{ id: r.agent_id.slice(0, 8) }} />
+          )
+        ) : (
+          t('peers.askedBySystem')
+        )}
+        {r.origin !== null && (
+          <>
+            {' · '}
+            <Sentence text={t('peers.origin', { pc: '{pc}' })} values={{ pc: r.origin }} />
+          </>
+        )}
+      </div>
       <div style={row}>
-        <RequestButtons request={r} held={held} busy={busy} asDialog={asDialog} answer={(...a) => answer(card.current, ...a)} />
+        <RequestButtons
+          request={r}
+          held={held}
+          wait={wait}
+          off={off}
+          asDialog={asDialog}
+          answer={(...a) => answer(card.current, ...a)}
+        />
       </div>
     </div>
   )
@@ -576,86 +809,75 @@ export function RequestCard({
 export function RequestButtons({
   request,
   held,
-  busy,
+  wait,
+  off,
   answer,
   asDialog,
 }: {
   request: PeerStateRequest
   held: boolean
-  busy: boolean
-  answer: (verdict: Ghost['verdict'], command: string, args: Record<string, unknown>) => void
+  wait: DaemonWait
+  off?: boolean
+  answer: (verdict: Ghost['verdict'], command: string, args: Record<string, unknown>, tag: AnswerTag) => void
   /** The OS dialog's form (module head): the plain no is the default answer, and the third answer waits out the hold too. */
   asDialog?: boolean
 }) {
   const id = request.request
+  const busy = wait.waiting || off === true
   // The buttons that say yes wait out the hold; the ones that say no never do — except the third answer in the dialog form.
   const yesOff = busy || held
   const thirdOff = asDialog ? yesOff : busy
-  const approve = (extra: Record<string, unknown> = {}) => answer('approved', 'peers.approve', { request: id, ...extra })
-  const deny = (extra: Record<string, unknown> = {}) => answer('denied', 'peers.deny', { request: id, ...extra })
+  const approve = (tag: AnswerTag, extra: Record<string, unknown> = {}) => answer('approved', 'peers.approve', { request: id, ...extra }, tag)
+  const deny = (tag: AnswerTag, extra: Record<string, unknown> = {}) => answer('denied', 'peers.deny', { request: id, ...extra }, tag)
+  const label = (tag: AnswerTag, text: string, busyLabel: string) => <WaitLabel wait={wait} tag={tag} label={text} busyLabel={busyLabel} />
   if (request.kind === 'adopt') {
     // Adopt / not this run / start fresh — the third answer is an approve with `start_fresh`, never a deny with `stop_asking`.
     return (
       <>
-        <Btn fixed guarded off={yesOff} testId="peers-adopt" onClick={() => approve()}>
-          {t('peers.adopt')}
+        <Btn fixed guarded off={yesOff} testId="peers-adopt" onClick={() => approve('yes')}>
+          {label('yes', t('peers.adopt'), t('pcLink.adopting'))}
         </Btn>
-        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny()}>
-          {t('peers.notThisRun')}
+        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny('no')}>
+          {label('no', t('peers.notThisRun'), t('pcLink.denying'))}
         </Btn>
         <ConfirmBtn
           fixed
           off={yesOff}
           testId="peers-start-fresh"
           warning={t('peers.startFreshConfirm')}
-          onConfirm={() => approve({ startFresh: true })}
+          onConfirm={() => approve('third', { startFresh: true })}
         >
-          {t('peers.startFresh')}
+          {label('third', t('peers.startFresh'), t('pcLink.startingFresh'))}
         </ConfirmBtn>
-      </>
-    )
-  }
-  if (request.kind === 'incoming') {
-    // A PC that tried to connect inside the accept-new window (ADR-0466): Add approves it; Ignore is a plain deny — the daemon then
-    //   raises no card for that ID for the rest of that window only.
-    return (
-      <>
-        <Btn fixed guarded off={yesOff} testId="peers-incoming-add" onClick={() => approve()}>
-          {t('pcLink.add')}
-        </Btn>
-        <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-incoming-ignore" onClick={() => deny()}>
-          {t('pcLink.ignore')}
-        </Btn>
       </>
     )
   }
   if (request.kind === 'acceptList') {
     return (
       <>
-        <Btn fixed guarded off={yesOff} testId="peers-accept" onClick={() => approve()}>
-          {t('peers.acceptList')}
+        <Btn fixed guarded off={yesOff} testId="peers-accept" onClick={() => approve('yes')}>
+          {label('yes', t('peers.acceptList'), t('pcLink.accepting'))}
         </Btn>
-        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny()}>
-          {t('peers.notNow')}
+        <Btn fixed off={busy} defaultAnswer={asDialog} onClick={() => deny('no')}>
+          {label('no', t('peers.notNow'), t('pcLink.denying'))}
         </Btn>
-        <Btn fixed guarded={asDialog} off={thirdOff} onClick={() => deny({ stopAsking: true })}>
-          {t('peers.notThisRun')}
+        <Btn fixed guarded={asDialog} off={thirdOff} onClick={() => deny('third', { stopAsking: true })}>
+          {label('third', t('peers.notThisRun'), t('pcLink.denying'))}
         </Btn>
       </>
     )
   }
   return (
     <>
-      <Btn fixed guarded off={yesOff} testId="peers-approve" onClick={() => approve()}>
-        {t('peers.approve')}
+      <Btn fixed guarded off={yesOff} testId="peers-approve" onClick={() => approve('yes')}>
+        {label('yes', t('peers.approve'), t('pcLink.allowing'))}
       </Btn>
-      <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-deny" onClick={() => deny()}>
-        {t('peers.deny')}
+      <Btn fixed off={busy} defaultAnswer={asDialog} testId="peers-deny" onClick={() => deny('no')}>
+        {label('no', t('peers.deny'), t('pcLink.denying'))}
       </Btn>
-      <Btn fixed guarded={asDialog} off={thirdOff} testId="peers-deny-stop" onClick={() => deny({ stopAsking: true })}>
-        {t('peers.denyAndStop')}
+      <Btn fixed guarded={asDialog} off={thirdOff} testId="peers-deny-stop" onClick={() => deny('third', { stopAsking: true })}>
+        {label('third', t('peers.denyAndStop'), t('pcLink.denying'))}
       </Btn>
     </>
   )
 }
-

@@ -2248,7 +2248,6 @@ async fn a_peer_state_broadcast_is_relayed_once() {
             pcs: vec![],
             knocks: vec![],
             nearby: vec![],
-            accept_new: Default::default(),
             requests: vec![],
             actions: vec![],
         },
@@ -2276,7 +2275,6 @@ fn peer_state(word: &str) -> engram_dashboard_protocol::PeerState {
         pcs: vec![],
         knocks: vec![],
         nearby: vec![],
-        accept_new: Default::default(),
         requests: vec![],
         actions: vec![],
     }

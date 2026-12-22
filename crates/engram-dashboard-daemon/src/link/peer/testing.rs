@@ -11,15 +11,15 @@ use std::time::{Instant, SystemTime};
 use engram_dashboard_platform::secret::UnsealError;
 use engram_dashboard_transport::SystemClock;
 
-use super::accept::{incoming_name, Accept, AcceptOpen};
 use super::approvals::{TrustOps, TrustSource};
 use super::book::Online;
-use super::gate::Knock;
+use super::gate::{Knocks, NotIgnored};
 use super::id::PeerId;
 use super::nearby::NearbyPc;
 use super::os::{LockAttempt, PeerOs};
 use super::runtime::{
-    EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot, Redialed, LINK_NOT_RUNNING,
+    trusted_not_ignored, EndpointView, Host, LinkSettings, PeerLink, PeerRow, PeerSnapshot,
+    Redialed, IGNORED_FULL,
 };
 use super::store::{PeerEdit, PeerError, PeerStatus, PeerStore, Regenerated, Removal};
 use super::trusted::{
@@ -40,7 +40,8 @@ pub(crate) struct FakeState {
     pub(crate) peers: Vec<TrustedPeer>,
     pub(crate) network: NetworkSettings,
     pub(crate) endpoint: EndpointView,
-    pub(crate) knocks: Vec<Knock>,
+    /// The refused PCs and the ignored ones, as the peer link keeps them ([`knock`]).
+    pub(crate) knocks: Knocks,
     /// The next list save is refused.
     pub(crate) save_fails: bool,
     /// The settings are not known (the list file could not be read) — the snapshot has none.
@@ -58,8 +59,6 @@ pub(crate) struct FakeState {
     pub(crate) nearby: Vec<NearbyPc>,
     /// What `redial` answers for a listed PC.
     pub(crate) redial: Result<Redialed, PeerError>,
-    /// The time the accept-new window is read and checked at — moved by hand.
-    pub(crate) now: Instant,
     /// Each listed PC's entry token (`PeerLink::add`'s), and the next one to draw.
     pub(crate) entries: HashMap<PeerId, String>,
     pub(crate) next_entry: u64,
@@ -73,7 +72,7 @@ impl Default for FakeState {
             peers: Vec::new(),
             network: NetworkSettings::default(),
             endpoint: EndpointView::Off,
-            knocks: Vec::new(),
+            knocks: Knocks::default(),
             save_fails: false,
             network_unknown: false,
             online: HashMap::new(),
@@ -83,7 +82,6 @@ impl Default for FakeState {
             computer_name: None,
             nearby: Vec::new(),
             redial: Ok(Redialed::Requested),
-            now: Instant::now(),
             entries: HashMap::new(),
             next_entry: 0,
         }
@@ -99,8 +97,6 @@ pub(crate) struct FakeOps {
     pub(crate) hold_add: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// An `add` is waiting on `hold_add`.
     pub(crate) add_entered: std::sync::atomic::AtomicBool,
-    /// The accept-new window, as the peer link holds it (the endpoint counts as up while `FakeState::endpoint` is `Up`).
-    pub(crate) accept: Accept,
 }
 
 impl FakeOps {
@@ -125,8 +121,9 @@ impl FakeOps {
         }
     }
 
-    /// Lists `peer` and draws its entry token.
+    /// Lists `peer` and draws its entry token; the PC leaves the knocks (and the ignored ones), as `PeerLink::add` does.
     fn insert(state: &mut FakeState, peer: TrustedPeer) -> String {
+        state.knocks.forget(&peer.id);
         state.next_entry += 1;
         let token = format!("entry{}", state.next_entry);
         state.entries.insert(peer.id, token.clone());
@@ -144,9 +141,6 @@ pub(crate) fn source(ops: Arc<FakeOps>) -> Arc<OnceLock<Arc<FakeOps>>> {
 
 impl TrustOps for Arc<FakeOps> {
     fn snapshot(&self) -> PeerSnapshot {
-        // The window is read before the state lock: `accept_incoming` takes the state lock under the window lock.
-        let now = self.state.lock().unwrap().now;
-        let accept_new = self.accept.with(|w| w.view(now));
         let state = self.state.lock().unwrap();
         PeerSnapshot {
             status: state.status.clone(),
@@ -171,9 +165,14 @@ impl TrustOps for Arc<FakeOps> {
                     last_connected_ms: state.last_connected.get(&peer.id).copied(),
                 })
                 .collect(),
-            knocks: state.knocks.clone(),
+            knocks: state
+                .knocks
+                .list()
+                .into_iter()
+                .filter(|knock| !state.peers.iter().any(|peer| peer.id == knock.id))
+                .collect(),
+            ignored: state.knocks.ignored(),
             nearby: state.nearby.clone(),
-            accept_new,
         }
     }
 
@@ -275,60 +274,27 @@ impl TrustOps for Arc<FakeOps> {
         self.patch_network(patch)
     }
 
-    fn accept_new(&self, open: bool) -> Result<Option<AcceptOpen>, PeerError> {
-        self.record(format!("acceptNew {open}"));
-        let (up, now, listed) = {
-            let state = self.state.lock().unwrap();
-            let up = matches!(state.endpoint, EndpointView::Up { .. });
-            let listed: HashSet<PeerId> = state.peers.iter().map(|p| p.id).collect();
-            (up, state.now, listed)
-        };
-        self.accept.with(|w| {
-            w.set_endpoint_up(up);
-            if open {
-                w.open(now, || listed)
-                    .map(Some)
-                    .map_err(|_| PeerError::Blocked(LINK_NOT_RUNNING.to_string()))
-            } else {
-                w.close();
-                Ok(None)
-            }
-        })
-    }
-
-    fn accept_incoming(
-        &self,
-        generation: u64,
-        id: &PeerId,
-        shown: &str,
-    ) -> Result<String, PeerError> {
-        // The fake's time is read under the window lock, as the peer link reads its clock.
-        self.accept.admit(
-            generation,
-            || self.state.lock().unwrap().now,
-            || {
-                self.hold();
-                let mut state = self.state.lock().unwrap();
-                let taken: Vec<&str> = state.peers.iter().map(|p| p.name.as_str()).collect();
-                let name = incoming_name(&taken, shown, id);
-                self.record(format!("acceptIncoming {name}"));
-                FakeOps::insert(
-                    &mut state,
-                    TrustedPeer {
-                        id: *id,
-                        name: name.clone(),
-                        address: None,
-                        permission: Permission::Mail,
-                    },
-                );
-                Ok(name)
-            },
-        )
+    fn ignore(&self, id: &PeerId) -> Result<(), PeerError> {
+        self.record(format!("ignore {id}"));
+        let mut state = self.state.lock().unwrap();
+        let listed = state.peers.iter().any(|peer| peer.id == *id);
+        match state.knocks.ignore(id, listed) {
+            Ok(()) => Ok(()),
+            Err(NotIgnored::NoRow) => Err(PeerError::NotFound(*id)),
+            Err(NotIgnored::Listed) => Err(PeerError::Conflict(trusted_not_ignored(id))),
+            Err(NotIgnored::Full) => Err(PeerError::Conflict(IGNORED_FULL.to_string())),
+        }
     }
 
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         self.record("regenerate".to_string());
         let mut state = self.state.lock().unwrap();
+        // As `PeerStore::regenerate`: not offered while the adopt question is open.
+        if matches!(state.status, PeerStatus::AdoptOrFresh { .. }) {
+            return Err(PeerError::NotOffered(
+                "answer the adopt-or-fresh question first".to_string(),
+            ));
+        }
         let old = state.id;
         state.id = Some(pc(0xBB));
         state.status = PeerStatus::ListChangedOutside;
@@ -356,6 +322,12 @@ impl TrustOps for Arc<FakeOps> {
     fn start_fresh(&self) -> Result<PeerId, PeerError> {
         self.record("startFresh".to_string());
         let mut state = self.state.lock().unwrap();
+        // As `PeerStore::start_fresh`: only while the adopt question is open.
+        if !matches!(state.status, PeerStatus::AdoptOrFresh { .. }) {
+            return Err(PeerError::NotOffered(
+                "there is no adopt-or-fresh question open".to_string(),
+            ));
+        }
         state.status = PeerStatus::Ready;
         state.id = Some(pc(0xDD));
         Ok(pc(0xDD))
@@ -371,22 +343,12 @@ impl TrustOps for Arc<FakeOps> {
     }
 }
 
-/// A refused knock now.
-pub(crate) fn knock(id: PeerId) -> Knock {
-    let now = Instant::now();
-    knock_at(id, now, now)
-}
-
-/// A refused knock first heard at `first` and last at `last` (on the runtime's clock).
-pub(crate) fn knock_at(id: PeerId, first: Instant, last: Instant) -> Knock {
-    Knock {
-        id,
-        count: 2,
-        first_at: SystemTime::now(),
-        last_at: SystemTime::now(),
-        first,
-        last,
-    }
+/// PC `id` was refused at the accept gate now.
+pub(crate) fn knock(state: &mut FakeState, id: PeerId) {
+    let listed = state.peers.iter().any(|peer| peer.id == id);
+    state
+        .knocks
+        .knock(id, Instant::now(), SystemTime::now(), listed);
 }
 
 /// Nothing started yet — the approvals' source before the peer link lands.

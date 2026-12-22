@@ -22,9 +22,9 @@ use super::super::runtime::LinkSettings;
 use super::super::trusted::{is_invisible, Helper, NetworkSettings, TrustedPeer};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::super::accept::ACCEPT_WINDOW;
 use super::super::trusted::NetworkPatch;
-use crate::ask_user::{Lang, Question, QuestionClass, QuestionText};
+use crate::ask_user::{Lang, Question, QuestionText};
+use engram_dashboard_base::ko::{particle, Particle};
 
 /// Characters of an outside string shown (more is cut with `…`).
 pub(crate) const QUOTE_CAP: usize = 80;
@@ -108,6 +108,17 @@ pub(crate) fn visible(text: &str, cap: usize) -> String {
 /// An outside string in quotes ([`visible`], capped at [`QUOTE_CAP`]).
 pub(crate) fn quote(text: &str) -> String {
     format!("\"{}\"", visible(text, QUOTE_CAP))
+}
+
+/// [`quote`] of `text` followed by the Korean `pair` in the form the shown value takes.
+// ADR-0509: picked from the value inside the quotes — the ASCII `"` is not one of the rule's closing marks, so the quoted string
+//   would always take the pair form.
+fn quote_then(text: &str, pair: Particle) -> String {
+    format!(
+        "{}{}",
+        quote(text),
+        particle(&visible(text, QUOTE_CAP), pair)
+    )
 }
 
 /// A helper URL: `scheme://host:port` in full, then the path and query quoted and capped.
@@ -198,7 +209,7 @@ fn lan_name_text(lang: Lang, name: Option<&str>) -> String {
 fn announced_text(lang: Lang, name: Option<&str>) -> String {
     match (lang, name) {
         (Lang::En, Some(name)) => format!("announced as {}", quote(name)),
-        (Lang::Ko, Some(name)) => format!("{}(으)로 알림", quote(name)),
+        (Lang::Ko, Some(name)) => format!("{} 알림", quote_then(name, Particle::Direction)),
         (Lang::En, None) => "announced as \"PC-\" and the end of the ID this PC gets".to_string(),
         (Lang::Ko, None) => "\"PC-\"와 이 PC가 받을 ID의 끝자리로 알림".to_string(),
     }
@@ -412,8 +423,6 @@ pub(crate) enum Asked<'a> {
         from_address: Option<SocketAddr>,
         to_address: Option<Option<SocketAddr>>,
     },
-    /// Opening the accept-new window.
-    AcceptNew,
 }
 
 impl Asked<'_> {
@@ -424,7 +433,6 @@ impl Asked<'_> {
             Asked::Enable { .. } => "enable",
             Asked::RegenerateKey { .. } => "regenerateKey",
             Asked::Rename { .. } => "rename",
-            Asked::AcceptNew => "acceptNew",
         }
     }
 }
@@ -446,14 +454,17 @@ fn agent_line(
         }
         (Lang::En, None) => format!("An agent (id {prefix}…) asks."),
         (Lang::Ko, Some(name)) => {
-            format!("에이전트(id {prefix}…)가 요청합니다. 이름: {}", quote(name))
+            format!("에이전트(ID {prefix}…)가 요청합니다. 이름: {}", quote(name))
         } // hangul-ok
-        (Lang::Ko, None) => format!("에이전트(id {prefix}…)가 요청합니다."), // hangul-ok
+        (Lang::Ko, None) => format!("에이전트(ID {prefix}…)가 요청합니다."), // hangul-ok
     };
     if let Some(pc) = origin {
         match lang {
             Lang::En => line.push_str(&format!(" It asks after mail from PC {}.", quote(pc))),
-            Lang::Ko => line.push_str(&format!(" PC {}에서 온 우편 다음의 요청입니다.", quote(pc))), // hangul-ok
+            Lang::Ko => line.push_str(&format!(
+                " PC {}에서 메일을 받은 뒤의 요청입니다.",
+                quote(pc)
+            )), // hangul-ok
         }
     }
     line
@@ -481,7 +492,7 @@ fn change_text(
                 detail.push_str(&pick(
                     lang,
                     "Note: that PC tried to link to this one while it was not on the trusted list.",
-                    "참고: 그 PC는 신뢰 목록에 없을 때 이 PC에 연결을 시도했습니다.", // hangul-ok
+                    "참고: 해당 PC는 신뢰 목록에 없을 때 이 PC에 연결을 시도했습니다.", // hangul-ok
                 ));
             }
             if let Some(other) = name_was {
@@ -493,8 +504,8 @@ fn change_text(
                         other.grouped()
                     ),
                     Lang::Ko => format!(
-                        "참고: 이번 실행 앞부분에서 이름 {}은(는) 다른 PC(ID {})의 것이었습니다.", // hangul-ok
-                        quote(&peer.name),
+                        "참고: 이번 실행 앞부분에서 이름 {} 다른 PC(ID {})의 것이었습니다.", // hangul-ok
+                        quote_then(&peer.name, Particle::Topic),
                         other.grouped()
                     ),
                 });
@@ -504,13 +515,17 @@ fn change_text(
                     lang,
                     &who,
                     &format!("add PC {}", marked(lang, &peer.name)),
-                    &format!("PC {}를 추가하", marked(lang, &peer.name)),
+                    &format!(
+                        "PC {}{} 추가하",
+                        marked(lang, &peer.name),
+                        particle(&visible(&peer.name, QUOTE_CAP), Particle::Object)
+                    ),
                 ),
                 detail,
                 pick(
                     lang,
                     "Approving adds it to this PC's trusted list: that PC may link to this one and send mail to its agents.",
-                    "승인하면 이 PC의 신뢰 목록에 추가됩니다: 그 PC가 이 PC에 연결해 이 PC의 에이전트에게 우편을 보낼 수 있습니다.", // hangul-ok
+                    "승인하면 이 PC의 신뢰 목록에 추가됩니다: 해당 PC가 이 PC에 연결하고 이 PC의 에이전트에게 메일을 보낼 수 있습니다.", // hangul-ok
                 ),
             )
         }
@@ -588,8 +603,8 @@ fn change_text(
                 detail,
                 pick(
                     lang,
-                    "Approving applies these settings; a change of a connection method, the port or a server restarts the peer link. Relay and address-lookup servers see this PC's ID and public address.",
-                    "승인하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 피어 링크가 다시 시작됩니다. 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 봅니다.", // hangul-ok
+                    "Approving applies these settings; a change of a connection method, the port or a server restarts the connections to other PCs. Relay and address-lookup servers see this PC's ID and public address.",
+                    "승인하면 이 설정이 적용됩니다. 연결 방법·포트·서버를 바꾸면 다른 PC와의 연결이 다시 시작됩니다. 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 알 수 있습니다.", // hangul-ok
                 ),
             )
         }
@@ -604,7 +619,7 @@ fn change_text(
             pick(
                 lang,
                 "Approving turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods, and relay and address-lookup servers among them see this PC's ID and public address.",
-                "승인하면 다른 PC와 연결이 켜집니다: 이 PC가 이 연결 방법으로 신뢰 목록의 PC와 연결하고, 그중 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 봅니다.", // hangul-ok
+                "승인하면 다른 PC와 연결이 켜집니다: 이 PC가 이 연결 방법으로 신뢰 목록의 PC와 연결하고, 그중 릴레이 서버와 주소 조회 서버는 이 PC의 ID와 공인 주소를 알 수 있습니다.", // hangul-ok
             ),
         ),
         Asked::RegenerateKey {
@@ -614,8 +629,8 @@ fn change_text(
             String::new(),
             pick(
                 lang,
-                "Approving gives this PC a new ID: every other PC must remove the old ID and pair with the new one.",
-                "승인하면 이 PC의 ID가 바뀝니다: 다른 PC마다 옛 ID를 지우고 새 ID와 다시 짝지어야 합니다.", // hangul-ok
+                "Approving gives this PC a new ID: every other PC must remove the old ID and add this PC again.",
+                "승인하면 이 PC의 ID가 바뀝니다: 다른 모든 PC에서 옛 ID를 지우고 이 PC를 다시 추가해야 합니다.", // hangul-ok
             ),
         ),
         Asked::RegenerateKey {
@@ -630,25 +645,10 @@ fn change_text(
             String::new(),
             pick(
                 lang,
-                "Approving abandons the identity this account saved under another machine id, and every pairing it has: the other PCs must pair with the new ID.",
-                "승인하면 이 계정이 다른 기기 ID로 저장해 둔 신원과 그 짝지음을 모두 버립니다: 다른 PC들이 새 ID와 다시 짝지어야 합니다.", // hangul-ok
+                "Approving gives this PC a new ID and an empty trusted list; the identity this account saved under another machine id stays as it is. Then add the other PCs here, and this PC's new ID on each of them.",
+                "승인하면 이 PC에 새 ID와 빈 신뢰 목록이 생깁니다. 이 계정이 다른 기기 ID로 저장해 둔 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.", // hangul-ok
             ),
         ),
-        Asked::AcceptNew => {
-            let minutes = ACCEPT_WINDOW.as_secs() / 60;
-            (
-                allow_heading(lang, &who, "allow new PCs", "새 PC 연결을 허용하"),
-                String::new(),
-                match lang {
-                    Lang::En => format!(
-                        "Approving lets PCs that are not on the trusted list ask to connect for the next {minutes} minutes: each one that tries shows in the app as a card with its full ID, and none is added unless the user adds it. Outside that time they are only recorded."
-                    ),
-                    Lang::Ko => format!(
-                        "승인하면 앞으로 {minutes}분 동안 신뢰 목록에 없는 PC가 연결을 요청할 수 있습니다: 연결을 시도한 PC마다 전체 ID와 함께 앱에 카드로 표시되고, 사용자가 추가하지 않으면 아무 PC도 추가되지 않습니다. 그 밖의 시간에는 기록만 됩니다."
-                    ),
-                },
-            )
-        }
         Asked::Rename {
             id,
             from_name,
@@ -685,7 +685,8 @@ fn change_text(
                         "Approving changes the name mail uses for that PC: addresses written name@{old_bare} stop resolving."
                     ),
                     Lang::Ko => format!(
-                        "승인하면 그 PC에 우편을 보낼 때 쓰는 이름이 바뀝니다: name@{old_bare}(으)로 쓴 주소는 더 이상 닿지 않습니다." // hangul-ok
+                        "승인하면 해당 PC에 메일을 보낼 때 쓰는 이름이 바뀝니다. 이후에는 name@{old_bare}{} 적은 주소로 메일을 보낼 수 없습니다.", // hangul-ok
+                        particle(&old_bare, Particle::Direction)
                     ),
                 },
             )
@@ -704,7 +705,7 @@ fn change_text(
     let stop = pick(
         lang,
         "\u{201C}Deny & don't ask again\u{201D} lasts until the daemon restarts.",
-        "\u{300C}거부 및 다시 묻지 않음\u{300D}은 데몬을 다시 시작할 때까지 유지됩니다.",
+        "\u{300C}거부하고 다시 묻지 않기\u{300D}는 데몬을 다시 시작할 때까지 유지됩니다.",
     );
     body.push_str(&format!("\n\n{allows}\n\n{stop}\n\n{footer}"));
     QuestionText {
@@ -714,7 +715,7 @@ fn change_text(
         approve: pick(lang, "Allow", "허용"),
         deny: pick(lang, "Deny", "거부"),
         // `&&` = a literal `&` in a dialog button label (`QuestionText`).
-        deny_and_stop: pick(lang, "Deny && don't ask again", "거부 및 다시 묻지 않음"),
+        deny_and_stop: pick(lang, "Deny && don't ask again", "거부하고 다시 묻지 않기"),
     }
 }
 
@@ -730,10 +731,24 @@ pub(crate) fn change_question(
         LANGS.map(|lang| change_text(lang, asked, agent_id, agent_name, origin, request));
     Question {
         kind: asked.kind(),
-        class: QuestionClass::Any,
         en,
         ko,
     }
+}
+
+/// [`change_question`] for a request asked again because approving the earlier one would now do another operation — its body leads
+///   with why, in every language.
+// ADR-0519
+pub(crate) fn asked_again(mut question: Question) -> Question {
+    for (lang, text) in [(Lang::En, &mut question.en), (Lang::Ko, &mut question.ko)] {
+        let why = pick(
+            lang,
+            "Asked again — approving the earlier question would have done something else, so nothing was changed.",
+            "다시 묻습니다 — 앞의 질문을 승인했다면 다른 작업이 실행되었을 것이므로 아무것도 바꾸지 않았습니다.",
+        );
+        text.body = format!("{why}\n\n{}", text.body);
+    }
+    question
 }
 
 /// The accept-list question: the list was changed outside Engram (`corrupt` = the file is damaged and accepting starts an empty list).
@@ -768,24 +783,24 @@ pub(crate) fn accept_list_question(
             body.push_str("\n\n");
             body.push_str(&network_lines(lang, network));
         }
-        // "Turns peer links on" only where accepting does: the settings shown have the switch and a method on (a damaged file restarts
+        // "Turns on connections to other PCs" only where accepting does: the settings shown have the switch and a method on (a damaged file restarts
         //   from the defaults, whose switch is off).
         let enabled = !corrupt && network.is_some_and(NetworkSettings::runs);
         let allows = match (corrupt, enabled) {
             (false, true) => pick(
                 lang,
-                "Accepting turns peer links on with this list as it is now. Peer links stay off until it is accepted.",
-                "받아들이면 지금 이 목록 그대로 피어 링크가 켜집니다. 받아들이기 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
+                "Accepting turns on connections to other PCs, with this list as it is now. They stay off until it is accepted.",
+                "받아들이면 지금 목록 그대로 다른 PC와의 연결이 켜집니다. 받아들이기 전에는 다른 PC와의 연결이 꺼져 있습니다.", // hangul-ok
             ),
             (false, false) => pick(
                 lang,
-                "Accepting keeps this list as it is now. Peer links stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
-                "받아들이면 지금 이 목록 그대로 유지됩니다. \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
+                "Accepting keeps this list as it is now. Connections to other PCs stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
+                "받아들이면 지금 목록이 그대로 유지됩니다. \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.", // hangul-ok
             ),
             (true, _) => pick(
                 lang,
-                "Accepting starts an empty list with default network settings (the damaged file is set aside). Peer links stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
-                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관). \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 피어 링크가 꺼져 있습니다.", // hangul-ok
+                "Accepting starts an empty list with default network settings (the damaged file is set aside). Connections to other PCs stay off until \u{201C}Connect with other PCs\u{201D} and a connection method are turned on.",
+                "받아들이면 빈 목록과 기본 네트워크 설정으로 시작합니다(손상된 파일은 따로 보관됩니다). \u{300C}다른 PC와 연결\u{300D}과 연결 방법을 켜기 전에는 다른 PC와의 연결이 꺼져 있습니다.", // hangul-ok
             ),
         };
         let footer = match lang {
@@ -793,7 +808,7 @@ pub(crate) fn accept_list_question(
             Lang::Ko => format!("요청 {request}."), // hangul-ok
         };
         QuestionText {
-            title: pick(lang, "Engram — accept the trusted list?", "Engram — 신뢰 목록을 받아들일까요?"), // hangul-ok
+            title: pick(lang, "Engram — accept the trusted list?", "Engram — 신뢰 목록을 받아들이시겠습니까?"), // hangul-ok
             heading,
             body: format!("{body}\n\n{allows}\n\n{footer}"),
             approve: pick(lang, "Accept the list", "목록 받아들이기"), // hangul-ok
@@ -803,7 +818,6 @@ pub(crate) fn accept_list_question(
     });
     Question {
         kind: "acceptList",
-        class: QuestionClass::Any,
         en,
         ko,
     }
@@ -826,19 +840,19 @@ pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Que
         }
         let explain = pick(
             lang,
-            "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: a new ID that every other PC must pair with.",
-            "넘겨받으면 그 신원(ID와 신뢰 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 땐 새로 시작을 고르세요: 다른 PC들이 새 ID와 다시 짝지어야 합니다.", // hangul-ok
+            "Adopt makes it this PC's identity (its ID and trusted list). If that identity still runs on another PC, two PCs would share one ID — then choose Start fresh: this PC gets a new ID and an empty trusted list, the saved identity stays as it is, and you add the other PCs here and this PC's new ID on each of them.",
+            "넘겨받으면 그 신원(ID와 신뢰 목록)이 이 PC의 것이 됩니다. 그 신원이 다른 PC에서 아직 쓰이고 있다면 두 PC가 한 ID를 함께 쓰게 됩니다 — 그럴 때는 \u{300C}새로 시작\u{300D}을 고르세요: 이 PC에 새 ID와 빈 신뢰 목록이 생기고 저장된 신원은 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 이 PC의 새 ID를 추가하세요.", // hangul-ok
         );
         let footer = match lang {
             Lang::En => format!("Request {request}."),
             Lang::Ko => format!("요청 {request}."), // hangul-ok
         };
         QuestionText {
-            title: pick(lang, "Engram — adopt this PC's identity?", "Engram — 이 PC의 신원을 넘겨받을까요?"), // hangul-ok
+            title: pick(lang, "Engram — adopt this PC's identity?", "Engram — 이 PC의 신원을 넘겨받으시겠습니까?"), // hangul-ok
             heading: pick(
                 lang,
-                "This Windows account has a peer identity saved under another machine id",
-                "이 Windows 계정에 다른 기기 ID로 저장된 피어 신원이 있습니다", // hangul-ok
+                "This Windows account has an identity saved under another machine id",
+                "이 Windows 계정에 다른 기기 ID로 저장된 신원이 있습니다", // hangul-ok
             ),
             body: format!("{body}\n\n{explain}\n\n{footer}"),
             approve: pick(lang, "Adopt", "넘겨받기"), // hangul-ok
@@ -848,49 +862,9 @@ pub(crate) fn adopt_question(machine: &str, others: usize, request: &str) -> Que
     });
     Question {
         kind: "adopt",
-        class: QuestionClass::Any,
         en,
         ko,
     }
 }
 
-/// An incoming card: the PC `id` tried to connect while new PCs were allowed; `name` = the name the card shows (the one it announces
-///   on the same network — unauthenticated — or its ID end). The full grouped ID is what the user checks.
-// ADR-0468 decision 4: app only — the OS dialog's three answers do not fit a card's two (ADR-0466 rejected alternatives).
-pub(crate) fn incoming_question(name: &str, id: &PeerId, request: &str) -> Question {
-    let [en, ko] = LANGS.map(|lang| {
-        let l = labels(lang);
-        let heading = match lang {
-            Lang::En => format!("{} asked to connect. Add this PC?", marked(lang, name)),
-            Lang::Ko => format!(
-                "{}에서 연결을 요청했습니다. 이 PC를 추가하시겠습니까?",
-                marked(lang, name)
-            ),
-        };
-        let check = pick(
-            lang,
-            "Check that it matches the ID under \u{201C}This PC\u{201D} in the other PC's settings. Add it only if it is your PC.",
-            "상대 PC 설정의 \u{300C}현재 PC\u{300D} ID와 같은지 확인하세요. 내 PC가 맞는 경우에만 추가하세요.",
-        );
-        let footer = match lang {
-            Lang::En => format!("Request {request}."),
-            Lang::Ko => format!("요청 {request}."),
-        };
-        QuestionText {
-            title: pick(lang, "Engram — approval needed", "Engram — 승인 필요"),
-            heading,
-            body: format!("{}: {}\n\n{check}\n\n{footer}", l.id, id.grouped()),
-            approve: pick(lang, "Add", "추가"),
-            deny: pick(lang, "Ignore", "무시"),
-            // `peer.deny --stop_asking` on a card is the same per-window ignore.
-            deny_and_stop: pick(lang, "Ignore", "무시"),
-        }
-    });
-    Question {
-        kind: "incoming",
-        class: QuestionClass::AppOnly,
-        en,
-        ko,
-    }
-}
 // hangul-ok-end

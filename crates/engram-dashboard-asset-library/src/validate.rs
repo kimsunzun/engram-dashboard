@@ -247,7 +247,7 @@ mod tests {
     /// any front-matter parser; that `check_skill` passes the library parser is pinned by the P3 codex golden
     /// (`format/frontmatter.rs` `codex_format`), whose every row goes through `check_skill`.
     #[test]
-    fn check_skill_runs_the_port_with_the_library_parser() {
+    fn check_skill_passes_the_port_backend_and_mode_through() {
         let empty = "---\nname: s\ndescription: \"\"\n---\nbody\n";
         let invalid = check_skill(
             codex(),

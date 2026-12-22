@@ -29,16 +29,8 @@ fn text(heading: &str, lang: &str) -> QuestionText {
 fn question(kind: &'static str, heading: &str) -> Question {
     Question {
         kind,
-        class: QuestionClass::Any,
         en: text(heading, "en"),
         ko: text(heading, "ko"),
-    }
-}
-
-fn app_only(kind: &'static str, heading: &str) -> Question {
-    Question {
-        class: QuestionClass::AppOnly,
-        ..question(kind, heading)
     }
 }
 
@@ -64,6 +56,11 @@ impl Rig {
 }
 
 fn rig_with(clock: Arc<dyn Clock>) -> Rig {
+    rig_on(clock, &runtime())
+}
+
+/// [`rig_with`], with the app picker on `runtime`.
+fn rig_on(clock: Arc<dyn Clock>, runtime: &tokio::runtime::Handle) -> Rig {
     let (dialogs, shown) = FakeDialogs::new();
     let app = Arc::new(FakeApp::default());
     let language = Arc::new(FakeLanguage::default());
@@ -78,7 +75,7 @@ fn rig_with(clock: Arc<dyn Clock>) -> Rig {
         app.clone(),
         language.clone(),
         clock,
-        &runtime(),
+        runtime,
         Box::new(move |id, answer| {
             let _ = tx.lock().unwrap().send((id, answer));
         }),
@@ -258,30 +255,6 @@ fn one_dialog_at_a_time_counts_the_others_and_answers_only_the_one_shown() {
     assert_eq!(third.body, "body of q3 (en)", "nothing else waits");
     third.answer(ApprovalAnswer::Deny);
     assert_eq!(next_answer(&rig), (3, Answer::Deny));
-}
-
-/// ADR-0468 d4: an app-only question never goes to the OS dialog — the dialog skips it for a later question it may show, does not count
-///   it among the ones waiting, and it stays open (a withdrawal still finds it).
-#[test]
-fn an_app_only_question_is_never_shown_in_the_dialog() {
-    let rig = rig();
-    rig.ask.ask(1, app_only("incoming", "card"));
-    rig.ask.ask(2, question("a", "q2"));
-    // The checkpoint: the dialog shows the oldest question it may show — the later one, so the earlier was passed over.
-    let shown = next_dialog(&rig.shown);
-    assert_eq!(shown.heading, "q2");
-    assert_eq!(
-        shown.body, "body of q2 (en)",
-        "the card is not counted as waiting"
-    );
-    shown.answer(ApprovalAnswer::Deny);
-    assert_eq!(next_answer(&rig), (2, Answer::Deny));
-    rig.ask.route_changed();
-    no_dialog(&rig.shown);
-    assert!(
-        lock(&rig.ask.shared.state).open.contains_key(&1),
-        "still open for the app"
-    );
 }
 
 #[test]
@@ -573,6 +546,81 @@ fn the_app_pickers_timer_shows_the_next_question_while_a_dialog_blocks() {
     assert_eq!(rig.ask.showing(), Some(1), "the dialog thread still blocks");
 }
 
+/// A [`ManualClock`] that counts the timers made on it — tells a timer kept across a wake-up from one dropped and made again.
+#[derive(Default)]
+struct CountingClock {
+    inner: ManualClock,
+    sleeps: AtomicUsize,
+}
+
+impl CountingClock {
+    fn sleeps(&self) -> usize {
+        self.sleeps.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for CountingClock {
+    fn now(&self) -> Instant {
+        self.inner.now()
+    }
+
+    fn sleep(&self, d: Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        self.sleeps.fetch_add(1, Ordering::SeqCst);
+        self.inner.sleep(d)
+    }
+}
+
+/// Two changes that land before the woken app picker runs leave it a wake-up its next pass already covered: that pass's rate timer
+///   stays armed, so a test that saw the pass done may move the clock past the deadline. The picker runs on a runtime this test drives,
+///   so both changes land before it runs.
+#[test]
+fn a_wake_up_the_app_pickers_pass_already_covered_keeps_its_rate_timer() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime starts");
+    let settle = || runtime.block_on(engram_dashboard_transport::testing::settle());
+    let clock = Arc::new(CountingClock::default());
+    let rig = rig_on(clock.clone(), runtime.handle());
+    attach(&rig);
+    rig.ask.ask(1, question("a", "q1"));
+    settle();
+    assert_eq!(rig.ask.app_showing(), Some(1));
+    rig.ask.withdraw(1);
+    rig.ask.ask(2, question("a", "q2"));
+    settle();
+    assert_eq!(
+        rig.ask.app_showing(),
+        None,
+        "its kind was shown under a minute ago"
+    );
+    let sleeps = clock.sleeps();
+
+    // Neither changes the pick; the first wakes the waiting picker, the second finds it woken and leaves a permit.
+    rig.ask.route_changed();
+    rig.ask.route_changed();
+    settle();
+    assert!(rig.ask.app_settled());
+    assert_eq!(
+        clock.sleeps(),
+        sleeps + 1,
+        "one pass covered both changes and its timer was kept, not dropped and made again"
+    );
+    assert_eq!(
+        clock.inner.sleepers(),
+        1,
+        "the picker's rate timer is armed"
+    );
+
+    clock.inner.advance(DIALOG_RATE);
+    settle();
+    assert_eq!(
+        rig.ask.app_showing(),
+        Some(2),
+        "the timer showed the next question"
+    );
+}
+
 /// Handoff: the app arrives while a dialog shows a question, and that dialog ends without an answer (no desktop, or an error) — the
 ///   question becomes the app's once its kind's clock allows (the dialog's showing charged it).
 #[test]
@@ -605,33 +653,6 @@ fn a_question_whose_dialog_ends_unanswered_goes_to_the_app_at_its_kinds_pace() {
         eventually("the app shows it", || rig.ask.app_showing() == Some(1));
         no_answer(&rig);
     }
-}
-
-/// ADR-0468 d4: an app-only question is shown on the app route; when the route drops it stays open and never reaches the dialog, and
-///   the app shows it again when it returns.
-#[test]
-fn an_app_only_question_stays_open_for_the_app_when_the_route_drops() {
-    let clock = Arc::new(ManualClock::new());
-    let rig = rig_with(clock.clone());
-    attach(&rig);
-    rig.ask.ask(1, app_only("incoming", "card"));
-    app_settled(&rig);
-    assert_eq!(rig.ask.app_showing(), Some(1));
-
-    detach(&rig);
-    clock.advance(DIALOG_RATE);
-    rig.ask.route_changed();
-    settled(&rig);
-    assert_eq!(rig.ask.app_showing(), None, "the slot goes with the route");
-    assert_eq!(rig.dialogs.asked(), 0, "never the dialog's");
-    assert!(
-        lock(&rig.ask.shared.state).open.contains_key(&1),
-        "still open"
-    );
-
-    attach(&rig);
-    app_settled(&rig);
-    assert_eq!(rig.ask.app_showing(), Some(1), "shown again in the app");
 }
 
 /// ADR-0468 d3: the shown-set callback rings on every change of the app-shown question — shown, shown by the rate timer, withdrawn

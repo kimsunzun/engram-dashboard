@@ -43,10 +43,10 @@ pub(crate) const DUPLICATE_MEMORY: Duration = Duration::from_secs(5 * 60);
 /// The flap rule's window and count.
 pub(crate) const FLAP_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub(crate) const FLAP_COUNT: usize = 3;
-/// A "not paired" refusal is retried after this, doubling per refusal up to [`NOT_PAIRED_RETRY_CAP`] — the other PC may add this one, or
-///   open its window for new PCs (5 minutes), at any time, so the next attempt must come within a minute. The same schedule as the
-///   dialing backoff (runtime `BACKOFF_BASE` / `BACKOFF_CAP`), without its jitter (the book draws no randomness).
-// ADR-0466 · PRD O21 default
+/// A "not paired" refusal is retried after this, doubling per refusal up to [`NOT_PAIRED_RETRY_CAP`] — the other PC may add this one at
+///   any time, so the next attempt must come within a minute. The same schedule as the dialing backoff (runtime `BACKOFF_BASE` /
+///   `BACKOFF_CAP`), without its jitter (the book draws no randomness).
+// ADR-0506 · PRD O21 default
 pub(crate) const NOT_PAIRED_RETRY_BASE: Duration = Duration::from_secs(2);
 pub(crate) const NOT_PAIRED_RETRY_CAP: Duration = Duration::from_secs(60);
 

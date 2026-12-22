@@ -22,8 +22,8 @@ const HUMAN_ONLY = [
   'peers.deny',
   'peers.setNetwork',
   'peers.regenerateKey',
-  'peers.acceptNew',
   'peers.redial',
+  'peers.ignore',
 ] as const
 
 beforeEach(() => {
@@ -80,9 +80,8 @@ describe('the daemon command each runs', () => {
     ],
     ['peers.setNetwork', { lan_name: 'default' }, 'peer.setNetwork', { lan_name: 'default' }],
     ['peers.regenerateKey', {}, 'peer.regenerateKey', {}],
-    ['peers.acceptNew', { open: true }, 'peer.acceptNew', { open: true }],
-    ['peers.acceptNew', { open: false }, 'peer.acceptNew', { open: false }],
     ['peers.redial', { id: ' abcd ' }, 'peer.redial', { id: 'abcd' }],
+    ['peers.ignore', { id: ' abcd ' }, 'peer.ignore', { id: 'abcd' }],
   ]
   it.each(cases)('%s %j → %s %j', async (id, args, daemon, daemonArgs) => {
     await runAsHuman(id, args)
@@ -91,7 +90,6 @@ describe('the daemon command each runs', () => {
 
   it('a missing required argument throws before anything is sent', async () => {
     await expect(runAsHuman('peers.add', { id: 'abcd' }) as Promise<unknown>).rejects.toThrow(/name required/)
-    await expect(runAsHuman('peers.acceptNew', {}) as Promise<unknown>).rejects.toThrow(/open required/)
     await expect(runAsHuman('peers.redial', {}) as Promise<unknown>).rejects.toThrow(/id required/)
     expect(client.peerCommand).not.toHaveBeenCalled()
   })

@@ -12,16 +12,20 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 
 ## Conventions first
 
-- Base every PRD · TRD decision — frontend and backend — on researched industry and open-source conventions, not on your own guess.
+- The user should never have to ask for a convention or doubt one: anything user-facing you present already carries its convention and source.
+- Base every PRD · TRD decision — frontend and backend — and every user-facing choice made while implementing (screens · behavior · text) on researched industry and open-source conventions, not on your own guess.
+  - Check order = `docs/reference/` rules → this app's existing screens → `docs/research/` reports → open-source primary sources. Follow what `docs/reference/` rules or the app's existing screens settle without asking; when they disagree, the `docs/reference/` rule wins.
   - Research once per PRD · TRD, before showing it to the user: give one research worker every decision and user-facing element in it, and have it research them thoroughly.
   - Collect questions that come up later into one more batch — not one research per question.
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
   - Keep the UI knowledge as it is found: add each researched UI convention to `docs/reference/ui-conventions.md`, and each settled UI rule to `docs/reference/ui-rules.md` — a rule that departs from a convention says why.
   - Save the result as a `docs/research/` report and cite it per decision in the PRD · TRD.
-- Before asking the user anything (options · review holds · defaults), give the convention with its apps · projects and source, and offer it as the default proposal.
-  - Check order = `docs/reference/` rules → `docs/research/` reports → open-source primary sources. Follow what the `docs/reference/` rules settle without asking.
-  - Write "convention unverified" only after looking and finding none, with where you looked. Re-check a worker's "convention unverified" the same way.
+- Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
+  - Basis = the apps · projects that use it, with a source. For an option specific to this project, the repo path or ADR it rests on.
+  - Leave out an option with no basis, unless no option has one — then the next line applies.
+  - Write "convention unverified" only after looking and finding none, with where you looked; then offer the options under that label. Re-check a worker's "convention unverified" the same way.
+  - When the same kind of UI question comes up a second time, write a `docs/reference/<area>-ui-conventions.md` rule; from then on follow it without asking.
 - Do not offer a policy that works around a bug as an option. Raise the root-cause fix as a separate item.
 
 ## Branches and commits
@@ -38,6 +42,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
   - Exception: the public page the README points to (`docs/reference/architecture.html`) is English by default, with a toggle at the top that also shows Korean.
 - English is the original for app UI text (`src/i18n/en.ts` · shell `src-tauri/src/ui_text.rs`). Korean is a translation under the same keys (`ko.ts`), switched by the setting `ui.language`. Add new text in both languages together (ADR-0372 · 0373).
 - Write everything else in English — instruction files (CLAUDE.md · `.claude/worker-rules.md` · skills · skill bindings) · code comments · log messages · md docs under `docs/` (including research reports · ADRs · step-log) · commit messages (title · body · merge commits). The same holds even if the request · surrounding text · old history is in Korean.
+- English UI copy follows conventions — check how named apps or style guides (Microsoft, Apple, GNOME) word the same thing and name them; no drafted or AI-sounding wording. Korean translations may lag and be redone in one batch (user 2026-12-09).
 - Keep log messages short and recognizable to anyone, not narrated — format = `docs/reference/logging-conventions.md`.
 - When you edit a comment or paragraph, rewrite the whole of it in English. Leave a paragraph in its original language if only names · paths · referenced section names changed.
 
@@ -47,7 +52,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
 - **Core isolation** — The agent runtime (agent crate) knows neither Tauri nor the transport mechanism. Output · state flow only through contracts the core defines. (ADR-0003)
 - **Backend extension** — Knowledge specific to an agent backend (claude's `--session-id` · `--resume`, etc.) lives only in the agent crate's `backend`. The manager calls only dispatch, and transport does not know backends. (ADR-0004)
 - **Platform neutrality** — Keep OS branches in production code only inside the `platform` crate, and do not scatter `cfg!(windows)` across callers (ADR-0266). Do not gate a whole test file with `#![cfg(windows)]` (ADR-0230 decision 2).
-- **Block only the minimum** — Leave what a backend (claude · codex) handles itself to its own rules, and block only what breaks execution or opens a security hole.
+- **Block only the minimum** — Block only what breaks execution or opens a security hole.
 - **LLM-first control** — Every feature must be controllable by an LLM. (ADR-0055 · 0307)
   - Build on the existing surfaces (daemon bus · frontend `__engramCmd`) and do not create a second surface.
   - Build the LLM path together with any new UI, and follow `docs/reference/llm-command-conventions.md` for its shape.

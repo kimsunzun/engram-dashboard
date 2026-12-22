@@ -1,12 +1,13 @@
 //! # engram-dashboard-base — the bottom foundation layer, a leaf crate (zero domain knowledge)
 //!
 //! The bottom foundation layer of the dependency graph — general helpers and foundation infrastructure go into **purpose-named modules**
-//!   (ADR-0269 decisions 1 · 9). Nine tenants: [`file`](mod@file) (read/write decisions for data files, capped reads, atomic writes/copies,
+//!   (ADR-0269 decisions 1 · 9). Ten tenants: [`file`](mod@file) (read/write decisions for data files, capped reads, atomic writes/copies,
 //! corrupt copies, temp sweeping, path containment below a root — the OS-dependent part passed in by the caller) · [`logging`](tracing global init + a file log for one
 //!   process run) · [`text`](bytes → lowercase hex) · [`time`](wall-clock epoch ms · the "read now" clock seam) ·
 //! [`path`](normalizing hand-typed path spelling) · [`sync`](reclaiming lock poisoning — no warning, poison mark kept) · `testing`(polls
 //!   until a condition holds) · [`writable`](can a folder really be written to — write probe · one retry for a folder that vanished mid-check) ·
-//! [`panic`](mod@panic)(panic containment mark · hook body that ends the process outside the mark). Each module (header and public
+//! [`panic`](mod@panic)(panic containment mark · hook body that ends the process outside the mark) · [`ko`](Korean particle after a
+//!   variable value — ADR-0509). Each module (header and public
 //!   function docs) is the source of truth for its responsibility.
 //!
 //! ★The fake clocks of `testing` and `time` are behind the cargo feature `test-support`★ (ADR-0275 decision 5) — seen only by this crate's
@@ -49,7 +50,7 @@
 //!   so this header does not trip itself.
 //!
 //! **③ Tenants do not reference each other** (the wall of tenancy condition ③):
-//! `rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic)" crates/engram-dashboard-base/src/` → **0 lines**.
+//! `rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic|ko)" crates/engram-dashboard-base/src/` → **0 lines**.
 //! ★Do not widen it to bare `crate::`★ — that is plain Rust (noise, not a gate). Module **names** are hand-written, so **when tenants
 //!   grow, names must be added here** (the same hole as the messaging regex; ① looks only outside the crate).
 //! ★Known limit★: if `logging` later gets submodules, a submodule calling **its own parent** via the crate root is falsely flagged
@@ -69,6 +70,8 @@
 // ADR-0269
 // ADR-0291
 pub mod file;
+// ADR-0509
+pub mod ko;
 pub mod logging;
 // ADR-0292
 pub mod panic;

@@ -255,17 +255,12 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
       : [],
     knocks: filled ? [{ id: id('k'), name: null, count: 2, last_at_ms: now - 60_000 }] : [],
     nearby: filled ? [{ id: id('n'), name: 'study-pc', addresses: ['192.168.0.31:47120'], last_seen_ms: now }] : [],
-    accept_new: filled ? { open: true, closes_in_s: 272 } : { open: false, closes_in_s: null },
     requests: filled
       ? [
           {
             request: 'r1', kind: 'add', summary: '', agent_id: '6f1c2a90-0000-4000-8000-000000000001', agent_name: '"builder"', origin: null,
             asked_at_ms: 0, expires_in_s: 100, title: 'Engram — 승인 필요', // hangul-ok
             heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, // hangul-ok
-          },
-          {
-            request: 'in1', kind: 'incoming', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
-            title: 'Engram — 승인 필요', heading: '「집PC」에서 연결을 요청했습니다. 이 PC를 추가하시겠습니까?', lines: [], popup: false, // hangul-ok
           },
           {
             request: 's1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
@@ -427,6 +422,12 @@ describe('Korean render shows no English table text', () => {
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
     expect(nodeEl('down/x.md')!.textContent).toContain(t('referenceGraph.mountMissing'))
+    // React Flow's screen-reader descriptions come from the table too (ariaLabelConfig).
+    for (const [prefix, key] of [['node', 'referenceGraph.nodeDescription'], ['edge', 'referenceGraph.edgeDescription']] as const) {
+      const desc = document.querySelector(`[id^="react-flow__${prefix}-desc-"]`)?.textContent ?? ''
+      expect(desc).toBe(t(key))
+      expect(HANGUL.test(desc)).toBe(true)
+    }
     expectNoEnglish()
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())
@@ -450,8 +451,8 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
-  // ADR-0463 · ADR-0466: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
-  //   an agent request and an incoming card in ①, a system question in ②, each row state in ③ with the countdown, ④ with a
+  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
+  //   an agent request in ①, a system question in ②, each row state in ③, ④ with a
   //   nearby PC and a PC that tried to connect, a link error, and the new-ID-key confirm open.
   it.each<[string, () => PeerState]>([
     ['a fresh install', () => peerFixture({ endpoint: 'off', enabled: false, lan: false })],
@@ -468,7 +469,7 @@ describe('Korean render shows no English table text', () => {
   })
 
   // ADR-0463: the add dialog — the ID checks and the turn-on line, then waiting and no response (fake timers for the hold and the
-  //   wait) — and the edit dialog with its remove confirm open.
+  //   wait) — and the edit dialog.
   it('PcDialogs — the add dialog (an ID error, the turn-on line, connecting, no response)', async () => {
     vi.useFakeTimers()
     try {
@@ -503,11 +504,20 @@ describe('Korean render shows no English table text', () => {
     }
   })
 
-  it('PcDialogs — the edit dialog with its remove confirm open', () => {
+  it('PcDialogs — the edit dialog', () => {
     const s = peerFixture({ filled: true })
     render(<PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />)
     expectNoEnglish()
-    fireEvent.click(document.querySelector('[data-testid="pc-edit-remove"]') as HTMLElement)
+  })
+
+  // ADR-0518: a row's [Remove] opens its confirm from the page.
+  it('PcConnectionTab — a PC row with its remove confirm open', async () => {
+    const s = peerFixture({ filled: true })
+    client.peerState = s
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    await waitFor(() => expect(document.querySelector('[data-testid="pc-remove"]')).not.toBeNull())
+    fireEvent.click(document.querySelector('[data-testid="pc-remove"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()
   })
@@ -564,3 +574,38 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 })
+// hangul-ok-begin — the Korean particle after a PC name (ADR-0509)
+// ADR-0509: the two dialog strings with a particle after a PC name — `Sentence` fills the name as an isolated node and the particle
+//   beside it follows that name.
+describe('Korean particle after a PC name', () => {
+  it.each([
+    ['본점', '으로'],
+    ['회사', '로'],
+    ['desk-home', '(으)로'],
+  ])('PcConnectionTab — the name hint for %s', async (name, direction) => {
+    client.peerState = { ...peerFixture({}), name }
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    await waitFor(() => expect(document.body.textContent).toContain(`다른 PC에 「${name}」${direction} 표시됩니다`))
+    expect([...document.querySelectorAll('bdi[data-outside]')].some(el => el.textContent === name)).toBe(true)
+  })
+
+  it.each([
+    ['본점', '을'],
+    ['회사', '를'],
+    ['pc-1', '을'],
+    ['office', '을(를)'],
+  ])('PcConnectionTab — the remove confirm for %s', async (name, object) => {
+    const s = peerFixture({ filled: true })
+    s.pcs[0] = { ...s.pcs[0], name }
+    client.peerState = s
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    const remove = `[data-pc="${s.pcs[0].id}"] [data-testid="pc-remove"]`
+    await waitFor(() => expect(document.querySelector(remove)).not.toBeNull())
+    fireEvent.click(document.querySelector(remove) as HTMLElement)
+    const confirm = document.querySelector('[role="alertdialog"]') as HTMLElement
+    expect(confirm.textContent).toContain(`「${name}」${object} 제거하시겠습니까?`)
+  })
+})
+// hangul-ok-end

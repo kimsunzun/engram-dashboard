@@ -418,6 +418,9 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     expect(screen.getByTestId('library-mount-add-folder').textContent).toBe('D:/rules')
     expect((screen.getByTestId('library-mount-add-confirm') as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(name, { target: { value: ' team ' } })
+    // ADR-0518: a press on the backdrop does nothing — the typed name stays.
+    fireEvent.mouseDown(screen.getByTestId('library-mount-add-overlay'), { button: 0 })
+    expect((screen.getByTestId('library-mount-add-name') as HTMLInputElement).value).toBe(' team ')
     fireEvent.click(screen.getByTestId('library-mount-add-confirm'))
     expect((await screen.findByTestId('library-mount-add-failed')).textContent).toBe('The name team is already used.')
     fireEvent.change(name, { target: { value: 'rules' } })

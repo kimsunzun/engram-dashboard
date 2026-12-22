@@ -1,68 +1,70 @@
-# implement 바인딩 — engram-dashboard
+# implement binding — engram-dashboard
 
-## 작업 문서 폴더
+## Task document folder
 
-- 주제 하나 = `docs/process/S<n>-<슬러그>/` 폴더 하나. `S<n>` 은 CLAUDE.md 「브랜치·커밋」이 정하는 그 주제의 번호다.
-- 폴더 안 = `README.md` · `prd.md` · `trd.md`. 한 주제에 PRD · TRD 가 여럿이면 `prd-<부제>.md` · `trd-<부제>.md`.
-- `README.md` = 무엇인지 한 문단 · 정본 ADR · tracking 번호 · 그 폴더의 TRD 파일 목록(파일마다 상태 한 줄). 단계별 상태는 상위 TRD 항목에 두고 README 에 다시 적지 않는다.
-- `README.md` 가 없으면 다음 굳힘 커밋에서 만든다.
+- One topic = one `docs/process/S<n>-<slug>/` folder. `S<n>` is that topic's number, set by CLAUDE.md 「Branches and commits」.
+- Inside the folder = `README.md` · `prd.md` · `trd.md`. If one topic has several PRDs · TRDs, use `prd-<subtitle>.md` · `trd-<subtitle>.md`.
+- `README.md` = one paragraph on what it is · the canonical ADRs · tracking numbers · the list of that folder's TRD files (one status line per file). Per-stage status lives in the parent TRD's item and is not repeated in README.
+- If `README.md` is missing, create it in the next hardening commit.
 
-## PRD — 무엇 · 왜
+## PRD — what · why
 
-절:
-1. 무엇 · 왜
-2. 범위 / 비목표
-3. 요구사항 — 번호를 단다(`R1` …).
-4. 수용 기준 — 실측(화면 · CLI)으로 확인할 문장. 번호를 단다(`AC1` …).
-5. 미결 결정 — 사용자 결정 대상(선택지마다 트레이드오프 · 놓친 대안) · 메인 기본값.
-6. 위험
+Sections:
+1. What · why
+2. Scope / non-goals
+3. Requirements — numbered (`R1` …).
+4. Acceptance criteria — sentences verified by live measurement (screen · CLI). Numbered (`AC1` …).
+5. Open decisions — items for the user to decide (tradeoffs and missed alternatives for each option) · main's default.
+6. Risks
 
-## TRD — 어떻게
+## TRD — how
 
-- 머리에 「상태」 줄 = 판 · 날짜 · 정본 ADR.
-- 절은 그 과업에 필요한 것만 쓴다 — 범위와 PRD 관계 · 모듈 경계 · 자료 모양(wire · 영속) · 동시성 · 시험 계획 · 구현 단위 · 결정 · 위험 · 리뷰 기록.
-- 시험 계획 = 무엇을 무엇으로 확인하나 — qa 바인딩 표의 행 · 로컬 레인 · GUI 장면을 짚는다.
-- 구현 단위 = 파일이 겹치는 단위는 순차로 둔다. 단위 끝마다 빌드 · 시험이 초록이어야 한다.
-- 어느 `v*` 태그에도 실린 적 없는 형식이면 이전 · 옛 모양 리더 · 호환을 설계하지 않는다(ADR-0398). 메인은 그런 항목을 사용자 결정으로 올리지 않는다.
-- 실패를 알리는 경로를 설계하면 `docs/reference/failure-reporting-conventions.md`를 따른다 — 맞지 않게 정하려면 TRD 결정에 사유를 적고 사용자에게 올린다.
-- 「리뷰 기록」 절 = PRD+TRD 리뷰 통과 한 줄 — 날짜 · 강도 · 판정 · 리뷰한 판의 커밋. 리뷰 경과(라운드 · 지적 · 고친 것)는 적지 않는다.
-- 상위 TRD(여러 단계를 묶는 TRD) = 단계마다 항목 하나. 단계 TRD 가 따로 있으면 그 항목은 상태 한 줄 + 링크이고, 단계 TRD 내용을 옮겨 적지 않는다.
-- 굳힘 표기 = `Implemented` · 다시 리뷰 표기 = `Re-review needed`(TRD 는 영어다).
-- 다음 단계로 넘기는 것은 받는 단계의 TRD(단계 TRD 파일이 있으면 그 파일, 없으면 상위 TRD 의 그 항목)에 한 번만 적는다 — 굳힘 커밋에서 메인이 쓰고, 커밋 번호는 적지 않는다.
-- 받는 단계를 바꾸면 새로 받는 단계의 TRD(파일이 있으면 그 파일, 없으면 그 항목)에 적는다. 굳은 TRD 의 옛 언급은 기록으로 둔다.
-- 항목에 넘겨받은 내용이 있는 단계가 나중에 단계 TRD 파일을 만들면, 그 내용을 파일로 옮기고 항목에는 상태 줄 + 링크만 남긴다.
-- TRD 의 결정 중 뒤 작업이 기대는 것(implement flow §0-1 대상)은 PRD+TRD 리뷰 통과 뒤 코딩 전에 ADR 로 쓴다 — 코더가 새 주석의 앵커로 단다(code-conventions 바인딩).
-- 코딩 중에 정한 결정 중 뒤 작업이 기대는 것은 그 조각의 커밋 전에 ADR 로 쓴다.
-- TRD 를 쓰면 채팅 요약을 보이고(HTML 은 요청할 때만) 답을 기다리지 않고 PRD+TRD 리뷰로 간다. 사용자가 TRD 에서 멈추라고 했을 때만 멈춘다.
+- Head 「Status」 line = version · date · canonical ADRs.
+- Write only the sections the task needs — scope and relation to the PRD · module boundaries · data shape (wire · persistent) · concurrency · test plan · implementation units · decisions · risks · review record.
+- Test plan = what is verified by what — point to the rows of the qa binding table · local lanes · GUI scenes.
+- Implementation units = units whose files overlap go sequentially. Build · tests must be green at the end of each unit.
+- For a format that has never shipped in any `v*` tag, do not design migration · old-shape readers · compatibility (ADR-0398). Main does not raise such an item as a user decision.
+- If you design a path that reports failure, follow `docs/reference/failure-reporting-conventions.md` — to decide against it, write the reason in the TRD decision and raise it to the user.
+- 「Review record」 section = a single line that PRD+TRD review passed — date · intensity · verdict · commit of the reviewed version. Do not write the review course (rounds · findings · fixes).
+- Parent TRD (a TRD that bundles several stages) = one item per stage. If a stage TRD exists separately, that item is one status line + a link, and does not copy the stage TRD's content.
+- Hardened marker = `Implemented` · re-review marker = `Re-review needed` (TRDs are in English).
+- What is handed to a later stage is written once, in the receiving stage's TRD (the stage TRD file if there is one, otherwise that item of the parent TRD) — main writes it in the hardening commit, without a commit number.
+- If the receiving stage changes, write it in the newly receiving stage's TRD (the file if there is one, otherwise that item). Old mentions in a hardened TRD stay as record.
+- If a stage whose item holds handed-over content later creates a stage TRD file, move that content to the file and leave only a status line + link in the item.
+- Of the TRD's decisions, those that later work relies on (the targets of implement flow §0-1) are written as ADRs after PRD+TRD review passes and before coding — the coder attaches them as anchors in new comments (code-conventions binding).
+- Of the decisions made during coding, those that later work relies on are written as ADRs before that piece's commit.
+- After writing the TRD, show a chat summary (HTML only on request) and go to PRD+TRD review without waiting for an answer. Stop only when the user said to stop at the TRD.
 
-## 레퍼런스
+## Reference
 
-- 규약 문서(`docs/reference/*-conventions.md` — 로깅 · LLM 명령 · 디버깅 · 실패 알림)는 아래 「자리」 규칙 밖이다 — 지금 동작이 아니라 따를 규칙을 적는 문서이고, 주제별 구조 문서가 아니다.
-- 자리 = `docs/reference/architecture.md` 하나 — 크레이트 사이 연결 · 런타임 불변식(I1…). 주제별 문서(`structure/`)를 만들지 않는다.
-- 독자 = AI 에이전트(코더 · 리뷰어)뿐이다. 기록이 아니라 작업용이다. 에이전트는 코드를 금방 읽으므로 코드를 열면 보이는 것(구조 · 파일 · 흐름 · 상수값)은 쓰지 않는다.
-- **다른 코드가 기대는 약속은 그 약속을 깨뜨릴 코드 바로 위 주석에 적는다** — 고칠 함수 · 타입 · 상수에, 규칙과 반대쪽 자리(파일 · 심볼 · ADR)를 1~2줄로. 양쪽 다 고칠 자리면 양쪽에. 주석이 없는 게 결함이다(2026-12-02 A/B 실측: 고치는 자리에 적힌 규칙은 문서 없이도 지켜졌고, 다른 파일·ADR 에만 있던 규칙은 놓쳤다).
-- 크레이트 `lib.rs` 머리 주석 · 약속 주석은 지금 동작 문서다 — 틀리게 만든 변경과 같은 커밋에서 고친다.
-- `architecture.md` 에는 크레이트 · 프로세스 사이 연결과 불변식만 둔다. 한 크레이트 안의 규칙은 그 코드 주석에 둔다. 「왜」는 ADR 을 링크한다. 날짜 · 경과 · 줄 번호를 쓰지 않는다.
-- 설명 HTML(`architecture.html`)은 사용자가 요청할 때만 만들고, 만들 때마다 지금 md 에서 새로 그린다. md 에 없는 사실을 넣지 않는다.
+- Convention docs (`docs/reference/*-conventions.md` — logging · LLM commands · debugging · failure reporting) are outside the 「Place」 rule below — they are documents that state rules to follow, not current behavior, and are not per-topic structure docs.
+- Place = `docs/reference/architecture.md` only — connections between crates · runtime invariants (I1…). Do not create per-topic docs (`structure/`).
+- The only reader is AI agents (coders · reviewers). It is for work, not for the record. Agents read code quickly, so do not write what shows when the code is opened (structure · files · flow · constant values).
+- **Write a promise that other code relies on in the comment directly above the code that would break it** — on the function · type · constant to be edited, in 1~2 lines with the rule and the opposite place (file · symbol · ADR). If both sides are places to edit, on both sides. A missing comment is the defect (2026-12-02 A/B measurement: a rule written at the place being edited was kept even without docs, while a rule found only in another file · an ADR was missed).
+- A crate's `lib.rs` head comment · promise comments are current-behavior docs — fix them in the same commit as the change that made them wrong.
+- `architecture.md` holds only connections between crates · processes and invariants. A rule inside one crate goes in that code's comment. For 「why」, link the ADR. Do not write dates · history · line numbers.
+- The explanation HTML (`architecture.html`) is made only when the user requests it, and each time redrawn from the current md. Do not put in facts that are not in the md.
 
-## 사용자용 HTML — 요청할 때만
+## User-facing HTML — only on request
 
-- PRD · TRD 의 한국어 HTML 은 사용자가 요청할 때만 만든다 — `/engram-explain` 으로 쓰고 자리는 explain 바인딩을 따른다. md(영어)가 정본이다.
-- 만들 때마다 지금 md 에서 새로 그린다.
-- PRD HTML = 무엇을 왜 만드나 · 화면에서 어떻게 보이나.
-- TRD HTML(첫 설명) = 위층은 그림 위주로 전체 구조 + 블록 수준 코드 구조(모듈 · 타입 블록) + 주요 흐름만, 핵심 세부는 그 아래 접어 둔다(`<details>` — 사용자가 펼쳐 본다). 결정 · 표를 위층에 옮겨 적지 않는다. 기준 예시 = `docs/process/S37-multi-daemon/trd.html`(`v0.5.0/feat/multi-daemon` 브랜치).
+- Korean HTML of the PRD · TRD is made only when the user requests it — write it with `/engram-explain` and follow the explain binding for the place. The md (English) is canonical.
+- Each time, redraw it from the current md.
+- PRD HTML = what is being built and why · how it looks on screen.
+- TRD HTML (first explanation) = the upper layer is mostly figures: the overall structure + block-level code structure (module · type blocks) + main flows only; the key details are folded below it (`<details>` — the user expands them). Do not copy decisions · tables into the upper layer. Reference example = `docs/process/S37-multi-daemon/trd.html` (branch `v0.5.0/feat/multi-daemon`).
 
-## 결정 대장
+## Decision ledger
 
-- 코더 지시서 재료를 추릴 때 결정을 읽는 곳 = ADR(`docs/decisions/`) · 이번 작업 PRD 「미결 결정」 · 굳지 않은 TRD(이번 단계 TRD · 상위 TRD 의 `Implemented` 아닌 곳) 「결정」 · `docs/tracking.md`(보류 항목).
-- 보류 기록 자리 = `docs/tracking.md` — 사용자가 「나중에」로 정한 안 고친 권장과, 굳힘 때 아직 열린 결정(보류 · 조건부)을 여기 적는다.
+- Where decisions are read when picking material for the coder brief = ADR (`docs/decisions/`) · this task's PRD 「Open decisions」 · the 「Decisions」 of an unhardened TRD (this stage's TRD · the parts of the parent TRD that are not `Implemented`) · `docs/tracking.md` (held items).
+- Hold-record location = `docs/tracking.md` — write here the recommendations the user decided "later" and left unfixed, and the decisions still open at hardening time (held · conditional).
 
-## QA 없이
+## Without QA
 
-- 아니오 — 이 프로젝트는 `/engram-qa` 를 돈다. qa 바인딩(`.claude/skill-bindings/qa.md`)이 없으면 멈추고 보고한다.
+- No — this project runs `/engram-qa`. If the qa binding (`.claude/skill-bindings/qa.md`) is missing, stop and report.
 
-## 사용자 체크리스트
+## User checklist
 
-- 파일 = `docs/unverified-tests.md` — 형식 · 구역(To test · Done · Not testing) · `Where` 값은 그 파일 머리를 따른다.
-- 이 프로젝트는 조각 커밋에서도 줄을 더한다 — QA 가 못 돈 확인은 그 조각이 착지할 때 qa 바인딩 「사용자 체크리스트 — 못 돈 확인」대로 들어간다(flow 의 「앞 조각은 줄을 더하지 않는다」를 바꾼다).
-- 기능 마무리(최상위 TRD 굳힘 커밋)의 걷기 줄은 이미 있는 줄과 겹치면 새로 더하지 않고 그 줄을 고쳐 쓴다 — 같은 확인이 두 줄이 되지 않게.
+- File = `docs/unverified-tests.md` — format · sections (To test · Done · Not testing) · `Where` values follow the head of that file.
+- This project adds rows even in piece commits — checks QA could not run go in when that piece lands, as in the qa binding 「사용자 체크리스트 — 못 돈 확인」 (user checklist — checks not run) (this changes the flow's 「Earlier pieces' commits add no rows」).
+- If the walkthrough rows of a feature finish (the commit that hardens the topmost TRD) overlap rows that already exist, do not add new ones; rewrite those rows — so the same check does not become two rows.
+
+Former section names (cited elsewhere): Reference = 「레퍼런스」, User-facing HTML — only on request = 「사용자용 HTML — 요청할 때만」, Without QA = 「QA 없이」.

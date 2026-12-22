@@ -1502,7 +1502,6 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
- "tracing-subscriber",
  "ts-rs",
  "unicode-segmentation",
  "uuid",

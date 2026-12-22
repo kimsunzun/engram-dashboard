@@ -571,10 +571,11 @@ pub fn call_daemon_command(
         }
         // The peer table runs its own gate before any handler; it holds no input-affecting name, so there is no lease to check.
         Holder::Peer(peer) => {
-            if let Err(rejection) = peer.check_args(name, args) {
+            let caller = peer_caller(table, caller);
+            if let Err(rejection) = peer.check_args(name, args, &caller) {
                 return Some(Err(rejection));
             }
-            match peer.call(name, args, &peer_caller(table, caller)) {
+            match peer.call(name, args, &caller) {
                 Ok(PeerCall::Run(future)) => future,
                 Ok(PeerCall::Answered(answer)) => return Some(Ok(answer)),
                 Err(refusal) => return Some(Err(refusal)),

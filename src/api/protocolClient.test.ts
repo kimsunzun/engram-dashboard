@@ -9,11 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ProtocolClient } from './protocolClient'
 import connectionCoreSource from '../../crates/engram-dashboard-daemon/src/connection_core.rs?raw'
+import agentTypesSource from '../../crates/engram-dashboard-agent/src/types.rs?raw'
 import { StructuredEventAccumulator } from '../components/slot/structuredAccumulator'
 import {
   BusCommandError,
+  CommandDeadlineError,
   INPUT_LOCKED_REFUSAL,
   LaunchRefusedError,
+  OutcomeUnknownError,
+  PEER_COMMAND_DEADLINE_MS,
   type ConnectionState,
   type OutputChunk,
   type UsageSnapshotPull,
@@ -65,8 +69,11 @@ class MockTransport implements Transport {
       if (this.msgCb === cb) this.msgCb = null
     }
   }
-  send(payload: unknown): void {
+  /** Set = each send returns this promise (a carrier whose send completes later, like `TauriTransport`); `null` = it completes at once. */
+  sendCompletion: Promise<void> | null = null
+  send(payload: unknown): void | Promise<void> {
     this.sent.push(payload)
+    return this.sendCompletion ?? undefined
   }
   ensureReady(): Promise<void> {
     this.ensureReadyCalls += 1
@@ -870,6 +877,109 @@ describe('when the connection drops, views go detached — keep screen and progr
     await Promise.resolve()
     t.setState('reconnecting')
     await expect(p).rejects.toThrow('connection lost')
+  })
+
+  it('that rejection is OutcomeUnknownError — the send had completed, so it may have been applied', async () => {
+    const t = new MockTransport('connected')
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.approve', { request: 'r1' })
+    await Promise.resolve()
+    expect(t.sent).toHaveLength(1)
+    t.setState('down')
+    await expect(p).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
+
+  it('its String(e) reads as before it was typed', async () => {
+    const t = new MockTransport('connected')
+    const c = new ProtocolClient(t)
+    const p = c.killAgent('a1')
+    await Promise.resolve()
+    t.setState('reconnecting')
+    const e = await p.catch((err: unknown) => err)
+    expect(String(e)).toBe('Error: connection lost')
+  })
+
+  describe('a peerCommand whose send is still in progress when the connection drops', () => {
+    function inProgress() {
+      const t = new MockTransport('connected')
+      let done!: () => void
+      let fail!: (e: unknown) => void
+      t.sendCompletion = new Promise<void>((res, rej) => {
+        done = res
+        fail = rej
+      })
+      const c = new ProtocolClient(t)
+      return { t, c, done: () => done(), fail: (e: unknown) => fail(e) }
+    }
+
+    it('the drop alone settles nothing — the send decides', async () => {
+      const { t, c, fail } = inProgress()
+      let settled = false
+      void c.peerCommand('peer.approve', { request: 'r1' }).then(
+        () => (settled = true),
+        () => (settled = true),
+      )
+      await Promise.resolve()
+      t.setState('down')
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      fail('done') // settle it, so its deadline timer clears
+    })
+
+    it('the send then rejects as not sent → that rejection, not OutcomeUnknownError', async () => {
+      const { t, c, fail } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      const unsent = 'daemon disconnected — command not sent (safe to resend)'
+      fail(unsent)
+      await expect(p).rejects.toBe(unsent)
+    })
+
+    it('the send then completes with no reply matched → OutcomeUnknownError', async () => {
+      const { t, c, done } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      done()
+      await expect(p).rejects.toBeInstanceOf(OutcomeUnknownError)
+    })
+
+    it('a reply raised before the send completes still resolves it', async () => {
+      const { t, c, done } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      done()
+      await expect(p).resolves.toEqual({ outcome: 'applied' })
+    })
+
+    it('any other entry (a roster pull) is refused at once even mid-send, and its late reply finds nothing', async () => {
+      const { t, c, done } = inProgress()
+      const p = c.getAgents()
+      await Promise.resolve()
+      expect(t.sent).toHaveLength(1)
+      t.setState('down')
+      const e = await p.catch((err: unknown) => err)
+      expect(e).toBeInstanceOf(OutcomeUnknownError)
+      expect(String(e)).toBe('Error: connection lost')
+      expect((c as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
+      t.control({ AgentList: { request_id: 'req-1', agents: [] } })
+      done()
+      await Promise.resolve()
+      expect((c as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
+    })
+
+    it('close() still rejects it at once', async () => {
+      const { t, c } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      c.close()
+      await expect(p).rejects.toThrow('client closed')
+    })
   })
 })
 
@@ -1907,6 +2017,120 @@ describe('peer state and peer commands', () => {
     await expect(c.peerCommand('agent.list' as `peer.${string}`, {})).rejects.toThrow(/not a peer command/)
     expect(t.sent).toEqual([])
   })
+
+  describe('the client deadline (PEER_COMMAND_DEADLINE_MS)', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('no reply → rejects with CommandDeadlineError at the deadline, not before; a later reply settles nothing', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      let settled: unknown = null
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      p.catch((e: unknown) => {
+        settled = e
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS - 1)
+      expect(settled).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBeInstanceOf(CommandDeadlineError)
+      expect((settled as CommandDeadlineError).message).toMatch(/^TIMEOUT: no reply to peer\.approve within 10 s/)
+      // The pending entry is gone, so the late reply finds nothing to settle.
+      expect((c as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
+      t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      await expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+    })
+
+    it('a reply before the deadline resolves and clears its timer', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(1)
+      t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      await expect(p).resolves.toEqual({ outcome: 'applied' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a command still waiting for the connection at its deadline is never sent', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      let ready!: () => void
+      t.ensureReadyImpl = () =>
+        new Promise<void>(r => {
+          ready = r
+        })
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.add', { id: 'x', name: 'y' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      await rejected
+      ready()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toEqual([])
+    })
+
+    it('a connection made in the same turn as the deadline, before its timer runs, does not send', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      // Armed before peerCommand's own timer (ensureReady runs inside the call first), so at 10 s it fires first.
+      t.ensureReadyImpl = () => new Promise<void>(r => setTimeout(r, PEER_COMMAND_DEADLINE_MS))
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.add', { id: 'x', name: 'y' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      await rejected
+      expect(t.sent).toEqual([])
+    })
+
+    it('once the deadline timer ran nothing is sent, even if the clock reads earlier (a coarsened performance.now)', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      let ready!: () => void
+      t.ensureReadyImpl = () =>
+        new Promise<void>(r => {
+          ready = r
+        })
+      const c = new ProtocolClient(t)
+      vi.spyOn(performance, 'now').mockReturnValue(0)
+      const p = c.peerCommand('peer.add', { id: 'x', name: 'y' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      await rejected
+      ready()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toEqual([])
+    })
+
+    it('a reply settled in the same turn as the deadline, before its timer runs, is dropped', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      // Armed before peerCommand's timer, so at 10 s the reply lands first.
+      setTimeout(() => {
+        t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      }, PEER_COMMAND_DEADLINE_MS)
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      expect(t.sent).toHaveLength(1)
+      await rejected
+    })
+
+    // The UI's wait equals the CLI's wait for the same daemon seat (`docs/reference/settings-ui-conventions.md` rule 6): the daemon's
+    //   compile-time check keeps its 7 s seat + 1 s sweep + 2 s margin within the CLI value, so the daemon's own TIMEOUT normally comes first.
+    it('is 10 s, equal to the CLI wait CLI_CONTROL_READ_TIMEOUT_SECS', () => {
+      const cli = /pub const CLI_CONTROL_READ_TIMEOUT_SECS: u64 = (\d+);/.exec(agentTypesSource)
+      expect(cli).not.toBeNull()
+      expect(PEER_COMMAND_DEADLINE_MS).toBe(10_000)
+      expect(PEER_COMMAND_DEADLINE_MS).toBe(Number(cli![1]) * 1000)
+    })
+  })
 })
 
 // ── close ───────────────────────────────────────────────────────────────────────────
@@ -2298,6 +2522,23 @@ describe('busCommand — one Command envelope, settled by its CommandReply', () 
     const { request_id } = await sent(t)
     t.control({ CommandReply: { reply: { request_id } } })
     await expect(p).rejects.toThrow('INTERNAL: a command reply with no outcome')
+  })
+
+  // ADR-0519: no outcome does not say the command was not applied — the no-answer class, never a refusal.
+  it.each([
+    ['no outcome', {}],
+    ['an empty outcome', { outcome: {} }],
+    ['an Err that is not an object', { outcome: { Err: 'refused' } }],
+  ])('a reply with %s rejects as OutcomeUnknownError with its text, not as a BusCommandError', async (_name, shape) => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.remove', { id: 'x' })
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id, ...shape } } })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
+    expect(err).not.toBeInstanceOf(BusCommandError)
+    expect((err as Error).message).toBe('INTERNAL: a command reply with no outcome')
   })
 
   it('a reply without a request_id wakes nothing and is logged', async () => {

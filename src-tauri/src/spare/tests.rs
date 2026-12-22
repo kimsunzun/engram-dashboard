@@ -451,7 +451,7 @@ fn a_building_spare_lost_while_a_claim_waits_wakes_it_before_the_limit() {
     let building = HeldBuild::start(&spare, &labels, Ok(()));
     let claimer = claim_in_background(&spare);
     wait_for_waiters(&spare, 1);
-    assert!(spare.on_destroyed(&building.label), "rebuilds");
+    assert!(spare.on_destroyed(&building.label, true), "rebuilds");
     let reply = claimer.join().unwrap();
     assert_eq!(reply.claim, None);
     assert!(
@@ -580,7 +580,7 @@ fn a_claim_completes_a_pending_reveal_older_than_the_backstop_and_asks_for_a_bui
     assert_eq!(spare.awaiting_reveal(), None);
     assert!(!spare.on_shown(&claim.label));
     assert!(!spare.on_reveal_overdue(&claim.label));
-    assert!(!spare.on_destroyed(&claim.label));
+    assert!(!spare.on_destroyed(&claim.label, true));
     assert!(matches!(
         spare.build(&labels, |_| Ok(())),
         SpareBuild::Built { .. }
@@ -614,7 +614,7 @@ fn the_rebuild_after_a_reveal_happens_once_per_label() {
     let done: [(&str, Done); 3] = [
         ("shown", SpareState::on_shown),
         ("overdue", SpareState::on_reveal_overdue),
-        ("destroyed", SpareState::on_destroyed),
+        ("destroyed", |spare, label| spare.on_destroyed(label, true)),
     ];
     for (first, run_first) in done {
         let (spare, _) = fresh();
@@ -668,7 +668,7 @@ fn a_completion_for_another_label_leaves_the_pending_reveal_alone() {
     let done: [Done; 3] = [
         SpareState::on_shown,
         SpareState::on_reveal_overdue,
-        SpareState::on_destroyed,
+        |spare, label| spare.on_destroyed(label, true),
     ];
     for run in done {
         assert!(!run(&spare, "slot-popup-9"));
@@ -769,7 +769,7 @@ fn a_claimed_label_is_opened_in_place_and_a_lost_one_is_refused() {
     assert_eq!(spare.opening("slot-popup-99", true), Opening::Fresh);
     assert_eq!(spare.opening(&claim.label, true), Opening::Claimed);
     assert!(
-        spare.on_destroyed(&claim.label),
+        spare.on_destroyed(&claim.label, true),
         "rebuilds when the handed-over window vanishes"
     );
     assert_eq!(
@@ -911,7 +911,10 @@ fn commit_for_a_label_gone_from_the_model_closes_it_outside_both_locks() {
         (None, false),
         "nobody can take it meanwhile"
     );
-    assert!(spare.on_destroyed(&claim.label), "that Destroyed rebuilds");
+    assert!(
+        spare.on_destroyed(&claim.label, true),
+        "that Destroyed rebuilds"
+    );
     assert!(matches!(
         spare.build(&labels, |_| Ok(())),
         SpareBuild::Built { .. }
@@ -1007,7 +1010,7 @@ fn a_window_that_failed_to_listen_leaves_the_pool_without_an_immediate_rebuild()
     );
     assert!(!spare.is_spare(&label));
     assert!(
-        !spare.on_destroyed(&label),
+        !spare.on_destroyed(&label, true),
         "removed first, so that Destroyed does not build"
     );
     assert!(
@@ -1160,7 +1163,7 @@ fn a_pool_window_that_could_not_listen_is_unknown_and_closed_without_asking_the_
     assert_eq!(answer, reply(WindowRole::Unknown, None, true));
     assert!(!spare.is_spare(&label));
     assert!(
-        !spare.on_destroyed(&label),
+        !spare.on_destroyed(&label, true),
         "that close's Destroyed does not build"
     );
 }
@@ -1261,33 +1264,106 @@ fn a_spare_lost_in_any_state_is_rebuilt_unless_exiting() {
         let (spare, _) = fresh();
         let label = built(&spare, &Labels::default());
         stop(&spare);
-        assert_eq!(spare.on_destroyed(&label), !exiting);
+        assert_eq!(spare.on_destroyed(&label, true), !exiting);
         assert!(!spare.is_spare(&label));
         // handed over
         let (spare, _) = fresh();
         let claim = claimed(&spare, &Labels::default());
         stop(&spare);
-        assert_eq!(spare.on_destroyed(&claim.label), !exiting);
+        assert_eq!(spare.on_destroyed(&claim.label, true), !exiting);
         // closing
         let (spare, _) = fresh();
         let claim = claimed(&spare, &Labels::default());
         let layout = LayoutState::new();
         let _ = spare.commit(&layout, &claim, &FakePort::new(&spare, &layout));
         stop(&spare);
-        assert_eq!(spare.on_destroyed(&claim.label), !exiting);
+        assert_eq!(spare.on_destroyed(&claim.label, true), !exiting);
         // being built
         let (spare, _) = fresh();
         let labels = Arc::new(Labels::default());
         let building = HeldBuild::start(&spare, &labels, Ok(()));
         stop(&spare);
-        assert_eq!(spare.on_destroyed(&building.label), !exiting);
+        assert_eq!(spare.on_destroyed(&building.label, true), !exiting);
         building.finish();
     }
     let (spare, _) = fresh();
     assert!(
-        !spare.on_destroyed("main"),
+        !spare.on_destroyed("main", true),
         "a window unrelated to the pool"
     );
+}
+
+// ADR-0447: with no UI (unloading, absent, failed) a lost spare leaves the pool with no rebuild and no "rebuilding" WARN.
+#[test]
+fn a_spare_lost_with_no_ui_is_removed_without_a_rebuild_or_a_warn() {
+    for ui_present in [false, true] {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        crate::daemon_client::link::test_log::capture(lines.clone(), || {
+            // built
+            let (spare, _) = fresh();
+            let label = built(&spare, &Labels::default());
+            assert_eq!(spare.on_destroyed(&label, ui_present), ui_present, "built");
+            assert!(!spare.is_spare(&label));
+            // handed over
+            let (spare, _) = fresh();
+            let claim = claimed(&spare, &Labels::default());
+            assert_eq!(
+                spare.on_destroyed(&claim.label, ui_present),
+                ui_present,
+                "handed over"
+            );
+            assert!(!spare.is_spare(&claim.label));
+            // closing
+            let (spare, _) = fresh();
+            let claim = claimed(&spare, &Labels::default());
+            let layout = LayoutState::new();
+            let _ = spare.commit(&layout, &claim, &FakePort::new(&spare, &layout));
+            assert_eq!(
+                spare.on_destroyed(&claim.label, ui_present),
+                ui_present,
+                "closing"
+            );
+            assert!(!spare.is_spare(&claim.label));
+            // being built
+            let (spare, _) = fresh();
+            let labels = Arc::new(Labels::default());
+            let building = HeldBuild::start(&spare, &labels, Ok(()));
+            assert_eq!(
+                spare.on_destroyed(&building.label, ui_present),
+                ui_present,
+                "being built"
+            );
+            assert!(!spare.is_spare(&building.label));
+            building.finish();
+            // adopted, awaiting its show
+            let (spare, _) = fresh();
+            let claim = claimed(&spare, &Labels::default());
+            adopt(&spare, &claim);
+            assert_eq!(
+                spare.on_destroyed(&claim.label, ui_present),
+                ui_present,
+                "adopted"
+            );
+            assert_eq!(
+                spare.awaiting_reveal(),
+                None,
+                "the show wait ends either way"
+            );
+        });
+        let lines = lines.lock().unwrap();
+        let count = |level: &str, text: &str| {
+            lines
+                .iter()
+                .filter(|l| l.starts_with(&format!("level={level} ")) && l.contains(text))
+                .count()
+        };
+        // Built, handed over and being built are the three that would rebuild; closing and adopted log DEBUG either way.
+        assert_eq!(
+            (count("WARN", "vanished"), count("DEBUG", "UI not present")),
+            if ui_present { (3, 0) } else { (0, 3) },
+            "ui_present={ui_present}: {lines:?}"
+        );
+    }
 }
 
 // ── window role · receiving measurements ──
