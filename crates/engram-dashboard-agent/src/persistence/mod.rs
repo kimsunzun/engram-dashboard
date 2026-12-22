@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::profile::{
-    AgentCommand, AgentProfile, KeptAgent, NewAgentPreset, ProfileStore, Refusal, StoreError,
+    AgentLaunch, AgentProfile, KeptAgent, NewAgentPreset, ProfileStore, Refusal, StoreError,
     StoreStatus, StoredProfiles,
 };
 use crate::types::AgentId;
@@ -193,7 +193,7 @@ fn read_new_agent_preset(doc: &Map<String, Value>) -> Result<NewAgentPreset, Str
 // ADR-0485
 fn unknown_profile_kind(entry: &Value) -> Option<String> {
     let kind = entry.get("command")?.get("kind")?.as_str()?;
-    (!AgentCommand::KINDS.contains(&kind)).then(|| kind.to_string())
+    (!AgentLaunch::KINDS.contains(&kind)).then(|| kind.to_string())
 }
 
 /// Warns if env has keys that look like credentials (security). Does not block persisting; the log tells about the plaintext storage risk.
@@ -652,7 +652,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::profile::{AgentCommand, AttachedPreset};
+    use crate::profile::{AgentLaunch, AttachedPreset};
 
     fn temp_dir(name: &str) -> PathBuf {
         // The pid keeps runs from other worktrees on this PC out of each other's folder (one run's setup wiped another's).
@@ -665,7 +665,7 @@ mod tests {
     fn sample() -> AgentProfile {
         AgentProfile::new(
             "t".into(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
@@ -795,7 +795,7 @@ mod tests {
       "name": "C:\\work\\old",
       "display_name": "old",
       "parent_id": null,
-      "command": { "kind": "Claude", "extra_args": [], "output_format": "Terminal" },
+      "command": { "kind": "Harness", "harness": "claude", "mode": "Terminal", "extra_args": [] },
       "cwd": "C:\\work\\old",
       "env": [],
       "backend_session_id": "00000000-0000-0000-0000-0000000000b1",

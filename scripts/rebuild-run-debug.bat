@@ -89,6 +89,16 @@ pause
 exit /b 1
 :dev_daemon_kill_done
 
+REM ADR-0439 - the wasm plugin modules are build outputs (gitignored) that the plugin host loads; the script also
+REM   checks each module's API version section. Until the built-in plugin lands (S52.3) it builds the test plugins only.
+echo [clean] Building wasm plugins...
+node scripts\build-plugins.mjs
+if errorlevel 1 (
+  echo [clean] PLUGIN BUILD FAILED - see errors above. Not launching.
+  pause
+  exit /b 1
+)
+
 REM ★-p engram-dashboard-cli (do not remove)★: engram.exe, the control-plane CLI every agent runs, is its
 REM   own package (ADR-0273). Building only the daemon leaves the OLD engram.exe next to it, and the daemon
 REM   hands that stale binary to every agent without a warning (it only warns when the file is missing).

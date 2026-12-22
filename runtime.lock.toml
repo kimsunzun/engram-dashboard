@@ -1,0 +1,33 @@
+# The host's runtime pin (ADR-0469): the Node.js build the runtime store downloads, verifies and runs the plugin adapters
+#   on. The agent crate's `runtime::lock` parser is canonical; an unknown key is a load error.
+# `base_url` + `v<version>/` + `file` is the download; `sha256` is copied in full from that release's SHASUMS256.txt, never typed.
+# One artifact per key the platform crate's `os::runtime_platform_key` can answer (Node's dist names); `node` and `npm_cli` are
+#   paths inside the archive's single top folder.
+
+[node]
+version = "24.23.0"
+base_url = "https://nodejs.org/dist/"
+
+[node.artifacts.win-x64]
+file = "node-v24.23.0-win-x64.zip"
+sha256 = "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772"
+node = "node.exe"
+npm_cli = "node_modules/npm/bin/npm-cli.js"
+
+[node.artifacts.linux-x64]
+file = "node-v24.23.0-linux-x64.tar.gz"
+sha256 = "87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a"
+node = "bin/node"
+npm_cli = "lib/node_modules/npm/bin/npm-cli.js"
+
+[node.artifacts.darwin-arm64]
+file = "node-v24.23.0-darwin-arm64.tar.gz"
+sha256 = "fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6"
+node = "bin/node"
+npm_cli = "lib/node_modules/npm/bin/npm-cli.js"
+
+[node.artifacts.darwin-x64]
+file = "node-v24.23.0-darwin-x64.tar.gz"
+sha256 = "fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666"
+node = "bin/node"
+npm_cli = "lib/node_modules/npm/bin/npm-cli.js"

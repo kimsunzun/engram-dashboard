@@ -1513,8 +1513,8 @@ impl MessagingService {
     /// ★The gate is looked at exactly once per drain (C2 review fix 4, load-bearing)★: one check before the first injection — in a turn now → return the batch in original order
     /// (that turn's MessageDone fires the trigger again); this blocks injection mid-turn (e.g. an appearance flush inside a priming turn). ★No mid-batch recheck★ (invariant):
     /// the first injection immediately triggers the recipient's input-time user echo (`Structured` = observed as turn progress), so a per-item look would stop the batch after 1 item
-    /// (dribble injection, the rejected ADR-0104 alternative). The gate is safe because observation starts only from live output (a resumed transcript is not observed — agent
-    /// `OutputCore::seed`), so busy = a turn in progress whose end notice must come; a lost notice is woken fail-open by the `BUSY_MAX_TURN` cap sweep (busy.rs).
+    /// (dribble injection, the rejected ADR-0104 alternative). The gate is safe because observation starts only from live output (restored history is not observed — agent
+    /// `OutputCore::emit_batch_without_turn_observation`), so busy = a turn in progress whose end notice must come; a lost notice is woken fail-open by the `BUSY_MAX_TURN` cap sweep (busy.rs).
     /// ★Undelivered items never leave the queue (lock atomicity, load-bearing)★: drain, gate and restoring the skipped items finish in one lock span and only the items to deliver
     /// leave it; releasing between drain and restore made a window where the queue looked empty and concurrent sends wobbled.
     /// ★Restore order★: new items may enter while returning, so they return via `restore_ordered` (admission-sequence merge) — the queue keeps global oldest-first.

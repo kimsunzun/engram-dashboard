@@ -88,7 +88,7 @@ const PREVIEW: PresetPreviewFolderOk = {
   refused: null,
   loads: [
     {
-      backend: 'claude',
+      harness: 'claude',
       mode: 'Terminal',
       predicted: true,
       set: {

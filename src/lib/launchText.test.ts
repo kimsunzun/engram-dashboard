@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { LaunchNoticeRow, ProblemRow } from '../api/busTypes'
 import { setLanguage, t } from '../i18n'
-import { blockReasonText, FOLDER_LISTING_CAP, launchNoticeText } from './launchText'
+import { blockReasonText, FOLDER_LISTING_CAP, launchNoticeText, TAG_KEY_FIX_REMOVE, TAG_KEY_FIX_RENAME } from './launchText'
 import launchTextSource from './launchText.ts?raw'
 import agentLaunchSource from '../../crates/engram-dashboard-agent/src/launch.rs?raw'
-import hookAssemblySource from '../../crates/engram-dashboard-agent/src/backend/codex/hook_assembly.rs?raw'
+import hookAssemblySource from '../../plugins/builtin-agent-harnesses/src/codex/hook_assembly.rs?raw'
+import libraryCommandsSource from '../../crates/engram-dashboard-agent/src/library_commands.rs?raw'
 import backendHooksSource from '../../crates/engram-dashboard-agent/src/backend/hooks.rs?raw'
 import resolveSource from '../../crates/engram-dashboard-asset-library/src/resolve.rs?raw'
 import formatReadSource from '../../crates/engram-dashboard-asset-library/src/format/read.rs?raw'
@@ -32,7 +33,7 @@ function broken(code: string, args: unknown = {}, item = 'team/x.yaml'): Problem
   return { kind: 'broken', item, via: [], items: null, code, args, line: null }
 }
 
-/** One row per notice code the daemon emits (agent `launch.rs` · `backend/codex`), with args of the documented shape. */
+/** One row per notice code the daemon emits (agent `launch.rs` · the codex harness plugin · `acp`), with args of the documented shape. */
 const NOTICES: LaunchNoticeRow[] = [
   notice('codex-terminal-omitted', { instructions: ['team/i.md'], skills: ['review'] }),
   notice('codex-terminal-folder-omitted', { folder: 'D:/rules', items: ['AGENTS.md'] }),
@@ -45,12 +46,15 @@ const NOTICES: LaunchNoticeRow[] = [
   notice('codex-hooks-left-off', { hook: 'team/hooks/h', event: 'Stop', why: 'event' }),
   notice('codex-raw-hooks-trusted', { settings: [{ source: 'team/s.yaml', digest: 'd' }] }),
   notice('codex-hooks-untrusted', { why: 'untrusted', hooks: ['team/hooks/h'] }),
+  notice('acp-no-system-prompt', {}),
+  notice('acp-instructions-deferred', {}),
+  notice('acp-resumed-without-history', {}),
 ]
 
 /**
- * Every block code a launch check can name (asset-library problems, the backends' settings · skill · command-line checks, hooks).
- * The codes declared as Rust constants are pinned to their source below; the codex settings · skill · command-line codes are
- * string literals in the codex backend and are listed here by hand.
+ * Every block code a launch check can name (asset-library problems, the harnesses' settings · skill · command-line checks, hooks,
+ * a harness that cannot answer). The codes declared as Rust constants are pinned to their source below; the codex settings · skill ·
+ * command-line codes are string literals in the codex harness plugin and are listed here by hand.
  */
 const BLOCK_CODES = [
   'not-found',
@@ -64,8 +68,10 @@ const BLOCK_CODES = [
   'item-path-invalid',
   'preset-multi-document',
   'preset-cycle',
-  'backend-tag-unknown',
-  'backend-tag-not-allowed',
+  'harness-tag-unknown',
+  'harness-tag-not-allowed',
+  'tag-key-renamed',
+  'agent-harness-unavailable',
   'folder-path-relative',
   'folder-path-cli-unsafe',
   'skill-name-invalid',
@@ -183,7 +189,7 @@ describe('launch-block reasons', () => {
     )
     expect(blockReasonText(broken('command-line-too-long', { needed: 9000, limit: 8191 }, 'command-line:codex'))).toBe(
       t('launch.blockLine', {
-        subject: t('launch.subjectCommandLine', { backend: 'codex' }),
+        subject: t('launch.subjectCommandLine', { harness: 'codex' }),
         reason: t('launch.commandLineTooLong', { needed: '9000', limit: '8191' }),
       }),
     )
@@ -234,7 +240,7 @@ function rustConst(source: string, name: string): string {
 /** The values of the Rust string constants in `source` whose doc comment starts with `lead` (e.g. "Notice code:"). */
 function documentedCodes(source: string, lead: RegExp): string[] {
   const codes: string[] = []
-  const item = /((?:^[ \t]*\/\/.*\r?\n)+)pub(?:\(crate\))? const [A-Z_]+: &str = "([^"]+)";/gm
+  const item = /((?:^[ \t]*\/\/.*\r?\n)+)(?:pub(?:\(crate\))? )?const [A-Z_]+: &str = "([^"]+)";/gm
   for (const [, comments, code] of source.matchAll(item)) {
     const doc = comments.split(/\r?\n/).find((line) => line.trimStart().startsWith('///'))
     if (doc !== undefined && lead.test(doc.trimStart().slice(3).trimStart())) codes.push(code)
@@ -267,6 +273,8 @@ describe('the codes the daemon declares', () => {
       rustConst(libraryLibSource, 'LIBRARY_UNAVAILABLE'),
       rustConst(libraryLaunchSource, 'LIBRARY_READ_FAILED'),
       rustConst(backendHooksSource, 'HOOK_PATH_UNSAFE'),
+      rustConst(libraryCommandsSource, 'TAG_KEY_RENAMED'),
+      rustConst(agentLaunchSource, 'AGENT_HARNESS_UNAVAILABLE'),
       ...documentedCodes(hookAssemblySource, /^Problem code:/),
     ]
     expect(codes).toContain('codex-passthrough-hooks')
@@ -288,6 +296,25 @@ describe('facts the wording carries', () => {
     expect(launchNoticeText(row)).toContain(cap)
     setLanguage('ko')
     expect(launchNoticeText(row)).toContain(cap)
+  })
+
+  it("tag-key-renamed carries the daemon's repair hint, translated; a hint this build does not know as sent", () => {
+    const fixes = libraryCommandsSource.match(/pub fn tag_key_fix[\s\S]*?true => "([^"]+)",\s*false => "([^"]+)",/)
+    expect(fixes).not.toBeNull()
+    expect([TAG_KEY_FIX_RENAME, TAG_KEY_FIX_REMOVE]).toEqual([fixes![1], fixes![2]])
+    const row = (fix: string) => broken('tag-key-renamed', { list: 'skills', index: 0, key: 'backend', fix })
+    expect(blockReasonText(row(TAG_KEY_FIX_RENAME))).toContain(t('launch.tagKeyFixRename'))
+    expect(blockReasonText(row(TAG_KEY_FIX_REMOVE))).toContain(t('launch.tagKeyFixRemove'))
+    setLanguage('ko')
+    expect(blockReasonText(row(TAG_KEY_FIX_RENAME))).toContain(t('launch.tagKeyFixRename'))
+    expect(blockReasonText(row(TAG_KEY_FIX_RENAME))).not.toContain(TAG_KEY_FIX_RENAME)
+    expect(blockReasonText(row('a newer hint'))).toContain('a newer hint')
+  })
+
+  it('agent-harness-unavailable names the harness and why', () => {
+    const text = blockReasonText(broken('agent-harness-unavailable', { harness: 'gemini', why: 'still loading' }, 'gemini'))
+    expect(text).toContain('gemini')
+    expect(text).toContain('still loading')
   })
 
   it('codex-passthrough-hooks says where the hooks line goes instead', () => {

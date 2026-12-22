@@ -519,7 +519,7 @@ impl LibraryService {
 fn problem_of(bytes: &[u8], parse: &Parse, backends: &dyn Backends) -> Option<Reason> {
     match parse {
         Parse::Text => None,
-        Parse::Yaml => match yaml_item(bytes, backends) {
+        Parse::Yaml => match yaml_item(bytes, backends, None) {
             Some((_, content)) => state_of(&content),
             None => Some(ParseError::new(KIND_UNKNOWN, "no `kind`", None).to_reason()),
         },
@@ -836,7 +836,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace};
     use std::time::Duration;
 
@@ -1061,7 +1061,7 @@ mod tests {
             fs::create_dir_all(&state).unwrap();
             let values = LibraryValues {
                 registry: Arc::new(ProfileRegistry::new(Arc::new(NoAgents))),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config: LibraryConfig::usable(&state, MountPlace::Explicit(base.join("lib"))),
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),

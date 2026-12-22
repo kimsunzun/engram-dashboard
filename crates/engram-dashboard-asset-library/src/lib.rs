@@ -15,14 +15,14 @@
 //!
 //! ## Backend extensibility (invariant — TRD S25 step-7 §1-1)
 //!
-//! Adding a backend to agent (its `AgentCommand` variant, backend word and settings check in the registry) must make
+//! Adding a harness to the registry (its id, its launch and its settings view) must make
 //! tags, raw settings fields, the selection of what an agent loads, the hand-over checks and the notices work with no
 //! change here. So:
 //!
 //! - A backend tag and a raw-field name are strings, accepted only when the registry knows the word (ASCII
 //!   case-insensitive). There is no backend enum here.
 //! - The registry is reached only through [`backends::Backends`]; [`backends::AgentBackends`] is the only code here that
-//!   calls agent's settings-check registry.
+//!   calls the injected harness port (ADR-0441).
 //! - Every per-backend difference comes from a port answer; the code never branches on a backend word, and no backend
 //!   name appears in the source outside tests, doc comments describing today's port answers and built-in content.
 //!
@@ -223,9 +223,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::SystemTime;
 
+use engram_dashboard_agent::backend::CallCtx;
 use engram_dashboard_agent::launch::{backend_word, escape_controls, BlockReason, Reason};
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, StoreError,
 };
 use engram_dashboard_agent::profile_edit::ProfileEditPort;
 use engram_dashboard_agent::types::AgentId;
@@ -254,9 +255,7 @@ use crate::mounts::{
 };
 use crate::path::{AssetRef, LibPath, PathError, WellKnown};
 use crate::refs::{closure_by, reference_count, referrers_of};
-use crate::resolve::{
-    resolve, CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target,
-};
+use crate::resolve::{CatalogLookup, Lookup, MountStates, Resolution, RootState, TagRule, Target};
 use crate::store::LibraryStore;
 
 /// The largest library file a scan or the list safety net reads. A longer file is a failed read: its item is kept as
@@ -934,7 +933,8 @@ impl LibraryService {
     }
 
     /// [`LibraryService::resolve_wants`] with `draft` standing in for the catalog item at its path (`preset.check`)
-    /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that resolves.
+    /// and `extra` run over the state, the same lookup and the same mount states inside the read lock that takes what the
+    /// resolutions read — they resolve after it is released (ADR-0441).
     /// `library` = the computation reads library items; `false` skips the first-scan entrance and the mount stats and
     /// takes every mount as usable (only `draft` is looked up).
     pub(crate) fn resolve_over<R>(
@@ -950,6 +950,8 @@ impl LibraryService {
             Ok(())
         };
         let backends = &*self.values.backends;
+        // ADR-0441: one call context for this read.
+        let ctx = CallCtx::capped();
         // The Default slot's preset is reached like an attached one: its mount and those it reaches are stat'ed too.
         let default = AssetRef::Library(WellKnown::DefaultPreset.path());
         let attached: Vec<(TagRule, &AssetRef)> = wants
@@ -960,7 +962,7 @@ impl LibraryService {
                     .then_some(&default)
                     .into_iter()
                     .chain(&want.presets)
-                    .map(move |preset| (rule, preset))
+                    .map(move |preset| (rule.clone(), preset))
             })
             .collect();
         let reached = match library {
@@ -971,7 +973,9 @@ impl LibraryService {
         };
         let io = self.io.begin_read();
         let stats = self.stat_reached(&io, &reached);
-        let (mounts, mut resolved, extra) = self.gate.with_read(|state| {
+        // ADR-0441: the read lock below only takes what the resolutions read (`Snapshot`); every registry question and
+        //   harness call — a loading wait, the guest's answers — runs after it is released.
+        let (mounts, targets, snapshot, extra) = self.gate.with_read(|state| {
             // The states are judged over the mounts this lock resolves with: a mount renamed or removed after the
             //   stats is not judged under a name the lookup no longer knows.
             let states = match library {
@@ -987,7 +991,7 @@ impl LibraryService {
                 Some(overlaid) => overlaid,
                 None => &catalog,
             };
-            let resolved: Vec<Resolution> = wants
+            let targets: Vec<Target> = wants
                 .iter()
                 .map(|want| Target {
                     backend: want.backend.clone(),
@@ -997,11 +1001,20 @@ impl LibraryService {
                     unparsed: want.unparsed.clone(),
                     mounts: states.clone(),
                 })
-                .map(|target| resolve(&target, lookup, backends))
                 .collect();
+            let snapshot = resolve::Snapshot::take(&targets, lookup);
             let extra = extra(state, lookup, &states);
-            (state.mounts.clone(), resolved, extra)
+            (state.mounts.clone(), targets, snapshot, extra)
         });
+        let mut resolved: Vec<Resolution> = targets
+            .iter()
+            .map(|target| {
+                let asked = resolve::ask(target.backend.as_deref(), target.mode, backends, &ctx);
+                let resolution = resolve::resolve_asked(target, &asked, &snapshot, backends, &ctx);
+                self.keep_rechecked(&resolution);
+                resolution
+            })
+            .collect();
         let folders: Vec<(PathBuf, Need)> = resolved
             .iter()
             .flat_map(Resolution::folder_paths)
@@ -1258,10 +1271,14 @@ impl LibraryService {
         )
     }
 
-    /// What `profile` attaches; `None` = its backend has no settings check (it takes no preset — B13).
+    /// What `profile` attaches; `None` = no harness the registry accepts has its word (it takes no preset — B13). A known
+    /// harness whose settings view cannot answer is the launch check's to refuse (ADR-0441), not a reason to drop the
+    /// presets here — so this asks only the no-wait known-id check.
     fn want_of(&self, profile: &AgentProfile) -> Option<Want> {
         let backend = backend_word(&profile.command);
-        self.values.backends.for_word(&backend)?;
+        if !self.values.backends.knows(&backend) {
+            return None;
+        }
         let mut presets = Vec::new();
         let mut unparsed = Vec::new();
         for attached in &profile.presets {
@@ -1355,6 +1372,97 @@ impl LibraryService {
             Ok(report) => report.share(folder),
             Err(why) => failed(why),
         }
+    }
+
+    /// Stores the real answers `resolution` got for settings verdicts kept while their harness loaded
+    /// ([`resolve::Rechecked`]) — so the catalog rows, the problems report, the preset editor and later resolutions read
+    /// the real verdict instead of asking again: for a library item, only its verdict is replaced, by a late merge handed
+    /// to a job (never written under a walk's lock) that checks under the write lock that the item is still the one this
+    /// answer judged ([`Catalog::replace_loading_verdict`]) — the built-in mount's items too, which are catalog items
+    /// (ADR-0515). The answers stay in `resolution` (a view in the same response reads them — `preset.get`'s entry states).
+    /// Call it after the walk, outside every library lock.
+    // ADR-0441
+    pub(crate) fn keep_rechecked(&self, resolution: &Resolution) {
+        if resolution.rechecked.is_empty() {
+            return;
+        }
+        let (noted, writes) = self.gate.with_read(|state| {
+            let writes: Vec<catalog::VerdictWrite> = resolution
+                .rechecked
+                .iter()
+                .filter_map(|kept| {
+                    let AssetRef::Library(path) = &kept.at;
+                    let item = state.catalog.get(&key(path))?;
+                    let ItemContent::Settings { doc, verdict } = &item.content else {
+                        return None;
+                    };
+                    (catalog::answered_while_loading(&item.content) && *doc == kept.doc).then(
+                        || {
+                            catalog::VerdictWrite {
+                                key: key(path),
+                                // The read this item came from — the merge checks it is still there, so a newer read wins.
+                                read_seq: item.read_seq,
+                                doc: doc.clone(),
+                                loading: verdict.clone(),
+                                verdict: kept.verdict.clone(),
+                            }
+                        },
+                    )
+                })
+                .collect();
+            (self.gate.numbers(), writes)
+        });
+        if writes.is_empty() {
+            return;
+        }
+        let slot = Arc::new(Mutex::new(Some(writes)));
+        let write_back = move |gate: &Gate, slot: &Mutex<Option<Vec<catalog::VerdictWrite>>>| {
+            if let Some(writes) = lock(slot).take() {
+                gate.late_merge(noted, |catalog, _| {
+                    writes
+                        .into_iter()
+                        .filter_map(|write| catalog.replace_loading_verdict(write))
+                        .collect()
+                });
+            }
+        };
+        let job = {
+            let (slot, gate) = (Arc::clone(&slot), Arc::clone(&self.gate));
+            Box::new(move || write_back(&gate, &slot))
+        };
+        if let Err(e) = self.io.spawner().spawn(MERGE_JOB, job) {
+            tracing::warn!(
+                "library-merge spawn failed; settings write-back on the calling thread: {e}"
+            );
+            write_back(&self.gate, &slot);
+        }
+    }
+
+    /// Re-reads each settings file whose verdict was given while its harness was still loading
+    /// ([`catalog::answered_while_loading`]) — a one-file refresh per such file, so a mount holding none is not walked; none
+    /// such = no refresh at all. Returns how many files it re-read. The daemon calls it once its plugin modules have
+    /// loaded; a re-read that changes a verdict tells the changed port like any write (ADR-0426).
+    // ADR-0441
+    pub fn recheck_settings_answered_while_loading(&self) -> usize {
+        let paths: Vec<LibPath> = self.gate.with_read(|state| {
+            state
+                .catalog
+                .items()
+                .filter(|item| catalog::answered_while_loading(&item.content))
+                .map(|item| item.path.clone())
+                .collect()
+        });
+        for path in &paths {
+            let report = self.refresh(Some(path));
+            if !report.errors.is_empty() {
+                tracing::warn!(
+                    path = %escape_controls(path.as_str()),
+                    "settings recheck after plugin load failed: {}",
+                    escape_controls(&format!("{:?}", report.errors))
+                );
+            }
+        }
+        paths.len()
     }
 
     /// The first-scan entrance every method that reads the catalog passes first, before any ticket or lock (ADR-0324
@@ -2482,16 +2590,18 @@ impl LibraryService {
         tags: &Tags,
     ) -> io::Result<ScanResult> {
         let read = |path: &Path| self.store.read(path, LIBRARY_READ_CAP);
-        self.build_scan_reading(mount, under, tags, &read)
+        self.build_scan_reading(mount, under, tags, &read, None)
     }
 
-    /// [`LibraryService::build_scan`] with the file reads going through `read` (the launch overlay keeps the bytes).
+    /// [`LibraryService::build_scan`] with the file reads going through `read` (the launch overlay keeps the bytes) and
+    /// the settings verdicts within `budget` (a launch's; `None` = the call cap per item).
     fn build_scan_reading(
         &self,
         mount: &Mount,
         under: Option<&MountPath>,
         tags: &Tags,
         read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+        budget: Option<&CallCtx>,
     ) -> io::Result<ScanResult> {
         scan_reading(
             &*self.store,
@@ -2501,19 +2611,23 @@ impl LibraryService {
             under,
             tags,
             read,
+            budget,
         )
     }
 
     /// [`LibraryService::build_scan_reading`] of `under` in `mount` with no tags, on a bounded job against `io`'s
     /// required allowance — the walk and every read, each read's bytes kept by file — that joins a scan of the same range
     /// still in flight (`BoundedIo::run_shared`). `Err(why)` = it failed, or gave no answer in time (the job runs on).
+    /// `budget` = the settings verdicts' launch budget (ADR-0441; `None` = the call cap per item).
     // ADR-0360 decision 4: a read computation's store calls are bounded by its budget too.
     pub(crate) fn scan_reading_bounded(
         &self,
         io: &LaunchIo,
         mount: &Mount,
         under: Option<&MountPath>,
+        budget: Option<&CallCtx>,
     ) -> Result<(ScanResult, HashMap<PathKey, Vec<u8>>), String> {
+        let budget = budget.copied();
         let (store, gate, backends) = (
             Arc::clone(&self.store),
             Arc::clone(&self.gate),
@@ -2542,6 +2656,7 @@ impl LibraryService {
                 under.as_ref(),
                 &Tags::new(),
                 &read,
+                budget.as_ref(),
             )
             .map(|result| (result, bytes.into_inner()))
             .map_err(|e| e.to_string())
@@ -2715,25 +2830,17 @@ impl LibraryService {
     }
 }
 
-/// The mode of an agent command (`command_field`). A command without one is `Terminal`, as the profile reads an
-/// absent `output_format`.
-fn output_format(command: &AgentCommand) -> AgentOutputFormat {
-    command_field(command, "output_format").unwrap_or_default()
+/// The mode of an agent launch. A program launch is `Terminal` (a terminal by nature).
+fn output_format(command: &AgentLaunch) -> AgentOutputFormat {
+    command.mode().unwrap_or_default()
 }
 
-/// The pass-through arguments of an agent command (`command_field`); none for a command without them.
-fn extra_args(command: &AgentCommand) -> Vec<String> {
-    command_field(command, "extra_args").unwrap_or_default()
-}
-
-/// A field of an agent command, read through the command's serde shape the way `agent::launch::backend_word` reads
-/// the backend word, so no backend variant is named here (TRD S25 step-7 §1-1). `None` = the command has no such
-/// field.
-fn command_field<T: serde::de::DeserializeOwned>(command: &AgentCommand, name: &str) -> Option<T> {
-    serde_json::to_value(command)
-        .ok()
-        .and_then(|value| value.get(name).cloned())
-        .and_then(|field| serde_json::from_value(field).ok())
+/// The pass-through arguments of a harness launch; none for a program launch.
+fn extra_args(command: &AgentLaunch) -> Vec<String> {
+    match command {
+        AgentLaunch::Harness { extra_args, .. } => extra_args.clone(),
+        AgentLaunch::Program { .. } => Vec::new(),
+    }
 }
 
 fn merge_from(gate: &Gate, noted: Numbers, slot: &Mutex<Option<Vec<Item>>>) {
@@ -2974,6 +3081,7 @@ fn scan_reading(
     under: Option<&MountPath>,
     tags: &Tags,
     read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+    budget: Option<&CallCtx>,
 ) -> io::Result<ScanResult> {
     // The racy rule's reference — taken before the walk (`ScanResult::build`).
     let now = SystemTime::now();
@@ -2987,6 +3095,7 @@ fn scan_reading(
         tags,
         read,
         backends,
+        budget,
         now,
     ))
 }
@@ -3138,7 +3247,7 @@ mod tests {
     use engram_dashboard_base::sync::wait_timeout;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::excerpt::excerpt;
     use crate::folder::{
         FolderListing, FolderOps, LaunchWaits, SettledSpawn, Spawn, ThreadSpawn, IO_LIMIT, LIST_CAP,
@@ -3606,7 +3715,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -3654,7 +3763,7 @@ mod tests {
         };
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(Registry::builtin_like()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -3734,7 +3843,7 @@ mod tests {
             LibraryConfig::mounted(Path::new("/state"), mounts.iter().map(mount).collect());
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(Registry::builtin_like()),
             config,
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -4504,10 +4613,7 @@ mod tests {
     #[test]
     fn a_read_entrance_does_not_stat_a_mount_only_another_backends_entry_reaches() {
         let codex = coded(
-            AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new()),
             &["library/P.yaml"],
         );
         let ops = Arc::new(CountOps::default());
@@ -4521,7 +4627,7 @@ mod tests {
         );
         store.mem("/lib").file(
             "P.yaml",
-            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n  - {path: team/a.md, backend: claude}\n",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/a.md\n  - {path: team/a.md, harness: claude}\n",
         );
         store.mem("/lib").file("a.md", "a");
         svc.first_scan_join().unwrap();
@@ -5777,17 +5883,14 @@ mod tests {
         }
     }
 
-    fn coded(command: AgentCommand, presets: &[&str]) -> AgentProfile {
+    fn coded(command: AgentLaunch, presets: &[&str]) -> AgentProfile {
         let mut profile = agent(presets);
         profile.command = command;
         profile
     }
 
     fn claude_json(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
+        let command = AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new());
         coded(command, presets)
     }
 
@@ -5966,9 +6069,10 @@ mod tests {
         let missing = bare(claude_json(&["library/Gone.yaml"]));
         let broken = bare(claude_json(&["library/Bad.yaml"]));
         let terminal = bare(coded(
-            AgentCommand::Codex {
+            AgentLaunch::Harness {
+                harness: "codex".into(),
+                mode: AgentOutputFormat::Terminal,
                 extra_args: Vec::new(),
-                output_format: AgentOutputFormat::Terminal,
             },
             &["library/P.yaml"],
         ));
@@ -6071,9 +6175,10 @@ mod tests {
     fn launch_blocks_answer_the_launch_checks_reasons_without_launching() {
         let store = TestStore::new(&["/lib"]);
         let mut unsafe_folder = bare(coded(
-            AgentCommand::Codex {
+            AgentLaunch::Harness {
+                harness: "codex".into(),
+                mode: AgentOutputFormat::Terminal,
                 extra_args: Vec::new(),
-                output_format: AgentOutputFormat::Terminal,
             },
             &[],
         ));
@@ -6467,8 +6572,9 @@ mod tests {
         assert!(resolution.blocked().is_some());
     }
 
+    /// The agent's mode decides whether its skills are judged (the codex stand-in checks them in chat only).
     #[test]
-    fn a_codex_agents_mode_decides_whether_its_skills_are_judged() {
+    fn an_agents_mode_decides_whether_its_skills_are_judged() {
         let store = TestStore::new(&["/lib"]);
         store.mem("/lib").file(
             "P.yaml",
@@ -6479,10 +6585,7 @@ mod tests {
             .file("s/SKILL.md", "---\nname: s\ndescription: \"\"\n---\n");
         let codex = |mode| {
             coded(
-                AgentCommand::Codex {
-                    extra_args: Vec::new(),
-                    output_format: mode,
-                },
+                AgentLaunch::harness("codex", mode, Vec::new()),
                 &["library/P.yaml"],
             )
         };
@@ -6669,7 +6772,7 @@ mod tests {
             );
             let values = LibraryValues {
                 registry,
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config: config::load(&self.state()),
                 default_root: self.default_root.clone(),
                 daemon_id: "daemon-1".to_owned(),
@@ -7502,7 +7605,7 @@ mod tests {
         assert_eq!(disk.store.scans().len(), 1);
         let scope = svc.begin_launch();
         let blocked = svc
-            .check_in(&scope, &claude_json(&["inner/P.yaml"]))
+            .check_in(&scope, &claude_json(&["inner/P.yaml"]), &CallCtx::capped())
             .expect_err("a launch reaching it is refused");
         assert!(
             blocked.reasons.iter().any(|reason| matches!(
@@ -7753,7 +7856,7 @@ mod tests {
             let launch = |svc: &LibraryService| {
                 let scope = svc.begin_launch();
                 let blocked = svc
-                    .check_in(&scope, &claude_json(&["inner/P.yaml"]))
+                    .check_in(&scope, &claude_json(&["inner/P.yaml"]), &CallCtx::capped())
                     .expect_err("a launch reaching the held mount is refused");
                 assert!(
                     blocked.reasons.iter().any(|reason| matches!(
@@ -7827,8 +7930,12 @@ mod tests {
         disk.ops.2.wait_parked();
         let launch = on_thread(&svc, |svc| {
             let scope = svc.begin_launch();
-            svc.check_in(&scope, &claude_json(&["library/P.yaml"]))
-                .is_ok()
+            svc.check_in(
+                &scope,
+                &claude_json(&["library/P.yaml"]),
+                &CallCtx::capped(),
+            )
+            .is_ok()
         });
         let reader = on_thread(&svc, |svc| svc.list(Some(&lp("library"))).is_ok());
         wait_judge_waiters(&svc, 2);
@@ -7943,7 +8050,7 @@ mod tests {
                 true => {
                     let scope = svc.begin_launch();
                     let blocked = svc
-                        .check_in(&scope, &claude_json(&["team/P.yaml"]))
+                        .check_in(&scope, &claude_json(&["team/P.yaml"]), &CallCtx::capped())
                         .expect_err("the dead mount blocks");
                     let [BlockReason::LibraryUnavailable { reason }] = blocked.reasons.as_slice()
                     else {
@@ -12006,7 +12113,7 @@ mod tests {
         let mounts = vec![mount("library", "/lib"), mount("team", "/team")];
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
-            backends: Arc::new(AgentBackends),
+            backends: Arc::new(Registry::builtin_like()),
             config: LibraryConfig::mounted(Path::new("/state"), mounts),
             default_root: PathBuf::from("/default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -12242,7 +12349,7 @@ mod tests {
             "P.yaml",
             &preset(
                 "presets:\n  - library/Q.yaml\n  - library/gone.yaml\ninstructions:\n  - library/a.md\n\
-                 \x20 - {path: library/b.md, backend: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
+                 \x20 - {path: library/b.md, harness: codex}\n  - library/missing.md\n  - library/Q.yaml\n\
                  \x20 - library/skills/s/ref.md\nskills:\n  - library/skills/s/SKILL.md\n",
             ),
         );
@@ -12717,7 +12824,7 @@ mod tests {
             "P.yaml",
             &preset(
                 "presets:\n  - 7\ninstructions:\n  - library/a.md\n  - library//typo.md\n\
-                 settings:\n  - {path: library/q.yaml, backend: codex}\nfolders:\n  - 5\n",
+                 settings:\n  - {path: library/q.yaml, harness: codex}\nfolders:\n  - 5\n",
             ),
         );
         lib.file("a.md", "a");
@@ -12782,8 +12889,8 @@ mod tests {
             [(
                 Via::Item,
                 None,
-                Some("backend-tag-not-allowed"),
-                Some(&json!({ "list": "settings", "index": 0, "backend": "codex" })),
+                Some("harness-tag-not-allowed"),
+                Some(&json!({ "list": "settings", "index": 0, "harness": "codex" })),
                 Some(9)
             )]
         );
@@ -12814,7 +12921,7 @@ mod tests {
             "T.yaml",
             &preset(
                 "presets:\n  - library/P.yaml\n  - team/U.yaml\ninstructions:\n  - team/gone.md\n\
-                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, backend: codex}\n",
+                 skills:\n  - library/a.md\nsettings:\n  - {path: library/q.yaml, harness: codex}\n",
             ),
         );
         team.file("U.yaml", &preset("presets:\n  - team/T.yaml\n"));
@@ -12836,7 +12943,7 @@ mod tests {
         assert_eq!(code(&walked, t, "library/a.md"), some("wrong-kind"));
         assert_eq!(
             code(&walked, t, "library/q.yaml"),
-            some("backend-tag-not-allowed")
+            some("harness-tag-not-allowed")
         );
 
         lock(&ops.0).insert(PathBuf::from("/team"), FolderStatus::Missing);
@@ -12879,7 +12986,7 @@ mod tests {
         lib.file(
             "P.yaml",
             &preset(
-                "presets:\n  - {path: library/Q.yaml, backend: codex}\nsettings:\n  - {path: library/gone.yaml, backend: codex}\n",
+                "presets:\n  - {path: library/Q.yaml, harness: codex}\nsettings:\n  - {path: library/gone.yaml, harness: codex}\n",
             ),
         );
         lib.file("Q.yaml", &preset("presets:\n  - library/P.yaml\n"));
@@ -12891,8 +12998,8 @@ mod tests {
             [(
                 Via::Nest,
                 None,
-                Some("backend-tag-not-allowed"),
-                Some(&json!({ "list": "presets", "index": 0, "backend": "codex" })),
+                Some("harness-tag-not-allowed"),
+                Some(&json!({ "list": "presets", "index": 0, "harness": "codex" })),
                 Some(4)
             )]
         );

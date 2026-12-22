@@ -121,9 +121,9 @@ function profile(
 ): AgentProfile {
   return {
     id, name: '', display_name: displayName, parent_id: parentId,
-    command: { kind: 'Claude', extra_args: [], output_format: 'Terminal' },
+    command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd, env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
-    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: lastFailure,
+    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: lastFailure, last_failure_reason: null,
     created_at: createdAt,
     last_active: 0, last_start_at: null,
   }
@@ -819,7 +819,7 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
     const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
     clientMock.busCommand.mockImplementation(async () => ({
       agents: [{
-        agent_id: 'p1', name: 'p1', backend: 'claude', mode: 'Terminal', takes_presets: true, severity: 'blocked',
+        agent_id: 'p1', name: 'p1', harness: 'claude', mode: 'Terminal', takes_presets: true, severity: 'blocked',
         reasons: [reason], skipped: [], omissions: [], last_refusal: [],
       }],
     }))
@@ -1242,7 +1242,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     clientMock.busCommand.mockImplementation(async (name: string) => (name === 'agent.rosterSummary' ? { agents: rows } : {}))
   }
   const summaryRow = (id: string, over: Record<string, unknown> = {}) => ({
-    agent_id: id, name: id, backend: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
+    agent_id: id, name: id, harness: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
     reasons: [], skipped: [], omissions: [], last_refusal: [], ...over,
   })
 
@@ -1268,7 +1268,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
   })
 
   it('an agent whose summary row says takes_presets: false has no Presets… (OD9); the other items stay', async () => {
-    summaryAnswer([summaryRow('a1', { backend: 'shell', takes_presets: false }), summaryRow('p1')])
+    summaryAnswer([summaryRow('a1', { harness: 'shell', takes_presets: false }), summaryRow('p1')])
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w'), profile('p1', 'C:/r')] })
     render(<AgentList />)
     await flush()
@@ -1380,7 +1380,7 @@ describe('roster marks (agent.rosterSummary — main default Q7)', () => {
   const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
   const skipped = { kind: 'missing', item: 'team/gone.md', via: [], code: 'not-found', args: {} }
   const row = (id: string, over: Record<string, unknown>) => ({
-    agent_id: id, name: id, backend: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
+    agent_id: id, name: id, harness: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
     reasons: [], skipped: [], omissions: [], last_refusal: [], ...over,
   })
 
@@ -1685,7 +1685,7 @@ describe('agent tree polish (S25 edition 1)', () => {
     })
   }
   const summaryRow = (id: string, over: Record<string, unknown> = {}) => ({
-    agent_id: id, name: id, backend: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
+    agent_id: id, name: id, harness: 'claude', mode: 'Terminal', takes_presets: true, severity: 'none',
     reasons: [], skipped: [], omissions: [], last_refusal: [], ...over,
   })
   const omission = { code: 'codex-terminal-omitted', args: { items: ['team/a.md'] }, line: null, text: 'Notice: left out' }
@@ -1727,7 +1727,7 @@ describe('agent tree polish (S25 edition 1)', () => {
           release = () => resolve({ agent_id: 'p2', name: 'w(1)', state: 'reserved' })
         })
       }
-      return { agents: [summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] })] }
+      return { agents: [summaryRow('a1', { harness: 'codex', severity: 'warning', omissions: [omission] })] }
     })
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
     render(<AgentList />)
@@ -1802,7 +1802,7 @@ describe('agent tree polish (S25 edition 1)', () => {
   it("ADR-0503 d1: a running row with omissions shows ⚠ after its status glyph, named by the omission lines; a running row's skipped rows stay hover-only", async () => {
     clientMock.busCommand.mockImplementation(async () => ({
       agents: [
-        summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] }),
+        summaryRow('a1', { harness: 'codex', severity: 'warning', omissions: [omission] }),
         summaryRow('a2', { severity: 'warning', skipped: [skipped] }),
       ],
     }))
@@ -1824,7 +1824,7 @@ describe('agent tree polish (S25 edition 1)', () => {
 
   it('a row that is not up keeps one symbol: its omissions take the status glyph place as ⚠, with no second mark', async () => {
     clientMock.busCommand.mockImplementation(async () => ({
-      agents: [summaryRow('p1', { backend: 'codex', severity: 'warning', omissions: [omission] })],
+      agents: [summaryRow('p1', { harness: 'codex', severity: 'warning', omissions: [omission] })],
     }))
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
     render(<AgentList />)
@@ -1911,7 +1911,7 @@ describe('agent tree polish (S25 edition 1)', () => {
 
   it("a running row's hover keeps its working folder line and adds its mark lines (a codex terminal's omissions)", async () => {
     clientMock.busCommand.mockImplementation(async () => ({
-      agents: [summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] })],
+      agents: [summaryRow('a1', { harness: 'codex', severity: 'warning', omissions: [omission] })],
     }))
     useAgentStore.setState({ agents: [agent('a1', 'I:/work/qa')] })
     render(<AgentList />)
@@ -1953,7 +1953,7 @@ describe('agent tree polish (S25 edition 1)', () => {
   it("an action failure on a running row stays on its error span; the row's hover keeps the working folder and the mark lines", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     clientMock.busCommand.mockImplementation(async () => ({
-      agents: [summaryRow('a1', { backend: 'codex', severity: 'warning', omissions: [omission] })],
+      agents: [summaryRow('a1', { harness: 'codex', severity: 'warning', omissions: [omission] })],
     }))
     useAgentStore.setState({ agents: [agent('a1', 'I:/work/qa')] })
     render(<AgentList />)
@@ -2011,5 +2011,47 @@ describe('agent tree polish (S25 edition 1)', () => {
     render(<AgentList />)
     expect(glyphOf('a1').dataset.agentGlyphShape).toBe('blocked')
     expect(rowOf('a1').getAttribute('title')).toBe(`I:\\work\\qa\n${failureLine('SpawnFailed')}`)
+  })
+})
+
+// ── ADR-0475: a preparing agent and a runtime failure in the tree ─────────────────────────
+describe('Preparing glyph and the runtime failure line (ADR-0475)', () => {
+  const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+  const glyphOf = (id: string) =>
+    document.querySelector(`[data-agent-row="${id}"] [data-agent-glyph]`) as HTMLElement
+  const preparing: AgentInfo['status'] = { type: 'Preparing', runtime: { plugin: 'claude', adapter: 'claude-agent-acp' } }
+
+  it('Preparing → the spoke figure under its own token, muted, and never swapped for the failure mark (it is on its way up)', () => {
+    const g = statusGlyphIcon('Preparing')
+    expect(g.Icon).toBe(Loader)
+    expect(g.shape).toBe('preparing')
+    expect(statusGlyphColor('Preparing')).toBe('var(--text-muted)')
+    // A retry after a runtime failure is Preparing while the old record still stands — the record is not the current fact.
+    expect(statusGlyphIcon('Preparing', 'RuntimeFailed').shape).toBe('preparing')
+    expect(statusGlyphColor('Preparing', 'RuntimeFailed')).toBe('var(--text-muted)')
+  })
+
+  it('a preparing row spins its glyph and its menu stops it (any listed id is a running node)', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w', preparing)], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    expect(glyphOf('a1').dataset.agentGlyphShape).toBe('preparing')
+    expect(glyphOf('a1').classList.contains('engram-glyph-spin')).toBe(true)
+    fireEvent.contextMenu(rowOf('a1'))
+    fireEvent.click(screen.getByText('Stop'))
+    expect(clientMock.killAgent).toHaveBeenCalledWith('a1')
+  })
+
+  it('a reserved node whose launch failed preparing shows the reason text in its hover line', () => {
+    useAgentStore.setState({
+      profiles: [{ ...profile('p1', 'C:/r', 0, null, null, 'RuntimeFailed'), last_failure_reason: 'download failed:\nconnection reset' }],
+    })
+    render(<AgentList />)
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+    expect(rowOf('p1').getAttribute('title')).toBe(
+      t('agent.failureLineDetail', {
+        reason: t('agent.failureRuntime'),
+        detail: 'download failed: connection reset',
+      }),
+    )
   })
 })

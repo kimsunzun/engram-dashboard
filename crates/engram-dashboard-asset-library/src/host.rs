@@ -44,7 +44,7 @@ use engram_dashboard_agent::commands::{
     LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow,
     MovePairRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk, PresetCandidateRow,
     PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection,
-    PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
+    PresetSetHarnessOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
     PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow, RelinkPairRow,
     RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
     TrashViewRow, UnavailableMountRow,
@@ -299,7 +299,7 @@ impl LibraryCommandHost for LibraryService {
         &self,
         path: &str,
         entries: &PresetEntries,
-        backend: Option<&str>,
+        harness: Option<&str>,
         after: Option<&str>,
         root_generation: Option<u64>,
     ) -> Result<PresetAddOk, PortRefusal> {
@@ -310,7 +310,7 @@ impl LibraryCommandHost for LibraryService {
                     .iter()
                     .map(|item| NewItem {
                         path: item.clone(),
-                        backend: backend.map(str::to_owned),
+                        backend: harness.map(str::to_owned),
                     })
                     .collect(),
             ),
@@ -359,18 +359,18 @@ impl LibraryCommandHost for LibraryService {
             .map_err(port)
     }
 
-    fn preset_set_backend(
+    fn preset_set_harness(
         &self,
         path: &str,
         items: &[String],
-        backend: Option<&str>,
+        harness: Option<&str>,
         root_generation: Option<u64>,
-    ) -> Result<PresetSetBackendOk, PortRefusal> {
+    ) -> Result<PresetSetHarnessOk, PortRefusal> {
         let preset = lib_path(path).map_err(port)?;
-        LibraryService::preset_set_backend(self, &preset, items, backend, root_generation)
+        LibraryService::preset_set_backend(self, &preset, items, harness, root_generation)
             .map(|edit| {
                 let (applied, skipped, view) = partial(edit);
-                PresetSetBackendOk {
+                PresetSetHarnessOk {
                     applied,
                     skipped,
                     view,
@@ -401,14 +401,14 @@ impl LibraryCommandHost for LibraryService {
     fn preview_folder(
         &self,
         folder: &str,
-        backend: Option<&str>,
+        harness: Option<&str>,
         mode: Option<AgentOutputFormat>,
     ) -> Result<PresetPreviewFolderOk, PortRefusal> {
         let mode = mode.map(|mode| match mode {
             AgentOutputFormat::Terminal => CoreOutputFormat::Terminal,
             AgentOutputFormat::StreamJson => CoreOutputFormat::StreamJson,
         });
-        LibraryService::preview_folder(self, folder, backend, mode)
+        LibraryService::preview_folder(self, folder, harness, mode)
             .map(preview_ok)
             .map_err(port)
     }
@@ -931,7 +931,7 @@ fn graph_view(graph: Graph) -> ReferenceGraphPortView {
                 from: edge.from,
                 to: edge.to,
                 via: edge.via.word().to_owned(),
-                backend: edge.backend,
+                harness: edge.backend,
                 problem: edge.problem.map(reason_row),
             })
             .collect(),
@@ -1351,7 +1351,7 @@ fn preset_view(view: crate::edit::PresetView) -> declared::PresetView {
 fn entry_row(row: PresetRow) -> PresetEntryRow {
     PresetEntryRow {
         path: row.path,
-        backend: row.backend,
+        harness: row.backend,
         line: row.line,
         state: row.state.map(reason_row),
         fields: row.fields,
@@ -1420,7 +1420,7 @@ fn agent_view(view: AgentPresetsView) -> AgentPresetsPortView {
         presets,
         cwd: cwd.to_string_lossy().into_owned(),
         workspace_lock: workspace_lock.map(|lock| lock.word().to_owned()),
-        backend,
+        harness: backend,
         mode: declared_mode(mode),
         base_rev,
         takes_presets,
@@ -1540,7 +1540,7 @@ fn preset_draft(draft: &PresetDraftInput) -> PresetDraft {
             .iter()
             .map(|entry| NewItem {
                 path: entry.path.clone(),
-                backend: entry.backend.clone(),
+                backend: entry.harness.clone(),
             })
             .collect()
     };
@@ -1566,7 +1566,7 @@ fn preview_ok(preview: FolderPreview) -> PresetPreviewFolderOk {
             .loads
             .into_iter()
             .map(|load| PreviewLoadRow {
-                backend: load.backend.to_owned(),
+                harness: load.backend.to_owned(),
                 mode: declared_mode(load.mode),
                 predicted: load.predicted,
                 set: preview_set(load.set),
@@ -1707,7 +1707,7 @@ mod tests {
 
     use engram_dashboard_agent::launch::BlockReason;
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
+        AgentLaunch, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
         Refusal, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::{
@@ -1717,7 +1717,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace};
     use crate::folder::{BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP};
     use crate::format::read::ITEM_PATH_INVALID;
@@ -1740,7 +1740,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str], default_preset: bool) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -1814,7 +1814,7 @@ mod tests {
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles))));
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
@@ -2876,7 +2876,7 @@ mod tests {
     fn arg(path: &str) -> PresetEntryArg {
         PresetEntryArg {
             path: path.to_owned(),
-            backend: None,
+            harness: None,
         }
     }
 
@@ -2917,7 +2917,7 @@ mod tests {
             view.instructions[0],
             PresetEntryRow {
                 path: "library/rules/a.md".to_owned(),
-                backend: None,
+                harness: None,
                 line: 5,
                 state: None,
                 fields: None,
@@ -3008,8 +3008,8 @@ mod tests {
                 refused(port.preset_reorder("..", PresetSection::Presets, &[], "r", None)),
             ),
             (
-                "setBackend",
-                refused(port.preset_set_backend("a:b", &[], None, None)),
+                "setHarness",
+                refused(port.preset_set_harness("a:b", &[], None, None)),
             ),
             (
                 "save",
@@ -3108,7 +3108,7 @@ mod tests {
                 "library/rules/b.md"
             ]
         );
-        assert_eq!(out.view.instructions[2].backend.as_deref(), Some("codex"));
+        assert_eq!(out.view.instructions[2].harness.as_deref(), Some("codex"));
         let after = w.port().preset_get("library/p.yaml").expect("view");
         assert_eq!(out.view.rev, after.rev, "the answer is the committed file");
     }
@@ -3204,24 +3204,24 @@ mod tests {
         );
     }
 
-    /// `preset.setBackend` tags the items it can and skips the rest; an unknown word refuses the whole call.
+    /// `preset.setHarness` tags the items it can and skips the rest; an unknown word refuses the whole call.
     #[test]
-    fn preset_set_backend_tags_skips_and_refuses_an_unknown_word() {
+    fn preset_set_harness_tags_skips_and_refuses_an_unknown_word() {
         let (w, _) = preset_world();
         let out = w
             .port()
-            .preset_set_backend(
+            .preset_set_harness(
                 "library/p.yaml",
                 &strings(&["library/rules/a.md", "library/rules/other.md"]),
                 Some("claude"),
                 None,
             )
-            .expect("set backend");
+            .expect("set harness");
         assert_eq!(out.applied, ["library/rules/a.md"]);
         assert_eq!(out.skipped.len(), 1);
         assert_eq!(out.skipped[0].item, "library/rules/other.md");
-        assert_eq!(out.view.instructions[0].backend.as_deref(), Some("claude"));
-        let (class, reason) = refused(w.port().preset_set_backend(
+        assert_eq!(out.view.instructions[0].harness.as_deref(), Some("claude"));
+        let (class, reason) = refused(w.port().preset_set_harness(
             "library/p.yaml",
             &strings(&["library/rules/a.md"]),
             Some("nobody"),
@@ -3229,7 +3229,7 @@ mod tests {
         ));
         assert_eq!(
             (class, reason.code.as_str()),
-            (PortClass::InvalidArgument, "backend-tag-unknown")
+            (PortClass::InvalidArgument, "harness-tag-unknown")
         );
     }
 
@@ -3311,14 +3311,14 @@ mod tests {
         w.put("rules/r.md", "r");
         w.put(
             "p.yaml",
-            "kind: preset\nversion: 1\nhooks:\n  - library/hooks/a\n  - {path: library/hooks/b, backend: codex}\n  - library/hooks/gone\n  - library/rules/r.md\n",
+            "kind: preset\nversion: 1\nhooks:\n  - library/hooks/a\n  - {path: library/hooks/b, harness: codex}\n  - library/hooks/gone\n  - library/rules/r.md\n",
         );
         let rows = |view: &declared::PresetView| -> Vec<(String, Option<String>, Option<String>)> {
             view.hooks
                 .iter()
                 .map(|row| {
                     let state = row.state.as_ref().map(|state| state.code.clone());
-                    (row.path.clone(), row.backend.clone(), state)
+                    (row.path.clone(), row.harness.clone(), state)
                 })
                 .collect()
         };
@@ -3409,7 +3409,7 @@ mod tests {
         let modes: Vec<(&str, &AgentOutputFormat)> = out
             .loads
             .iter()
-            .map(|load| (load.backend.as_str(), &load.mode))
+            .map(|load| (load.harness.as_str(), &load.mode))
             .collect();
         assert_eq!(
             modes,
@@ -3453,7 +3453,7 @@ mod tests {
         ));
         assert_eq!(
             (class, reason.code.as_str()),
-            (PortClass::InvalidArgument, "backend-tag-unknown")
+            (PortClass::InvalidArgument, "harness-tag-unknown")
         );
     }
 
@@ -3758,10 +3758,7 @@ mod tests {
 
     fn claude_agent(presets: &[&str]) -> AgentProfile {
         let mut profile = agent(presets, true);
-        profile.command = AgentCommand::Claude {
-            extra_args: Vec::new(),
-            output_format: CoreOutputFormat::Terminal,
-        };
+        profile.command = AgentLaunch::harness("claude", CoreOutputFormat::Terminal, Vec::new());
         profile
     }
 
@@ -3836,7 +3833,7 @@ mod tests {
                 presets: vec!["P.yaml".to_owned(), "Q.yaml".to_owned()],
                 cwd: "C:/work/bob".to_owned(),
                 workspace_lock: Some("preparing".to_owned()),
-                backend: "codex".to_owned(),
+                harness: "codex".to_owned(),
                 mode: AgentOutputFormat::Terminal,
                 base_rev: "b1".to_owned(),
                 takes_presets: true,

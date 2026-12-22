@@ -23,6 +23,7 @@ use std::thread::JoinHandle;
 use engram_dashboard_base::panic::payload_text;
 use engram_dashboard_base::sync;
 
+use crate::pending_launch::{one_row_per_agent, PendingTable};
 use crate::profile::ProfileRegistry;
 use crate::session::AgentSession;
 use crate::types::{AgentId, AgentInfo, ControlChannel, Disposition, ReapMsg, StatusSink};
@@ -42,6 +43,9 @@ pub struct ReaperDeps {
     pub profiles: Arc<ProfileRegistry>,
     pub status_sink: Arc<dyn StatusSink>,
     pub control: Arc<dyn ControlChannel>,
+    /// The manager's pending launches — their rows go in the list this reaper broadcasts, as in `AgentManager::list_agents`.
+    // ADR-0475
+    pub pending: Arc<PendingTable>,
 }
 
 impl ReaperDeps {
@@ -85,7 +89,7 @@ impl ReaperDeps {
             apply_disposition(&self.profiles, msg.id, msg.epoch, disposition);
         }
 
-        let agents = list_agents(&self.sessions, &self.profiles);
+        let agents = list_agents(&self.sessions, &self.profiles, &self.pending);
         self.status_sink.agent_list_updated(agents);
 
         // 5. ★The only place that reclaims launch materials after session registration★ — same marker winner · outside the lock. It
@@ -133,14 +137,15 @@ pub fn decide(msg: &ReapMsg) -> Disposition {
 /// **downgrade-only**: never raises auto_restore — KeepDisableAutoRestore only lowers it (the hard-kill safety net depends on it).
 ///   KeepAsIs is a no-op.
 ///
-/// ★ADR-0084 epoch-guard★: lowers **only when** `reaped_epoch` (= ReapMsg.epoch = session.epoch) **matches the current profile epoch** — if
+/// ★ADR-0084 epoch-guard★: lowers **only when** `reaped_epoch` (a session's epoch — `ReapMsg.epoch` — or a failed pending launch's entry
+///   epoch, `manager/preparing.rs`) **matches the current profile epoch** — if
 ///   reactivation planted a new marker via `epoch_for_spawn` after sessions.remove, the downgrade is **skipped** (ADR-0007; a stale reap must not
 ///   degrade a newly attached live session).
 /// ★Lock order (ADR-0006)★: compared inside the update_with closure (profile lock held); the sessions lock is never taken here.
 /// ★Registry's internal entry (do not change to `try_`)★ — on save failure or refusal it still lowers in memory and sets dirty; dropping the
 ///   lowering would let the next save carry the in-memory `true` and the dead agent return at boot restore (crash loop).
 // ADR-0291 (E1)
-fn apply_disposition(
+pub(crate) fn apply_disposition(
     profiles: &ProfileRegistry,
     id: AgentId,
     reaped_epoch: u32,
@@ -158,18 +163,23 @@ fn apply_disposition(
     }
 }
 
-/// sessions map snapshot → AgentInfo, so the reaper can build the same list as manager.list_agents (for notification) outside the lock.
-/// Releases the sessions read lock first, then assembles — no nesting with the profiles lock (ADR-0006).
+/// The pending rows, then the sessions map snapshot → AgentInfo, so the reaper can build the same list as manager.list_agents (for
+/// notification) outside the lock. Each lock is released before the next is taken — no nesting with the profiles lock (ADR-0006).
 fn list_agents(
     sessions: &Arc<RwLock<HashMap<AgentId, Arc<AgentSession>>>>,
     profiles: &Arc<ProfileRegistry>,
+    pending: &PendingTable,
 ) -> Vec<AgentInfo> {
+    let pending_rows = pending.rows(profiles);
     let snapshot: Vec<Arc<AgentSession>> = {
         // poison-tolerant (same reason as reap_one step 1): it is a snapshot for notification, so it proceeds by recovering the guard.
         let guard = sync::read(sessions);
         guard.values().cloned().collect()
     };
-    snapshot.iter().map(|s| session_info(s, profiles)).collect()
+    one_row_per_agent(
+        pending_rows,
+        snapshot.iter().map(|s| session_info(s, profiles)).collect(),
+    )
 }
 
 /// session → AgentInfo (**byte-identical** to manager.agent_info). Called without the sessions lock.

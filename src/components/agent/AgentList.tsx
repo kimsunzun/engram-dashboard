@@ -33,7 +33,7 @@ import { refreshProfiles } from '../../store/eventBus'
 import { mergeTreeNodes, treeDisplayName, type AgentTreeNode } from './mergeTreeNodes'
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
-import { BEFORE_LAUNCH_STATUS, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
+import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useRosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
@@ -194,7 +194,7 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
   const shownStatus = launching ? BEFORE_LAUNCH_STATUS : data.status
   const shownReserved = isReserved || launching
   // ADR-0173 · Q7: the roster mark (⛔ / ⚠) with its hover lines — wording only from the kind table and the launch text (not hard-coded here).
-  const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure)
+  const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure, data.lastFailureReason)
   const markKind = mark?.kind ?? null
   const glyph = rowGlyphIcon(phase, data.status, data.lastFailure, markKind)
   const hint = shownReserved ? t('agent.doubleClickToActivate') : displayOsPath(data.cwd)
@@ -292,8 +292,9 @@ function NodeRenderer({ node, style, dragHandle }: NodeRendererProps<AgentTreeNo
       <span
         data-agent-glyph="1"
         data-agent-glyph-shape={glyph.shape}
-        // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting.
-        className={showsWait ? 'engram-glyph-spin' : undefined}
+        // Rotation is owned by the stylesheet (agentGlyph.css) — attached only while waiting (this screen's wait, or a Preparing
+        //   agent's runtime download — ADR-0475).
+        className={showsWait || glyphSpins(glyph) ? 'engram-glyph-spin' : undefined}
         role="img"
         // ★The heard name stays the state vocabulary as is★: the mark's reasons are carried by the row `title` (hover), whose wording comes from `rowMark`; repeating them here could diverge across two surfaces.
         //   Machine reading (tests, CDP, LLM) is carried by `data-agent-glyph-shape` above as `blocked`. ★Exception while waiting★: `status` is then an optimistic value (`Running` right after the double-click), and reading it as is would revive by sound a lie already removed from the screen.

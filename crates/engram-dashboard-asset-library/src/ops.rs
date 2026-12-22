@@ -1913,6 +1913,7 @@ impl LibraryService {
             &HashMap::new(),
             &read,
             &*self.values.backends,
+            None,
             SystemTime::now(),
         );
         if let Some((_, why)) = result.errors.into_iter().next() {
@@ -5517,7 +5518,7 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
+        AgentLaunch, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
         StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::{
@@ -5530,7 +5531,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace, MountSetting};
     use crate::edit::{AddEntries, NewItem};
     use crate::folder::{
@@ -5999,7 +6000,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -6157,7 +6158,7 @@ mod tests {
             };
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
@@ -8835,7 +8836,7 @@ mod tests {
         world.put("lib/r/P.yaml", &preset("instructions:\n- library/r/a.md\n"));
         world.put(
             "lib2/Q.yaml",
-            &preset("instructions:\n- path: library/r/a.md\n  backend: codex\n- team/r/a.md\n"),
+            &preset("instructions:\n- path: library/r/a.md\n  harness: codex\n- team/r/a.md\n"),
         );
         world.scan();
 
@@ -8848,7 +8849,7 @@ mod tests {
         let q = world.text("lib2/Q.yaml");
         assert_eq!(q.matches("team/r/a.md").count(), 1, "{q}");
         assert!(
-            q.contains("backend: codex"),
+            q.contains("harness: codex"),
             "the first place stays, with its tag: {q}"
         );
         assert!(!q.contains("library/r"), "{q}");

@@ -153,7 +153,7 @@ fn insert_seam(manager: &Arc<AgentManager>) -> Seam {
                 max_tokens: false,
             },
         },
-        InputEncoder::ClaudeStreamJson,
+        InputEncoder::TransportFramed,
         true,
         core,
         Box::new(SeamTransport {

@@ -67,7 +67,7 @@ function agentView(over: Partial<AgentPresetsOk> = {}): AgentPresetsOk {
     presets: [A, B],
     cwd: 'D:/work',
     workspace_lock: null,
-    backend: 'claude',
+    harness: 'claude',
     mode: 'StreamJson',
     base_rev: 'rev-1',
     takes_presets: true,

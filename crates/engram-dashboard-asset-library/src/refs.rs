@@ -153,7 +153,7 @@ mod tests {
     use std::sync::Arc;
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileStore, StoreError, StoredProfiles,
+        AgentLaunch, AgentProfile, AttachedPreset, ProfileStore, StoreError, StoredProfiles,
     };
 
     use super::*;
@@ -172,7 +172,7 @@ mod tests {
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };

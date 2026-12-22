@@ -329,7 +329,7 @@ describe('⇐ — add the selection of the library slot whose selection changed 
     ])
     await mount({ start: lists({ skills: [entry('team/b')] }) })
     expect(candidateCalls()).toEqual([
-      expect.objectContaining({ path: ROOT, skills: [{ path: 'team/b', backend: null }], candidates: { section: null, paths: ['team/a'] } }),
+      expect.objectContaining({ path: ROOT, skills: [{ path: 'team/b', harness: null }], candidates: { section: null, paths: ['team/a'] } }),
     ])
     expect(addSelected('skills').disabled).toBe(true)
     expect(addSelected('skills').title).toBe('Add selected skill')

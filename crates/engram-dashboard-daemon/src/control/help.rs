@@ -230,7 +230,8 @@ impl HelpSource {
     }
 
     /// The production constructor — anchored at the install location (`data_dir::find_install_root`). In a release that
-    /// is the exe folder, and `prompts/` ships beside it (ADR-0100).
+    /// is the exe folder wherever it sits, and `prompts/` ships beside it (ADR-0100 · ADR-0516); a checkout build reads
+    /// the repository's.
     pub fn from_install_root() -> Self {
         match crate::data_dir::find_install_root() {
             Some(root) => Self::new(root),
@@ -788,6 +789,11 @@ mod tests {
         for flag in CLI_AGENT_FLAGS {
             assert!(agent.contains(flag), "{flag} in help: {agent}");
         }
+        // ADR-0469: the runtime's state is read on the agent screen, next to the harnesses it runs.
+        assert!(
+            agent.contains("runtime.status"),
+            "runtime.status in help: {agent}"
+        );
         for absent in ["kill", " rm ", "delete"] {
             assert!(
                 !agent.contains(absent),
@@ -804,6 +810,18 @@ mod tests {
                 "the executable name must come from the constant"
             );
         }
+    }
+
+    /// ADR-0448: the help file the LLM reads every session never says "backend" — no flag, field, verb or key under the
+    /// old name, so no caller learns it.
+    #[test]
+    fn the_help_file_never_says_backend() {
+        let text = shipped_file();
+        let hits: Vec<&str> = text
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().contains("backend"))
+            .collect();
+        assert!(hits.is_empty(), "{hits:#?}");
     }
 
     /// The library screen teaches every library, preset and agent-preset command by its full name (full names only —
@@ -904,7 +922,7 @@ mod tests {
 
         let pointer = format!("{CLI_EXE_NAME} help {HELP_TOPIC_LIBRARY}");
         for taught in [
-            "agent.new --backend",
+            "agent.new --harness",
             "--presets",
             "agent.setWorkspace --target",
             "agent.duplicate --target",

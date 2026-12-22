@@ -266,9 +266,9 @@ function FolderPreview({ folder }: { folder: string }) {
             <p className="text-muted">{t('presetEditorB.folderSkipped', { paths: escapeControls(answer.skipped.join(', ')) })}</p>
           ) : null}
           {answer.loads.map(load => (
-            <section key={`${load.backend}:${load.mode}`} aria-label={`${load.backend} · ${t(MODE_WORDS[load.mode])}`}>
+            <section key={`${load.harness}:${load.mode}`} aria-label={`${load.harness} · ${t(MODE_WORDS[load.mode])}`}>
               <h3 className="font-semibold">
-                {load.backend} · {t(MODE_WORDS[load.mode])}
+                {load.harness} · {t(MODE_WORDS[load.mode])}
                 {load.predicted ? <span className="text-muted"> · {t('presetEditorB.folderPredicted')}</span> : null}
               </h3>
               {load.unread ? (

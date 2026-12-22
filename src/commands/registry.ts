@@ -100,7 +100,7 @@ export interface Command {
    *
    * ★Check before writing — this field is an exception to §5, and an exception needs a reason★: 「a UI the LLM cannot get past is in the way」 is **not** a reason (a defect to fix). A legitimate reason is 「a **policy decision** that a human must be there, whose canonical source lives elsewhere」.
    *
-   * ★Today's users = the PC link UI's trust actions (`peers.*` in `peerCommands.ts`)★ — canonical source = ADR-0394 (humans approve trust changes): those commands call the daemon's `peer.*` on the shell's own connection, which the daemon types as the human, so a relayed run would turn an agent's call into a human one. (The two codex creation doors once used it and lifted the gate — reason = the head comment of `agentCommands`.)
+   * ★Today's users = the PC link UI's trust actions (`peers.*` in `peerCommands.ts`)★ — canonical source = ADR-0394 (humans approve trust changes): those commands call the daemon's `peer.*` on the shell's own connection, which the daemon types as the human, so a relayed run would turn an agent's call into a human one. (The two codex creation doors once used it and lifted the gate, and ADR-0448 removed the per-harness LLM creation policy — the head comment of `agentCommands`.)
    * The gate's behavior is measured by `registry.test.ts` with a synthetic command and by `peerCommands.test.ts`.
    *
    * ★On a different axis from `help`★ — no `help` = **not advertised** on the daemon registry, and that does not block execution (the bus bridge's `settle` calls `run` as long as there is a name). Removing the advertisement is not closing it.

@@ -70,15 +70,15 @@ function installDaemon() {
 const VIEW = preset(ROOT, {
   presets: [{ path: 'team/inner.yaml', line: 1 }],
   instructions: [{ path: 'team/rules.md', line: 2 }],
-  skills: [{ path: 'team/zeta', backend: 'codex', line: 3 }],
+  skills: [{ path: 'team/zeta', harness: 'codex', line: 3 }],
   hooks: [
-    { path: 'team/hooky', backend: 'gemini', line: 4 },
+    { path: 'team/hooky', harness: 'gemini', line: 4 },
     { path: 'team/hook2', line: 5 },
   ],
   settings: [{ path: 'team/s.yaml', line: 5 }],
 })
 
-const INNER = preset('team/inner.yaml', { instructions: [{ path: 'team/n.md', backend: 'claude', line: 1 }] })
+const INNER = preset('team/inner.yaml', { instructions: [{ path: 'team/n.md', harness: 'claude', line: 1 }] })
 
 async function mount(props: Partial<PresetEditorProps> = {}) {
   render(
@@ -89,7 +89,7 @@ async function mount(props: Partial<PresetEditorProps> = {}) {
   await untilDrawn(advance)
 }
 
-const chip = (name: string, tag: string) => within(row(name)).getByRole('button', { name: `Backend tag of ${name}: ${tag}` })
+const chip = (name: string, tag: string) => within(row(name)).getByRole('button', { name: `Harness tag of ${name}: ${tag}` })
 const menuRows = () =>
   [...document.querySelectorAll('[data-tag-menu-item]')].map(r => `${r.getAttribute('aria-checked') === 'true' ? '✓' : ''}${(r.textContent ?? '').replace('✓', '').trim()}`)
 
@@ -106,7 +106,7 @@ beforeEach(() => {
   answer(`preset.get ${ROOT}`, VIEW)
   answer('preset.get team/inner.yaml', INNER)
   answer('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
-  answer('preset.backendTags', { tags: ['claude', 'codex'] })
+  answer('preset.harnessTags', { tags: ['claude', 'codex'] })
   answer('preset.save', (args: { path: string }) => preset(args.path))
   answer('library.status', { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 1 })
 })
@@ -119,12 +119,12 @@ afterEach(() => {
 })
 
 describe('TagChip — the chip on instruction, skill and hook rows', () => {
-  it('a press lists Common and the words preset.backendTags offers, the row\'s own checked, and does not select the row', async () => {
+  it('a press lists Common and the words preset.harnessTags offers, the row\'s own checked, and does not select the row', async () => {
     await mount()
-    expect(calls('preset.backendTags')).toEqual([])
+    expect(calls('preset.harnessTags')).toEqual([])
     fireEvent.click(chip('zeta', 'codex'))
     await advance()
-    expect(calls('preset.backendTags')).toEqual([['preset.backendTags', {}]])
+    expect(calls('preset.harnessTags')).toEqual([['preset.harnessTags', {}]])
     expect(menuRows()).toEqual(['Common', 'claude', '✓codex'])
     expect(row('zeta').hasAttribute('data-selected')).toBe(false)
   })
@@ -143,8 +143,8 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await advance()
     const sent = calls('preset.save')[0][1] as { instructions: unknown; skills: unknown }
-    expect(sent.instructions).toEqual([{ path: 'team/rules.md', backend: 'codex' }])
-    expect(sent.skills).toEqual([{ path: 'team/zeta', backend: 'claude' }])
+    expect(sent.instructions).toEqual([{ path: 'team/rules.md', harness: 'codex' }])
+    expect(sent.skills).toEqual([{ path: 'team/zeta', harness: 'claude' }])
   })
 
   it('Common takes the tag off; an undo puts it back', async () => {
@@ -184,18 +184,18 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
   })
 
   it('a refused read shows why in the menu, with nothing to pick', async () => {
-    answer('preset.backendTags', new Error('connection lost'))
+    answer('preset.harnessTags', new Error('connection lost'))
     await mount()
     fireEvent.click(chip('zeta', 'codex'))
     await advance()
-    expect(menuRows()).toEqual(['The backend tags could not be read: connection lost'])
+    expect(menuRows()).toEqual(['The harness tags could not be read: connection lost'])
     expect(screen.getByRole('menuitem').getAttribute('aria-disabled')).toBe('true')
   })
 
   it('presets and settings rows carry no chip', async () => {
     await mount()
     for (const name of ['inner.yaml', 's.yaml']) {
-      expect(within(row(name)).queryByRole('button', { name: /^Backend tag/ }), name).toBeNull()
+      expect(within(row(name)).queryByRole('button', { name: /^Harness tag/ }), name).toBeNull()
     }
   })
 
@@ -203,11 +203,11 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
     await mount()
     fireEvent.click(row('inner.yaml'))
     await advance()
-    expect(within(row('n.md')).queryByRole('button', { name: /^Backend tag/ })).toBeNull()
+    expect(within(row('n.md')).queryByRole('button', { name: /^Harness tag/ })).toBeNull()
     expect(row('n.md').textContent).toContain('claude')
     cleanup()
     await mount({ readOnly: true })
-    expect(screen.queryByRole('button', { name: /^Backend tag/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Harness tag/ })).toBeNull()
     expect(row('zeta').textContent).toContain('codex')
     expect(row('rules.md').textContent).not.toContain('Common')
   })

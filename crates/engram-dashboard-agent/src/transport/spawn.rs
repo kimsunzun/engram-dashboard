@@ -1,5 +1,6 @@
-//! Where a path spawns its child — the spawn-failure guard [`ChildGuard`] shared by the three paths (stdio · pty · codex), group adoption
-//!   [`new_group_with`], and the two pipe paths' (stdio · codex) spawning [`spawn_piped`] and stderr draining [`drain_stderr`].
+//! Where a path spawns its child — the spawn-failure guard [`ChildGuard`] shared by the two paths (pty · the ACP adapter's pipes), group
+//!   adoption [`new_group_with`], the pipe path's spawning [`spawn_piped`], and the capped line reader [`read_capped_line`] (the usage
+//!   query's stdout, the ACP link's stderr).
 //!
 //! ★The group and the guard clean up the failure path between spawn and the path standing★: the guard is armed right after spawn and the
 //!   first failable step is group adoption. A `?` after adoption returns → the group ends the adopted child and descendants spawned after
@@ -7,30 +8,28 @@
 //!   direct child (order: [`new_group_with`] doc). Both cover only spawn **failure**; ending after the path stands is the path's
 //!   `shutdown()` kill causality (ADR-0001), and on success the guard is released ending nothing. The placement is measured by the source test
 //!   `the_guard_is_armed_and_the_child_adopted_first_after_spawn` (no seam to inject a failure).
-//! ★On Windows a descendant spawned before adoption is ended on no path — this module does not close the gap★: all three spawn awake and
+//! ★On Windows a descendant spawned before adoption is ended on no path — this module does not close the gap★: both spawn awake and
 //!   then adopt, so a grandchild the direct child (`cmd.exe`) already spawned is outside the Job (platform `group` `adopt` doc); on
 //!   success closing the path does not end it
 //!   (`KILL_ON_JOB_CLOSE`), on failure the guard ends only the direct child, and the same when adoption itself fails. Closing it = spawn
-//!   suspended (stdio · codex only — portable-pty has no such route), out of scope (TRD
+//!   suspended (the pipe path only — portable-pty has no such route), out of scope (TRD
 //!   `docs/process/S21-crate-boundaries/trd-A-data-file-unification.md` §3-7 ·
 //!   `docs/tracking.md` T-53). Unix has no such gap: the direct child leads its own process group from exec (pipe paths via platform
 //!   `spawn::prepare_group_member`, the pty path via portable-pty's session), so everything it spawns is born in the group adoption
 //!   records (ADR-0430).
 // ADR-0291
 
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engram_dashboard_base::logging::mask_secrets;
 use engram_dashboard_platform::group::GroupOwner;
 use engram_dashboard_platform::spawn::{hide_console_window, prepare_group_member, release_child};
 
-use crate::output_core::OutputCore;
 use crate::types::{CommandSpec, PtyError};
 
-/// A child [`ChildGuard`] can hold — a std `Child` and a portable-pty child end and reap by the same rule.
+/// A child [`ChildGuard`] can hold — a std `Child`, a portable-pty child and the PTY path's [`crate::transport::pty::PtyChild`] end and
+///   reap by the same rule.
 ///
 /// ★An implementation must hold the child's process handle until it is reaped★ — [`new_group_with`] opens the child by the guard's pid,
 ///   and a held handle keeps that pid from reuse; both close it on drop.
@@ -38,7 +37,7 @@ pub(crate) trait Reap {
     /// `None` = the pid is unknown — the child cannot be put into the group.
     fn pid(&self) -> Option<u32>;
     /// Requests the direct child to end — does not wait; `Ok` if already ended. ★On Windows `Ok` does not mean the request took effect★
-    ///   (docs of both implementations).
+    ///   (docs of each implementation).
     fn kill_direct(&mut self) -> io::Result<()>;
     /// Reaps and returns `true` if it has ended · `false` if it is still running — does not wait. `Err` = cannot ask whether it has ended.
     fn try_reap(&mut self) -> io::Result<bool>;
@@ -87,8 +86,8 @@ const REAP_POLL: Duration = Duration::from_millis(10);
 ///
 /// ★`Child` does not end the child on drop★ — wrap it on the line right after spawn and release it with [`Self::into_inner`] after the
 ///   last failable step before the path stands; ending after that is the path's job.
-/// ★Ends the direct child only — the group ends descendants★: on Windows claude · codex run as `cmd.exe /c <CLI>` (platform
-///   `console_command`), so the real CLI is a grandchild. The step after arming is [`new_group_with`]: a failure after adoption ends
+/// ★Ends the direct child only — the group ends descendants★: on Windows a CLI shim runs as `cmd.exe /c <CLI>`, so the real CLI
+///   is a grandchild. The step after arming is [`new_group_with`]: a failure after adoption ends
 ///   descendants spawned after adoption
 ///   via the group and the direct child again via this guard (harmless if already ended). Descendants spawned before adoption (Windows) ·
 ///   a failed adoption end only the direct child (module doc).
@@ -230,14 +229,25 @@ pub(crate) struct PipedChild {
     pub(crate) group: GroupOwner,
 }
 
-/// Spawns `spec` as is with three pipes and no window (the Windows shim wrapping `cmd.exe /c …` was done by the backend with platform
-///   `console_command`) and puts it into a new group. If adoption fails, [`ChildGuard`] ends the direct child and it returns early. `what`
+/// Spawns `spec` as is with three pipes and no window (any Windows shim wrapping was done by the harness that built `spec`) and puts
+///   it into a new group. If adoption fails, [`ChildGuard`] ends the direct child and it returns early. `what`
 ///   = head of the failure message (`"{what} spawn: …"`).
 // ADR-0291
 pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, PtyError> {
+    // A console line needs the raw command line only the PTY path passes (`transport::pty`); starting `program` without it
+    //   would run something else.
+    if spec.console_line.is_some() {
+        return Err(PtyError::SpawnFailed(format!(
+            "{what} spawn: a console line starts only in a terminal"
+        )));
+    }
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     cmd.current_dir(&spec.cwd);
+    // ADR-0475 decision 3: removals before the sets, so a key the spec sets is kept.
+    for k in &spec.env_remove {
+        cmd.env_remove(k);
+    }
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
@@ -271,48 +281,92 @@ pub(crate) fn spawn_piped(spec: &CommandSpec, what: &str) -> Result<PipedChild, 
     })
 }
 
-/// Spawns a thread draining the child's stderr line by line to the end — masks each line, accumulates it into `core`'s diagnostic buffer,
-///   sends it to debug. If the thread cannot spawn, it leaves a warn instead of swallowing the failure and returns (FIX 4). `thread_name`
-///   = thread name · `what` = warn head.
-///
-/// ★Undrained, the child blocks on a full stderr pipe and stops★. ★Not mixed into the output stream (ADR-0044)★: structured stdout is
-///   line-delimited JSON and a non-JSON diagnostic line would break the parser.
-/// ★Accumulate into the diagnostic buffer, not the output ring (ADR-0172)★: in a structured session this is the **only evidence** of an
-///   activation failure (claude's "No conversation found with session ID: …" arrives only here); contract = `OutputCore::push_diagnostic`.
-///   ★This thread is the only stderr reader★ (a pipe cannot be read twice) — no second capture.
-/// ★Masking applies to the buffer too (FIX 4)★: external process output may contain credentials and this text may be logged again as a
-///   failure reason; raw text would bypass masking.
-/// ★Level = debug (FIX 4)★: claude streaming progress · diagnostics to stderr is normal; warn would flood the log.
-// ADR-0044
-// ADR-0172
-pub(crate) fn drain_stderr(
-    stderr: ChildStderr,
-    core: &Arc<OutputCore>,
-    thread_name: &str,
-    what: &str,
-) {
-    let agent_id = core.id();
-    let diag_core = core.clone();
-    let spawn_result = std::thread::Builder::new()
-        .name(thread_name.to_owned())
-        .spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) if !l.is_empty() => {
-                        let masked = mask_secrets(&l);
-                        // ★Accumulate **before** logging★: the default log filter is warn, so the debug line is normally discarded;
-                        //   hanging classification on it would let the log level switch the feature.
-                        diag_core.push_diagnostic(&masked);
-                        tracing::debug!(target: "agent_stderr", agent = %agent_id, "{}", masked)
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
+// ── Capped line reading (the usage query's stdout reader and the ACP link's stderr drain) ──────────────
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LineEnd {
+    /// The stream ended without a single byte.
+    Eof,
+    Complete,
+    /// Hit the bound — ★the rest of the line is not read yet★. Call [`skip_rest_of_line`] before reading the next line.
+    Cut,
+}
+
+/// Puts one line (including the trailing `\n`; a last piece ending without a newline is also a line) into `out` up to `cap` bytes. Hitting
+/// the bound is `Cut` right away without waiting for the rest — it returns soon even for output pouring in without newlines.
+pub(crate) fn read_capped_line(
+    reader: &mut impl BufRead,
+    cap: usize,
+    out: &mut Vec<u8>,
+) -> io::Result<LineEnd> {
+    let mut seen_any = false;
+    loop {
+        let (used, end) = {
+            let available = match reader.fill_buf() {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if available.is_empty() {
+                return Ok(if seen_any {
+                    LineEnd::Complete
+                } else {
+                    LineEnd::Eof
+                });
+            }
+            seen_any = true;
+            let (chunk, found_newline) = match available.iter().position(|&b| b == b'\n') {
+                Some(i) => (available.get(..=i).unwrap_or(available), true),
+                None => (available, false),
+            };
+            let room = cap.saturating_sub(out.len());
+            match chunk.get(..room) {
+                Some(fits) if fits.len() < chunk.len() => {
+                    out.extend_from_slice(fits);
+                    (fits.len(), Some(LineEnd::Cut))
+                }
+                _ => {
+                    out.extend_from_slice(chunk);
+                    let end = if found_newline {
+                        Some(LineEnd::Complete)
+                    } else if out.len() >= cap {
+                        // Exactly filled the bound without a newline — waiting for the next byte would block until the deadline in front
+                        //   of a stalled child.
+                        Some(LineEnd::Cut)
+                    } else {
+                        None
+                    };
+                    (chunk.len(), end)
                 }
             }
-        });
-    if let Err(e) = spawn_result {
-        tracing::warn!(agent = %agent_id, "{what} stderr drain thread failed to start: {e}");
+        };
+        reader.consume(used);
+        if let Some(end) = end {
+            return Ok(end);
+        }
+    }
+}
+
+pub(crate) fn skip_rest_of_line(reader: &mut impl BufRead) -> io::Result<()> {
+    loop {
+        let (used, done) = {
+            let available = match reader.fill_buf() {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if available.is_empty() {
+                return Ok(());
+            }
+            match available.iter().position(|&b| b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (available.len(), false),
+            }
+        };
+        reader.consume(used);
+        if done {
+            return Ok(());
+        }
     }
 }
 
@@ -320,6 +374,7 @@ pub(crate) fn drain_stderr(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     /// Production section only — cut before the first test module, strip everything after `//` per line (comments here quote guarded names
     ///   verbatim, so unstripped one comment line would pass for a real call).
@@ -445,15 +500,14 @@ mod tests {
         }
     }
 
-    /// ★The guard is armed right after spawn and the first failable step after spawn is group adoption — on all three paths★.
+    /// ★The guard is armed right after spawn and the first failable step after spawn is group adoption — on the piped and the PTY paths★.
     ///
     /// Measured in the source because that placement cannot be failure-injected (no seam to fail `GroupOwner::new` · `adopt` · the pty's
     ///   `try_clone_reader` · `take_writer`); the real-process items below see only what the guard and group end, not where they stand.
     #[test]
     fn the_guard_is_armed_and_the_child_adopted_first_after_spawn() {
-        let stdio = include_str!("stdio.rs");
         let pty = include_str!("pty.rs");
-        let codex = include_str!("../backend/codex/transport.rs");
+        let link = include_str!("../acp/link.rs");
 
         let own = production(include_str!("spawn.rs"));
         assert_adoption_is_the_first_fallible_step_after_spawn(
@@ -465,46 +519,155 @@ mod tests {
         assert_adoption_is_the_first_fallible_step_after_spawn(
             "transport/pty.rs",
             body(&pty_code, "fn open("),
-            ".spawn_command(",
+            "spawn_into_pty(",
         );
-
-        for (file, src) in [
-            ("transport/stdio.rs", stdio),
-            ("backend/codex/transport.rs", codex),
+        // `open` spawns through `spawn_into_pty`, which hands the child back from one of these two — nothing fallible may follow
+        //   the start there either, or that failure leaves the child without a guard.
+        for (function, spawned) in [
+            ("fn spawn_argv(", ".spawn_command("),
+            ("fn spawn_line(", "spawn_console_line("),
         ] {
-            let code = production(src);
-            let open = body(&code, "fn open(");
-            let spawned = open.find("spawn_piped(").unwrap_or_else(|| {
-                panic!(
-                    "{file}: `open` does not call `spawn_piped` — it could spawn outside the guard"
-                )
+            let code = body(&pty_code, function);
+            let spawn_at = code.find(spawned).unwrap_or_else(|| {
+                panic!("transport/pty.rs: `{spawned}` is missing in `{function}` — this entry's premise is stale")
             });
-            assert!(
-                !open.contains(".spawn()") && !open.contains("Command::new("),
-                "{file}: `open` spawns by itself — that is outside the guard"
+            let spawn_step = spawn_at + code[spawn_at..].find('?').expect("the `?` of the spawn");
+            assert_no_early_exit(
+                "transport/pty.rs",
+                &code[spawn_step + 1..],
+                "after the start",
             );
-            let spawn_step = spawned + open[spawned..].find('?').expect("the `?` of the spawn");
-            assert_no_early_exit(file, &open[spawn_step + 1..], "after `spawn_piped`");
             assert!(
-                !open[spawn_step + 1..].contains('?'),
-                "{file}: there is a fallible step after `spawn_piped` — there is no guard there: `{}`",
-                line_at(
-                    open,
-                    spawn_step + 1 + open[spawn_step + 1..].find('?').unwrap_or(0)
-                )
+                !code[spawn_step + 1..].contains('?'),
+                "transport/pty.rs: `{function}` has a fallible step after the start — there is no guard there"
             );
         }
 
-        for (file, src) in [
-            ("transport/stdio.rs", stdio),
-            ("transport/pty.rs", pty),
-            ("backend/codex/transport.rs", codex),
-        ] {
+        // The ACP link is the pipe path's only production caller — it starts its adapter through `spawn_piped` alone.
+        let link_code = production(link);
+        assert!(
+            link_code.contains("spawn_piped("),
+            "acp/link.rs: the adapter no longer starts through `spawn_piped` — this entry's premise is stale"
+        );
+        assert!(
+            !link_code.contains(".spawn()"),
+            "acp/link.rs: the link starts a child itself — it must go through `spawn_piped` under the guard"
+        );
+        for (file, src) in [("transport/pty.rs", pty), ("acp/link.rs", link)] {
             assert!(
                 !production(src).contains("GroupOwner::new"),
                 "{file}: the link creates the group directly — group adoption goes only through `new_group_with` under the guard"
             );
         }
+    }
+
+    /// A console-line spec does not start through the pipes — without the raw command line the program would run with other arguments.
+    #[test]
+    fn spawn_piped_refuses_a_console_line() {
+        let spec = CommandSpec {
+            program: "cmd.exe".into(),
+            args: Vec::new(),
+            console_line: Some("/d /s /c \"exit\"".into()),
+            env: Vec::new(),
+            cwd: std::path::PathBuf::from("."),
+            env_remove: Vec::new(),
+        };
+        let Err(PtyError::SpawnFailed(reason)) = spawn_piped(&spec, "probe") else {
+            panic!("a console-line spec started through the pipes");
+        };
+        assert!(reason.contains("console line"), "{reason}");
+    }
+
+    /// What a piped child started from `base` prints for the one variable `key` — the child prints that variable only, never
+    ///   its whole environment (which holds this process's credentials): `set <key>` lists the names starting with `key`, and the
+    ///   test names are unique.
+    fn printed_in_piped_child(base: &CommandSpec, key: &str) -> String {
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd.exe",
+                vec![
+                    "/d".to_owned(),
+                    "/c".to_owned(),
+                    "set".to_owned(),
+                    key.to_owned(),
+                ],
+            )
+        } else {
+            ("printenv", vec![key.to_owned()])
+        };
+        let spec = CommandSpec {
+            program: program.into(),
+            args,
+            ..base.clone()
+        };
+        // The group is held until the child is reaped: dropping it ends the child.
+        let PipedChild {
+            mut child,
+            stdout,
+            group,
+            ..
+        } = spawn_piped(&spec, "probe").expect("spawn the variable printer");
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut stdout.expect("stdout"), &mut bytes).unwrap();
+        let _ = child.wait();
+        drop(group);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// ★A removal reaches the inherited environment, and a key the spec sets is kept★ — a variable of this process (the daemon's
+    ///   environment) is absent in the child once the spec removes it; one the spec both removes and sets arrives with the spec's
+    ///   value. Failure messages name the keys only.
+    // ADR-0475 decision 3
+    #[test]
+    fn a_removed_variable_is_absent_in_the_piped_child_unless_the_spec_sets_it() {
+        let tag = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+        let inherited = format!("ENGRAM_TEST_INHERITED_{tag}");
+        let kept = format!("ENGRAM_TEST_KEPT_{tag}");
+        std::env::set_var(&inherited, "from-daemon");
+        std::env::set_var(&kept, "from-daemon");
+        let base = CommandSpec {
+            program: String::new(),
+            args: Vec::new(),
+            console_line: None,
+            env: vec![(kept.clone(), "from-spec".to_owned())],
+            cwd: std::path::PathBuf::from("."),
+            env_remove: vec![inherited.clone(), kept.clone()],
+        };
+        let plain = CommandSpec {
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            ..base.clone()
+        };
+        let premise = printed_in_piped_child(&plain, &inherited);
+        let removed = printed_in_piped_child(&base, &inherited);
+        let set = printed_in_piped_child(&base, &kept);
+        std::env::remove_var(&inherited);
+        std::env::remove_var(&kept);
+
+        let value_of = |printed: &str, key: &str| -> Option<String> {
+            if cfg!(windows) {
+                let prefix = format!("{key}=");
+                printed
+                    .lines()
+                    .find_map(|l| l.trim_end().strip_prefix(&prefix).map(str::to_owned))
+            } else {
+                printed.lines().next().map(|l| l.trim_end().to_owned())
+            }
+        };
+        assert_eq!(
+            value_of(&premise, &inherited).as_deref(),
+            Some("from-daemon"),
+            "the premise: {inherited} is inherited by a child that does not remove it"
+        );
+        assert!(
+            value_of(&removed, &inherited).is_none(),
+            "the removed variable {inherited} reached the child"
+        );
+        assert_eq!(
+            value_of(&set, &kept).as_deref(),
+            Some("from-spec"),
+            "the key the spec sets ({kept}) did not arrive with its value"
+        );
     }
 
     /// The early-return finder of the item above is not blind — it catches `return` and `let … else` and does not catch `if … else`.

@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
-use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{AgentId, AgentInfo, AgentStatus, StatusSink};
 
@@ -82,7 +82,7 @@ fn spawn_seeded(
 fn idle_shell(name: &str, cwd: PathBuf) -> AgentProfile {
     AgentProfile::new(
         name.to_string(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().into(),
             args: vec![],
         },

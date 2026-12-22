@@ -60,8 +60,8 @@ describe('presetDraft — one view of the shared draft', () => {
     const read = {
       presets: [],
       instructions: [{ path: 'team/a.md', line: 3 }],
-      skills: [{ path: 'team/review', backend: 'claude', line: 4 }],
-      hooks: [{ path: 'team/h', backend: null, line: 5 }],
+      skills: [{ path: 'team/review', harness: 'claude', line: 4 }],
+      hooks: [{ path: 'team/h', harness: null, line: 5 }],
       settings: [],
       folders: [{ path: 'D:/docs', line: 6, status: 'ok' }],
     }
@@ -176,13 +176,13 @@ describe('presetDraft — one view of the shared draft', () => {
     let v = loadedView(lists({ hooks: [e('team/h', 'claude')] }))
     expect(checkArgs(v)).toEqual({ path: 'p' })
     v = applyEdit(v, { type: 'remove', section: 'instructions', index: 0 })
-    expect(checkArgs(v)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', backend: null }] })
+    expect(checkArgs(v)).toEqual({ path: 'p', instructions: [{ path: 'team/b.md', harness: null }] })
     v = applyEdit(v, { type: 'setTag', section: 'hooks', index: 0, backend: null })
     v = applyEdit(v, { type: 'remove', section: 'folders', index: 0 })
     expect(checkArgs(v)).toEqual({
       path: 'p',
-      instructions: [{ path: 'team/b.md', backend: null }],
-      hooks: [{ path: 'team/h', backend: null }],
+      instructions: [{ path: 'team/b.md', harness: null }],
+      hooks: [{ path: 'team/h', harness: null }],
       folders: [],
     })
     v = undo(undo(undo(v)))
@@ -192,15 +192,15 @@ describe('presetDraft — one view of the shared draft', () => {
   })
 
   // ADR-0525: the shell projects a viewless draft's read onto the first stored item of each list — one shape per list.
-  it('entryArgs keeps one item shape per list: {path, backend} in tagged lists (null included), {path} in the others, folders as strings', () => {
+  it('entryArgs keeps one item shape per list: {path, harness} in tagged lists (null included), {path} in the others, folders as strings', () => {
     expect(entryArgs(lists({ hooks: [e('team/h', 'claude')], instructions: [e('team/a.md'), e('team/b.md', 'codex')] }))).toEqual({
       presets: [{ path: 'team/inner.yaml' }],
       instructions: [
-        { path: 'team/a.md', backend: null },
-        { path: 'team/b.md', backend: 'codex' },
+        { path: 'team/a.md', harness: null },
+        { path: 'team/b.md', harness: 'codex' },
       ],
-      skills: [{ path: 'team/review', backend: 'codex' }],
-      hooks: [{ path: 'team/h', backend: 'claude' }],
+      skills: [{ path: 'team/review', harness: 'codex' }],
+      hooks: [{ path: 'team/h', harness: 'claude' }],
       settings: [{ path: 'team/s.yaml' }],
       folders: ['D:/docs'],
     })

@@ -9,6 +9,6 @@ export type PresetEntryArg = {
  */
 path: string, 
 /**
- * The backend word the entry is for (instructions, skills and hooks only); `null` = every backend.
+ * The harness id the entry is for (instructions, skills and hooks only); `null` = every harness.
  */
-backend?: string | null, };
+harness?: string | null, };

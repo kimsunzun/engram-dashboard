@@ -8,8 +8,8 @@ use serde_json::value::RawValue;
 use ts_rs::TS;
 
 use crate::domain::{
-    AgentBackendKind, AgentInfo, AgentOutputFormat, AgentProfile, AgentStatus, Capabilities,
-    EnvelopeFormat, RestoreReport, SnapshotChunk, UsageLimitSnapshot,
+    AgentBackendKind, AgentInfo, AgentProfile, AgentSpawnCommand, AgentStatus, Capabilities,
+    EnvelopeFormat, RestoreReport, RuntimeSnapshot, SnapshotChunk, UsageLimitSnapshot,
 };
 use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId};
 use crate::peer::PeerState;
@@ -22,7 +22,7 @@ use crate::peer::PeerState;
 //   back here★: two definitions silently
 //   diverge (hence `bindings/AgentCommand.ts` has no `Auth`).
 //
-// ★Name collision★ — agent `profile::AgentCommand` is the program a profile launches; its wire mirror is `AgentSpawnCommand`, not this enum.
+// ★Name collision★ — agent `profile::AgentLaunch` is what a profile launches; its wire mirror is `AgentSpawnCommand`, not this enum.
 // ★★Call contract of the activation set (`Spawn`·`SpawnByCwd`·`SpawnProfile`) — what the client must keep★★
 //   The daemon **takes these three off** that connection's arrival-order lane and runs them **as separate tasks** (activation waits for
 //   its outcome, so keeping it in the lane
@@ -108,19 +108,20 @@ pub enum AgentCommand {
     },
 
     // ── Profile CRUD + ad-hoc spawn (phase4 step 1) ───────────────────────────────────
-    /// ad-hoc spawn with only cwd and backend — no profile made in advance by the caller is needed. It creates a profile on the spot
-    /// (auto_restore=false on creation) and does a Fresh spawn, and the spawn path registers · persists that profile in the
+    /// ad-hoc spawn with only cwd and what to launch — no profile made in advance by the caller is needed. It creates a profile on
+    /// the spot (auto_restore=false on creation) and does a Fresh spawn, and the spawn path registers · persists that profile in the
     /// registry.
     ///
-    /// `backend` is `#[serde(default)]`, so **packets from old clients still deserialize** (PROTOCOL_VERSION
-    /// kept — it added a field to an existing variant, not a variant to the envelope). Instead, **the handler refuses
-    /// its absence** — this is the actual form of the decision not to have a silent default backend (see `AgentBackendKind`).
+    /// `launch` is `#[serde(default)]` so a packet without it decodes; **the handler refuses its absence** (`MISSING_HARNESS`) —
+    /// the decision not to have a silent default harness (user decision 2026-09-07). A harness `mode` left out = the harness's
+    /// default. An id the daemon does not accept now is refused with the unknown-harness wording before anything is created.
     ///
     /// ★Contract of waiting for the answer = 「the call contract of the activation set」 at the head of this enum★.
+    // ADR-0441
     SpawnByCwd {
         cwd: String,
         #[serde(default)]
-        backend: Option<AgentBackendKind>,
+        launch: Option<AgentSpawnCommand>,
         request_id: RequestId,
         /// Who records the reply's `notices` as shown for the new agent ([`SpawnDelivery`]). Absent = withheld.
         // ADR-0348 · ADR-0491
@@ -133,23 +134,17 @@ pub enum AgentCommand {
     ListProfiles { request_id: RequestId },
 
     /// Create a profile (does not spawn — register · persist only). ※No credentials in env (persisted in plain text).
+    /// `launch` absent = error (the same contract as sibling `SpawnByCwd.launch`); a harness `mode` left out = `Terminal` (this
+    /// packet's default since before harness ids). An id the daemon does not accept now is refused with the unknown-harness wording
+    /// and nothing is stored.
+    // ADR-0441
     CreateProfile {
         name: String,
         cwd: String,
-        extra_args: Vec<String>,
         env: Vec<(String, String)>,
         auto_restore: bool,
-        /// `#[serde(default)]`, so an old frontend/wire without this field is absorbed as Terminal (existing behavior unchanged,
-        /// PROTOCOL_VERSION kept — the same additive·tolerant approach as sibling OutputCaps.structured).
-        /// ★Both backends read it★ — claude splits PTY/headless NDJSON, codex splits interactive TUI/resident JSON
-        /// server (`codex app-server`). codex coming to read this value is
-        /// the reason for [`crate::PROTOCOL_VERSION`] v5 — a daemon that discarded the value would launch an interactive TUI behind the 「Codex JSON」 label
-        /// while still deserializing successfully, so the version gate is the only thing that catches that mismatch.
         #[serde(default)]
-        output_format: AgentOutputFormat,
-        /// Absent = error (the same contract as sibling `SpawnByCwd.backend` — see `AgentBackendKind`).
-        #[serde(default)]
-        backend: Option<AgentBackendKind>,
+        launch: Option<AgentSpawnCommand>,
         request_id: RequestId,
     },
 
@@ -573,6 +568,25 @@ pub enum AgentEvent {
     // ADR-0426
     LibraryChanged {},
 
+    /// An agent harness changed state (loaded, failed, switched off) — a broadcast to every connection: a receiver showing
+    /// harnesses asks `harness.list` again. `revision` only grows within one daemon run; a receiver may skip a revision it
+    /// already read.
+    // ADR-0441
+    HarnessesChanged {
+        #[ts(type = "number")]
+        revision: u64,
+    },
+
+    /// The plugin runtime store changed — a broadcast to every connection carrying the whole snapshot, the same value
+    /// `runtime.status` answers. Pushes are coalesced: a download count at most every 250 ms per entry, every state change at
+    /// once, and the snapshot once more 1 s after an entry reaches a terminal state (the settle push). A receiver keeps the
+    /// largest `revision` and asks `runtime.status` again on every (re)connect — a connection the daemon skipped while its
+    /// queue was full gets none, and the revision starts again at 0 when the daemon restarts.
+    // ADR-0469
+    RuntimeChanged {
+        snapshot: RuntimeSnapshot,
+    },
+
     /// GetSnapshot response (dedicated reply) — the replay buffer snapshot at that moment.
     /// request_id echo to match concurrent queries of the same agent exactly (removes the old agent_id piggyback matching).
     /// Not a broadcast (responds only to the specific request).
@@ -836,7 +850,7 @@ pub enum StructuredEvent {
     ToolCall {
         name: String,
         args_json: String,
-        /// Call identifier (for permission UX · result matching). claude tool_use id etc.
+        /// Call identifier (for permission UX · result matching) — the agent's tool call id (ACP `toolCallId`).
         id: Option<String>,
         turn_id: Option<String>,
         message_id: Option<String>,
@@ -855,6 +869,13 @@ pub enum StructuredEvent {
     /// ★It also comes **after** the turn end★ — it attaches to a row of the previous turn. Do not read it as 「new content arrived」 and release the waiting indicator.
     // ADR-0241: `PROTOCOL_VERSION` not bumped for this variant (same judgment as `TurnEnd`; an old daemon just does not send this event).
     ToolResult { id: String, outcome: ToolOutcome },
+    /// The whole current output text of one tool call (mirror of agent `OutputEvent::ToolOutput`) — points to the preceding
+    /// `ToolCall` by `id` and is shown as that row's OUT body.
+    ///
+    /// ★It replaces, never appends★ — each one carries the whole text as of now; an empty `text` clears it (ADR-0476 decision 5).
+    /// ★It also comes **after** the turn end★, like `ToolResult` — it is not 「new content arrived」.
+    // ADR-0475 decision 10: `PROTOCOL_VERSION` 12.
+    ToolOutput { id: String, text: String },
     Usage {
         #[ts(type = "number")]
         input_tokens: u64,
@@ -1116,6 +1137,10 @@ mod tests {
             StructuredEvent::ToolResult {
                 id: "call_1".into(),
                 outcome: ToolOutcome::Declined,
+            },
+            StructuredEvent::ToolOutput {
+                id: "call_1".into(),
+                text: "line 1\nline 2".into(),
             },
             StructuredEvent::Usage {
                 input_tokens: 123,
@@ -1673,7 +1698,7 @@ mod tests {
     fn a_spawn_by_cwd_without_the_delivery_key_reads_as_withheld_and_keeps_the_old_bytes() {
         let nil = "00000000-0000-0000-0000-000000000000";
         let old = format!(
-            r#"{{"SpawnByCwd":{{"cwd":"C:/proj","backend":"claude","request_id":"{nil}"}}}}"#
+            r#"{{"SpawnByCwd":{{"cwd":"C:/proj","launch":{{"kind":"Harness","harness":"claude","extra_args":[]}},"request_id":"{nil}"}}}}"#
         );
         let cmd: AgentCommand = serde_json::from_str(&old).expect("an old create decodes");
         let AgentCommand::SpawnByCwd { delivery, .. } = &cmd else {
@@ -1693,7 +1718,11 @@ mod tests {
         ] {
             let cmd = AgentCommand::SpawnByCwd {
                 cwd: "C:/proj".into(),
-                backend: Some(AgentBackendKind::Codex),
+                launch: Some(AgentSpawnCommand::Harness {
+                    harness: "codex".into(),
+                    mode: None,
+                    extra_args: vec![],
+                }),
                 request_id: RequestId(Uuid::nil()),
                 delivery,
             };
@@ -1717,6 +1746,144 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// The launch union carried by the create packets and the profile wire (ADR-0441): a harness launch by id, its `mode`
+    /// and `extra_args` optional on the way in (absent = the door's default · none) and `mode` left out on the way out
+    /// when absent; a program launch.
+    #[test]
+    fn the_launch_union_reads_ids_with_optional_mode_and_extra_args() {
+        let bare: AgentSpawnCommand =
+            serde_json::from_str(r#"{"kind":"Harness","harness":"Codex"}"#)
+                .expect("a bare harness launch");
+        assert_eq!(
+            bare,
+            AgentSpawnCommand::Harness {
+                harness: "Codex".into(),
+                mode: None,
+                extra_args: vec![],
+            },
+            "the wire carries the id as sent — the daemon folds it"
+        );
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            serde_json::json!({ "kind": "Harness", "harness": "Codex", "extra_args": [] })
+        );
+        let full = AgentSpawnCommand::Harness {
+            harness: "claude".into(),
+            mode: Some(crate::domain::AgentOutputFormat::StreamJson),
+            extra_args: vec!["--x".into()],
+        };
+        let json = serde_json::to_value(&full).unwrap();
+        assert_eq!(json["mode"], "StreamJson");
+        assert_eq!(
+            serde_json::from_value::<AgentSpawnCommand>(json).unwrap(),
+            full
+        );
+        let program: AgentSpawnCommand =
+            serde_json::from_str(r#"{"kind":"Program","program":"cmd.exe","args":["/c"]}"#)
+                .unwrap();
+        assert!(matches!(program, AgentSpawnCommand::Program { .. }));
+        for old in [
+            r#"{"kind":"Claude","extra_args":[]}"#,
+            r#"{"kind":"Shell","program":"cmd.exe","args":[]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<AgentSpawnCommand>(old).is_err(),
+                "{old}"
+            );
+        }
+    }
+
+    /// `HarnessesChanged` is a broadcast carrying only its revision.
+    // ADR-0441
+    #[test]
+    fn harnesses_changed_carries_its_revision() {
+        let json = serde_json::to_string(&AgentEvent::HarnessesChanged { revision: 7 }).unwrap();
+        assert_eq!(json, r#"{"HarnessesChanged":{"revision":7}}"#);
+        let back: AgentEvent = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, AgentEvent::HarnessesChanged { revision: 7 }));
+    }
+
+    /// `RuntimeChanged` is a broadcast carrying the whole runtime snapshot.
+    // ADR-0469
+    #[test]
+    fn runtime_changed_carries_the_snapshot() {
+        use crate::{RuntimeAdapterEntry, RuntimeEntry, RuntimeState};
+        let entry = |state, path: Option<&str>| RuntimeEntry {
+            state,
+            reason: None,
+            url: None,
+            path: path.map(str::to_owned),
+            bytes: None,
+            total: None,
+        };
+        let snapshot = RuntimeSnapshot {
+            revision: 3,
+            node: entry(RuntimeState::Ready, Some("/rt/node")),
+            adapters: vec![RuntimeAdapterEntry {
+                plugin: "p".to_owned(),
+                adapter: "a".to_owned(),
+                entry: RuntimeEntry {
+                    bytes: Some(5),
+                    total: Some(9),
+                    ..entry(RuntimeState::Downloading, None)
+                },
+            }],
+        };
+        let json = serde_json::to_string(&AgentEvent::RuntimeChanged {
+            snapshot: snapshot.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"RuntimeChanged":{"snapshot":{"revision":3,"#,
+                r#""node":{"state":"Ready","reason":null,"url":null,"path":"/rt/node","bytes":null,"total":null},"#,
+                r#""adapters":[{"plugin":"p","adapter":"a","entry":{"state":"Downloading","reason":null,"url":null,"#,
+                r#""path":null,"bytes":5,"total":9}}]}}}"#,
+            )
+        );
+        let back: AgentEvent = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, AgentEvent::RuntimeChanged { snapshot: s } if s == snapshot));
+    }
+
+    /// ★The frontend accumulator reads these characters as is★.
+    // ADR-0475 decision 10
+    #[test]
+    fn tool_output_wire_shape_is_pinned() {
+        let ev = StructuredEvent::ToolOutput {
+            id: "i-1".into(),
+            text: "a\"b".into(),
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert_eq!(json, r#"{"type":"ToolOutput","id":"i-1","text":"a\"b"}"#);
+        assert_eq!(serde_json::from_str::<StructuredEvent>(&json).unwrap(), ev);
+    }
+
+    /// ★The frontend reads these characters as is★.
+    // ADR-0475
+    #[test]
+    fn the_preparing_status_wire_shape_is_pinned() {
+        let status = crate::AgentStatus::Preparing {
+            runtime: crate::RuntimeRef {
+                plugin: "p".into(),
+                adapter: "a".into(),
+            },
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"Preparing","runtime":{"plugin":"p","adapter":"a"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<crate::AgentStatus>(&json).unwrap(),
+            status
+        );
+        assert_eq!(
+            serde_json::to_string(&crate::RestoreOutcome::Preparing).unwrap(),
+            r#"{"type":"Preparing"}"#
+        );
     }
 
     /// An old daemon's failure has no `created_agent_id` and reads as "nothing created"; `None` keeps the old bytes.
@@ -1816,7 +1983,7 @@ mod tests {
     }
 
     // ADR-0426: the signal carries nothing — an empty object under its key, decoded back to the same bytes; adding it
-    //   bumped the version to 9 (the v9 line of `PROTOCOL_VERSION`).
+    //   bumped the version to 9 (the v9 line of `PROTOCOL_VERSION`; the version pin is the last-listed-bump test below).
     #[test]
     fn library_changed_is_a_bare_event_that_round_trips() {
         let json = serde_json::to_string(&AgentEvent::LibraryChanged {}).unwrap();
@@ -1826,10 +1993,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
     }
 
-    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v14, ADR-0523).
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v15, S52).
     #[test]
     fn the_protocol_version_is_the_last_listed_bump() {
-        assert_eq!(crate::PROTOCOL_VERSION, 14);
+        assert_eq!(crate::PROTOCOL_VERSION, 15);
     }
 
     #[test]
@@ -2288,7 +2455,7 @@ mod tests {
 
     #[test]
     fn agent_profile_wire_roundtrip_includes_parent_id() {
-        use crate::domain::{AgentProfile as WireProfile, AgentSpawnCommand, RestartPolicy};
+        use crate::domain::{AgentProfile as WireProfile, RestartPolicy};
 
         let parent = Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap();
         let mk = |parent_id: Option<Uuid>| WireProfile {
@@ -2296,7 +2463,7 @@ mod tests {
             name: "p".into(),
             display_name: None,
             parent_id,
-            command: AgentSpawnCommand::Shell {
+            command: AgentSpawnCommand::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
@@ -2310,6 +2477,7 @@ mod tests {
             restart_count: 0,
             failed_reason: None,
             last_failure: None,
+            last_failure_reason: None,
             created_at: 1,
             last_active: 1,
             last_start_at: None,
@@ -2329,7 +2497,7 @@ mod tests {
         let legacy = r#"{
             "id": "00000000-0000-0000-0000-000000000000",
             "name": "legacy",
-            "command": { "kind": "Shell", "program": "cmd.exe", "args": [] },
+            "command": { "kind": "Program", "program": "cmd.exe", "args": [] },
             "cwd": "C:/proj",
             "env": [],
             "backend_session_id": null,
@@ -2362,7 +2530,7 @@ mod tests {
         let with_future_kind = r#"{
             "id": "00000000-0000-0000-0000-000000000000",
             "name": "future",
-            "command": { "kind": "Shell", "program": "cmd.exe", "args": [] },
+            "command": { "kind": "Program", "program": "cmd.exe", "args": [] },
             "cwd": "C:/proj",
             "env": [],
             "backend_session_id": null,

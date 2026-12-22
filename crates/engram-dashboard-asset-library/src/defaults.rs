@@ -1070,7 +1070,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::{AgentBackends, Backends};
+    use crate::backends::fake::Registry;
     use crate::catalog::{yaml_item, ItemContent};
     use crate::path::{AssetRef, PresetItem, WellKnown};
 
@@ -1343,14 +1343,17 @@ mod tests {
     #[test]
     fn the_repo_defaults_hold_every_well_known_path_and_the_default_preset_lists_them_by_path() {
         for known in [WellKnown::DefaultPreset, WellKnown::DefaultSettings] {
-            let Some((kind, _)) = yaml_item(&repo_file(known), &AgentBackends) else {
+            let Some((kind, _)) = yaml_item(&repo_file(known), &Registry::builtin_like(), None)
+            else {
                 panic!("{known:?} declares a kind")
             };
             assert_eq!(kind, known.kind(), "{known:?}");
         }
-        let Some((_, ItemContent::Preset { doc, .. })) =
-            yaml_item(&repo_file(WellKnown::DefaultPreset), &AgentBackends)
-        else {
+        let Some((_, ItemContent::Preset { doc, .. })) = yaml_item(
+            &repo_file(WellKnown::DefaultPreset),
+            &Registry::builtin_like(),
+            None,
+        ) else {
             panic!("the default preset reads")
         };
         assert!(doc.description.is_some());
@@ -1371,9 +1374,11 @@ mod tests {
         let priming = String::from_utf8(repo_file(WellKnown::Priming)).unwrap();
         assert!(!priming.trim().is_empty());
 
-        let Some((_, ItemContent::Settings { doc, verdict })) =
-            yaml_item(&repo_file(WellKnown::DefaultSettings), &AgentBackends)
-        else {
+        let Some((_, ItemContent::Settings { doc, verdict })) = yaml_item(
+            &repo_file(WellKnown::DefaultSettings),
+            &Registry::builtin_like(),
+            None,
+        ) else {
             panic!("the default settings read")
         };
         assert_eq!(doc.raw.len(), 1, "{:?}", doc.raw);
@@ -1407,44 +1412,6 @@ mod tests {
         let files = shipped_files(&repo_defaults()).unwrap().files;
         let repo: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(manifest, repo, "{line}");
-    }
-
-    /// The shipped priming, merged the way a launch merges it, passes the codex terminal command-line check (its
-    /// characters and length) — on real launch materials a refusal there blocks every codex terminal launch. The default
-    /// settings carry no codex field, so the priming is the line's only instructions and nothing else is added for a
-    /// plain agent.
-    // ADR-0353
-    // ADR-0361
-    #[test]
-    fn the_shipped_priming_fits_the_codex_terminal_command_line() {
-        use engram_dashboard_agent::backend::settings_check::CommandLine;
-        use engram_dashboard_agent::profile::AgentOutputFormat;
-
-        let priming = String::from_utf8(repo_file(WellKnown::Priming)).unwrap();
-        let merged = crate::launch::merge_instructions(Some(&priming), &[]);
-        let check = AgentBackends
-            .for_word("codex")
-            .expect("codex has a settings check");
-        let line = CommandLine {
-            mode: AgentOutputFormat::Terminal,
-            cwd: Path::new(r"C:\Users\someone\work\project"),
-            extra_args: &[],
-            config_args: &[],
-            config_origins: &[],
-            hooks: &[],
-            instructions: Some(&merged),
-        };
-        assert_eq!(check.command_line_fits(&line), Ok(vec![]));
-        // ADR-0387: the count form of the launch note fits after the shipped priming, so a codex terminal agent is
-        //   told how many items were left out even when no name can go on its line.
-        for n in [1, 10_000] {
-            let noted = crate::launch::with_note(&merged, &crate::launch::count_note(n));
-            let line = CommandLine {
-                instructions: Some(&noted),
-                ..line
-            };
-            assert_eq!(check.command_line_fits(&line), Ok(vec![]), "{n}");
-        }
     }
 
     #[test]

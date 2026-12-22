@@ -39,6 +39,7 @@ pub mod data_dir;
 #[cfg(feature = "test-harness")]
 pub mod experiment;
 mod file_hooks;
+pub mod harnesses;
 pub mod identity;
 pub mod instance;
 mod link;
@@ -49,6 +50,7 @@ pub mod messaging_host;
 mod panic_hook_tests;
 pub mod peer_state;
 pub mod portfile;
+pub mod runtime_wiring;
 pub mod status_fanout;
 #[cfg(test)]
 mod test_doubles;
@@ -57,11 +59,14 @@ pub mod usage_service;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
+use engram_dashboard_agent::acp::McpAttachWatch;
 use engram_dashboard_agent::commands::LibraryCommandHost;
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, StdLaunchFs};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{ProfileRegistry, ProfileStore};
+use engram_dashboard_agent::runtime::port::AdapterRuntime;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::CLI_EXE_NAME;
 use engram_dashboard_base::logging;
@@ -241,9 +246,54 @@ impl DaemonWiring {
     }
 }
 
+/// What the daemon asks again once its plugin modules have loaded (the module load's own thread runs it): what the
+/// library answered while the built-in harnesses were loading named them unavailable. First every view is told to read again
+/// at once (`library_changed`; what a view pulled during the load is pulled again), then — after the first scan, which may
+/// itself have checked during the load — only the settings files whose verdict was answered while loading are re-read;
+/// a re-read that changes one tells the views again through the library's own changed port. Nothing answered while
+/// loading = no library walk at all.
+// ADR-0441
+fn after_plugin_load(library: Option<&LibraryService>, library_changed: &dyn Fn()) {
+    library_changed();
+    let Some(library) = library else {
+        return;
+    };
+    if let Err(why) = library.first_scan_join() {
+        tracing::warn!(
+            "settings recheck after plugin load skipped; first library scan failed: {}",
+            engram_dashboard_agent::launch::escape_controls(&why)
+        );
+        return;
+    }
+    let rechecked = library.recheck_settings_answered_while_loading();
+    tracing::debug!(rechecked, "settings recheck after plugin load done");
+}
+
+/// What an ACP chat launch reads from the daemon: the runtime store's port and the MCP attach watch (the control registry).
+// ADR-0475
+struct AcpPorts {
+    runtime: Arc<dyn AdapterRuntime>,
+    attach: Arc<dyn McpAttachWatch>,
+}
+
+impl AcpPorts {
+    /// An assembly with no runtime store: every adapter is unavailable ("prefetch off"); `control` is its registry.
+    #[cfg(any(test, feature = "test-support"))]
+    fn storeless(control: Arc<control::registry::ControlRegistry>) -> AcpPorts {
+        AcpPorts {
+            runtime: runtime_wiring::DaemonRuntime::without_store(
+                engram_dashboard_agent::runtime::store::PREFETCH_OFF,
+            ),
+            attach: control,
+        }
+    }
+}
+
 fn build_daemon_wiring(
     layout: &DataLayout,
+    harnesses: Arc<dyn HarnessLookup>,
     control: Arc<dyn engram_dashboard_agent::types::ControlChannel>,
+    acp: AcpPorts,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
     directory: link::peer::directory::DirectoryBell,
@@ -281,7 +331,7 @@ fn build_daemon_wiring(
     let wiring = build_daemon_wiring_with_store(
         profile_store,
         UsageInputs {
-            probes: engram_dashboard_agent::backend::usage_probes().to_vec(),
+            probes: harnesses::usage_probes(&harnesses),
             spawner: Arc::new(OsProbeSpawner),
             threads: Arc::new(OsProbeThreads),
             scratch_root,
@@ -292,7 +342,9 @@ fn build_daemon_wiring(
             shipped_dir: shipped,
             start,
         }),
+        harnesses,
         control,
+        acp,
         flush_tx,
         idle_coalescer,
         directory,
@@ -376,11 +428,13 @@ pub fn build_library_service(
     launch_root: PathBuf,
     host: LibraryHost,
     start: LibraryStart,
+    harnesses: Arc<dyn HarnessLookup>,
 ) -> LibraryService {
     LibraryService::new(
         LibraryValues {
             registry,
-            backends: Arc::new(AgentBackends),
+            // ADR-0441: the library asks the same harness registry as the manager.
+            backends: Arc::new(AgentBackends::new(harnesses)),
             config: start.config,
             default_root: start.default_root,
             daemon_id: start.daemon_id,
@@ -437,7 +491,7 @@ impl ProfileStore for DirectoryRingingStore {
 
 /// The parts the usage service receives from outside the assembly — production has the real ones ([`build_daemon_wiring`]), the test server 0 probers.
 struct UsageInputs {
-    probes: Vec<&'static dyn UsageProbe>,
+    probes: Vec<Arc<dyn UsageProbe>>,
     spawner: Arc<dyn ProbeSpawner>,
     threads: Arc<dyn ProbeThreads>,
     scratch_root: PathBuf,
@@ -448,7 +502,9 @@ fn build_daemon_wiring_with_store(
     store: Arc<dyn ProfileStore>,
     usage_inputs: UsageInputs,
     launch_inputs: Option<LaunchInputs>,
+    harnesses: Arc<dyn HarnessLookup>,
     control: Arc<dyn engram_dashboard_agent::types::ControlChannel>,
+    acp: AcpPorts,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
     directory: link::peer::directory::DirectoryBell,
@@ -473,7 +529,12 @@ fn build_daemon_wiring_with_store(
     ));
     tracker.start();
 
-    let manager = AgentManager::new_with_control(status_sink, profiles.clone(), tracker, control);
+    // ADR-0441: one harness registry for the manager's activations and the library's settings answers.
+    // ADR-0475: an ACP chat launch asks the runtime store for its adapter and the control registry for its MCP binding.
+    let manager = AgentManager::new_with_control(status_sink, profiles.clone(), tracker, control)
+        .with_harnesses(harnesses.clone())
+        .with_runtime(acp.runtime)
+        .with_attach_watch(acp.attach);
     let (manager, library) = match launch_inputs {
         Some(inputs) => {
             let library = Arc::new(build_library_service(
@@ -483,6 +544,7 @@ fn build_daemon_wiring_with_store(
                 inputs.launch_root,
                 LibraryHost::process(),
                 inputs.start,
+                harnesses,
             ));
             let manager = manager.with_launch_ports(LaunchPorts {
                 kits: library.clone(),
@@ -493,6 +555,9 @@ fn build_daemon_wiring_with_store(
         None => (manager, None),
     };
     let manager = Arc::new(manager);
+    // ADR-0475: the `agent-preparing` thread holds the shared manager weakly, so it starts once the manager is wrapped — until it
+    //   runs, a chat launch whose runtime adapter is not usable yet fails at once instead of waiting.
+    manager.start_preparing();
     // ADR-0380: the manager goes into the service as its profile-edit port right here, before any command table can
     //   reach the service; weak, as the manager already holds the service as its launch-kit source.
     if let Some(library) = &library {
@@ -664,6 +729,14 @@ pub async fn run() -> Result<(), i32> {
     //    (docs/reference/logging-conventions.md).
     // ADR-0292
     let log_file = init_logging_and_panic_hook(&layout);
+    runtime_wiring::keep_fixture_marker();
+    data_dir::keep_release_marker();
+    // ADR-0516: which runtime rules this daemon runs under — release anchors and bundled built-ins, or checkout downloads.
+    if data_dir::RELEASE_BUILD {
+        tracing::info!("runtime: release build");
+    } else {
+        tracing::info!("runtime: checkout build");
+    }
 
     // 1) data_dir creation + writability check.
     //    No fallback (ADR-0134 decision 4): an unwritable folder stops here; flowing elsewhere would give "I deleted the folder but the roster is alive".
@@ -869,15 +942,49 @@ pub async fn run() -> Result<(), i32> {
         }
     };
 
-    // 6) AgentManager wiring. The directory bell is rung by the profile store and the status chain whenever this PC's agent directory may
-    //   have changed; the peer link's publisher (8.5) listens to it (ADR-0391).
+    // 5d) Agent harness plugins: read the manifests only — fast, so it may come before the publish; the modules compile
+    //   after the publish (8.5). ADR-0439
+    let harness_registry = Arc::new(harnesses::scan_plugins(&layout));
+    // ADR-0438: the secret rule must know the live bearers before any guest call — the module load (8.5) runs one, and so
+    //   may the first library or launch question after the wiring below.
+    harness_registry.set_live_bearers(Arc::new(harnesses::DaemonBearers::new(
+        control_registry.clone(),
+        token.clone(),
+    )));
+    // ADR-0441: the one registry the stack reaches harnesses through — the built-in plugin first, then the other plugins.
+    let harness_port: Arc<dyn HarnessLookup> =
+        Arc::new(harnesses::DaemonHarnesses(harness_registry.clone()));
+
+    // 6) AgentManager wiring. The runtime port is given its store at 6.1: the store's pushes need the connection registry
+    //   this wiring makes. The directory bell is rung by the profile store and the status chain whenever this PC's agent
+    //   directory may have changed; the peer link's publisher (8.5) listens to it (ADR-0391).
+    let runtime_port = runtime_wiring::DaemonRuntime::new();
     let directory_bell = link::peer::directory::DirectoryBell::new();
     let wiring = build_daemon_wiring(
         &layout,
+        harness_port.clone(),
         control,
+        AcpPorts {
+            runtime: runtime_port.clone(),
+            attach: control_registry.clone(),
+        },
         flush_tx.clone(),
         idle_coalescer.clone(),
         directory_bell.clone(),
+    );
+    // ADR-0441: every harness state change tells every connection to read `harness.list` again — set before the modules
+    //   start loading (8.5), so no change goes unannounced.
+    harness_registry.on_change(connection_core::harnesses_changed_port(Arc::new(
+        wiring.registry.clone(),
+    )));
+    // 6.1) The plugin runtime store (ADR-0469): started now — after the logging of 0.1), which its threads log through,
+    //   and with its pushes plugged into every connection before anything is installed — and given its work after the
+    //   publish (8.6). Starting it is cheap (one small file, two threads); the override folder is checked on its worker.
+    let runtime = runtime_wiring::start_runtime(
+        runtime_wiring::RuntimePaths::of(&layout),
+        runtime_wiring::RuntimeBoot::production(&layout),
+        &runtime_port,
+        Arc::new(wiring.registry.clone()),
     );
     // `wiring` keeps holding the registry and hands it to the accept loop together — untying it would allow a mismatched pair (ADR-0129 `DaemonWiring`).
     let manager = wiring.manager.clone();
@@ -913,6 +1020,8 @@ pub async fn run() -> Result<(), i32> {
             Arc::new(multiview.clone()),
             wiring.usage.clone(),
             wiring.library_commands(),
+            harness_port.clone(),
+            runtime.status_port(),
         )
         .with_peer(link::peer::commands::PeerCommands::new(approvals.clone())),
     ));
@@ -1011,6 +1120,22 @@ pub async fn run() -> Result<(), i32> {
         "daemon started — {DAEMON_FILE} written"
     );
 
+    // 8.5) Compile the plugin modules off the start-up path, with wasmtime's cache in the data folder (ADR-0439), then ask
+    //   again what the library answered while the built-in harnesses were loading ([`after_plugin_load`]).
+    let loaded_library = wiring.library.clone();
+    let library_changed = connection_core::library_changed_port(Arc::new(wiring.registry.clone()));
+    harnesses::spawn_module_load(
+        harness_registry.clone(),
+        layout.wasm_cache_dir(),
+        Box::new(move || after_plugin_load(loaded_library.as_deref(), &library_changed)),
+    );
+
+    // 8.6) The runtime store's work, after the publish (the rule of 8): one GC over the scan's keep set — it removes
+    //   nothing unless the scan was complete and every lock was read (`HarnessRegistry::gc_blocker`) —, then install
+    //   what the plugins demand. Both run on the store's worker; reading the plugins' locks is the only work here.
+    // ADR-0469
+    runtime.prefetch(runtime_wiring::RuntimeNeeds::of(&harness_registry));
+
     // Do not revive a periodic job that republishes a vanished file (ADR-0135 decision 4): the file cannot be deleted while we hold it, and an app
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
@@ -1082,7 +1207,11 @@ pub async fn run() -> Result<(), i32> {
     )
     .await;
 
-    // 12) graceful shutdown. The peer links close first — they tell the other PCs this one is going away. A start still loading is
+    // 12) graceful shutdown.
+    // ADR-0469: the runtime store is told to stop first, without waiting, so a stalled download winds down while the peer
+    //   links and the agents are cleaned up; its bounded wait comes after the plugin host's shutdown below.
+    runtime.cancel();
+    // The peer links close next — they tell the other PCs this one is going away. A start still loading is
     //   aborted (its actor never spawned; the blocking load itself cannot be cancelled and finishes on its own — a hung load can delay
     //   process exit, which the shell's graceful window bounds); a started link stops within its own deadline (`PeerLink::stop`).
     peer_start.abort();
@@ -1117,6 +1246,11 @@ pub async fn run() -> Result<(), i32> {
     }
 
     flush_worker.shutdown().await;
+    // Queued plugin calls answer Stopped; a running call finishes; plugin threads end by themselves (nobody joins them).
+    harness_registry.shutdown();
+    // ADR-0469: a download or an npm install in progress stops at its next cancel check (asked at the start of 12); at
+    //   most `STOP_WAIT` is waited for it here, and the store's threads never hold the process exit.
+    runtime.stop().await;
 
     // ADR-0086: graceful shutdown of the control channel MCP server (after agent cleanup — remaining sessions are cleaned up with it).
     if let Some(handle) = mcp_server_handle.take() {
@@ -1169,35 +1303,84 @@ impl TestServerHandle {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub async fn start_test_server() -> std::io::Result<TestServerHandle> {
     let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
     start_test_server_with_store(store).await
 }
 
 /// The keepalive-injecting form — keepalive (half-open detection) tests slot in short ping/idle values (production defaults would take tens of seconds).
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub async fn start_test_server_with_keepalive(
     keepalive: KeepaliveConfig,
 ) -> std::io::Result<TestServerHandle> {
     let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
-    start_test_server_inner(store, keepalive).await
+    start_test_server_inner(store, keepalive, Arc::new(TestServerHarnesses)).await
+}
+
+/// The harness-port-injecting form — a test whose agent needs a harness of its own (a chat launch over ACP) slots it in.
+#[cfg(feature = "test-support")]
+pub async fn start_test_server_with_harnesses(
+    harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
+) -> std::io::Result<TestServerHandle> {
+    let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
+    start_test_server_inner(store, KeepaliveConfig::default(), harnesses).await
 }
 
 /// The store-injecting form — restore · persist tests slot in the store directly.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
 pub async fn start_test_server_with_store(
     store: Arc<dyn ProfileStore>,
 ) -> std::io::Result<TestServerHandle> {
-    start_test_server_inner(store, KeepaliveConfig::default()).await
+    start_test_server_inner(
+        store,
+        KeepaliveConfig::default(),
+        Arc::new(TestServerHarnesses),
+    )
+    .await
+}
+
+/// The test server's harness port: the stand-in harnesses (agent `backend::stand_in`, there only under agent `test-harness` —
+///   so this port and the doors that default to it need this crate's `test-harness` too) answer the built-in ids in both modes,
+///   in a PTY — unlike production, where the built-in plugin serves terminal mode and chat over ACP — and the rows list
+///   terminal and chat as the daemon's registry lists the built-in ids, so the creation doors accept what production accepts
+///   without loading the plugin module.
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
+pub struct TestServerHarnesses;
+
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
+impl engram_dashboard_agent::harness_lookup::HarnessLookup for TestServerHarnesses {
+    fn get(
+        &self,
+        id: &str,
+        ctx: &engram_dashboard_agent::backend::CallCtx,
+    ) -> Result<
+        engram_dashboard_agent::harness_lookup::HarnessHandle,
+        engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+    > {
+        engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx)
+    }
+
+    fn known(
+        &self,
+        id: &str,
+    ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+        engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
+    }
+
+    fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+        engram_dashboard_agent::backend::stand_in::stand_in_listings()
+    }
 }
 
 // Same assembly functions as `run()` except, on purpose (ADR-0286): no instance guard, no daemon.json, `NoopControlChannel`, no library
-//   service, zero usage probers. A part added to `run()` goes here too unless it is one of those.
+//   service, zero usage probers, the given harness port (`TestServerHarnesses` unless a test slots in its own), no runtime store (prefetch off — ADR-0469). A part added to `run()` goes here too
+//   unless it is one of those.
 #[cfg(feature = "test-support")]
 async fn start_test_server_inner(
     store: Arc<dyn ProfileStore>,
     keepalive: KeepaliveConfig,
+    harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
 ) -> std::io::Result<TestServerHandle> {
     let listening = Listening::bind_loopback().map_err(std::io::Error::other)?;
     let port = listening.port();
@@ -1234,7 +1417,9 @@ async fn start_test_server_inner(
         },
         // ADR-0311: real kits stay out of the WS tests — tests that need them build `LibraryService` themselves.
         None,
+        harnesses.clone(),
         control,
+        AcpPorts::storeless(control_registry.clone()),
         flush_tx.clone(),
         idle_coalescer.clone(),
         // No peer link on this server — nothing listens to the bell.
@@ -1254,6 +1439,9 @@ async fn start_test_server_inner(
         Arc::new(multiview.clone()),
         wiring.usage.clone(),
         wiring.library_commands(),
+        harnesses,
+        // ADR-0469: no runtime store — `runtime.status` answers `Unavailable("prefetch off")`, and no folder or request is made.
+        runtime_wiring::RuntimeHandle::prefetch_off().status_port(),
     )));
     // This server does not wire the MCP control plane (Noop above), so the accept loop is the only consumer of the bus; the assembly uses the same function as production.
     let (command_bus, command_sweeper) = command_delivery::CommandBus::new(
@@ -1373,7 +1561,7 @@ mod tests {
     #[test]
     fn the_ringing_store_carries_the_kept_agents_to_the_registry() {
         use engram_dashboard_agent::profile::{
-            AgentCommand, AgentProfile, KeptAgent, ProfileRegistry,
+            AgentLaunch, AgentProfile, KeptAgent, ProfileRegistry,
         };
 
         let dir = std::env::temp_dir().join(format!("engram-ring-kept-{}", uuid::Uuid::new_v4()));
@@ -1381,7 +1569,7 @@ mod tests {
         let future = uuid::Uuid::new_v4();
         let mut kid = AgentProfile::new(
             "kid".into(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "cmd.exe".into(),
                 args: vec![],
             },
@@ -1431,20 +1619,21 @@ mod tests {
     }
 
     /// All three links are in the production status sink chain — usage observations go as far as the service and the subscribed connections (not
-    /// all connections), state events as far as the fanout. Link order is tied by type in the constructors (`MessagingFlushSink::new` takes a `UsageObserveSink`).
+    /// all connections), state events as far as the fanout — a preparing launch's profile list (ADR-0475) included. Link order is tied by type in
+    /// the constructors (`MessagingFlushSink::new` takes a `UsageObserveSink`).
     #[test]
     fn the_status_chain_feeds_the_usage_service_and_the_fanout() {
         use crate::conn_port::{Frame, FrameSink};
         use engram_dashboard_agent::types::{AgentStatus, StatusSink};
         use engram_dashboard_agent::usage::{UsageObservation, UsageSource, WindowObs};
 
-        let real = engram_dashboard_agent::backend::usage_probes()[0];
-        let (probe, _gate) = usage_service::fakes::gated_probe(real, 10.0, 2_000_000_000);
+        let vendor = usage_service::fakes::vendors()[0].0;
+        let (probe, _gate) = usage_service::fakes::gated_probe(vendor, 10.0, 2_000_000_000);
         let usage = usage_service::fakes::service(vec![probe], Arc::new(OsUsageClock::new()));
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(8);
         let frames: Arc<dyn FrameSink> = Arc::new(test_doubles::FakeFrameSink::new(tx));
         usage.attach(1, agent_conn::ConnUsageOutlet::new(frames));
-        usage.replace_subscription(1, [real.key()].into());
+        usage.replace_subscription(1, [vendor].into());
         assert!(rx.try_recv().is_ok(), "the first sheet");
 
         let fanout = Arc::new(test_doubles::RecordingFanout::new());
@@ -1457,7 +1646,7 @@ mod tests {
         );
 
         chain.usage_observed(UsageObservation {
-            vendor: real.key(),
+            vendor,
             five_hour: Some(WindowObs {
                 used_pct: Some(40.0),
                 resets_at: None,
@@ -1476,6 +1665,14 @@ mod tests {
 
         chain.status_changed(uuid::Uuid::new_v4(), AgentStatus::Killed, 1);
         assert!(fanout.sole_text().contains("StatusChanged"));
+
+        chain.profiles_changed(Vec::new());
+        assert_eq!(fanout.texts().len(), 2, "{:?}", fanout.texts());
+        assert!(
+            fanout.texts()[1].contains("ProfileListUpdated"),
+            "{:?}",
+            fanout.texts()
+        );
     }
 
     #[test]
@@ -1649,6 +1846,107 @@ mod tests {
         }
     }
 
+    /// ★The runtime store's pushes go out through the wiring's own registry★ (ADR-0469): `run` starts the store over the
+    /// registry the connections register in, and `start_runtime` plugs the store's `on_change` into that fanout. Started
+    /// over another fanout no viewer would hear a runtime change, and nothing at runtime would say so; only the source shows
+    /// which fanout `run` passes (the port itself is measured in `tests/runtime_status.rs`).
+    #[test]
+    fn run_plugs_the_runtime_stores_pushes_into_the_wirings_registry() {
+        let run = body_of("pub async fn run(");
+        let start = run
+            .find("runtime_wiring::start_runtime(")
+            .expect("`run` starts the runtime store");
+        let call = &run[start..start + run[start..].find(");").expect("the call ends")];
+        let call: String = call.split_whitespace().collect();
+        assert!(
+            call.trim_end_matches(',')
+                .ends_with(",Arc::new(wiring.registry.clone())"),
+            "the store is started over another fanout: {call}"
+        );
+        // A CRLF checkout (core.autocrlf) ends the lines with \r\n.
+        let wiring_source = include_str!("runtime_wiring.rs").replace("\r\n", "\n");
+        let start_runtime = &wiring_source[wiring_source
+            .find("pub fn start_runtime(")
+            .expect("start_runtime")..];
+        let start_runtime = &start_runtime[..start_runtime.find("\n}\n").expect("its end")];
+        let connections = start_runtime
+            .find("let connections = crate::connection_core::runtime_changed_port(fanout);")
+            .expect("start_runtime makes the push to the fanout it is given");
+        let plugged = start_runtime
+            .find("store.on_change(move |snapshot| {\n                connections(snapshot);")
+            .expect("the store's one listener calls that push first");
+        assert!(
+            connections < plugged,
+            "the push is made before it is plugged"
+        );
+    }
+
+    /// ★The production assembly gives the manager both ACP ports★ (ADR-0475): `run` makes the runtime port, hands it to the
+    /// wiring with the control registry as the attach watch, and starts the store over that same port; the assembly plugs both
+    /// into the manager. The end-to-end chat test (`tests/acp_plugin_chat.rs`) builds its manager by hand, so only the source
+    /// shows the production plug (each port itself is measured in `tests/runtime_status.rs` and `control::registry`).
+    #[test]
+    fn run_gives_the_manager_the_runtime_port_and_the_control_registry_as_its_attach_watch() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let run = squash(body_of("pub async fn run("));
+        let at = |needle: &str| {
+            run.find(needle)
+                .unwrap_or_else(|| panic!("`run` has `{needle}`"))
+        };
+        let made = at("letruntime_port=runtime_wiring::DaemonRuntime::new();");
+        let wiring = at("letwiring=build_daemon_wiring(");
+        let ports = at("AcpPorts{runtime:runtime_port.clone(),attach:control_registry.clone(),},");
+        let started = at("letruntime=runtime_wiring::start_runtime(");
+        assert!(
+            made < wiring && wiring < ports && ports < started,
+            "the port is made, then handed to the wiring with the control registry, then the store starts"
+        );
+        let start_call = &run[started..started + run[started..].find(");").expect("the call ends")];
+        assert!(
+            start_call.contains(",&runtime_port,"),
+            "the store starts over another port: {start_call}"
+        );
+        let boot = squash(body_of("fn build_daemon_wiring("));
+        let assembly_call = &boot[boot
+            .find("build_daemon_wiring_with_store(")
+            .expect("the boot path calls the assembly")..];
+        assert!(
+            assembly_call[..assembly_call.find(");").expect("the call ends")].contains(",acp,"),
+            "the boot path drops the ACP ports"
+        );
+        assert!(
+            squash(body_of("fn build_daemon_wiring_with_store("))
+                .contains(".with_runtime(acp.runtime).with_attach_watch(acp.attach);"),
+            "the assembly does not plug both ports into the manager"
+        );
+        // ADR-0475: without the preparing thread a chat launch whose adapter is still installing fails at once.
+        assert!(
+            squash(body_of("fn build_daemon_wiring_with_store("))
+                .contains("manager.start_preparing();"),
+            "the assembly does not start the preparing thread"
+        );
+    }
+
+    /// ★The runtime store is told to stop before the agents are cleaned up and awaited after★ (ADR-0469): a stalled
+    /// download then winds down during agent cleanup instead of adding its wait after it. Only the source shows the order.
+    #[test]
+    fn run_cancels_the_runtime_store_before_agent_cleanup_and_awaits_it_after() {
+        let run = body_of("pub async fn run(");
+        let at = |needle: &str| {
+            run.find(needle)
+                .unwrap_or_else(|| panic!("`run` has `{needle}`"))
+        };
+        let cancel = at("runtime.cancel();");
+        let cleanup = at("mgr.shutdown_all()");
+        let stop = at("runtime.stop().await;");
+        assert!(
+            at("// 12) graceful shutdown.") < cancel,
+            "cancelled in the shutdown step"
+        );
+        assert!(cancel < cleanup, "cancelled before agent cleanup");
+        assert!(cleanup < stop, "awaited after agent cleanup");
+    }
+
     /// ★The library port of the production wiring is the kept service★: a mount added through the port is a mount the
     /// service the manager launches through reports. Only mounts are judged for overlap, so a folder inside the data
     /// folder is a mount like any other (ADR-0400 decision 10).
@@ -1686,6 +1984,113 @@ mod tests {
         assert_eq!(answer.root_generation + 1, kept.root_generation);
     }
 
+    /// The native harnesses behind a port that answers `Loading` until `loaded` is set — the daemon's registry while its
+    /// plugin modules load, waiting as it waits: up to the shorter of `LOADING_WAIT` and the caller's deadline.
+    struct LoadingUntil {
+        loaded: std::sync::atomic::AtomicBool,
+    }
+
+    impl HarnessLookup for LoadingUntil {
+        fn get(
+            &self,
+            id: &str,
+            ctx: &engram_dashboard_agent::backend::CallCtx,
+        ) -> Result<
+            engram_dashboard_agent::harness_lookup::HarnessHandle,
+            engram_dashboard_agent::harness_lookup::HarnessUnavailable,
+        > {
+            if self.loaded.load(std::sync::atomic::Ordering::SeqCst) {
+                return engram_dashboard_agent::backend::stand_in::StandInHarnesses.get(id, ctx);
+            }
+            let until = (std::time::Instant::now()
+                + engram_dashboard_agent::harness_lookup::LOADING_WAIT)
+                .min(ctx.deadline());
+            std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()));
+            Err(engram_dashboard_agent::harness_lookup::HarnessUnavailable::Loading)
+        }
+        fn known(
+            &self,
+            id: &str,
+        ) -> Result<(), engram_dashboard_agent::harness_lookup::HarnessUnavailable> {
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.known(id)
+        }
+        fn list(&self) -> Vec<engram_dashboard_agent::harness_lookup::HarnessListing> {
+            engram_dashboard_agent::backend::stand_in::StandInHarnesses.list()
+        }
+    }
+
+    /// ★The production wiring around the plugin load★: the library is made while the harnesses load — without waiting for
+    /// them (the wiring runs before `daemon.json` is published); a claude launch with the built-in default preset is
+    /// refused while they load; once the load is over [`after_plugin_load`] tells the views once and the same launch
+    /// passes. Without a library the views are still told. (That the kept built-in verdict is replaced only by a real
+    /// answer: asset-library `builtin` tests; that a loading verdict never refuses after the load: `launch` tests.)
+    // ADR-0441
+    #[test]
+    fn after_the_plugin_load_the_library_asks_again_what_it_was_answered_while_loading() {
+        use engram_dashboard_agent::backend::CallCtx;
+        use engram_dashboard_agent::launch::LaunchKitSource;
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
+
+        let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
+        let layout = DataLayout::new(&temp);
+        let work = temp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let port = Arc::new(LoadingUntil {
+            loaded: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (flush_tx, _flush_rx) = tokio::sync::mpsc::unbounded_channel();
+        let started = std::time::Instant::now();
+        let (wiring, _logged) = log_capture::capture_loud(|| {
+            build_daemon_wiring(
+                &layout,
+                port.clone(),
+                Arc::new(engram_dashboard_agent::types::NoopControlChannel),
+                AcpPorts::storeless(Arc::new(control::registry::ControlRegistry::new())),
+                flush_tx,
+                Arc::new(messaging_host::IdleCoalescer::new()),
+                link::peer::directory::DirectoryBell::new(),
+            )
+        });
+        let wired_in = started.elapsed();
+        let library = wiring
+            .library
+            .clone()
+            .expect("production plugs the library");
+        let profile = AgentProfile::new(
+            "wired".into(),
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
+            work.clone(),
+            Vec::new(),
+            false,
+        );
+        let check = |ctx: CallCtx| library.check_in(&library.begin_launch(), &profile, &ctx);
+        let loading = check(CallCtx::until(
+            std::time::Instant::now() + std::time::Duration::from_millis(100),
+        ));
+        port.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        after_plugin_load(Some(&library), &|| {
+            told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let after = check(CallCtx::capped());
+        after_plugin_load(None, &|| {
+            told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        wiring.manager.shutdown_all();
+        let _ = std::fs::remove_dir_all(&temp);
+
+        assert!(
+            wired_in < engram_dashboard_agent::harness_lookup::LOADING_WAIT / 2,
+            "the wiring waited for the loading harness: {wired_in:?}"
+        );
+        assert!(
+            loading.is_err(),
+            "a launch while the harness loads is refused: {loading:?}"
+        );
+        assert!(after.is_ok(), "{after:?}");
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     /// The debug launch-block hook is gone with the real kits (its env vars included).
     #[test]
     fn the_debug_launch_block_hook_is_gone() {
@@ -1703,8 +2108,9 @@ mod tests {
     /// folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
+        use engram_dashboard_agent::backend::CallCtx;
         use engram_dashboard_agent::launch::LaunchKitSource;
-        use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile};
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 
         let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
         let layout = DataLayout::new(&temp);
@@ -1714,7 +2120,7 @@ mod tests {
         let work = temp.join("work");
         std::fs::create_dir_all(&work).unwrap();
 
-        let wiring = production_wiring(&layout);
+        let wiring = production_wiring_with_builtin(&layout);
         let leftover_gone = !leftover.exists();
         let library = wiring
             .library
@@ -1756,17 +2162,14 @@ mod tests {
 
         let profile = AgentProfile::new(
             "wired".into(),
-            AgentCommand::Claude {
-                extra_args: Vec::new(),
-                output_format: AgentOutputFormat::StreamJson,
-            },
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
             work.clone(),
             Vec::new(),
             false,
         );
         let scope = library.begin_launch();
         let plan = library
-            .check_in(&scope, &profile)
+            .check_in(&scope, &profile, &CallCtx::capped())
             .expect("the built-in default preset passes");
         let kit = library
             .prepare_in(&scope, plan, profile.id, 1)
@@ -1903,7 +2306,7 @@ mod tests {
     /// wiring's roster unmoved. A Default-slot detach needs no library root.
     #[test]
     fn the_production_wiring_plugs_the_manager_as_the_profile_edit_port() {
-        use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, AgentProfile};
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 
         let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
         let layout = DataLayout::new(&temp);
@@ -1919,10 +2322,7 @@ mod tests {
             .manager
             .try_create_agent(AgentProfile::new(
                 "port".into(),
-                AgentCommand::Claude {
-                    extra_args: Vec::new(),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, Vec::new()),
                 work,
                 Vec::new(),
                 false,
@@ -1966,11 +2366,58 @@ mod tests {
     /// The production assembly over `layout`. ★Built inside a log capture★ — a boot log callsite is then hit only inside
     /// one ([`log_capture`] "Observation conditions" ①).
     fn production_wiring(layout: &DataLayout) -> DaemonWiring {
+        production_wiring_over(
+            layout,
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+        )
+    }
+
+    /// [`production_wiring`] over the harness port `run()` builds: the daemon's registry of the repo's built-in plugin
+    ///   (`plugins\`), its module loaded — the built-in ids' settings views, which a real launch plan needs, are the
+    ///   plugin's since S52.3b chunk 7c. Needs `node scripts/build-plugins.mjs`; the wasm cache lives under the temp
+    ///   folder across runs, so a debug build compiles the module cold once.
+    fn production_wiring_with_builtin(layout: &DataLayout) -> DaemonWiring {
+        use engram_dashboard_plugin_host::{
+            HarnessRegistry, HostEngine, PluginFolders, PluginState, Trust,
+        };
+        let registry = Arc::new(HarnessRegistry::scan_reserving(
+            &PluginFolders {
+                install: Some(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
+                ),
+                data: layout.plugins_dir(),
+                data_root: layout.root().to_path_buf(),
+            },
+            &harnesses::RESERVED_IDS,
+            Trust::BuiltinOnly,
+        ));
+        registry.set_live_bearers(Arc::new(harnesses::DaemonBearers::new(
+            Arc::new(control::registry::ControlRegistry::new()),
+            String::new(),
+        )));
+        let cache = std::env::temp_dir().join("engram-daemon-wiring-wasm-cache");
+        registry.load_modules(&HostEngine::new(Some(&cache)).expect("the wasm engine"));
+        for id in ["claude", "codex"] {
+            assert_eq!(
+                registry.get(id).map(|h| h.state()),
+                Some(PluginState::Ready),
+                "the built-in {id} harness — run: node scripts/build-plugins.mjs"
+            );
+        }
+        production_wiring_over(layout, Arc::new(harnesses::DaemonHarnesses(registry)))
+    }
+
+    fn production_wiring_over(
+        layout: &DataLayout,
+        harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
+    ) -> DaemonWiring {
         let (flush_tx, _flush_rx) = tokio::sync::mpsc::unbounded_channel();
         let (wiring, _logged) = log_capture::capture_loud(|| {
             build_daemon_wiring(
                 layout,
+                harnesses,
                 Arc::new(engram_dashboard_agent::types::NoopControlChannel),
+                AcpPorts::storeless(Arc::new(control::registry::ControlRegistry::new())),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
                 link::peer::directory::DirectoryBell::new(),
@@ -1980,7 +2427,8 @@ mod tests {
     }
 
     /// ★The production manager launches through the very library service the wiring keeps★ (the Noop kits, or a
-    /// second service, would pass every other non-ignored test): a claude agent with a library preset whose mount is
+    /// second service, would pass every other non-ignored test): a claude terminal agent (chat would first need the ACP
+    /// adapter runtime, which this wiring does not prefetch) with a library preset whose mount is
     /// not registered (a corrupt `library.json` leaves the mounts unknown) is not refused by the library — the preset
     /// is skipped (ADR-0387 · ADR-0400 decision 19) and the launch gets as far as the spawn, which fails on the working
     /// folder; once the kept service registers the mounts `team` and then `library` (`addMount`), a preset in
@@ -1991,7 +2439,7 @@ mod tests {
         use engram_dashboard_agent::launch::BlockReason;
         use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
         use engram_dashboard_agent::profile::{
-            AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset,
+            AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset,
         };
 
         let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
@@ -2008,14 +2456,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(team_root.join("bad.yaml"), "kind: preset\nversion: [\n").unwrap();
-        let wiring = production_wiring(&layout);
+        let wiring = production_wiring_with_builtin(&layout);
         let profile = || {
             let mut profile = AgentProfile::new(
                 "wired-preset".into(),
-                AgentCommand::Claude {
-                    extra_args: Vec::new(),
-                    output_format: AgentOutputFormat::StreamJson,
-                },
+                AgentLaunch::harness("claude", AgentOutputFormat::Terminal, Vec::new()),
                 temp.join("no-such-folder"),
                 Vec::new(),
                 false,

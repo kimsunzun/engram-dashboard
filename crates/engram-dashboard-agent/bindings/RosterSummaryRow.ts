@@ -6,9 +6,9 @@ import type { ProblemRow } from "./ProblemRow";
 /**
  * One agent of `agent.rosterSummary`.
  */
-export type RosterSummaryRow = { agent_id: string, name: string, backend: string, mode: AgentOutputFormat, 
+export type RosterSummaryRow = { agent_id: string, name: string, harness: string, mode: AgentOutputFormat, 
 /**
- * `false` = its backend takes no preset: `reasons`, `skipped` and `omissions` empty.
+ * `false` = its harness takes no preset: `reasons`, `skipped` and `omissions` empty.
  */
 takes_presets: boolean, 
 /**
@@ -24,7 +24,7 @@ reasons: Array<ProblemRow>,
  */
 skipped: Array<ProblemRow>, 
 /**
- * What this agent's backend and mode leave out of its presets (a launch carries it as a notice).
+ * What this agent's harness and mode leave out of its presets (a launch carries it as a notice).
  */
 omissions: Array<LaunchNoticeRow>, 
 /**

@@ -584,15 +584,18 @@ async fn command_round_trips_and_their_failures_read_as_the_shell_texts() {
 async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_structure() {
     use crate::commands::layout::{DaemonSpawner, OwnedSpawner};
     use crate::daemon_client::test_support::wire_agent;
-    use crate::layout::{AgentSpawner, SpawnRefusal, SpawnedAgent};
-    use engram_dashboard_protocol::{AgentBackendKind, SpawnDelivery};
+    use crate::layout::{AgentSpawner, SpawnChoice, SpawnRefusal, SpawnedAgent};
+    use engram_dashboard_protocol::SpawnDelivery;
 
     let h = Harness::new(live());
     let endpoint = h.connected().await;
     let spawn = |bus: bool| {
         let client = h.client.clone();
         tokio::spawn(async move {
-            let backend = Some(AgentBackendKind::Claude);
+            let backend = Some(SpawnChoice {
+                harness: "claude".into(),
+                mode: None,
+            });
             if bus {
                 OwnedSpawner { client }
                     .spawn_by_cwd("C:/work".into(), backend)
@@ -639,6 +642,7 @@ async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_struc
             notices: vec![row],
             notice_token: None,
             notices_changed: true,
+            runtime: None,
         })
     );
 
@@ -663,6 +667,7 @@ async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_struc
             notices: Vec::new(),
             notice_token: Some("t-1".into()),
             notices_changed: true,
+            runtime: None,
         })
     );
 
@@ -685,6 +690,35 @@ async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_struc
             created_agent_id: Some(agent),
             live_agent_id: None,
             notices: Vec::new(),
+        })
+    );
+
+    // ADR-0475: a preparing agent's adapter rides the answer.
+    let runtime = engram_dashboard_protocol::RuntimeRef {
+        plugin: "builtin-agent-harnesses".into(),
+        adapter: "claude-acp".into(),
+    };
+    let mut preparing = wire_agent(agent, "a");
+    preparing.status = engram_dashboard_protocol::AgentStatus::Preparing {
+        runtime: runtime.clone(),
+    };
+    let task = spawn(true);
+    let (rid, _) = sent(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Spawned {
+        request_id: rid,
+        agent: preparing,
+        notices: None,
+        notice_token: None,
+        notices_changed: false,
+    }));
+    assert_eq!(
+        joined("spawned preparing", task).await,
+        Ok(SpawnedAgent {
+            id: agent.to_string(),
+            notices: Vec::new(),
+            notice_token: None,
+            notices_changed: false,
+            runtime: Some(runtime),
         })
     );
 }
@@ -2322,6 +2356,8 @@ impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
     fn restore_result(&self, _: &engram_dashboard_protocol::RestoreReport) {}
     fn profile_list_updated(&self, _: &[engram_dashboard_protocol::AgentProfile]) {}
     fn library_changed(&self) {}
+    fn harnesses_changed(&self, _: u64) {}
+    fn runtime_changed(&self, _: &engram_dashboard_protocol::RuntimeSnapshot, _: u64) {}
     fn usage_limits_updated(
         &self,
         _: &engram_dashboard_protocol::UsageLimitSnapshot,
@@ -5891,7 +5927,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
             "forward SpawnByCwd",
             forward(AgentCommand::SpawnByCwd {
                 cwd: "C:/work".into(),
-                backend: None,
+                launch: None,
                 request_id: RequestId::new(),
                 delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
             }),
@@ -6034,9 +6070,11 @@ async fn the_library_file_write_envelopes_wait_the_launch_deadline_and_a_library
         reply: serde_json::value::RawValue::from_string(reply.to_string()).unwrap(),
     };
     endpoint.push(text(&answer));
+    let mut expected = serde_json::to_value(&answer).unwrap();
+    expected["CommandReply"]["socket_epoch"] = usage_socket(&h.client).into();
     assert_eq!(
         joined("the slow move", slow).await,
-        Ok(Some(serde_json::to_value(&answer).unwrap())),
+        Ok(Some(expected)),
         "a reply past 30 s is the answer"
     );
 
@@ -6633,4 +6671,80 @@ async fn two_asks_in_flight_keep_their_numbers_when_answered_in_reverse_order() 
         .filter(|line| line.starts_with("ask:"))
         .collect();
     assert_eq!(asks, ["ask:1:true", "ask:2:false"]);
+}
+
+/// ADR-0475: the runtime push reaches every window as `runtime-changed`, stamped with the marker of the socket it came on — the
+/// usage pull's marker for that socket.
+#[tokio::test]
+async fn a_runtime_push_reaches_the_windows_with_its_socket_marker() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_ne!(socket, 0);
+
+    endpoint.push(text(&AgentEvent::RuntimeChanged {
+        snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+            revision: 5,
+            node: engram_dashboard_protocol::RuntimeEntry {
+                state: engram_dashboard_protocol::RuntimeState::Ready,
+                reason: None,
+                url: None,
+                path: Some("node".into()),
+                bytes: None,
+                total: None,
+            },
+            adapters: vec![],
+        },
+    }));
+    wait_for("the runtime notice", || h.events.seen().len() >= 2).await;
+    assert_eq!(
+        h.events.seen(),
+        [
+            "status:connected:none".to_owned(),
+            format!("runtime_changed:5:{socket}"),
+        ]
+    );
+}
+
+/// ADR-0475: a webview bus reply carries the marker of the socket it came on next to `reply` (`socket_epoch`) — the usage pull's
+/// marker for that socket, so a `runtime.status` answer and the runtime push share one revision floor.
+#[tokio::test]
+async fn a_forwarded_bus_reply_carries_its_socket_marker() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_ne!(socket, 0);
+
+    let (request_id, request) = command_request("runtime.status");
+    let AgentEvent::CommandRequest { envelope } = request else {
+        unreachable!()
+    };
+    let client = h.client.clone();
+    let cmd = serde_json::to_value(AgentCommand::Command { envelope }).unwrap();
+    let forward =
+        tokio::spawn(
+            async move { crate::commands::agent::forward_to_daemon(&client, cmd, None).await },
+        );
+    assert!(matches!(
+        h.command(&endpoint).await,
+        AgentCommand::Command { .. }
+    ));
+    let reply = serde_json::value::to_raw_value(&BusReply::ok(
+        request_id,
+        serde_json::json!({ "revision": 3 }),
+    ))
+    .unwrap();
+    endpoint.push(text(&AgentEvent::CommandReply { reply }));
+
+    let value = joined("the forward", forward)
+        .await
+        .expect("the reply")
+        .expect("a reply to raise");
+    let reply = &value["CommandReply"];
+    assert_eq!(reply["socket_epoch"], socket, "{value}");
+    assert_eq!(reply["reply"]["outcome"]["Ok"]["revision"], 3, "{value}");
 }

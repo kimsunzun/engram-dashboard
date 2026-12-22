@@ -1222,8 +1222,9 @@ fn advance_lane(
 /// while it keeps emptying `lane_rx`. Breaking that brings head-of-line blocking straight back.
 /// Appear is not folded: queueing is lossless (a flush drains the recipient's parked mail whole), while dropping it would strand that id's
 /// mail until the TTL. Coalescing is for the notifying-side Idle only (`IdleCoalescer`).
-/// spawn_blocking isolation (executor starvation): the `inject` inside `flush_for` is transport.send_input = a synchronous blocking
-/// write_all+flush to the child stdin pipe (`PtyTransport`/`StdioTransport::send_input`). Called directly in an async task it occupies a
+/// spawn_blocking isolation (executor starvation): the `inject` inside `flush_for` is `AgentManager::submit_stdin_observed` = a
+/// synchronous call that can block (on a PTY it waits for the write to land, up to the session's flush
+/// budget). Called directly in an async task it occupies a
 /// runtime worker; on a current-thread/single-worker runtime that starves other tasks (`shutdown_all`, the 5s join belt). So each flush runs on
 /// `spawn_blocking`: the write occupies the blocking pool, the dispatcher stays at the select's `.await` so abort acts at once, and the belt
 /// and shutdown task keep being polled. This fixes only executor starvation — the dependence on shutdown order remains (`FlushWorkerHandles::shutdown`).
@@ -1286,6 +1287,11 @@ impl StatusSink for MessagingFlushSink {
 
     fn restore_result(&self, report: CoreRestoreReport) {
         self.inner.restore_result(report);
+    }
+
+    // ADR-0475: a preparing launch's failure record — passed through, not a flush trigger (decorator contract).
+    fn profiles_changed(&self, profiles: Vec<engram_dashboard_agent::profile::AgentProfile>) {
+        self.inner.profiles_changed(profiles);
     }
 
     // Usage is only passed through, not a flush trigger — it must not be omitted (decorator contract of `turn_ended`).
@@ -1458,7 +1464,7 @@ mod tests {
         use engram_dashboard_agent::persistence::FileProfileStore;
         #[cfg(windows)]
         use engram_dashboard_agent::profile::SpawnMode;
-        use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry};
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry};
         use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
         use engram_dashboard_agent::types::{AgentInfo, AgentStatus, StatusSink};
         #[cfg(windows)]
@@ -1498,7 +1504,7 @@ mod tests {
         fn profile(base: &str, canonical: &str) -> AgentProfile {
             let mut p = AgentProfile::new(
                 base.to_string(),
-                AgentCommand::Shell {
+                AgentLaunch::Program {
                     program: engram_dashboard_platform::shell::default_shell().to_string(),
                     args: vec![],
                 },

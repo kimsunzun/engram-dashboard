@@ -8,12 +8,16 @@ import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
+  HarnessListArgs,
+  HarnessListOk,
   LaunchNoticeRow,
   ProblemRow,
   LibraryReferenceGraphArgs,
   LibraryReferenceGraphOk,
   LibraryRefreshArgs,
   LibraryRefreshOk,
+  RuntimeStatusArgs,
+  RuntimeStatusOk,
   LibraryAddMountArgs,
   LibraryAddMountOk,
   LibraryCopyArgs,
@@ -60,8 +64,8 @@ import type {
   LibraryStatusOk,
   PresetAddArgs,
   PresetAddOk,
-  PresetBackendTagsArgs,
-  PresetBackendTagsOk,
+  PresetHarnessTagsArgs,
+  PresetHarnessTagsOk,
   PresetCheckArgs,
   PresetCheckOk,
   PresetGetArgs,
@@ -74,8 +78,8 @@ import type {
   PresetReorderOk,
   PresetSaveArgs,
   PresetSaveOk,
-  PresetSetBackendArgs,
-  PresetSetBackendOk,
+  PresetSetHarnessArgs,
+  PresetSetHarnessOk,
   AgentAttachPresetArgs,
   AgentAttachPresetOk,
   AgentDetachPresetArgs,
@@ -106,6 +110,7 @@ import type {
   AgentStatus,
   AgentOutputFormat,
   RestoreReport,
+  RuntimeSnapshot,
 } from './types'
 
 /**
@@ -179,14 +184,14 @@ export interface BusCommands {
   'library.status': { args: LibraryStatusArgs; ok: LibraryStatusOk }
   // The preset editor's commands.
   'preset.add': { args: PresetAddArgs; ok: PresetAddOk }
-  'preset.backendTags': { args: PresetBackendTagsArgs; ok: PresetBackendTagsOk }
+  'preset.harnessTags': { args: PresetHarnessTagsArgs; ok: PresetHarnessTagsOk }
   'preset.check': { args: PresetCheckArgs; ok: PresetCheckOk }
   'preset.get': { args: PresetGetArgs; ok: PresetGetOk }
   'preset.previewFolder': { args: PresetPreviewFolderArgs; ok: PresetPreviewFolderOk }
   'preset.remove': { args: PresetRemoveArgs; ok: PresetRemoveOk }
   'preset.reorder': { args: PresetReorderArgs; ok: PresetReorderOk }
   'preset.save': { args: PresetSaveArgs; ok: PresetSaveOk }
-  'preset.setBackend': { args: PresetSetBackendArgs; ok: PresetSetBackendOk }
+  'preset.setHarness': { args: PresetSetHarnessArgs; ok: PresetSetHarnessOk }
   // ADR-0348 · ADR-0490: the agent preset commands.
   'agent.attachPreset': { args: AgentAttachPresetArgs; ok: AgentAttachPresetOk }
   'agent.detachPreset': { args: AgentDetachPresetArgs; ok: AgentDetachPresetOk }
@@ -202,6 +207,20 @@ export interface BusCommands {
   'agent.setWorkspace': { args: AgentSetWorkspaceArgs; ok: AgentSetWorkspaceOk }
   // ADR-0491: `agent.spawn` is not here — its bus answer records the launch notices as shown, and the shell link gives its
   //   envelope only the shared wait (`reply_deadline_of`).
+  // ADR-0441: the harness rows (`store/harnessStore.ts`).
+  'harness.list': { args: HarnessListArgs; ok: HarnessListOk }
+  // ADR-0469: the runtime store's progress — read through [`AgentClient.runtimeStatus`], which keeps the reply's socket marker.
+  'runtime.status': { args: RuntimeStatusArgs; ok: RuntimeStatusOk }
+}
+
+/**
+ * One reading of the runtime store — a `runtime.status` answer or a `RuntimeChanged` push — with `socketEpoch`, the shell's marker of the daemon socket it came on (ADR-0475;
+ * the same marker as [`UsageSnapshotPull.socketEpoch`], ADR-0195 — it never rewinds within the shell process, so a larger one is a later socket).
+ * The store's `revision` restarts at 0 when the daemon restarts, so revisions compare only within one socket. `0` = marker unknown (a carrier without a shell sends none).
+ */
+export interface RuntimeReading {
+  snapshot: RuntimeSnapshot
+  socketEpoch: number
 }
 
 /**
@@ -532,6 +551,12 @@ export interface AgentClient {
    */
   onLibraryChanged(cb: () => void): () => void
   /**
+   * An agent harness changed state (the daemon's `HarnessesChanged`) — `revision` only; a view showing harnesses asks `harness.list` again. A connection the daemon skipped while its queue was full gets none.
+   */
+  onHarnessesChanged(cb: (revision: number) => void): () => void
+  /** The runtime store changed (the daemon's `RuntimeChanged`, relayed by the shell to every window) — the whole snapshot with the shell's socket marker ([`RuntimeReading`]). */
+  onRuntimeChanged(cb: (reading: RuntimeReading) => void): () => void
+  /**
    * Peer-state broadcast (ADR-0394) — the daemon sends it while the app's UI is built (ADR-0468), on every change; the copies of one
    * connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.
    */
@@ -573,10 +598,11 @@ export interface AgentClient {
 
   // ── commands ──────────────────────────────────────────────────────────────────
   /**
-   * ad-hoc spawn — only cwd and backend, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `backend` is **required** — without it the daemon refuses (no default).
+   * ad-hoc spawn — only cwd and harness, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `harness` is **required**
+   * (ADR-0448 — no creation door picks one); `mode` omitted = the harness's default.
    * resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons or a created-asleep agent rejects with [`LaunchRefusedError`].
    */
-  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<SpawnAnswer>
+  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<SpawnAnswer>
   killAgent(agentId: string): Promise<void>
   interruptAgent(agentId: string): Promise<void>
   writeStdin(agentId: string, data: Uint8Array): Promise<void>
@@ -597,31 +623,23 @@ export interface AgentClient {
    * The daemon finds the command's owner by name — a command another client owns is delivered there.
    */
   busCommand<N extends keyof BusCommands>(name: N, args: BusCommands[N]['args']): Promise<BusCommands[N]['ok']>
+  /** Asks the bus `runtime.status` and answers it in the push's shape with the socket marker the shell put on the reply ([`RuntimeReading`]). Rejects like [`busCommand`]. */
+  runtimeStatus(): Promise<RuntimeReading>
 
   // ── profile CRUD ────────────────────────────────────────────────────────────
   listProfiles(): Promise<AgentProfile[]>
   /**
-   * claude profile creation. outputFormat picks the render mode (ADR-0044): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Default 'Terminal' (wire is `#[serde(default)]`).
-   * The §5 control surface (cdp/console) spawns json agents with this argument.
+   * Registers a profile that launches agent harness `harness` (any id — the daemon refuses one it does not accept) and does not spawn it.
+   * `mode` picks the render mode, fixed at creation (ADR-0044 · ADR-0078): 'Terminal'=PTY (xterm), 'StreamJson'=headless NDJSON (RichSlot). Omitted = `'Terminal'` (the daemon's default for `CreateProfile` — unlike `spawnAgent`, whose omitted mode is the harness's default).
    */
-  createClaudeProfile(
+  createHarnessProfile(
     name: string,
     cwd: string,
+    harness: string,
     extraArgs: string[],
     env: [string, string][],
     autoRestore: boolean,
-    outputFormat?: AgentOutputFormat,
-  ): Promise<AgentProfile>
-  /**
-   * codex profile creation — like `createClaudeProfile`, only registers, does not spawn. outputFormat: 'Terminal'=interactive TUI, 'StreamJson'=resident JSON server (codex app-server). Default 'Terminal'.
-   */
-  createCodexProfile(
-    name: string,
-    cwd: string,
-    extraArgs: string[],
-    env: [string, string][],
-    autoRestore: boolean,
-    outputFormat?: AgentOutputFormat,
+    mode?: AgentOutputFormat,
   ): Promise<AgentProfile>
   deleteProfile(agentId: string): Promise<void>
   /** Activates a reserved agent. resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons rejects with [`LaunchRefusedError`]. */

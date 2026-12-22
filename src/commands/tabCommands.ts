@@ -16,7 +16,7 @@ import type {
 import { closeAsking, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
-import { matchDeclaredSpelling } from './enumArg'
+import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
 import { CommandFailure, register } from './registry'
 import { shownSettingsTab } from '../slots/settings/settingsTabs'
 import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, tabSlotIds, useViewStore } from '../store/viewStore'
@@ -426,12 +426,16 @@ register({
     if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('[agent.spawnInto] cwd required')
     const tab = optionalUuidArg(args?.tab, 'tab')
     const slot = optionalUuidArg(args?.slot, 'slot')
-    const backend = typeof args?.backend === 'string' ? args.backend : null
+    // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is passed on as given — the daemon is the
+    //   one place that refuses a missing or unknown id; the mode folds to its declared spelling here (the shell reads it as an enum).
+    const harness = typeof args?.harness === 'string' ? args.harness : null
+    const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
     return invoke<SpawnIntoAnswer>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),
       tab,
       slot,
-      backend,
+      harness,
+      mode,
       cwd,
     }).then(
       (answer) => {

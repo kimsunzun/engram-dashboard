@@ -145,6 +145,21 @@ impl DaemonEvents for RecordingEvents {
         self.record("library_changed".to_string());
     }
 
+    fn harnesses_changed(&self, revision: u64) {
+        self.record(format!("harnesses_changed:{revision}"));
+    }
+
+    fn runtime_changed(
+        &self,
+        snapshot: &engram_dashboard_protocol::RuntimeSnapshot,
+        socket_epoch: u64,
+    ) {
+        self.record(format!(
+            "runtime_changed:{}:{socket_epoch}",
+            snapshot.revision
+        ));
+    }
+
     fn usage_limits_updated(
         &self,
         snapshot: &UsageLimitSnapshot,
@@ -346,7 +361,7 @@ impl AgentSpawner for NoSpawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         _cwd: String,
-        _backend: Option<AgentBackendKind>,
+        _choice: Option<crate::layout::SpawnChoice>,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>>
     {
         Box::pin(async { Err("this test does not spawn".to_string().into()) })

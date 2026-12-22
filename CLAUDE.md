@@ -65,7 +65,7 @@ Three processes — app (shell + frontend) · daemon · agent. The daemon owns t
 - **Frontend** (`src/`, React) — Renders only. Agent · daemon communication goes through the shell via the single `agentClient` (Tauri invoke · event · Channel). For state the shell owns (layout · windows · settings), the frontend calls shell commands directly. Control surface = the `window.__engramCmd` registry.
 - **Shell** (`src-tauri`) — The daemon's resident client. Windows · tray · layout authority · screen-state persistence · finding/launching/stopping the daemon. Talks to the daemon over one WS connection and relays output per window. Does not own agents and does not depend on the agent crate. One window (main); pop-outs are created at runtime.
 - **daemon** — Owns `AgentManager`. Accepts the shell over WS and runs command-bus delivery · mail host · control plane (one HTTP server with MCP `/mcp` + CLI `/control/*`, identity = Bearer token). Connects to daemons on other PCs through a peer link (`link/peer/`, transport `iroh`).
-- **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · stdio) · backend (claude · codex · gemini · shell).
+- **agent** — Agent runtime (no Tauri). Session · pump · transport (PTY · piped spawn for ACP adapters) · backend (the native Program (shell) + plugin harnesses (claude · codex) that run over ACP).
 - **cli** — `engram.exe`. A spawned agent attaches to the daemon's control routes over HTTP (auth + delivery only).
 - **protocol** — Shell ↔ daemon wire contract + codec + ts-rs bindings (zero workspace dependencies).
 - **command** — Command-bus tooling (zero commands — commands are declared next to their producer).

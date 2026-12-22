@@ -194,6 +194,8 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::InputLeaseChanged { .. }
         | AgentEvent::ProfileListUpdated { .. }
         | AgentEvent::LibraryChanged { .. }
+        | AgentEvent::HarnessesChanged { .. }
+        | AgentEvent::RuntimeChanged { .. }
         | AgentEvent::UsageLimitsUpdated { .. }
         // ADR-0394: a broadcast to subscribed connections.
         | AgentEvent::PeerStateUpdated { .. }
@@ -470,6 +472,29 @@ mod tests {
             event_reply_request_id(&AgentEvent::LibraryChanged {}),
             None,
             "LibraryChanged is a broadcast — bypasses matching"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::HarnessesChanged { revision: 1 }),
+            None,
+            "HarnessesChanged is a broadcast — bypasses matching"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::RuntimeChanged {
+                snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+                    revision: 1,
+                    node: engram_dashboard_protocol::RuntimeEntry {
+                        state: engram_dashboard_protocol::RuntimeState::Queued,
+                        reason: None,
+                        url: None,
+                        path: None,
+                        bytes: None,
+                        total: None,
+                    },
+                    adapters: vec![],
+                },
+            }),
+            None,
+            "RuntimeChanged is a broadcast — bypasses matching"
         );
         // The ADR-0155 pair (ListCommands↔CommandList) is pinned by `list_commands_reply_request_id_pairing` below; SubscribeAck is agent_id based (no request_id).
         assert_eq!(

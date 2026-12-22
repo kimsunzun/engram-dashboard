@@ -52,7 +52,6 @@ import {
   declinedReasonKey,
   groupToolRuns,
   toolCallVerdict,
-  vendorErrorIdsOf,
 } from './chat/toolRuns'
 
 // ── Safe parser helpers (never throw — bad json fallback) ────────────────────────────────
@@ -83,61 +82,6 @@ function extractText(json: string, mode: 'thinking' | 'user'): string {
   } catch {
     return json
   }
-}
-
-/** Extraction matched to the Anthropic content block (string | block array) schema. */
-function contentToText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    const parts: string[] = []
-    for (const block of content) {
-      if (typeof block === 'string') {
-        parts.push(block)
-      } else if (block !== null && typeof block === 'object') {
-        const b = block as Record<string, unknown>
-        if (b['type'] === 'text' && typeof b['text'] === 'string') parts.push(b['text'])
-      }
-    }
-    return parts.join('\n')
-  }
-  if (content !== null && typeof content === 'object') {
-    const b = content as Record<string, unknown>
-    if (b['type'] === 'text' && typeof b['text'] === 'string') return b['text']
-  }
-  return ''
-}
-
-type ToolResult = { content: string; isError: boolean }
-
-function parseToolResult(json: string): { toolUseId: string; result: ToolResult } | null {
-  try {
-    const parsed: unknown = JSON.parse(json)
-    if (parsed === null || typeof parsed !== 'object') return null
-    const obj = parsed as Record<string, unknown>
-    if (obj['type'] !== 'tool_result') return null
-    const toolUseId = typeof obj['tool_use_id'] === 'string' ? obj['tool_use_id'] : ''
-    if (!toolUseId) return null
-    return {
-      toolUseId,
-      result: { content: contentToText(obj['content']), isError: obj['is_error'] === true },
-    }
-  } catch {
-    return null
-  }
-}
-
-/**
- * If the same tool_use_id is duplicated, last-write-wins (Map.set) — Anthropic guarantees tool_use ids are unique
- * and upstream (the accumulator) does seq dedup, so there are no real duplicates. Even if there were, overwriting with the last result is a safe fallback.
- */
-function buildToolResultMap(items: StructuredItem[]): Map<string, ToolResult> {
-  const map = new Map<string, ToolResult>()
-  for (const item of items) {
-    if (item.kind !== 'structured') continue
-    const hit = parseToolResult(item.json)
-    if (hit) map.set(hit.toolUseId, hit.result)
-  }
-  return map
 }
 
 function shortArgs(argsJson: string): string {
@@ -247,9 +191,8 @@ const DECLINED_COLOR = 'var(--status-blocked)'
 const DECLINED_BOX_BORDER = 'color-mix(in srgb, var(--status-blocked) 60%, transparent)'
 
 /**
- * `data-tool-mark` on the line root — comes straight from the accumulator marker (not from the decision `toolCallVerdict`): claude's vendor error
- * body is not a marker and has no attribute. Our refusal (`refused`) is also `"declined"` and the source is told apart by
- * `data-tool-declined-reason` on the reason line (ADR-0241).
+ * `data-tool-mark` on the line root — comes straight from the accumulator marker (not from the decision `toolCallVerdict`). Our refusal
+ * (`refused`) is also `"declined"` and the source is told apart by `data-tool-declined-reason` on the reason line (ADR-0241).
  */
 function toolMarkAttr(mark: ToolResultMark | null): 'failed' | 'declined' | undefined {
   if (mark === 'failed') return 'failed'
@@ -264,19 +207,20 @@ function ToolItemRow({
   name,
   argsJson,
   category,
-  result,
+  output,
   mark,
 }: {
   name: string
   argsJson: string
   category: ToolCategory
-  result: ToolResult | null
+  /** The OUT body — the bridge's `ToolOutput` (ADR-0475 decision 10); `null` = none arrived, so no OUT cell. */
+  output: string | null
   mark: ToolResultMark | null
 }) {
   const [open, setOpen] = useState(false)
   const hint = shortArgs(argsJson)
   // ADR-0241: the badge is the same decision as the bundle summary — if two places split separately, the head's 「N errors」 and the expanded badge diverge.
-  const verdict = toolCallVerdict(mark, result?.isError === true, DECLINED_MARK)
+  const verdict = toolCallVerdict(mark, DECLINED_MARK)
   const isErr = verdict === 'error'
   const isDeclined = verdict === 'declined'
   const reasonKey = declinedReasonKey(mark, DECLINED_MARK)
@@ -337,7 +281,7 @@ function ToolItemRow({
               <div className="mb-1 text-[10px] uppercase tracking-wide text-muted">{t('chat.toolInput')}</div>
               <InertCode code={pretty(argsJson)} />
             </div>
-            {result && (
+            {output !== null && (
               <div>
                 <div
                   className={cn(
@@ -347,7 +291,7 @@ function ToolItemRow({
                 >
                   {t('chat.toolOutput')}
                 </div>
-                <InertCode code={result.content || t('common.emptyResult')} />
+                <InertCode code={output || t('common.emptyResult')} />
               </div>
             )}
           </div>
@@ -364,14 +308,11 @@ function ToolItemRow({
  * ★Interrupt and unknown are not painted red★ — an interrupt is a normal path the user cut, and unknown means 「we do not know」, not
  * 「it failed」. Only failure uses the error tone (the same vocabulary as the Error row).
  */
-/**
- * The interrupt emphasis line (U8 — bold · accent color · `CircleStop`). Used by both the interrupt branch of the outcome row and the interruption display row — the two rows must have the same
- * shape (ADR-0243).
- */
+/** The interrupt emphasis line (U8 — bold · accent color · `CircleStop`). */
 // ADR-0237
-function InterruptedLine({ children, note = false }: { children: ReactNode; note?: boolean }) {
+function InterruptedLine({ children }: { children: ReactNode }) {
   return (
-    <div data-interrupt-note={note ? '' : undefined} className="flex items-center gap-2.5 text-accent">
+    <div className="flex items-center gap-2.5 text-accent">
       <CircleStop className="size-3.5 flex-none" />
       <span className="font-bold whitespace-pre-wrap break-words">{children}</span>
     </div>
@@ -405,19 +346,6 @@ function OutcomeRow({ outcome, detail }: { outcome: TurnOutcomeMark; detail: str
           {detail}
         </div>
       )}
-    </div>
-  )
-}
-
-/**
- * The interruption display the backend writes on an interrupted turn (where it is emitted today = the claude synthetic line) — the text is the original and is not put through markdown (the same
- * discipline as FIX 2).
- */
-// ADR-0243
-function InterruptNoteRow({ text }: { text: string }) {
-  return (
-    <div className="my-1">
-      <InterruptedLine note>{text}</InterruptedLine>
     </div>
   )
 }
@@ -476,8 +404,7 @@ function isEmptyThinking(json: string): boolean {
 }
 
 /**
- * ADR-0051: must match renderItem's null return rule (absorbed tool_result · usage · empty thinking =
- * skip = no DOM).
+ * ADR-0051: must match renderItem's null return rule (usage · empty thinking = skip = no DOM).
  */
 function rowKindOf(item: StructuredItem): ChatRowKind {
   switch (item.kind) {
@@ -485,7 +412,6 @@ function rowKindOf(item: StructuredItem): ChatRowKind {
     case 'tool':
     case 'error':
     case 'outcome':
-    case 'interruptNote':
     case 'unsupported':
       return 'assistant'
     case 'usage':
@@ -493,7 +419,6 @@ function rowKindOf(item: StructuredItem): ChatRowKind {
     case 'separator':
       return 'boundary'
     case 'structured':
-      if (parseToolResult(item.json)) return 'skip'
       if (item.label === 'user') return 'boundary'
       if (item.label === 'thinking' && isEmptyThinking(item.json)) return 'skip'
       return 'assistant'
@@ -509,14 +434,13 @@ export function isRenderedItem(item: StructuredItem): boolean {
   return rowKindOf(item) !== 'skip'
 }
 
-function toolRowOf(item: ToolItem, results: Map<string, ToolResult>): ReactNode {
-  const result = item.id ? results.get(item.id) ?? null : null
+function toolRowOf(item: ToolItem): ReactNode {
   return (
     <ToolItemRow
       name={item.name}
       argsJson={item.argsJson}
       category={item.category}
-      result={result}
+      output={item.output ?? null}
       mark={item.resultMark}
     />
   )
@@ -526,8 +450,8 @@ function toolRowOf(item: ToolItem, results: Map<string, ToolResult>): ReactNode 
  * One member line inside an expanded bundle — only the row component, without the rail (`ChatRow`) (ADR-0051 — the bundle is one rail row). Members are only tool rows and
  * non-empty thoughts (the contract of `groupToolRuns`) — if that contract widens, add a branch here.
  */
-function renderGroupMember(item: StructuredItem, results: Map<string, ToolResult>): ReactNode {
-  if (item.kind === 'tool') return toolRowOf(item, results)
+function renderGroupMember(item: StructuredItem): ReactNode {
+  if (item.kind === 'tool') return toolRowOf(item)
   if (item.kind === 'structured' && item.label === 'thinking') {
     return <ThoughtRow content={extractText(item.json, 'thinking')} />
   }
@@ -535,11 +459,7 @@ function renderGroupMember(item: StructuredItem, results: Map<string, ToolResult
 }
 
 /** runPos (ADR-0051): the position of a rail row within its run — connector clean-ends. */
-function renderItem(
-  item: StructuredItem,
-  results: Map<string, ToolResult>,
-  runPos: RailRunPosition | null,
-): ReactNode {
+function renderItem(item: StructuredItem, runPos: RailRunPosition | null): ReactNode {
   const k = item.itemId
   const pos = runPos ?? undefined
   switch (item.kind) {
@@ -554,12 +474,6 @@ function renderItem(
       )
 
     case 'structured':
-      // ★FIX 1 (tool_result absorption — label-independent)★: a structured with json.type==='tool_result' is absorbed into the matching tool's OUT
-      //   whatever the label (user or not), so it is not rendered independently. This check must come **before** the label
-      //   branch — before, it was only inside the user branch, so a tool_result with another label leaked out as standalone
-      //   (contract violation). Even with no matching tool the absorption rule is the same (it is drawn nowhere).
-      if (parseToolResult(item.json)) return null
-
       if (item.label === 'user') {
         return (
           <ChatRow key={k}>
@@ -602,7 +516,7 @@ function renderItem(
     case 'tool':
       return (
         <ChatRow key={k} rail tone="tool" runPos={pos}>
-          {toolRowOf(item, results)}
+          {toolRowOf(item)}
         </ChatRow>
       )
 
@@ -624,13 +538,6 @@ function renderItem(
       return (
         <ChatRow key={k} rail tone={item.outcome === 'failed' ? 'error' : 'default'} runPos={pos}>
           <OutcomeRow outcome={item.outcome} detail={item.detail} />
-        </ChatRow>
-      )
-
-    case 'interruptNote':
-      return (
-        <ChatRow key={k} rail runPos={pos}>
-          <InterruptNoteRow text={item.text} />
         </ChatRow>
       )
 
@@ -663,9 +570,6 @@ export function StructuredTextView({
    */
   onGroupToggle?: (isLast: boolean) => void
 }) {
-  const results = buildToolResultMap(items)
-  // ADR-0241: the vendor error id is built once per render and shared by the summaries of all bundles.
-  const vendorErrorIds = vendorErrorIdsOf(results)
   // ADR-0239: bundling is derived during render — neither the accumulator nor the backend makes bundles, and `ToolGroupRow` reads the expansion state.
   const rows = groupToolRuns(items, streaming, rowKindOf)
   // ADR-0051: the rail run positions are extracted in advance by pure computation (derived during render — not state/effect, keeping ADR-0050 purity).
@@ -684,7 +588,6 @@ export function StructuredTextView({
   //   display:table wrapper does not count the last element's bottom padding in scrollHeight, so while following pinned to the bottom (ADR-0242) the padding is
   //   pushed out of the viewport and not seen (measured 2026-07-08).
   const bottomSpacer = lastRow !== undefined && !(lastRow.kind === 'item' && lastRow.item.kind === 'separator')
-  const renderMember = (item: StructuredItem) => renderGroupMember(item, results)
   return (
     // Scopes the chat root font/line-height to here only (the rest of the app, such as the tree and terminal slots, is unaffected).
     //   Pulling them out as CSS variables is for LLM control (ADR-0051).
@@ -694,15 +597,14 @@ export function StructuredTextView({
     >
       {rows.map((row, i) =>
         row.kind === 'item' ? (
-          renderItem(row.item, results, positions[i])
+          renderItem(row.item, positions[i])
         ) : (
           <ToolGroupRow
             key={row.key}
             row={row}
-            vendorErrorIds={vendorErrorIds}
             runPos={positions[i] ?? undefined}
             isLast={i === lastGroup}
-            renderMember={renderMember}
+            renderMember={renderGroupMember}
             slotId={slotId}
             onGroupToggle={onGroupToggle}
           />

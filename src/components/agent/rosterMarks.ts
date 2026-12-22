@@ -44,6 +44,7 @@ export function rowMark(
   summary: RosterSummaryRow | undefined,
   status: string,
   lastFailure: AgentFailureKind | null,
+  lastFailureReason: string | null = null,
 ): RowMark | null {
   const up = isUp(status)
   const kindIfDown = (kind: RowMarkKind): RowMarkKind => (up ? null : kind)
@@ -53,7 +54,8 @@ export function rowMark(
   if (summaryBlocked || isFailureBlocked(status, lastFailure)) {
     const reasons = summaryBlocked ? [...summary.reasons, ...summary.last_refusal].map(blockReasonText) : []
     if (reasons.length > 0) return { kind: kindIfDown('blocked'), lines: reasons, blockReasons: true, ...beside }
-    const line = failureLine(lastFailure)
+    // ADR-0475: a preparing launch's failure carries the store's reason (`last_failure_reason`), which takes the action's place.
+    const line = failureLine(lastFailure, lastFailureReason)
     return { kind: kindIfDown('blocked'), lines: line === null ? [] : [line], blockReasons: false, ...beside }
   }
   if (summary?.severity === 'warning') {

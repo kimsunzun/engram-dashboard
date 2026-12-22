@@ -1734,7 +1734,8 @@ describe('company icon', () => {
 
   it('the usage color tokens in all three themes point only at base tokens (no literals — for color presets) · the e-ink base is the body color', () => {
     const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8')
-    // Two declaration blocks per theme line — the base (starting with `--bg`) and usage (starting with `--usage-ok`).
+    // Declaration blocks per theme — the base (starting with `--bg`), the vendor block (`--vendor-claude`), usage (`--usage-ok`) and the
+    //   usage vendor aliases (`--usage-vendor-claude`).
     const block = (theme: string, first: string): string => {
       const m = css.match(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{\\s*${first}[^}]*\\}`))
       expect(m, `${theme} has no ${first} block`).not.toBeNull()
@@ -1743,17 +1744,19 @@ describe('company icon', () => {
     for (const theme of ['dark', 'light', 'e-ink']) {
       const usage = block(theme, '--usage-ok')
       expect(usage).toContain('--usage-danger: var(--status-danger);')
-      expect(usage).toContain('--usage-vendor-claude: var(--vendor-claude);')
-      expect(usage).toContain('--usage-vendor-codex: var(--vendor-codex);')
+      const usageVendor = block(theme, '--usage-vendor-claude')
+      expect(usageVendor).toContain('--usage-vendor-claude: var(--vendor-claude);')
+      expect(usageVendor).toContain('--usage-vendor-codex: var(--vendor-codex);')
+      expect(usageVendor, `${theme} usage vendor row has a color literal`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
       // The old age in the popup head (amber — ADR-0259 decision 4).
       expect(usage).toContain('--usage-stale: var(--status-blocked);')
       expect(usage, `${theme} usage row has a color literal`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
-      const base = block(theme, '--bg')
+      const base = block(theme, '--bg') + block(theme, '--vendor-claude')
       for (const token of ['--status-danger', '--status-blocked', '--vendor-claude', '--vendor-codex']) {
         expect(base, `${theme} base has no ${token}`).toMatch(new RegExp(`${token}:\\s*[^;]+;`))
       }
     }
-    const eink = block('e-ink', '--bg')
+    const eink = block('e-ink', '--bg') + block('e-ink', '--vendor-claude')
     // Amber in e-ink is the body color — it only gets darker than the dim text with no color cue (TRD §6 #30 undecided).
     for (const token of ['--status-danger', '--status-blocked', '--vendor-claude', '--vendor-codex']) {
       expect(eink).toContain(`${token}: var(--text);`)

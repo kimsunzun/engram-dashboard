@@ -18,6 +18,7 @@ Then run these one by one by split run:
 
 ```bash
 cargo build
+node scripts/build-plugins.mjs
 cargo test --workspace -- --test-threads=4
 cargo test -p engram-dashboard-transport --all-features --test ws_dial -- --list
 cargo test -p engram-dashboard-transport --all-features --test ws_reject -- --list
@@ -29,6 +30,8 @@ cargo test -p engram-dashboard-platform --features snap-overlay -- window::snap 
 ```
 
 - Besides these, run every crate line of `qa.md` "Per-module commands" (including the five shell targets · the four transport lines). Leave out the daemon line — the backend job has no separate one and the workspace line already runs it.
+- The local version of the CI step `built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)` = after `node scripts/build-plugins.mjs`, a split run with `-WorkDir "<worktree root>/plugins/builtin-agent-harnesses"` of `cargo test --locked --target-dir ../../target/wasm`.
+- The CI step `agent-harness-api: cargo build --target wasm32-wasip2 --features guest` does not run locally — it stays in CI only (user 2026-12-03). Do not report it as a missing step.
 - For the five `--list` lines, each must have at least one line ending in `: test` to be PASS.
 - For the `window::snap` line, at least one `test window::snap::` … `ok` line is needed for PASS.
 - The local workspace regression does not exclude real claude tests — if claude is absent or not logged in, those tests are no-means PARTIAL (same as `qa.md` "claude · codex lanes (costly — tokens · usage limits)").
@@ -104,7 +107,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 - Ask the app for the command list: `node scripts/cdp.mjs eval "window.__engramCmd.list().map(c=>c.id).sort()"`.
 - Run = `window.__engramCmd.run('<id>', { … })`.
-- Launch an agent = `run('agent.spawnInto', { cwd: '<folder under $QA_TMP>', backend: 'claude' | 'codex' })` → `{ agent_id, notices }` (launch notice lines are in `notices`). Stop = `run('agent.kill', { agentId: <agent_id> })`.
+- Launch an agent = `run('agent.spawnInto', { cwd: '<folder under $QA_TMP>', harness: 'claude', mode: 'StreamJson' })` → `{ agent_id, notices }` (launch notice lines are in `notices`). `harness` = `'claude'` · `'codex'` — always give it (without it the daemon refuses). `mode` = `'Terminal'` · `'StreamJson'` — may be left out (then the harness's default; both built-ins = `'StreamJson'`). Stop = `run('agent.kill', { agentId: <agent_id> })`.
 - Put an agent in a slot = `run('layout.setSlotContent', { viewId, slotId, content: { type: 'agent', agent_id } })` — `viewId` · `slotId` are `[data-view-id]` · `[data-slot-id]` in the DOM.
 - Read chat (JSON) agent output from that slot's DOM after putting the agent in the slot — if you subscribe through a view with no slot, it stops at `buffering`.
 - Terminal slot text = after `run('slot.domMode.enable', { slotId })`, that slot's `innerText` (plain text only · only in the calling window). Revert = `slot.domMode.disable`.
@@ -114,9 +117,9 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 ### Client escape hatch — `window.__ENGRAM_AGENT__`
 
 - One per window, and it exists in release builds too. Do profile work that the registry lacks here.
-- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…same arguments)` → a profile. `spawnProfile(id, resume)` (resolves `{agent, notices}` since S25 step 11 — read `.agent.id`, not `.id`) · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `createHarnessProfile(name, cwd, harness, extraArgs, env, autoRestore, mode?)` → a profile. Always give `harness`, such as `'claude'` · `'codex'`. `spawnProfile(id, resume)` (resolves `{agent, notices}` since S25 step 11 — read `.agent.id`, not `.id`) · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
 - `env` is an array of `[key, value]` pairs, not an object — pass `[]` if there is none.
-- If `outputFormat` is left out, it is `'Terminal'` — different from the registry path's default (`'StreamJson'`).
+- If `mode` is left out, it is `'Terminal'` (the daemon's `CreateProfile` default) — different from the registry `agentlist.createAgent` default (`'StreamJson'`) and the `agent.spawnInto` default (the harness's default).
 - `window.__engram` (store snapshot) exists only in DEV builds.
 - The view cache (`useViewStore`) is not in `__engram` — find the `/src/store/viewStore.ts…` URL the page received in `performance.getEntriesByType('resource')` and `import()` exactly that URL (DEV). A URL with the query stripped opens an empty new store.
 

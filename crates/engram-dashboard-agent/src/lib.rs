@@ -11,11 +11,15 @@
 
 // ADR-0175: the old `agent/` submodules were folded up into the crate root — removes the double `agent` reading of the crate name and
 //   the module name in paths. The first group below is what moved.
+// ADR-0475
+pub mod acp;
 pub mod backend;
 // ADR-0155
 pub mod commands;
 // ADR-0172
 pub mod failure;
+// ADR-0441
+pub mod harness_lookup;
 // ADR-0231
 pub mod inputs_pending;
 // ADR-0334
@@ -25,16 +29,24 @@ pub mod library_commands;
 #[cfg(test)]
 pub(crate) mod log_capture;
 pub mod manager;
+// ADR-0438
+pub mod mechanisms;
 // ADR-0101
 pub mod name;
 pub mod output_core;
+// ADR-0475
+pub mod pending_launch;
 pub mod profile;
 // ADR-0311
 pub mod profile_edit;
 // ADR-0231
 pub mod queued_input;
 pub mod reaper;
+// ADR-0469
+pub mod runtime;
 pub mod session;
+// ADR-0475
+pub mod session_id;
 // ADR-0226
 pub(crate) mod session_id_latch;
 pub mod session_tracker;

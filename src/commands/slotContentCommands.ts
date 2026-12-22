@@ -5,6 +5,7 @@
 
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
+import { DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
@@ -88,13 +89,13 @@ register({
     // ADR-0492: the shell's native folder picker (outside the webview) — null = cancelled.
     const cwd = await pickFolder(t('dialog.pickAgentCwd'))
     if (!cwd) return // cancelled — no-op
-    // ★claude is named explicitly★ — the backend field of the spawn packet has no default (the daemon refuses its absence),
-    //   so the caller must say what it picked. That this command cannot pick codex is not a blank but a placement matter —
-    //   the door where a human picks the backend is on the tree side (`agentlist.create*`), and this command is out of the menu
-    //   (ADR-0067 — comment below).
+    // ★The harness is named explicitly★ — the spawn packet has no default harness (ADR-0448 — the daemon refuses its absence),
+    //   so the caller says what it picked: this window's default (`harness-display/`). That this command picks no other harness is not a
+    //   blank but a placement matter — the door where a human picks the harness is on the tree side (`agentlist.create*`), and this command
+    //   is out of the menu (ADR-0067 — comment below). The mode is the harness's default.
     // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}`
     //   once the agent is placed — the rows a person sees (failure-reporting rule e).
-    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, 'claude'))
+    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, DEFAULT_HARNESS))
     // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
     await useViewStore.getState().assignAgent(viewId, slotId, agent.id)
     return { agent, notices }

@@ -26,10 +26,10 @@ export type DraftSection = EntrySection | 'folders'
 /** The sections in the order the editor draws them (PRD R22: hooks after skills). */
 export const DRAFT_SECTIONS: readonly DraftSection[] = ['presets', 'instructions', 'skills', 'hooks', 'settings', 'folders']
 
-/** The sections whose entries carry a backend tag (`preset.save` refuses a tag on presets, settings and folders). */
+/** The sections whose entries carry a harness tag (`preset.save` refuses a tag on presets, settings and folders). */
 export const TAGGED_SECTIONS: ReadonlySet<DraftSection> = new Set(['instructions', 'skills', 'hooks'])
 
-/** One row of a list: a library path (or a folder for `folders`) and its backend tag — `null` = every backend. */
+/** One row of a list: a library path (or a folder for `folders`) and its harness tag — `null` = every harness. */
 export interface DraftEntry {
   path: string
   backend: string | null
@@ -58,8 +58,9 @@ export type DraftEdit =
 
 /** The lists of a preset as `preset.get` answers it. */
 export function listsOf(view: Pick<PresetGetOk, DraftSection>): DraftLists {
-  const entries = (rows: { path: string; backend?: string | null; fields?: string[] | null }[]) =>
-    rows.map(r => ({ path: r.path, backend: r.backend ?? null, ...(r.fields != null ? { fields: r.fields } : {}) }))
+  // ADR-0448: the wire names the tag `harness`; the draft keeps it as `backend`.
+  const entries = (rows: { path: string; harness?: string | null; fields?: string[] | null }[]) =>
+    rows.map(r => ({ path: r.path, backend: r.harness ?? null, ...(r.fields != null ? { fields: r.fields } : {}) }))
   return {
     presets: entries(view.presets),
     instructions: entries(view.instructions),
@@ -82,8 +83,9 @@ export function listsFromWire(wire: WireLists): DraftLists {
     for (const item of raw) {
       if (typeof item === 'string') out.push({ path: item, backend: null })
       else if (item !== null && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string') {
-        const { path, backend } = item as { path: string; backend?: unknown }
-        out.push({ path, backend: typeof backend === 'string' ? backend : null })
+        // ADR-0448: the stored wire shape names the tag `harness` (`entryArgs`).
+        const { path, harness } = item as { path: string; harness?: unknown }
+        out.push({ path, backend: typeof harness === 'string' ? harness : null })
       }
     }
     return out
@@ -344,11 +346,11 @@ export function checkArgs(view: ViewDraft): PresetCheckArgs | null {
   return { path: view.path, ...Object.fromEntries(changed.map(section => [section, args[section]])) }
 }
 
-// ADR-0525: keep ONE item shape per list ({path, backend} tagged, null included · {path} · folder strings) — the shell's viewless check projects reads onto each list's first item (rewrite.rs project_read).
+// ADR-0525: keep ONE item shape per list ({path, harness} tagged, null included · {path} · folder strings) — the shell's viewless check projects reads onto each list's first item (rewrite.rs project_read).
 /** The entry lists as the shell stores them and `preset.save` / `preset.check` take them — a tag only where the section carries one. */
 export function entryArgs(lists: DraftLists): Record<EntrySection, PresetEntryArg[]> & { folders: string[] } {
   const args = (section: EntrySection): PresetEntryArg[] =>
-    lists[section].map(e => (TAGGED_SECTIONS.has(section) ? { path: e.path, backend: e.backend } : { path: e.path }))
+    lists[section].map(e => (TAGGED_SECTIONS.has(section) ? { path: e.path, harness: e.backend } : { path: e.path }))
   return {
     presets: args('presets'),
     instructions: args('instructions'),

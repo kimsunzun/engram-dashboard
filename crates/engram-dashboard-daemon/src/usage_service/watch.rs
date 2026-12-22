@@ -205,16 +205,16 @@ pub fn deliver(snapshot: &UsageLimitSnapshot, targets: Vec<Target>, encoder: &dy
 pub(super) mod tests {
     use super::*;
     use crate::usage_service::book::{Now, UsageBook};
-    use engram_dashboard_agent::backend::usage_probes;
+    use crate::usage_service::fakes::vendors;
     use engram_dashboard_agent::usage::{UsageAccountKey, UsageKey};
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Weak};
     use std::time::Duration;
 
-    // Sets only from prober keys — no vendor literals in tests either.
+    // Sets only from the usage vendor table — no vendor literals in tests either.
     fn vendor(i: usize) -> UsageVendorKey {
-        usage_probes()[i].key()
+        vendors()[i].0
     }
 
     fn set(indices: &[usize]) -> BTreeSet<UsageVendorKey> {
@@ -222,7 +222,7 @@ pub(super) mod tests {
     }
 
     fn sheet_of(vendor: UsageVendorKey) -> UsageLimitSnapshot {
-        let book = UsageBook::new(&usage_probes().map(|p| (p.key(), p.policy())));
+        let book = UsageBook::new(&vendors());
         let key = UsageKey {
             vendor,
             account: UsageAccountKey::default(),

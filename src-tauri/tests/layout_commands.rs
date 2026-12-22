@@ -60,6 +60,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
+use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied, SplitRatioOutcome, SubscriptionSync,
@@ -337,7 +338,7 @@ impl WindowControl for Control {
 
 type SpawnRequest = (
     String,
-    Option<engram_dashboard_protocol::AgentBackendKind>,
+    Option<SpawnChoice>,
     oneshot::Sender<Result<SpawnedAgent, SpawnRefusal>>,
 );
 
@@ -350,7 +351,7 @@ impl AgentSpawner for DaemonSpawner {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<engram_dashboard_protocol::AgentBackendKind>,
+        backend: Option<SpawnChoice>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>,
     > {
@@ -1062,7 +1063,9 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 37: `libraryView.setLock` · the library view row's `locked` · `slot.focusLast`'s `prefer_unlocked` (ADR-0524).
     // 38: `libraryView.reveal`'s `preset` · the `libraryView.setLock` summary names `path` with locked=true (ADR-0524).
     // 39: `libraryView.reveal` declares CONFLICT `library-locked` (ADR-0524).
-    assert_eq!(CATALOG_VERSION, 39);
+    // 40: `agent.spawnInto` gained `mode` and its `backend` became `harness` (ADR-0441 · ADR-0448); its answer gained
+    //   `runtime` (ADR-0475).
+    assert_eq!(CATALOG_VERSION, 40);
     assert_eq!(COMMAND_SPECS.len(), 53);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
@@ -4971,9 +4974,9 @@ async fn spawn_into_keeps_the_code_the_daemon_answered_with() {
             "the agent was not created or started: writing agent-profiles.json failed: disk full",
         ),
         (
-            "the backend field is empty",
+            "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.",
             ErrorCode::Conflict,
-            "the backend field is empty",
+            "the agent harness is required — name it by its id from harness.list; there is no default, so nothing was created.",
         ),
     ] {
         let (mut world, ports) = World::build();
@@ -4986,7 +4989,7 @@ async fn spawn_into_keeps_the_code_the_daemon_answered_with() {
         receiver.on_command(
             envelope(
                 "agent.spawnInto",
-                json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "claude" }),
+                json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "claude" }),
                 request_id,
             ),
             world.mail.sink(request_id),
@@ -5018,13 +5021,14 @@ fn started(agent: &str) -> SpawnedAgent {
         notices: Vec::new(),
         notice_token: None,
         notices_changed: false,
+        runtime: None,
     }
 }
 
 /// Puts one `agent.spawnInto` (a new tab in main) through the real-runtime table and answers its spawn with `answer`.
 async fn spawn_answered(answer: Result<SpawnedAgent, SpawnRefusal>) -> (World, CommandReply) {
     spawn_answered_with(
-        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "claude" }),
+        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "claude" }),
         answer,
     )
     .await
@@ -5076,6 +5080,7 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
     let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
         id: "agent-1".to_string(),
         notices: vec![row.clone(), json!({ "code": 7 }), no_line],
+        runtime: None,
         notice_token: None,
         notices_changed: false,
     }))
@@ -5096,6 +5101,33 @@ async fn spawn_into_answers_with_the_launch_notices_of_the_spawn() {
                 .values()
                 .all(|v| !v.is_null())),
         "layout rows still drop their null id fields: {ok}"
+    );
+}
+
+/// A preparing agent's answer names the adapter it waits for; a started agent's answers `runtime: null`.
+// ADR-0475
+#[tokio::test]
+async fn spawn_into_answers_a_preparing_agent_with_its_adapter() {
+    let (_world, reply) = spawn_answered(Ok(started("agent-1"))).await;
+    let ok = reply.outcome.expect("placement succeeds");
+    assert_eq!(ok["runtime"], serde_json::Value::Null, "{ok}");
+
+    let (_world, reply) = spawn_answered(Ok(SpawnedAgent {
+        id: "agent-1".to_string(),
+        notices: Vec::new(),
+        runtime: Some(engram_dashboard_protocol::RuntimeRef {
+            plugin: "builtin-agent-harnesses".into(),
+            adapter: "claude-acp".into(),
+        }),
+        notice_token: None,
+        notices_changed: false,
+    }))
+    .await;
+    let ok = reply.outcome.expect("placement succeeds");
+    assert_eq!(ok["agent_id"], "agent-1");
+    assert_eq!(
+        ok["runtime"],
+        json!({ "plugin": "builtin-agent-harnesses", "adapter": "claude-acp" })
     );
 }
 
@@ -5130,8 +5162,8 @@ async fn spawn_into_answers_a_daemon_refusal_with_its_reasons_and_created_agent(
     let mut reasons_and_id = reasons.clone();
     reasons_and_id["agent_id"] = json!(asleep.to_string());
     let new_tab =
-        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "claude" });
-    let at = json!({ "window": MAIN_WINDOW_LABEL, "at": "top-left", "cwd": "C:/work/engram", "backend": "claude" });
+        json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "claude" });
+    let at = json!({ "window": MAIN_WINDOW_LABEL, "at": "top-left", "cwd": "C:/work/engram", "harness": "claude" });
     for (call, answered, code, message, args) in [
         (
             &new_tab,
@@ -5212,7 +5244,7 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
     receiver.on_command(
         envelope(
             "agent.spawnInto",
-            json!({ "cwd": "C:/work", "backend": "claude", "view_id": view.to_string(), "slot_id": slot.to_string() }),
+            json!({ "cwd": "C:/work", "harness": "claude", "view_id": view.to_string(), "slot_id": slot.to_string() }),
             request_id,
         ),
         world.mail.sink(request_id),
@@ -5240,6 +5272,7 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
         .send(Ok(SpawnedAgent {
             id: "agent-1".to_string(),
             notices,
+            runtime: None,
             notice_token: None,
             notices_changed: false,
         }))
@@ -5263,23 +5296,17 @@ async fn a_placement_failure_after_the_spawn_carries_its_notices() {
     );
 }
 
-/// The shell settles the spelling before it sends (the daemon's creation body settles it again — `new_profile`), so it
-/// is measured here at the shell's side: the backend word by the wire enum's deserialization (`AgentBackendKind`), the
-/// cwd by base `normalize_spelling`.
+/// The shell settles the cwd spelling before it sends (the daemon's creation body settles it again — `new_profile`), so
+/// it is measured here at the shell's side by base `normalize_spelling`; the backend word and its mode go as typed — the
+/// daemon folds and checks the id (ADR-0441).
 #[tokio::test]
 async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
-    for (word, want) in [
-        ("codex", engram_dashboard_protocol::AgentBackendKind::Codex),
-        ("Codex", engram_dashboard_protocol::AgentBackendKind::Codex),
-        ("CODEX", engram_dashboard_protocol::AgentBackendKind::Codex),
-        (
-            "Claude",
-            engram_dashboard_protocol::AgentBackendKind::Claude,
-        ),
-        (
-            "CLAUDE",
-            engram_dashboard_protocol::AgentBackendKind::Claude,
-        ),
+    for (word, mode) in [
+        ("codex", None),
+        ("Codex", Some("Terminal")),
+        ("CODEX", Some("StreamJson")),
+        ("Claude", None),
+        ("CLAUDE", None),
     ] {
         let (mut world, ports) = World::build();
         let receiver = InboundReceiver::new(
@@ -5295,7 +5322,8 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
                 json!({
                     "window": MAIN_WINDOW_LABEL,
                     "cwd": r#""C:\work\engram""#,
-                    "backend": word,
+                    "harness": word,
+                    "mode": mode,
                 }),
                 request_id,
             ),
@@ -5311,7 +5339,11 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
             cwd, "C:/work/engram",
             "{word}: the cwd spelling was not carried over"
         );
-        assert_eq!(backend, Some(want), "{word}: read as a different backend");
+        let want = SpawnChoice {
+            harness: word.to_string(),
+            mode: mode.map(|m| serde_json::from_value(json!(m)).expect("a mode word")),
+        };
+        assert_eq!(backend, Some(want), "{word}: not forwarded as typed");
         answer
             .send(Ok(started("agent-1")))
             .expect("puts in the spawn answer");
@@ -5321,8 +5353,10 @@ async fn spawn_into_absorbs_the_spelling_a_person_would_type() {
     }
 }
 
+/// ★The shell keeps no id list★ — an unknown word goes to the daemon, whose refusal (the unknown-harness wording, plain
+/// text) comes back as the command's `CONFLICT` with nothing placed (ADR-0441: the daemon is the one authority).
 #[tokio::test]
-async fn spawn_into_still_refuses_a_backend_word_it_does_not_know() {
+async fn spawn_into_forwards_a_backend_word_it_does_not_know_to_the_daemon() {
     let (mut world, ports) = World::build();
     let receiver = InboundReceiver::new(
         make_table(ports),
@@ -5334,18 +5368,32 @@ async fn spawn_into_still_refuses_a_backend_word_it_does_not_know() {
     receiver.on_command(
         envelope(
             "agent.spawnInto",
-            json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "backend": "codx" }),
+            json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work/engram", "harness": "codx" }),
             request_id,
         ),
         world.mail.sink(request_id),
     );
 
-    world.mail.settle(1).await;
-    error_of(world.mail.only());
-    assert!(
-        world.spawn_requests.try_recv().is_err(),
-        "a spawn went out with a rejected word"
+    let (_, backend, answer) =
+        tokio::time::timeout(Duration::from_secs(5), world.spawn_requests.recv())
+            .await
+            .expect("did not get as far as the spawn")
+            .expect("the spawn request comes");
+    assert_eq!(
+        backend,
+        Some(SpawnChoice {
+            harness: "codx".into(),
+            mode: None
+        })
     );
+    let refusal = "unknown harness 'codx' (unknown variant `codx`, expected `claude` or `codex`). Not spawned.";
+    answer
+        .send(Err(refusal.to_string().into()))
+        .expect("puts in the spawn answer");
+    world.mail.settle(1).await;
+    let error = error_of(world.mail.only());
+    assert_eq!(error.code(), ErrorCode::Conflict, "{error:?}");
+    assert!(error.message().contains(refusal), "{error:?}");
 }
 
 // ── (B) Does not die by blowing up ───────────────────────────────────────────────────
@@ -8696,7 +8744,7 @@ async fn spawn_into_at_places_the_new_agent_in_the_slot_the_word_picks() {
     let right = apply::split_slot(&world.state, &Subs, &Events, a, left, SplitDir::LeftRight)
         .expect("split");
     apply::focus_slot(&world.state, &Events, a, left).expect("focus");
-    let base = json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work", "backend": "claude" });
+    let base = json!({ "window": MAIN_WINDOW_LABEL, "cwd": "C:/work", "harness": "claude" });
 
     for (extra, code, says) in [
         (
@@ -8784,7 +8832,7 @@ async fn spawn_into_at_places_the_new_agent_in_the_slot_the_word_picks() {
     let ok = spawn_reply(
         &mut world,
         &receiver,
-        json!({ "cwd": "C:/work", "backend": "claude" }),
+        json!({ "cwd": "C:/work", "harness": "claude" }),
         Some(uuid::Uuid::new_v4().to_string()),
     )
     .await
@@ -8872,7 +8920,7 @@ async fn spawn_into_a_tab_takes_its_window_and_refuses_another_before_spawning()
         spawn_reply(
             &mut world,
             &receiver,
-            json!({ "window": MAIN_WINDOW_LABEL, "view_id": p0.to_string(), "cwd": "C:/work", "backend": "claude" }),
+            json!({ "window": MAIN_WINDOW_LABEL, "view_id": p0.to_string(), "cwd": "C:/work", "harness": "claude" }),
             None,
         )
         .await,
@@ -8889,7 +8937,7 @@ async fn spawn_into_a_tab_takes_its_window_and_refuses_another_before_spawning()
     let ok = spawn_reply(
         &mut world,
         &receiver,
-        json!({ "view_id": p0.to_string(), "cwd": "C:/work", "backend": "claude" }),
+        json!({ "view_id": p0.to_string(), "cwd": "C:/work", "harness": "claude" }),
         Some(agent.to_string()),
     )
     .await

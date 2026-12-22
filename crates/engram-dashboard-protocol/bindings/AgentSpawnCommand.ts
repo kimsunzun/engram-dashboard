@@ -2,6 +2,7 @@
 import type { AgentOutputFormat } from "./AgentOutputFormat";
 
 /**
- * Wire mirror of agent `profile::AgentCommand`.
+ * Wire mirror of agent `profile::AgentLaunch` — what an agent launches: an agent harness by id, or a plain program. Carried by
+ * the profile wire (`AgentProfile.command`) and by the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`).
  */
-export type AgentSpawnCommand = { "kind": "Claude", extra_args: Array<string>, output_format: AgentOutputFormat, } | { "kind": "Shell", program: string, args: Array<string>, } | { "kind": "Codex", extra_args: Array<string>, output_format: AgentOutputFormat, };
+export type AgentSpawnCommand = { "kind": "Harness", harness: string, mode?: AgentOutputFormat, extra_args: Array<string>, } | { "kind": "Program", program: string, args: Array<string>, };

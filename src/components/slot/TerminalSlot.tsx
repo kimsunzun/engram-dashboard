@@ -7,7 +7,7 @@ import { agentClient } from '../../api/clientFactory'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
 import { useAgentStore } from '../../store/agentStore'
-import { SlotUnavailableVeil } from './SlotUnavailableVeil'
+import { SlotAbsenceCover } from './RuntimePanels'
 
 interface TerminalSlotProps {
   /** Subscription key (ADR-0046) = slot id; two slots with the same agentId get independent subscriptions and progress. */
@@ -51,7 +51,8 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   useEffect(() => agentClient.onConnectionStateChange(s => setConnected(s === 'connected')), [])
   // ★'error' is absent too★: a view that exhausted the re-request ladder receives nothing; without this a slot alive in the registry with the connection attached stays a **blank panel with no indicator**.
   const subscriptionDown = phase === 'detached' || phase === 'error'
-  const agentUnavailable = agentGone || !connected || subscriptionDown
+  // ADR-0475: a preparing agent has no session — absent from the first frame, before the subscription announces 'detached'.
+  const agentUnavailable = agentGone || !connected || subscriptionDown || agent?.status.type === 'Preparing'
 
   // ★Input-blocking condition = curtain-raising condition★: the curtain (SlotUnavailableVeil) is pointer-events-none, so an xterm that kept focus keeps eating keys even with it up; blocking on exit alone lets input keep going out from a disconnected or subscription-dead slot behind a "gone" screen, and the failure is swallowed and seen as no response.
   useEffect(() => { unavailableRef.current = agentUnavailable }, [agentUnavailable])
@@ -323,7 +324,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       background: '#0a0a0a',     // Same as the terminal background (Terminal theme) → the margin is seamless
     }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
-      {agentUnavailable && <SlotUnavailableVeil phase={phase} />}
+      {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>
   )
 }

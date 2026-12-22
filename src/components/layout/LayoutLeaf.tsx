@@ -23,6 +23,7 @@ import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
 import SlotContextMenu from '../slot/SlotContextMenu'
 import { SlotErrorBoundary } from '../slot/SlotErrorBoundary'
 import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
+import { RuntimeFailurePanel } from '../slot/RuntimePanels'
 import { buildSlotMenu } from '../../commands/slotMenu'
 import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
 import { t } from '../../i18n'
@@ -181,6 +182,9 @@ const SlotBody = memo(function SlotBody({
       : null
   const renderAs = mode ?? kept?.mode
   const presence = slotAgentId != null ? agentPresence(slotAgentId, agents, profiles) : 'unknown'
+  // ADR-0475: a 'stopped' slot whose profile's last failure is a runtime failure shows its reason and a start action instead of the bare veil — with or without a
+  //   mount memory (a slot that kept its view draws the same panel inside its renderer — `SlotAbsenceCover`, shared by the terminal, DOM and chat slots).
+  const slotProfile = slotAgentId != null ? (profiles.find(p => p.id === slotAgentId) ?? null) : null
   // ★ADR-0149 state verdict — the axis for keeping the view is "has memory"; the display is the table in TRD S21-storage §6-8★
   //   agent present                → as before (caps decide the renderer)
   //   memory + absent              → keep the view (= keepDeadView). Dimming, symbol and input block are the slot component's job.
@@ -251,7 +255,11 @@ const SlotBody = memo(function SlotBody({
             <span className="engram-status-text">{t('agent.connecting')}</span>
           ) : agentSlot === 'stopped' ? (
             // Do not bring up the slot component — no mount memory of that agent (never mounted, or dropped on re-assignment), so nothing to subscribe to or keep. Restart/restore, popout/slot-id remount and A→B→A re-assignment all come here.
-            <SlotUnavailableVeil />
+            slotProfile?.last_failure === 'RuntimeFailed' ? (
+              <RuntimeFailurePanel agentId={slotProfile.id} reason={slotProfile.last_failure_reason} />
+            ) : (
+              <SlotUnavailableVeil />
+            )
           ) : agentSlot === 'noTarget' ? (
             // No profile either (deleted in the tree) — an invalid assignment. ★The conversation being preserved disappearing here is intended★: profile deletion is the user's explicit cleanup, and ADR-0149 fixed the display for that case as text.
             <span className="engram-status-text">{t('agent.noTarget')}</span>

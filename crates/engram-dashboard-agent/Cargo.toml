@@ -10,29 +10,56 @@ description = "Engram Dashboard agent core — AgentManager·OutputCore·AgentTr
 #   integration tests must see the seam cross-crate, so this feature is turned on only in a dev-dependency (the daemon
 #   Cargo.toml [dev-dependencies] below) → the feature request is only in the dev graph and is not unified into the production daemon binary.
 #   The agent's own in-crate tests do not use this seam, so plain `cargo test -p ...-agent` is unaffected too.
+# ★test-support (ADR-0469)★: the runtime store's lock parsers accept an `http` URL on a loopback IP (the tests' local file and
+#   registry servers); without it `base_url` and `registry` must be `https`. It also opens the downloader's test client
+#   `runtime::fetch::HttpFetcher::for_tests` — a trust anchor of the test's choosing instead of the OS store, ureq's
+#   https-only off, `http` hops on a loopback IP when the target is `http` —, `Cancel::waiters`, the store's seams (`runtime::store::StoreSeams` — among them the host lock's `base_url` override the daemon's
+#   `runtime-fixtures` uses), and the npm install's
+#   seams (`runtime::npm::npm_install_with` and `NpmSeams`: a recording git, a pair npm reads past the validation, a
+#   tarball left out of the cache, a process-tree fault, a kept staging folder, the record of each npm spawn). Default OFF — only this crate's self-dev-dependency
+#   below turns it on, so `cargo test -p engram-dashboard-agent` has it without a --features flag and the production graphs do
+#   not; a CI gate measures the daemon, shell and CLI graphs (`.github/workflows/ci.yml`). The daemon reaches it only through
+#   its own test feature (S52.4 chunk 6), never from `[dependencies]`.
+#   It also builds the fake ACP agent bin below.
 [features]
 test-harness = []
+test-support = []
+
+# ADR-0475: the fake ACP agent the ACP link's tests drive (script format in its `main.rs` head). `required-features` keeps
+#   every build without `test-support` from compiling it — release builds never do; the self-dev-dependency turns it on for
+#   `cargo test`. `test = false`: it compiles `acp/{debug,schema,rpc}.rs` by `#[path]`, and their unit tests belong to the lib.
+[[bin]]
+name = "engram-fake-acp"
+path = "src/bin/fake_acp/main.rs"
+required-features = ["test-support"]
+test = false
+
+# ADR-0516: the release's built-in runtime bundle builder and its self-check (script, layout and checks in its `main`
+#   head). Built and run by `build-release.ps1` with its own `--bin runtime-bundle`; never shipped.
+[[bin]]
+name = "runtime-bundle"
+path = "src/bin/runtime_bundle.rs"
+test = false
 
 [dependencies]
 # ★The workspace dependencies are only the three below (command · base · platform) — **do not add protocol here**★ —
 #   declaring `agent.*` needs tools, and getting them from protocol would make the core see wire types too.
 #   The tools crate blocks that inflow. (ADR-0155)
 engram-dashboard-command = { path = "../engram-dashboard-command" }
-# `mask_secrets` of `transport::stdio` — the old `crate::logging` moved to the leaf crate (ADR-0175 decision 1).
-#   The general helpers `path::normalize_spelling` (typed cwd) · `time::now_epoch_ms` (profile times) also come from here (ADR-0269).
+# The general helpers `path::normalize_spelling` (typed cwd) · `time::now_epoch_ms` (profile times) also come from here (ADR-0269).
 #   The data-file rules of the profile file (`file` — read decision · atomic write · damaged copy · temp sweep) also
 #   come from here (ADR-0291).
-#   Lock poison recovery (`sync::lock` etc. — ADR-0275) also comes from here. The super-
-#   trait `time::Clock` of the leftover cleanup clock `LeftoverClock` and the production implementation `time::SystemClock` (ADR-0275 decision 6) also come from here.
+#   Lock poison recovery (`sync::lock` etc. — ADR-0275) also comes from here. The clock
+#   trait `time::Clock` and its production implementation `time::SystemClock` (ADR-0275 decision 6) also come from here.
 engram-dashboard-base = { path = "../engram-dashboard-base" }
 # The OS layer (ADR-0266) — PID helpers such as `process::{process_creation_time, pid_alive_with_start_time}`. Used by the codex session id
 #   reclamation to decide the child's identity by PID+start time (ADR-0218 decision 2). The lock file holder lookup of the same reclamation
 #   (`file_holders::holders_of`) and our process tree (`process::subtree`) also come from here (ADR-0218 decision 1).
-#   The console wrapping every CLI spawn passes through (`shell::console_command` — claude · codex spawns and usage queries) ·
+#   The console wrapping of the test stand-in harness (`shell::console_command`) ·
 #   the home directory (`env::home_dir` — the claude settings folder · codex home) · environment variable name comparison (`env::env_key_eq` — the CLI
-#   entry's PATH injection · finding `CODEX_HOME` for the codex lock folder · finding `MAX_THINKING_TOKENS` for claude spawns) also come
-#   from here (ADR-0230). The owner of the process group the three links launched (`group::GroupOwner`) and
-#   the weak handle the leftover cleanup receives (`group::GroupRef` — wrapped by `transport::process_group`) · launching without a window
+#   entry's PATH injection · finding `CODEX_HOME` for the codex lock folder) also come
+#   from here (ADR-0230). The owner of the process group the links launched (`group::GroupOwner`) and
+#   the weak group handle (`group::GroupRef` — wrapped by `transport::process_group`) · launching without a window
 #   (`spawn::hide_console_window`) · the tree root of the usage query and its kill handle · the 「missing program」 decision
 #   (`spawn::{prepare_tree_root, TreeRoot, MissingProgramCheck}`) also come from here (ADR-0275). Tests also use the default shell
 #   (`shell::default_shell`). The OS share the profile store hands to base `file` (`fs::{retry_busy,
@@ -46,21 +73,33 @@ thiserror = "1.0"
 tracing = "0.1"
 dunce = "1.0"
 ts-rs = "10"   # the declaration macro puts the TS derive on argument/return structs (output = bindings/, TRD §2-4 ①)
-# ISO 8601 reset time of the claude usage query response → epoch seconds (`backend/claude/usage_probe.rs`). All features are off —
-#   RFC 3339 parsing stands without features, and the clock and time zone database (`clock`) are not needed. It is a version already in the lock file
-#   (the daemon already links it through `rmcp`) — no new package is pulled in.
-chrono = { version = "0.4", default-features = false }
-# The codex hook trust hash (`backend/codex/hook_assembly.rs` — codex hashes each hook handler with sha256). A version
-#   already in the lock file (asset-library links it) — no new package (ADR-0420).
+# The ACP mapper's stable surrogate for over-long peer ids (`acp/map.rs`, ADR-0475) and the runtime downloader's digests
+#   (`runtime/fetch.rs`). A version already in the lock file (asset-library links it) — no new package.
 sha2 = "0.10"
-# Parse-only reading of a codex settings asset's raw `-c hooks…` values (`backend/codex/hook_assembly.rs`, the codex
-#   backend only). No writer, no schema check: the line writer is Engram's own (ADR-0359, amended by ADR-0420). A
-#   version already in the lock file — no new package.
+# Parse-only reading of the runtime locks (`runtime/lock.rs`, ADR-0469). A version already in the lock file — no new
+#   package.
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse"] }
+# The runtime store's npm lock validation (`runtime/lock.rs`, ADR-0469): `url` compares a tarball URL's origin with the
+#   registry's by the WHATWG rules npm itself parses with, and `base64` decodes the sha512 `integrity`. Both versions are
+#   already in the lock file (wasmtime-wasi and rmcp pull them in) — no new package.
+url = "2.5"
+base64 = "0.22"
+# ADR-0469: the runtime store's downloader (`runtime/fetch.rs`). ureq's default features take the aws-lc-rs provider (a
+#   C/cmake build) and webpki-roots (a licence outside the licence gate's list), so they are off: rustls without a
+#   provider plus the OS trust store, and rustls with only ring, which fetch.rs hands to ureq. The minor is pinned because
+#   3.6.0 changed the default provider; a bump re-runs the async-runtime gate (gate 7) and the licence gate.
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# ADR-0469: unpacking the pinned Node.js archive (`runtime/unpack.rs`) — a zip on Windows, a tar.gz elsewhere.
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
 
 # Turns on the harness-only executor (`engram_dashboard_command::testing::block_on`) only in test builds —
 #   the feature request is only in the dev graph, so it is not unified into production binaries.
 [dev-dependencies]
+# ADR-0469: the self-dev-dependency that turns this crate's `test-support` on for its own tests (the plugin-host pattern).
+engram-dashboard-agent = { path = ".", features = ["test-support"] }
 engram-dashboard-command = { path = "../engram-dashboard-command", features = ["test-support"] }
 # Same family (feature-only redeclaration) — condition waiting for integration tests (`engram_dashboard_base::testing::wait_until`).
 engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }

@@ -74,7 +74,7 @@ function agentView(id: string, name: string): AgentPresetsOk {
     presets: [ATTACHED],
     cwd: 'D:/work',
     workspace_lock: null,
-    backend: 'claude',
+    harness: 'claude',
     mode: 'StreamJson',
     base_rev: 'rev-1',
     takes_presets: true,

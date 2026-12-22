@@ -19,6 +19,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 const clientMock = vi.hoisted(() => ({
   spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned-agent-id' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
+  spawnProfile: vi.fn(async () => ({ id: 'spawned-agent-id' })),
 }))
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
@@ -27,6 +28,9 @@ vi.mock('../../api/clientFactory', () => ({
     resizePty: vi.fn(async () => undefined),
     spawnAgent: (...args: unknown[]) => clientMock.spawnAgent(...(args as [])),
     killAgent: (...args: unknown[]) => clientMock.killAgent(...(args as [])),
+    // The runtime failure panel's start action (ADR-0475) and its profile re-pull.
+    spawnProfile: (...args: unknown[]) => clientMock.spawnProfile(...(args as [])),
+    listProfiles: vi.fn(async () => []),
     connectionState: 'down',
     // Connection-state surface — the slot reads it for the absence-veil verdict (notifies once on registration + returns a disposer).
     onConnectionStateChange: (cb: (s: string) => void) => {
@@ -519,6 +523,39 @@ describe('ViewLayoutRenderer — slot branch', () => {
       // A slot that has never been up, so no subscription is made with a dead agent.
       expect(screen.queryByTestId('rich-slot')).toBeNull()
       expect(screen.queryByTestId('terminal-slot')).toBeNull()
+    })
+
+    // ADR-0475: a launch that failed preparing its runtime says why — with or without a mount memory — and offers the start action instead of the bare veil.
+    it('profile present + last failure RuntimeFailed + no mount memory → the failure panel with the reason and a start action', async () => {
+      agentStoreState.agentsLoaded = true
+      agentStoreState.profilesLoaded = true
+      agentStoreState.profiles = [
+        { ...(profile(GONE) as object), last_failure: 'RuntimeFailed', last_failure_reason: 'adapter download failed: 404' },
+      ]
+      render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+
+      expect(leafVeil('s1')).toBeNull()
+      const panel = borderOf('s1').querySelector<HTMLElement>(':scope > [data-runtime-failed]')
+      expect(panel).not.toBeNull()
+      expect(panel!.textContent).toContain('adapter download failed: 404')
+      expect(panel!.textContent).toContain('Could not prepare the agent runtime')
+      expect(screen.queryByTestId('rich-slot')).toBeNull()
+
+      fireEvent.click(panel!.querySelector<HTMLElement>('[data-runtime-start]')!)
+      expect(clientMock.spawnProfile).toHaveBeenCalledWith(GONE, false)
+      await act(async () => {
+        await Promise.resolve()
+      })
+    })
+
+    it('another last failure kind keeps the bare veil', () => {
+      agentStoreState.agentsLoaded = true
+      agentStoreState.profilesLoaded = true
+      agentStoreState.profiles = [{ ...(profile(GONE) as object), last_failure: 'SpawnFailed', last_failure_reason: null }]
+      render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId={null} />)
+
+      expect(leafVeil('s1')).not.toBeNull()
+      expect(document.querySelector('[data-runtime-failed]')).toBeNull()
     })
 
     // User decision 2026-10-06: the focus-ring color does not vary with slot state — the ring stands above the veil. jsdom does not paint, so only the

@@ -1,62 +1,81 @@
-# Handoff: S25 — the three held items (editable built-in, shared draft, editor lock and ⇐) built, reviewed and QA'd; CI is red (T-247)
+# S52.6 implemented and pushed (U0–U3 + GUI QA in a debug build); only the user's checks and approvals remain before the master merge
 
-## Know first
-- **CI on this branch has been red on every run since the first push (2026-12-19).** The local QA passes did not show it and main did not look until 2026-12-22. Do not call the branch green. Details = T-247.
-- **Some codex must findings were closed by main as "known limits" without the follow-up question the review flow asks for** (T-248). Three of them do not fit the user's standard. The TRD lines say "PASS", but codex's last TRD verdict was FIX (relocate onto a preset with equal lists), closed the same way.
-- User standards of this session: rare cases that do not become real bugs are passed over; a loss the person causes by their own two-view overlap, and can see, is a known limit (`.claude/skill-bindings/review.md` 「바꾸는 규칙」). Ask in on-screen terms, question first, no internal terms (「음? 뭔소리야」 several times).
-- User's order of work: 「물어볼꺼 대답해서 하고, 다음에 체크리스트들 쭉 하면 될것같긴함.」, then 「음? 쭉 진행해」.
+## Read first
+- User-facing replies: Korean, first line = the answer; never coin names; the user wants work to continue without stopping and decisions batched.
+- Engram is a personal open-source project: never raise company legal/HR referrals here (user: 「이건 개인 오픈소스인데」; feedback row committed).
+- Conventions: compare with apps of the same kind (multi-agent desktop managers: emdash, Superset, Orca, Nimbalyst), not editors/IDEs (user: 「갑자기 jetBrain 이나 zed 같이 관계없는 것하고 비교해」).
+- Master merge: the user does it after checking everything (「마스터 머지는 내가 다확인하고 할거임.」). Do not merge.
+- PC: QA runs peg the CPU (16 threads) together with the user's game client (SevenDeadlySins DebugGame/Shipping, 2–3.4 cores), the antivirus SentinelAgent scanning build output (1–1.5 cores) and other worktrees' cargo builds; WezTerm freezes at 100%. Measured 2026-12-17/20 (.review/s526-gui/cpu-*.txt). Prefer running QA when the PC is idle.
 
 ## One-line state · next first action
-All three items are implemented and pushed. **Next: fix T-247** — `tests::the_destroyed_arm_hands_every_label_to_the_block_window_cleanup` in `src-tauri/src/lib.rs` searches `include_str!("lib.rs")` for `"\n                    }\n"`; normalise CRLF first, check other `include_str!` source tests for the same, push, read CI. Then T-248, then the four screen issues, then the checklist.
-- CI error, verbatim: `panicked at src-tauri\src\lib.rs:788:18: the gate's end`. The CRLF cause is read from the code (「미검 추정」, not reproduced). `cargo test --workspace` stops at `lib_unit`, so later targets have never run in CI on these commits.
+- State: S52.6 is Implemented (trd-packaging.md marked, parent item reduced to a status line, README updated). Code, docs, CI all green. The release run from an unpacked zip and a live run-release.bat start are left to the user (T-228).
+- Next first action (proposal): wait for the user's release check and answers; then apply chosen fixes (T-226 items 4–5 are small UI wording fixes) and the approved S52 cleanups (below).
 
-## Left to do
-1. T-247 (CI), T-248 (second look at (a) refused write at editor teardown, (b) read from the daemon just switched to, (c) failed first draft_open).
-2. Four screen issues from the 2026-12-19 QA, not started: second-level flyout covers the first menu when flipped; narrow slot clips the Name column; narrow detail pane shows editor rows icon-only; two rows with the same path highlight together. (Small-space rules = T-242; the 640 px split waits for it.)
-3. Said and not done: ADR-0523 d1 "stays exactly as on disk" wording (the whole file is rewritten, so indent and comments change — ADR-0358); the ADR-0420 ↔ ADR-0523 link; TRD §2-4 holds 4 (same-name claude-tag and codex-tag skills in one preset = not a conflict; code not checked), 12, 15, 20 and T-234 (2) were told to the user as "defaults kept", the user did not object, not recorded as closed.
-4. `docs/unverified-tests.md`: the checklist walk the user wants next; four new rows from this session (three need the tray, one the OS folder picker).
-5. Integration: origin/master is 106 commits ahead (202 on this side); T-number collisions with master = T-240 (12).
-
-## Questions waiting for the user (told once on 2026-12-20, no answer)
-1. Large-catalog cost test of `preset.check` candidates (about 2,000 skills, artificial load) — needs approval (T-246).
-2. "N unsaved" with every open library editor locked: now unlocks the chosen one; or open a new slot and keep the lock (T-246).
-3. Refusing the shipped `defaults` folder and its editable copy as user library folders: keep or not (T-244, ADR-0532 d2 — the user had rejected reserved-folder refusals in ADR-0402).
-Also main decisions marked 결정 대기: rough live mirror between two views (ADR-0525 d5); moving or renaming a well-known built-in file asks once.
-
-## Repo state (measured 20261222-105641)
-- Branch v0.5.0/feat/library-screen, HEAD 22613271, one commit ahead of origin before this handoff commit; origin/master...HEAD = 106 behind / 202 ahead. Uncommitted: none. Untracked: six `.claude/explain/*.html` (not committed by convention).
-- Main commits: TRD 4d479576…8c430f59 · ADR-0524, 0525, 0532 · built-in e5110520, cc1a7de4, cf059c2d, 9df2bb9b, 3a0796ea, 13e0de4f, 6c3de6db · draft store cb730d00, c0b4cb6e, c44445fd, 03085fcf · draft front b5c57d72, 539da8ab · hint fix d26678f1 · lock and ⇐ 4d0de1b7, 8b2bd706, d5cb9649.
-- `.review/` is git-ignored: verdicts, QA briefs and screenshots live only in this worktree.
+## Repo state (measured 20261220-032838)
+- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD a8992e7e, ahead/behind origin 0/0 before this handoff commit (1 ahead after it, unpushed). Working tree clean.
+- Session commits (pushed): 0e9306da / 010ec8ef TRD v6–v6.3; d310ed5b + dada16bc + 8 link commits ADR-0516; 69c6d2ab U1; b3513f42 U2; fecb8611 U3; a8992e7e hardening.
+- Engram repo commits (feedback, not pushed by me): 67f103d, 986c426, 6633030, 7ea9408, d5b0245.
+- .review/ (git-excluded) holds review/QA material: s526v6, s526-u1, s526-u2, s526-u3, s526-gui (screenshots, CPU snapshots), c7cd.
 
 ## Verification state
-- Built-in, QA of 6c3de6db: PASS — workspace 8508, front 4412, gates 34/34, both lanes, mutation 3/3, GUI six scenes (delete and agent creation went through the bus / escape hatch).
-- Drafts, QA of 4e0ffcde: PARTIAL — workspace 8609, front 4449, mutation 2/2, GUI scenes 2–5; tray Quit (no question, final write, held quit) not run.
-- Lock and ⇐, QA of 419295bd: PASS — workspace 8628, front 4470, both lanes, mutation 3/3, GUI eight scenes. Not run: the large-catalog measurement; restart was by forced kill.
-- CI: FAIL (above); front and gates jobs green.
-- Seen flaky, not solved: `c2_live_mid_turn_send_parks_and_delivers_after_turn_end` (90 s, twice in coding), `ws_e2e case09_slow_consumer…` (once), `LibraryListPane.test.tsx` "an action notice, a read failure and the not-searched lines share one box…" (under full load). All passed in the last QA.
-- Re-run: `/engram-qa` with `.review/s25-code-c/qa-brief.md` (update HEAD, and drop its `core.autocrlf=false`).
+Run:
+- TRD v6.3: full review (Claude lead + Codex) PASS at round 3.
+- U1: deep review (Claude lead + risk-axis + Codex) 4 rounds PASS; QA full regression PASS (7103), gates 41/41, real-host runtime lane PASS, mutation 2/2.
+- U2: deep review 3 rounds; Claude lead + risk-axis PASS; Codex repeat patterns moved to hold (T-226 1–2). QA: full regression PASS (7115), gates 45/45 (bundle build + check), claude lane PASS, mutation 2/2; daemon-level release scenes PASS (zip 67.5 MB, first start copies from bundle in ~18.5 s with a dead proxy, damaged/missing bundle → reinstall reason and no download, second start copies nothing, checkout build still downloads).
+- U3: doc review light PASS. c7cd1418 (old test fix): light review PASS.
+- GUI QA (debug build, 2026-12-20): claude + codex chat turn on the download path; usage slot 5h/weekly + hidden claude kept after restart; debug daemon compiled with ENGRAM_RELEASE_BUILD: bundle copy, Preparing during copy then claude turn, damaged-archive failure panel with reinstall text, second start copies nothing — all PASS.
+- CI green on fecb8611 (run 49939235274); a8992e7e is docs only.
+- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; live: `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture`; packaging: `pwsh -NoProfile -File scripts/build-release.ps1 -OutDir <temp>`.
+NOT verified:
+- Chat from an unpacked release zip and a live run-release.bat start (user's release run, T-228).
+- codex lane partly: qa.md names deleted targets backend_contract / codex_launch_live (T-172 item 20; feedback row 6633030).
+- Preparing during a download not captured in the debug run (it was captured in S52.5 U6 QA and on the bundle path here).
+- LongPathsEnabled off (T-171 (2); ADR-0516 d10: no guard by user decision).
+- The per-message token chip is intentionally not rendered since S33 (StructuredTextView.tsx); AC5 "as before" holds.
+Leftovers from live lanes (not deleted, user's call): codex threads 01a28133-f140-77e0-9f53-c40f5153b780, 01a28134-190a-7c70-bca5-265911fbc2b6, 01a28f7c-0e71-7ae3-a465-0fda902f297c; claude session records under ~/.claude/projects/ from launch_kits_live and the GUI QA.
 
-## Failed approaches (do-not)
-- Closing draft review findings one instance at a time: every round found new ones, on the old design and the new. Apply the user's standard first.
-- Making the QA worktree with `core.autocrlf=false`: hides failures CI sees.
-- GUI scenes that need the tray while the session is locked: cannot be driven — check the lock first, make them checklist rows.
+## Failed approaches (do not repeat)
+- Judging conventions against editors (Zed/JetBrains) for an agent-manager question — gave the wrong default (download vs bundle).
+- Re-briefing a coder with "fix this case" only: one defect kind ate 3 review rounds (U2 overlap guard: relative path → \\?\ spelling → >260 chars). Re-brief by defect kind; ask reviewers to list every instance (feedback rows 7ea9408, d5b0245).
+- Treating LogonUI in another session as "screen locked" (U2 QA misread; check the current session id first).
+- Running 8 parallel $ calls in one script: the rm-guard PreToolUse hook times out and blocks the calls.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt1 log --oneline -8 && gh run list --branch v0.5.0/feat/library-screen --limit 3`
+`git log --oneline -8 && git status --short && gh run list --branch v0.5.0/feat/agent-harness-plugins --limit 2 && grep -n -E "T-22[3-9]|T-172" docs/tracking.md | head`
 
 ## Decisions
-User:
-- 남은 설계 세 항목의 단순화 · 상황: TRD 세 항목이 리뷰 2라운드째 같은 종류의 새 must, 아직 구현 전 · 선택지 단순안(셸이 직접 저장, 드문 경우는 알려진 한계) ★ / 지금 설계 계속 · 고른 것 「일단 되게 드문데 그게 실제로 크게 버그로 오지 않으면 그냥 넘기면 되는데?」 · 추천과 같음 · 근거: 「되게 드문데 그게 실제로 크게 버그로 오지 않으면」
-- 두 창 겹침으로 생기는 손실 · 상황: 단순안도 리뷰 2라운드째 드문 겹침 사례가 새로 나옴 · 선택지 넘어감 ★ / 계속 막음 · 고른 것 「그냥 넘어가. 이것도 기억하면 좋을텐데 유저가 인지하는 버그는 왠만하면 그냥 넘어가면될것같아.」 · 추천과 같음 · 근거: 「지가 2개 들고 왔다갔다 저장하는데 날라갈 수 있다는건 당연 인지하겠지」
-- (묻지 않음) 편집기를 띄워 둔 채 다른 곳 조작 · 상황: 편집기가 목록 선택을 따라가 같은 목록의 항목을 ⇐로 못 넣음 · 선택지 편집기 잠금 ★ / 따로 떠 있는 창 · 고른 것 「일단 자물쇠 자체는 괜찮은데」 · 추천과 같음 · 조건: 「다른곳하고 비슷하게 맞춰야될듯.」
-- (지적) 「뒤로가기 앞으로가기 저장 자물쇠 순으로 뭔가 구성하는게 맞는지 확인해봐.」 → 자물쇠를 저장 뒤에서 이름 앞으로 옮김(「이름 앞에 두는 배치가 맞아보이는데」)
-- ⇐가 가져오는 곳 · 상황: PRD R24 · ADR-0493은 자기 칸을 뺀 마지막 포커스 칸이었음 · 선택지 마지막으로 선택이 바뀐 칸, 자기 칸 예외 없음 ★ / 지금 규칙 · 고른 것 「어쨋든 룰을 그렇게 잡는게 좋을듯.」 · 추천과 같음 · 근거: 「어차피 자기는 안되는거잖아.」
-- QA 세션 · 스레드 기록 삭제 · 상황: 임시 폴더의 시험 기록, 휴지통이라 복구 가능 · 선택지 지움 / 안 함 · 고른 것 「기록은 알아서 지우고」 · 추천과 —
-Main (Claude), beyond the ADRs: shell saves check the daemon id but not the mount generation (T-239 (3)); agent.duplicate keeps the Default slot (ADR-0532 d5); slot.focusLast prefer_unlocked stays as an LLM option though no screen uses it; the review findings in T-248.
-Open: the three questions above.
+User decided (this session):
+- 물은 것 claude 어댑터 동봉 여부 · 상황: claude-agent-sdk는 Anthropic 상용 약관, 동종 앱 emdash·Superset은 어댑터 동봉, Orca·Nimbalyst는 SDK 동봉 · 선택지 전부 동봉 ★ / claude만 다운로드 · 고른 것 「그럼 다른곳도 했으니깐 동봉이 맞잖아. 너 조사를 왜그렇게 했어.」 · 같음 · 근거: 「다른곳도 했으니깐 동봉이 맞잖아」
+- (지적) 「너 지금 잘못하고 있는게 다른곳은 어덯게 하고 있나 보고 제안을해야지」 → 관례 조사를 돌려 권장안을 다시 냄
+- (지적) 「지금 acp가 쓰이는게 에;이전트 시스템들인데 갑자기 jetBrain 이나 zed 같이 관계없는 것하고 비교해」 → 동종 앱 기준으로 재조사, 권장안이 다운로드에서 동봉으로 바뀜
+- 물은 것 릴리스 zip 크기 증가(8.5→약 59 MB) · 상황: 동봉하면 따라오는 결과 · 선택지 받아들임 ★ / 안 함 · 고른 것 「ㅇㅇ zip 크기 받아들임.」 · 같음
+- 물은 것 사용량 목록(하네스 id 목록) 저장 형식 · 상황: PRD R11·AC5가 S52 안에서 요구, 지금 사용량 보고 하네스는 claude·codex 둘뿐 · 선택지 보이는 목록 ★ / 숨긴 목록 · 고른 것 「일단 1. 은 기존 시스템은 되게 하면 되는데 사용량은 일단 이 작업끝나고 나중에 api 제미나이 연결될때 한번 봐야될것같고」 · 갈림 · 근거: 「나중에 API 요금이나 제미나이 같은거 추가될때 그때 개선해야될것같은데」 → S52.6에서 빼고 T-223, PRD R11 개정
+- 물은 것 경로 길이 미리 검사 · 상황: 동종 앱(Orca·emdash·Nimbalyst)은 검사 안 함 · 선택지 검사 안 함 ★ / 검사 · 고른 것 「그리고 미리 검사? 같은건 하지 말고.」 · 같음
+- (지적) 「다른 오픈소스도 넣는데 자꾸 왜 법무팀 얘기를 하고 있어. 이건 개인 오픈소스인데.」 → 법무 확인 조건을 뺌, 피드백 행 커밋(986c426)
+- 물은 것 S52.6 구현 시작 · 상황: 결정 반영 후 · 선택지 시작 ★ / 안 함 · 고른 것 「구현 시작하고.」 · 같음
+- 물은 것 master 머지 순서 · 상황: 이 브랜치 616파일, wt(인터넷 연결) 25파일 겹침, wt1(라이브러리) 94파일 겹침 · 선택지 wt → wt3 → wt1 ★ / 다른 순서 · 고른 것 「그 순서대로 준비를 하면 되는데 어쨋든 너는 지금 하면 안된다는거잖아. 내가 사인하면 해주면 되는거고. 일단 네트워크 테스트부터 끝낼게 너는 너꺼 다 수정하고 나중에 피드백수정 피드백수정 해서 다듬어지면 그때 마스터로 올리자.」 · 같음 · 조건: 「마스터 머지는 내가 다확인하고 할거임.」
+- (지적) 「음? 야 codex가 지적을 다 펼쳐야되는거 아냐? 하나만 하고 만게 문제 아님?」 → 리뷰어가 같은 종류 사례를 전부 꼽게 하는 피드백(7ea9408)
+- (묻지 않음) 재리뷰 반복 방지 흐름 · 상황: codex 호출 9번 중 6번이 재리뷰·되묻기 · 선택지 없음 · 고른 것 「결국 목적을 명확히 해야되는게 재리뷰가 계속 나오는걸 방지하기 위해서임. 해당 에이전트도 이 목적을 알고있어야」 · — · 조건: 「피드백으로 올려봐 저쪽에서 수정하게」 → d5b0245
+- (묻지 않음) GUI 확인 빌드 · 상황: 사용자가 릴리스를 직접 띄울 예정 · 선택지 없음 · 고른 것 「디버그로 테스트해 저쪽에서 릴리즈로 띄울려고함.」 · —
+- (묻지 않음) 진행 방식 · 상황: 사용자 확인 전 단계 · 선택지 없음 · 고른 것 「쭉쭉 알아서 진행해. 다 끝나면 핸드오프하ㅗㄱ.」 · —
+Claude decided:
+- Release identified at compile time (ENGRAM_RELEASE_BUILD → data_dir::RELEASE_BUILD), replacing v5's marker file + "exe inside cargo output" path rule; resolves Codex round-5 cases. Daemon + CLI + builder built into release-dist; RELEASE_MARKER tripwire on build output and copy; StoreConfig.bundle as the switch; release anchors every install resource on the exe folder (ADR-0516, amends 0472, 0469, 0501, 0368, 0441, 0448, 0459, 0285).
+- Codex repeat patterns in U2 moved to hold (review rule: same pattern two rounds) — T-226 (1)(2); concurrent build-release runs declared unsupported — T-226 (3).
+- Licence: @openai/codex NOTICE omitted (credits the Rust binary not installed); standardwebhooks@1.3.0 uses the MIT text of its declared licence (libraries/LICENSE at gitHead).
+- GUI QA in a debug build with a flag-built debug daemon for the bundle scenes; TRD hardened with the release run left as a user check.
+Open (ask the user):
+- T-226 decisions (default = current code): (1) overlap guard with one path >260 chars; (2) two installs of one name@version in one npm tree; (3) concurrent build-release runs; (4) "Waiting to download" label during a bundle copy; (5) damaged-install panel offers a retry that only re-checks the hash.
+- Unfixed recommendations: U1 — bundle path check-to-open window; same-read test also accepts hash-after-copy; builder zero-call guard untested; StageError::Unreadable untested; failed build leaves an empty parent. U2 — three folder-comparison helpers (plugin-host same_folder, asset-library, daemon spelled) could merge.
+- User-checklist location: the implement binding names no file; rows below.
+- S52-wide (need approval): S52.5 TRD §14.2 ADR supersessions/amendments (TRD not yet Implemented), T-172 holds (incl. claude chat OUT shows ```console fences), qa.md fixes (codex lane targets, GITHUB_OUTPUT in the gates loop, usageSlot.toggle* needs content), CLAUDE.md 「백엔드 확장」/「모듈」 updates, T-229 ADR-0516 d12 amendment record.
+- User checklist rows (S52.6, from the current build): (1) unpack a release zip into a new folder, start it with no internet → claude and codex chat agents open and answer (QA ran this in a debug equivalent, not from a zip); (2) run-release.bat after rebuild-run-release.bat → app starts with a checkout daemon (not run by QA); (3) in a release, open the usage slot → claude/codex 5h/weekly as before; hide claude, restart → stays hidden (QA ran in debug).
 
-## In progress · workers
-Nothing is running. No codex thread has a question pending.
+## Stop conditions
+- Do not merge master or push tags.
+- Do not edit .claude/skill-bindings/*, CLAUDE.md or ADR bodies without approval.
+- Do not apply the S52.5 §14.2 ADR changes without approval.
 
 ## References
-- docs/tracking.md T-243 to T-248; ADR-0524, 0525, 0532; docs/process/S25-preset-library/trd.md (11a (6), draft pieces, 13 ③a); .review/s25-code-b1/handover-B1.md (draft store contract; its quit part is older than 03085fcf); docs/reference/ui-rules.md R8, R11–R13; docs/research/ue-use-selected-asset-button-2026-12-20.md.
+- docs/process/S52-agent-harness-plugins/trd-packaging.md (v6.3, Implemented) · docs/decisions/0516-*.md
+- docs/tracking.md T-223, T-226, T-227, T-228, T-229, T-172 item 20, T-171
+- .review/s526-gui/ (GUI QA screenshots, CPU snapshots)

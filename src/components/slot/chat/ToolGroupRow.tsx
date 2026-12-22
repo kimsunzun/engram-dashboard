@@ -22,8 +22,6 @@ export type ToolGroupDisplayRow = Extract<DisplayRow, { kind: 'toolGroup' }>
 
 export interface ToolGroupRowProps {
   row: ToolGroupDisplayRow
-  /** Call ids whose vendor result body is an error (`vendorErrorIdsOf`) — built once per render and shared by all bundles. */
-  vendorErrorIds: ReadonlySet<string>
   runPos: RailRunPosition | undefined
   /** Is this bundle the last bundle of the list — carried as is in `onGroupToggle`. */
   isLast: boolean
@@ -41,7 +39,6 @@ function toneClass(tone: SummaryTone): string | undefined {
 
 export function ToolGroupRow({
   row,
-  vendorErrorIds,
   runPos,
   isLast,
   renderMember,
@@ -53,7 +50,7 @@ export function ToolGroupRow({
   // ADR-0263 decision 1: with no chosen value, while running the last call is put as one line under the head, and when done only the head remains; the chosen value wins both ways (collapsed while running → that line is gone too).
   const shown = open ? row.members : chosen === undefined && row.live ? row.calls.slice(-1) : []
   // ADR-0241: the summary count is the same decision as the expanded row badge (`toolCallVerdict`) — a decline does not count toward the error number.
-  const parts = summaryParts(summarizeGroup(row.calls, vendorErrorIds, DECLINED_MARK))
+  const parts = summaryParts(summarizeGroup(row.calls, DECLINED_MARK))
   const toggle = () => {
     if (slotId === undefined) return
     const next = !open

@@ -19,7 +19,8 @@ use engram_dashboard_platform::fs::same_path;
 use serde_json::{Map, Number, Value};
 
 use crate::backend::hooks::HookRef;
-use crate::profile::{AgentCommand, AgentProfile};
+use crate::backend::CallCtx;
+use crate::profile::{AgentLaunch, AgentProfile, PROGRAM_WORD};
 use crate::types::AgentId;
 
 // ── plan · materials ───────────────────────────────────────────────────────────────
@@ -149,7 +150,7 @@ pub struct SkillRef {
 pub struct RawSetting {
     pub preset: String,
     /// The settings asset it came from (its library path or built-in spelling) and the line of its raw field — the
-    /// origin of each argument [`crate::backend::SettingsCheck::command_line_args`] gives for `value`, the same
+    /// origin of each argument [`crate::backend::SettingsView::command_line_args`] gives for `value`, the same
     /// origin the launch check passes in [`crate::backend::settings_check::CommandLine::config_origins`].
     // ADR-0420
     pub source: String,
@@ -160,9 +161,9 @@ pub struct RawSetting {
 /// The launch plan [`LaunchKitSource::check`] produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    /// The agent backend word — the serde `kind` tag of [`AgentCommand`] in lowercase (`claude` · `codex` ·
-    /// `shell`). Every [`LaunchKitSource`] implementation fills it only through [`backend_word`] — building it per implementation would
-    /// split one backend into words differing in case · spelling.
+    /// The agent harness id (`claude` · `codex`), or `shell` for a program launch. Every [`LaunchKitSource`] implementation fills
+    /// it only through [`backend_word`] — building it per implementation would split one harness into words differing in case ·
+    /// spelling.
     pub backend: String,
     /// Instructions sources — in merge order.
     pub instructions: Vec<SourceRef>,
@@ -181,13 +182,13 @@ pub struct LaunchPlan {
     /// Real materials? `false` → the backend translation carries no material at all (the Noop argv golden,
     /// `tests/launch_argv_golden.rs`).
     pub real: bool,
-    /// Folder entries — absolute normalized paths in expansion order, deduplicated. Only `backend/claude` reads them
+    /// Folder entries — absolute normalized paths in expansion order, deduplicated. Only the claude harness reads them
     /// (the backend loads each folder itself). Empty in a Noop plan.
     // ADR-0341
     pub folders: Vec<PathBuf>,
     /// Extra skill roots that codex JSON appends to its skill roots as they are (the folder entries' `.agents/skills`
     /// and `.codex/skills` that exist). Roots, not named skills — they join neither [`LaunchPlan::skills`] nor the
-    /// conflict check. Only `backend/codex` reads them. Empty in a Noop plan.
+    /// conflict check. Only the codex harness reads them. Empty in a Noop plan.
     // ADR-0341
     pub extra_skill_roots: Vec<PathBuf>,
     /// What the check read of the plan's sources, for [`LaunchKitSource::prepare`] to tell a changed source
@@ -210,7 +211,7 @@ pub struct LaunchKit {
     pub instructions_hash: Option<String>,
     /// The hash of the instructions the agent's conversation last received
     /// ([`AgentProfile::last_applied_instructions_hash`]). [`LaunchKitSource::prepare`] leaves it `None`; the manager
-    /// fills it from the registry re-read right after `prepare`. Read only by `backend/codex` (the resume context).
+    /// fills it from the registry re-read right after `prepare`. Read by the harness's translation (the resume context).
     // ADR-0337
     pub last_applied_instructions_hash: Option<String>,
 }
@@ -475,6 +476,27 @@ pub const MISSING_ITEM_SKIPPED: &str = "missing-item-skipped";
 // ADR-0400 decision 19
 pub const LIBRARY_UNAVAILABLE_SKIPPED: &str = "library-unavailable-skipped";
 
+/// The reason a launch check or a preset edit gives when the agent's harness could not answer its settings questions
+/// (loading past the wait, failed, switched off) — `args` = `{harness, why}`. A launch fails closed on it; it is never
+/// read as an unknown word.
+// ADR-0441
+pub const AGENT_HARNESS_UNAVAILABLE: &str = "agent-harness-unavailable";
+
+/// Run notice code: the ACP agent does not advertise a system prompt, so a chat launch's instructions were not sent (nothing
+///   taught — ADR-0209 decision 3). `args` = `{}`.
+// ADR-0475 decision 5
+pub const ACP_NO_SYSTEM_PROMPT: &str = "acp-no-system-prompt";
+
+/// Run notice code: a reopened ACP chat sent changed instructions, which the agent applies at its next compaction, not at
+///   the reopen. `args` = `{}`.
+// ADR-0475
+pub const ACP_INSTRUCTIONS_DEFERRED: &str = "acp-instructions-deferred";
+
+/// Run notice code: a cold wake reopened the ACP session with `session/resume` (the agent cannot load), which replays no
+///   history, so the slot starts empty. `args` = `{}`.
+// ADR-0475 decision 8
+pub const ACP_RESUMED_WITHOUT_HISTORY: &str = "acp-resumed-without-history";
+
 /// Whether a notice code reports an item a launch left out because it was absent — the manager logs those at `warn`,
 /// every other notice at `info`.
 // ADR-0387: a skip reaches a release log (default level `warn`).
@@ -498,6 +520,7 @@ pub fn reports_launch_skip(code: &str) -> bool {
 ///   the last preset of `via` and the line when there is one, or "attached to this agent" for an empty `via`.
 /// - [`LIBRARY_UNAVAILABLE_SKIPPED`] — the mount, the message and the items left out; an empty list ends after the
 ///   first sentence.
+/// - [`ACP_NO_SYSTEM_PROMPT`], [`ACP_INSTRUCTIONS_DEFERRED`], [`ACP_RESUMED_WITHOUT_HISTORY`] — a fixed sentence each.
 ///
 /// When their `args` do not have the shape the constant documents (not an object, a string field missing or not
 /// a string, a list that is not a list of strings, an empty `paths`, an absent `via`), they fall back to the generic wording; any other
@@ -532,6 +555,18 @@ pub fn notice_text(notice: &Notice) -> String {
 fn own_wording(notice: &Notice) -> Option<String> {
     let args = notice.args.as_object()?;
     match notice.code.as_str() {
+        // ADR-0475
+        ACP_NO_SYSTEM_PROMPT => Some(
+            "Notice: this agent takes no instructions in chat; the instructions were not sent.".to_string(),
+        ),
+        ACP_INSTRUCTIONS_DEFERRED => Some(
+            "Notice: changed instructions take effect at the agent's next compaction, not in this reopened session."
+                .to_string(),
+        ),
+        ACP_RESUMED_WITHOUT_HISTORY => Some(
+            "Notice: the agent reopened the conversation without its history; earlier messages are not shown."
+                .to_string(),
+        ),
         CODEX_TERMINAL_OMITTED => {
             let mut parts = Vec::new();
             for (key, label) in [("instructions", "instructions"), ("skills", "skills")] {
@@ -901,12 +936,16 @@ pub trait LaunchKitSource: Send + Sync + 'static {
         LaunchScope::default()
     }
 
-    /// [`LaunchKitSource::check`] inside one launch. The default ignores the scope and calls `check` — a source whose
-    /// `check` delegates here must override this, or the two recurse.
+    /// [`LaunchKitSource::check`] inside one launch. `ctx` = the activation's launch budget: every harness question the
+    /// check asks answers within it, so the check never runs past the activation's deadline (ADR-0441). The default ignores
+    /// the scope and the budget and calls `check` — a source whose `check` delegates here must override this, or the two
+    /// recurse.
+    // ADR-0441
     fn check_in(
         &self,
         _scope: &LaunchScope,
         profile: &AgentProfile,
+        _ctx: &CallCtx,
     ) -> Result<LaunchPlan, LaunchBlocked> {
         self.check(profile)
     }
@@ -1029,17 +1068,15 @@ impl LaunchKitSource for NoopLaunchKits {
     fn release(&self, _id: AgentId, _epoch: u32) {}
 }
 
-/// The only way to fill [`LaunchPlan::backend`] — `command`'s serde `kind` tag in lowercase.
-// No backend name is written here (ADR-0004).
-pub fn backend_word(command: &AgentCommand) -> String {
-    serde_json::to_value(command)
-        .ok()
-        .and_then(|v| {
-            v.get("kind")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-        })
-        .unwrap_or_default()
+/// The only way to fill [`LaunchPlan::backend`] — the harness id of a harness launch, [`PROGRAM_WORD`] for a program (which
+///   matches no settings view).
+// No harness name is written here (ADR-0004).
+// ADR-0441
+pub fn backend_word(command: &AgentLaunch) -> String {
+    match command {
+        AgentLaunch::Harness { harness, .. } => harness.clone(),
+        AgentLaunch::Program { .. } => PROGRAM_WORD.to_owned(),
+    }
 }
 
 // ── placement port ─────────────────────────────────────────────────────────────────
@@ -1309,17 +1346,6 @@ impl LaunchFs for VolatileOnly<'_> {
     }
 }
 
-/// Where a backend placement links the kit's skills: `<volatile>/<SKILL_LINKS_PARENT>/<SKILL_LINKS_DIR>/<name>`, one
-/// directory link (Windows: a junction) per skill. claude passes `<volatile>/<SKILL_LINKS_PARENT>` as its plugin
-/// folder; codex passes `<volatile>/<SKILL_LINKS_PARENT>/<SKILL_LINKS_DIR>` as one extra skill root. One definition,
-/// so the links of both backends sit at the same depth. A release outside this crate cannot see these constants;
-/// it must detach every directory link under the volatile folder whatever its depth.
-// ADR-0316
-// ADR-0337
-pub(crate) const SKILL_LINKS_PARENT: &str = "engram";
-/// See [`SKILL_LINKS_PARENT`].
-pub(crate) const SKILL_LINKS_DIR: &str = "skills";
-
 /// The result of backend placement — the paths and argument pieces that backend puts on its command line · channel. Default = nothing to carry.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchArtifacts {
@@ -1367,8 +1393,7 @@ pub struct LaunchArtifacts {
     // ADR-0337
     pub instructions_override: Option<String>,
     /// codex JSON: the merged instructions text (read from [`LaunchKit::instructions_file`]). `None` = none or blank.
-    /// Sent as `developerInstructions` on `thread/start`, and on a `thread/resume` when the transport's version gate
-    /// lets it through (`RESUME_INSTRUCTIONS_FLOOR` in `backend/codex/transport.rs`).
+    /// The harness's chat launch hands it to the agent.
     // ADR-0337
     pub instructions_text: Option<String>,
     /// codex JSON: there is instructions text ([`LaunchArtifacts::instructions_text`] is `Some`), and the kit's
@@ -1609,7 +1634,7 @@ mod tests {
 
     use crate::profile::AgentOutputFormat;
 
-    fn profile(command: AgentCommand) -> AgentProfile {
+    fn profile(command: AgentLaunch) -> AgentProfile {
         AgentProfile::new(
             "golden".to_string(),
             command,
@@ -1619,11 +1644,29 @@ mod tests {
         )
     }
 
-    fn claude() -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: vec!["--x".to_string()],
-            output_format: AgentOutputFormat::Terminal,
+    fn claude() -> AgentLaunch {
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::Terminal,
+            vec!["--x".to_string()],
+        )
+    }
+
+    /// The plan's word is the harness id — the same for both modes and any stored spelling — and the program word for a
+    /// `Program` launch, which no settings view answers (ADR-0441).
+    #[test]
+    fn backend_word_is_the_harness_id_or_the_program_word() {
+        for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
+            assert_eq!(
+                backend_word(&AgentLaunch::harness(" Codex ", mode, vec![])),
+                "codex"
+            );
         }
+        assert_eq!(backend_word(&claude()), "claude");
+        assert_eq!(
+            backend_word(&AgentLaunch::program("cmd.exe", vec![])),
+            crate::profile::PROGRAM_WORD
+        );
     }
 
     fn reason(code: &str, args: Value, line: Option<u32>) -> Reason {
@@ -1661,11 +1704,8 @@ mod tests {
 
     #[test]
     fn noop_check_plans_no_real_kit_and_names_the_command_variant() {
-        let codex = AgentCommand::Codex {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
-        let shell = AgentCommand::Shell {
+        let codex = AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new());
+        let shell = AgentLaunch::Program {
             program: "sh".to_string(),
             args: Vec::new(),
         };
@@ -2958,7 +2998,7 @@ mod tests {
         assert!(scope.get::<u32>().is_none(), "the default scope is empty");
         let p = profile(claude());
 
-        let plan = kits.check_in(&scope, &p).unwrap();
+        let plan = kits.check_in(&scope, &p, &CallCtx::capped()).unwrap();
         assert_eq!(plan, NoopLaunchKits.check(&p).unwrap());
         assert_eq!(*kits.checks.lock().unwrap(), 1);
 

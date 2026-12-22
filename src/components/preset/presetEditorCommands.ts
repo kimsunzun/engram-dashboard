@@ -1,7 +1,7 @@
 // The preset editor's key commands (`PRESET_EDITOR_COMMANDS` in `src/commands/keybindings.ts` — Esc, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y,
 //   Ctrl+S), each for the editor holding the keyboard focus (the innermost `data-focus-scope="preset-editor"` around it).
 // Window-only (no `help`): they act on a person's in-memory draft, which the LLM cannot see or address (known gap G52 · M93). The
-//   LLM edits and saves presets through the bus `preset.*` commands (`preset.add` / `remove` / `reorder` / `setBackend` /
+//   LLM edits and saves presets through the bus `preset.*` commands (`preset.add` / `remove` / `reorder` / `setHarness` /
 //   `save`).
 
 import { FOCUS_SCOPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'

@@ -1,0 +1,8 @@
+{
+  "name": "engram-runtime-codex-acp",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0"
+  }
+}

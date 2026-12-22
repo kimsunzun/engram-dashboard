@@ -211,7 +211,8 @@ mod tests {
         PrepareError,
     };
     use crate::profile::scripted_store::{Outcome, ScriptedStore, FAILURES};
-    use crate::profile::{AgentCommand, AttachedPreset, RestartPolicy};
+    use crate::profile::{AgentLaunch, AttachedPreset, RestartPolicy};
+    use crate::session_id::SessionId;
 
     /// A folder that exists — the stat passes — in the spelling the manager stores (`\` → `/`).
     fn existing_folder() -> String {
@@ -228,9 +229,8 @@ mod tests {
     }
 
     fn converse(manager: &AgentManager, id: AgentId) {
-        assert!(manager
-            .profiles
-            .update_with(id, |p| p.backend_session_id = Some(Uuid::new_v4())));
+        assert!(manager.profiles.update_with(id, |p| p.backend_session_id =
+            Some(SessionId::from(Uuid::new_v4()))));
     }
 
     fn cwd_of(manager: &AgentManager, id: AgentId) -> std::path::PathBuf {
@@ -649,10 +649,11 @@ mod tests {
     fn worn_original(manager: &AgentManager, parent: Option<AgentId>) -> AgentProfile {
         let mut p = AgentProfile::new(
             "raw-name".into(),
-            AgentCommand::Codex {
-                extra_args: vec!["--x".into()],
-                output_format: crate::profile::AgentOutputFormat::Terminal,
-            },
+            AgentLaunch::harness(
+                "codex",
+                crate::profile::AgentOutputFormat::Terminal,
+                vec!["--x".into()],
+            ),
             "C:/work/bob".into(),
             vec![("K".into(), "v".into())],
             true,
@@ -663,8 +664,8 @@ mod tests {
         p.presets = vec![AttachedPreset {
             path: "/team/a.yaml".into(),
         }];
-        p.backend_session_id = Some(Uuid::new_v4());
-        p.old_session_ids = vec![Uuid::new_v4()];
+        p.backend_session_id = Some(SessionId::from(Uuid::new_v4()));
+        p.old_session_ids = vec![SessionId::from(Uuid::new_v4())];
         p.epoch = 7;
         p.last_applied_instructions_hash = Some("hash".into());
         p.notice_fingerprint = Some("fp".into());
@@ -677,7 +678,7 @@ mod tests {
         manager.profiles.upsert(p.clone());
         manager
             .profiles
-            .set_last_failure(p.id, None, Some(AgentFailureKind::SpawnFailed));
+            .set_last_failure(p.id, None, Some(AgentFailureKind::SpawnFailed), None);
         p
     }
 

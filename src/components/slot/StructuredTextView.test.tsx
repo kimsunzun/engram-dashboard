@@ -1,4 +1,4 @@
-// ADR-0050: verifies deterministic adapter behavior (mapping · absorption · filtering), and checks the leaf's internal render (chat/*) only at smoke level
+// ADR-0050: verifies deterministic adapter behavior (mapping · filtering), and checks the leaf's internal render (chat/*) only at smoke level
 //   (details like react-markdown are the leaf's own tests' job).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -55,20 +55,6 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     expect(screen.getByText('please fix it')).toBeTruthy()
   })
 
-  it('if structured label=user is a tool_result it is not rendered independently (absorbed into the tool OUT)', () => {
-    const items: StructuredItem[] = [
-      {
-        kind: 'structured',
-        label: 'user',
-        json: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu_1', content: 'RESULT_BODY' }),
-        itemId: 0,
-      },
-    ]
-    const { container } = render(<StructuredTextView items={items} />)
-    expect(screen.queryByText('RESULT_BODY')).toBeNull()
-    expect(container.querySelectorAll('button').length).toBe(0)
-  })
-
   it('structured label=thinking (with content) → rendered as ThoughtRow (title toggle), and clicking expands the body', () => {
     const items: StructuredItem[] = [
       { kind: 'structured', label: 'thinking', json: JSON.stringify({ thinking: 'let me reason' }), itemId: 0 },
@@ -118,24 +104,6 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     const pre = container.querySelector('pre')
     expect(pre).toBeTruthy()
     expect(pre?.textContent).toContain('a.ts')
-  })
-
-  it('if a tool item has a matching tool_result, expanding also draws the OUT result', () => {
-    const items: StructuredItem[] = [
-      { kind: 'tool', name: 'Bash', argsJson: '{"command":"ls"}', id: 'tu_9', category: 'Command', resultMark: null, itemId: 0 },
-      {
-        kind: 'structured',
-        label: 'user',
-        json: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu_9', content: 'FILE_LISTING' }),
-        itemId: 1,
-      },
-    ]
-    const { container } = render(<StructuredTextView items={items} />)
-    const header = screen.getByRole('button', { name: /Bash/ })
-    fireEvent.click(header)
-    expect(screen.getByText(t('chat.toolOutput'))).toBeTruthy()
-    const pres = Array.from(container.querySelectorAll('pre'))
-    expect(pres.some((p) => p.textContent?.includes('FILE_LISTING'))).toBe(true)
   })
 
   it('usage item → renders nothing (no per-message token chip)', () => {
@@ -282,23 +250,6 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     expect(screen.getByRole('button', { name: /Thought/ })).toBeTruthy()
   })
 
-  // ── FIX 1: tool_result absorption is label-independent ──────────────────────────────────────────
-  it('a structured tool_result with a NON-user label is also not rendered independently (absorbed regardless of label — FIX 1)', () => {
-    const items: StructuredItem[] = [
-      {
-        kind: 'structured',
-        label: 'mystery',
-        json: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu_x', content: 'HIDDEN_BODY' }),
-        itemId: 0,
-      },
-    ]
-    const { container } = render(<StructuredTextView items={items} />)
-    // Previous bug: a tool_result outside the user branch was rendered standalone as GenericItemRow.
-    expect(screen.queryByText('HIDDEN_BODY')).toBeNull()
-    expect(screen.queryByRole('button', { name: /mystery/ })).toBeNull()
-    expect(container.querySelectorAll('button').length).toBe(0)
-  })
-
   // ── tool id=null: safe render without OUT ──────────────────────────────────────────────
   it('if a tool item has id=null it renders only name/hint without an OUT block and does not crash', () => {
     const items: StructuredItem[] = [
@@ -309,23 +260,6 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
     fireEvent.click(header)
     expect(screen.getByText(t('chat.toolInput'))).toBeTruthy()
     expect(screen.queryByText(t('chat.toolOutput'))).toBeNull()
-  })
-
-  // ── unmatched tool_result: not rendered standalone ───────────────────────────────
-  it('a tool_result whose id matches no tool is not rendered standalone', () => {
-    const items: StructuredItem[] = [
-      { kind: 'tool', name: 'Read', argsJson: '{"path":"a.ts"}', id: 'tu_1', category: 'Read', resultMark: null, itemId: 0 },
-      {
-        kind: 'structured',
-        label: 'user',
-        json: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu_ORPHAN', content: 'ORPHAN_BODY' }),
-        itemId: 1,
-      },
-    ]
-    render(<StructuredTextView items={items} />)
-    expect(screen.queryByText('ORPHAN_BODY')).toBeNull()
-    // The only button = the single unmatched tool header (Read) (an orphan tool_result makes no button).
-    expect(screen.getAllByRole('button').length).toBe(1)
   })
 
   // ── malformed json fallback (no throw) — tool args + generic json ────────────────────
@@ -347,13 +281,7 @@ describe('StructuredTextView dispatch (ADR-0050)', () => {
   it('even if a tool OUT has triple backticks + markdown it is inert (no markdown elements such as heading are created — FIX 2)', () => {
     const evil = '```\n# NOT_A_HEADING\n[link](http://evil.example)\n```'
     const items: StructuredItem[] = [
-      { kind: 'tool', name: 'Cat', argsJson: '{"path":"x"}', id: 'tu_3', category: 'Other', resultMark: null, itemId: 0 },
-      {
-        kind: 'structured',
-        label: 'user',
-        json: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu_3', content: evil }),
-        itemId: 1,
-      },
+      { kind: 'tool', name: 'Cat', argsJson: '{"path":"x"}', id: 'tu_3', category: 'Other', resultMark: null, output: evil, itemId: 0 },
     ]
     const { container } = render(<StructuredTextView items={items} />)
     fireEvent.click(screen.getByRole('button', { name: /Cat/ }))
@@ -459,26 +387,11 @@ function toolItem(
     ...extra,
   }
 }
-/** A carrier row on which claude puts the result body — not drawn (skip). */
-function resultCarrier(toolUseId: string, isError: boolean): StructuredItem {
-  return {
-    kind: 'structured',
-    label: 'user',
-    json: JSON.stringify({ type: 'tool_result', tool_use_id: toolUseId, content: 'out', is_error: isError }),
-    itemId: nextToolItemId++,
-  }
-}
 const textItem = (s: string): StructuredItem => ({ kind: 'text', text: s, itemId: nextToolItemId++ })
 const thoughtItem = (s: string): StructuredItem => ({
   kind: 'structured',
   label: 'thinking',
   json: JSON.stringify({ thinking: s }),
-  itemId: nextToolItemId++,
-})
-const interruptedOutcome = (): StructuredItem => ({
-  kind: 'outcome',
-  outcome: 'interrupted',
-  detail: null,
   itemId: nextToolItemId++,
 })
 
@@ -497,10 +410,9 @@ describe('StructuredTextView tool group (ADR-0239)', () => {
     expect(screen.getByRole('button', { name: 'Read' })).toBeTruthy()
   })
 
-  it('two or more tools = one group · carrier row · continues even with an empty thought in between · DOM marker', () => {
+  it('two or more tools = one group · continues even with an empty thought in between · DOM marker', () => {
     const items: StructuredItem[] = [
       toolItem('Read', 'r1', 'Read'),
-      resultCarrier('r1', false),
       thoughtItem('   '),
       toolItem('Grep', 'g1', 'Search'),
       textItem('answer'),
@@ -683,7 +595,7 @@ describe('StructuredTextView tool group (ADR-0239)', () => {
 })
 
 describe('StructuredTextView tool end marker (ADR-0241)', () => {
-  it('codex failure (resultMark failed) → red Error badge · data-tool-mark="failed" · no Out cell', () => {
+  it('failure (resultMark failed) → red Error badge · data-tool-mark="failed" · no Out cell', () => {
     const { container } = render(
       <StructuredTextView items={[toolItem('commandExecution', 'c1', 'Command', { resultMark: 'failed' })]} />,
     )
@@ -693,14 +605,6 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'commandExecution' }))
     expect(screen.getByText(t('chat.toolInput'))).toBeTruthy()
     expect(screen.queryByText(t('chat.toolOutput'))).toBeNull()
-  })
-
-  it('claude vendor error (is_error) → red Error badge · no data-tool-mark (it is not a marker)', () => {
-    const { container } = render(
-      <StructuredTextView items={[toolItem('Bash', 'b1', 'Command'), resultCarrier('b1', true)]} />,
-    )
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
-    expect(container.querySelector('[data-tool-mark]')).toBeNull()
   })
 
   it.each([
@@ -768,27 +672,6 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
     )
   })
 
-  it('a rejection marker wins over the vendor error body — both the badge and the head count', () => {
-    useToolGroupStore.getState().bind('s1', 'agent-1')
-    const items: StructuredItem[] = [
-      toolItem('Read', 'r1', 'Read'),
-      toolItem('Bash', 'b1', 'Command', { resultMark: 'declined' }),
-      resultCarrier('b1', true),
-    ]
-    const { container } = render(<StructuredTextView items={items} slotId="s1" />)
-    const [g] = groups(container)
-    expect(groupHeader(g).textContent).toBe(
-      summary(
-        t('chat.toolGroupRead', { count: '1' }),
-        t('chat.toolGroupCommand', { count: '1' }),
-        t('chat.toolGroupDeclined', { count: '1' }),
-      ),
-    )
-    fireEvent.click(groupHeader(g))
-    expect(screen.getByText(t('chat.toolDeclined'))).toBeTruthy()
-    expect(screen.queryByText(t('chat.toolErrorBadge'))).toBeNull()
-  })
-
   it('the reason line is not a row — rail row · dot count equals the same list without a marker (ADR-0051)', () => {
     const list = (mark: ToolItem['resultMark']): StructuredItem[] => [
       textItem('before'),
@@ -805,80 +688,7 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
 
   // ★TRD §11 ⑪ · §4-7 ⑨ ⓐ pinned★: a tool failure in an interrupted turn shows as it is as a red 「error」, and the emphasized 「interrupted」
   //   row right below gives the context — failures inside an interrupted turn are not separated out.
-  it('ⓐ claude (no synthetic line case) — tool_result is_error of an interrupted turn\'s tool → red 「Error」 · head 「error 1」 · interrupted row below', () => {
-    useToolGroupStore.getState().bind('s1', 'agent-1')
-    const items: StructuredItem[] = [
-      toolItem('Read', 'r1', 'Read'),
-      resultCarrier('r1', false),
-      toolItem('Bash', 'b1', 'Command'),
-      resultCarrier('b1', true),
-      interruptedOutcome(),
-      { kind: 'separator', itemId: nextToolItemId++ },
-    ]
-    const { container } = render(<StructuredTextView items={items} slotId="s1" />)
-    const [g] = groups(container)
-    expect(groupHeader(g).textContent).toBe(
-      summary(
-        t('chat.toolGroupRead', { count: '1' }),
-        t('chat.toolGroupCommand', { count: '1' }),
-        t('chat.toolGroupErrors', { count: '1' }),
-      ),
-    )
-    fireEvent.click(groupHeader(g))
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
-    expect(container.querySelector('[data-tool-mark]')).toBeNull()
-    const outcome = screen.getByText(t('chat.turnInterrupted'))
-    expect(g.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
-  // ADR-0243: the real shape of claude — a synthetic interruption line comes after the dead tool's is_error result, and there is no outcome row.
-  it('ⓐ claude — interrupted tool is_error → red 「Error」 · head 「error 1」 · interruption display row below · no interrupted-outcome row', () => {
-    const acc = new StructuredEventAccumulator()
-    const feed = (ev: unknown) => acc.feed(new TextEncoder().encode(JSON.stringify(ev as StructuredEvent)))
-    const call = (name: string, id: string, category: ToolCategory) => ({
-      type: 'ToolCall',
-      name,
-      args_json: '{}',
-      id,
-      turn_id: null,
-      message_id: null,
-      category,
-    })
-    const result = (id: string, isError: boolean) => ({
-      type: 'Structured',
-      kind: 'user',
-      json: JSON.stringify({ type: 'tool_result', tool_use_id: id, content: 'out', is_error: isError }),
-    })
-    feed(call('Read', 'r1', 'Read'))
-    feed(result('r1', false))
-    feed(call('Bash', 'b1', 'Command'))
-    feed(result('b1', true))
-    feed({
-      type: 'Structured',
-      kind: 'interrupted',
-      json: JSON.stringify({ text: '[Request interrupted by user for tool use]' }),
-    })
-    feed({ type: 'TurnEnd', turn_id: null, outcome: { kind: 'Interrupted' } })
-
-    useToolGroupStore.getState().bind('s1', 'agent-1')
-    const { container } = render(<StructuredTextView items={acc.snapshot()} slotId="s1" />)
-    const [g] = groups(container)
-    expect(groupHeader(g).textContent).toBe(
-      summary(
-        t('chat.toolGroupRead', { count: '1' }),
-        t('chat.toolGroupCommand', { count: '1' }),
-        t('chat.toolGroupErrors', { count: '1' }),
-      ),
-    )
-    fireEvent.click(groupHeader(g))
-    expect(screen.getByText(t('chat.toolErrorBadge')).className).toContain('text-red-500')
-    const note = container.querySelector('[data-interrupt-note]') as HTMLElement
-    expect(note.textContent).toBe('[Request interrupted by user for tool use]')
-    expect(g.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.queryByText(t('chat.turnInterrupted'))).toBeNull()
-  })
-
-  it('ⓐ codex — a ToolResult{Failed} arriving late after an interrupted turn → that row 「Error」 · head 「error 1」 · interrupted row as is', () => {
+  it('ⓐ a ToolResult{Failed} arriving late after an interrupted turn → that row 「Error」 · head 「error 1」 · interrupted row as is', () => {
     const acc = new StructuredEventAccumulator()
     const feed = (ev: unknown) => acc.feed(new TextEncoder().encode(JSON.stringify(ev as StructuredEvent)))
     const call = (id: string, category: ToolCategory) => ({
@@ -932,6 +742,39 @@ describe('StructuredTextView tool end marker (ADR-0241)', () => {
   })
 })
 
+// ── ADR-0475 decision 10: the bridge's tool output as the OUT body ─────────────────────────────────────────────
+
+describe('StructuredTextView tool output (ADR-0475 decision 10)', () => {
+  it('a ToolOutput is drawn as the matching row OUT body, and a later one replaces it (ADR-0476)', () => {
+    const acc = new StructuredEventAccumulator()
+    const feed = (ev: unknown) => acc.feed(new TextEncoder().encode(JSON.stringify(ev as StructuredEvent)))
+    feed({ type: 'ToolCall', name: 'Run', args_json: '{"command":"ls"}', id: 'c1', turn_id: null, message_id: null, category: 'Command' })
+    feed({ type: 'ToolOutput', id: 'c1', text: 'FIRST_BODY' })
+    const { container, rerender } = render(<StructuredTextView items={[...acc.snapshot()]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    expect(screen.getByText(t('chat.toolOutput'))).toBeTruthy()
+    const outBodies = () => Array.from(container.querySelectorAll('pre')).map((p) => p.textContent ?? '')
+    expect(outBodies().some((text) => text.includes('FIRST_BODY'))).toBe(true)
+
+    feed({ type: 'ToolOutput', id: 'c1', text: 'SECOND_BODY' })
+    rerender(<StructuredTextView items={[...acc.snapshot()]} />)
+    expect(outBodies().some((text) => text.includes('SECOND_BODY'))).toBe(true)
+    expect(outBodies().some((text) => text.includes('FIRST_BODY'))).toBe(false)
+  })
+
+  it('a row with no ToolOutput draws no OUT cell, and the output is not an error', () => {
+    const row = toolItem('Run', 'c1', 'Command')
+    const { container, rerender } = render(<StructuredTextView items={[row]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    expect(screen.queryByText(t('chat.toolOutput'))).toBeNull()
+    // The same item id keeps the row mounted (and open) across the update.
+    rerender(<StructuredTextView items={[{ ...row, output: 'OK_BODY' }]} />)
+    expect(screen.getByText(t('chat.toolOutput'))).toBeTruthy()
+    expect(container.querySelector('[data-tool-mark]')).toBeNull()
+    expect(screen.queryByText(t('chat.toolErrorBadge'))).toBeNull()
+  })
+})
+
 // ── ADR-0237 U8: interrupt row emphasis ────────────────────────────────────────────────────────────
 describe('StructuredTextView outcome row tone (ADR-0237 U8)', () => {
   const titleOf = (outcome: 'failed' | 'interrupted' | 'unknown', text: string) => {
@@ -960,57 +803,6 @@ describe('StructuredTextView outcome row tone (ADR-0237 U8)', () => {
     expect(title.className).not.toContain('font-bold')
     expect(line.className).toContain('text-muted')
     expect(line.className).not.toContain('text-accent')
-  })
-})
-
-// ── ADR-0243: claude interruption display row ───────────────────────────────────────────────────────
-describe('StructuredTextView interruption display row (ADR-0243)', () => {
-  const noteItem = (text: string): StructuredItem => ({ kind: 'interruptNote', text, itemId: nextToolItemId++ })
-
-  it('the original text verbatim — markdown characters also do not become tags', () => {
-    const text = '[Request interrupted by user] **bold** `code` # h'
-    const { container } = render(<StructuredTextView items={[noteItem(text)]} />)
-    const note = container.querySelector('[data-interrupt-note]') as HTMLElement
-    expect(note.textContent).toBe(text)
-    expect(note.querySelector('strong, code, h1')).toBeNull()
-  })
-
-  it('same shape as the U8 interrupted row — accent color · bold · CircleStop', () => {
-    const { container } = render(<StructuredTextView items={[noteItem('[Request interrupted by user]')]} />)
-    const note = container.querySelector('[data-interrupt-note]') as HTMLElement
-    expect(note.className).toContain('text-accent')
-    expect(screen.getByText('[Request interrupted by user]').className).toContain('font-bold')
-    expect(note.querySelector('svg')?.getAttribute('class')).toContain('lucide-circle-stop')
-  })
-
-  it('the same line · text classes as the interrupted branch of the outcome row (the U8 shape does not diverge across the two rows)', () => {
-    const { container } = render(
-      <StructuredTextView
-        items={[
-          noteItem('[Request interrupted by user]'),
-          { kind: 'outcome', outcome: 'interrupted', detail: null, itemId: nextToolItemId++ },
-        ]}
-      />,
-    )
-    const note = container.querySelector('[data-interrupt-note]') as HTMLElement
-    const outcomeLine = screen.getByText(t('chat.turnInterrupted')).parentElement as HTMLElement
-    expect(note.className).toBe(outcomeLine.className)
-    expect(note.querySelector('span')?.className).toBe(outcomeLine.querySelector('span')?.className)
-  })
-
-  it('one rail row and it breaks the tool group', () => {
-    const items: StructuredItem[] = [
-      toolItem('Read', 'r1', 'Read'),
-      toolItem('Read', 'r2', 'Read'),
-      noteItem('[Request interrupted by user]'),
-      toolItem('Read', 'r3', 'Read'),
-      toolItem('Read', 'r4', 'Read'),
-    ]
-    const { container } = render(<StructuredTextView items={items} />)
-    expect(groups(container)).toHaveLength(2)
-    // bundle · display row · bundle = three rows.
-    expect(railRows(container)).toBe(3)
-    expect(railDots(container)).toBe(3)
   })
 })
 

@@ -9,7 +9,7 @@
 //   A resumed incarnation draws loading instead (ADR-0226): when 'live' announces an incarnation that came up to resume a saved conversation, a loading panel covers the
 //   conversation area until history that draws rows arrives · the user sends · or the agent becomes absent. The bottom-layout input stays active — the way out if history never comes.
 //
-// Backend notation (title · marker · color tone; richBranding.ts) is a display value derived from the profile — no setting or command; observe it via `data-rich-brand`.
+// Harness notation (title · marker · color tone; `harness-display/harnessDisplay.ts`) is a display value derived from the profile — no setting or command; observe it via `data-rich-brand`.
 //   Do not pick the renderer with it: capabilities (api/types.ts) decide which slot to show.
 //
 // Layer separation: parsing/accumulation = structuredAccumulator.ts (pure TS), rendering = StructuredTextView; this component is only the I/O wiring
@@ -29,8 +29,8 @@ import type { QueuedEntry } from './queuedInputReducer'
 import { QueuedInputList } from './QueuedInputList'
 import { isRenderedItem, StructuredTextView } from './StructuredTextView'
 import { WaitStrip } from './chat/WaitRow'
-import { richBranding } from './richBranding'
-import { SlotUnavailableVeil } from './SlotUnavailableVeil'
+import { harnessDisplay, launchHarness } from '../../harness-display/harnessDisplay'
+import { SlotAbsenceCover } from './RuntimePanels'
 import { ESC_SCOPE, isInterruptEscape, OVERLAY_SELECTOR } from './interruptKey'
 import './richBranding.css' // Where the tone class is defined (the convention that a component imports the css next to it).
 import { ScrollArea } from '../ui/scroll-area' // ADR-0053: the app-wide Radix overlay scrollbar seam
@@ -106,18 +106,21 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   useEffect(() => agentClient.onConnectionStateChange((s) => setConnected(s === 'connected')), [])
   // Subscription phase too: socket up but agent not in the registry ('detached') or the re-request ladder exhausted ('error') — connection state alone would call these normal.
   const subscriptionDown = phase === 'detached' || phase === 'error'
-  const agentUnavailable = agentGone || !connected || subscriptionDown
+  // ADR-0475: waiting for its runtime adapter — no session yet, so typed input is refused and the subscription stays detached (protocolClient.observeRoster).
+  //   Read from the status itself, not the phase: the phase turns 'detached' only after the subscription's connection wait, and the input must be off from the first frame.
+  const preparing = agent?.status.type === 'Preparing'
+  const agentUnavailable = agentGone || !connected || subscriptionDown || preparing
 
   // Identity label: json mode has no "which agent" signal (the terminal has the welcome banner). The name is shown on the right of WaitStrip, same rule as the tree (displayNameOf).
   const profiles = useAgentStore((s) => s.profiles)
   // profiles is always an array in the real store; some test mocks omit it → optional.
   const profile = profiles?.find((p) => p.id === agentId) ?? null
   const cwd = agent?.cwd ?? profile?.cwd ?? ''
-  // basename only: agent.name is the full cwd passed to createClaudeProfile; like the tree (displayNameOf), use basename(cwd) without a display_name override.
+  // basename only: agent.name is the full cwd passed to createHarnessProfile; like the tree (displayNameOf), use basename(cwd) without a display_name override.
   const headerName = profile?.display_name ?? basename(cwd)
-  // Backend notation (title·marker·color tone) from the profile's run-command kind; no profile → the claude notation (regression-free default, see richBranding.ts).
+  // Harness notation (title·marker·color tone) from the profile's launch; no profile → the default harness's notation (regression-free, see harnessDisplay.ts).
   //   Renderer selection is still by capabilities. `command` is read optionally: some mocks omit it, and a missing field must not kill the slot.
-  const branding = richBranding(profile?.command?.kind)
+  const branding = harnessDisplay(launchHarness(profile?.command))
 
   // Output subscription — same discipline as TerminalSlot: seq dedup (component defense; the client also dedups), exact unsubscribe.
   useEffect(() => {
@@ -281,7 +284,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   }
 
   const send = (): void => {
-    // 1 send == 1 completed user turn (ADR-0044): the whole text is sent at once; the backend encoder wraps it in a claude user JSON line, so raw text bytes only.
+    // 1 send == 1 completed user turn (ADR-0044): the whole text is sent at once as raw text bytes; the agent side wraps it into one prompt.
     // ★The send gate does not check turnDone — intended★ (ADR-0044 mechanism A: mid-turn guidance injection while streaming). Do not add a turn lock.
     // Blocking condition = the curtain's (agentUnavailable): the curtain is pointer-events-none and `disabled` cannot stop programmatic key events, so exit alone would let a
     //   send from a disconnected slot fail, shaking only the wait indicator while the user sees no response.
@@ -388,7 +391,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         .join(' ')}
       data-rich-live="1" // For checking in cdp eval whether the live RichSlot is mounted
       data-agent-id={agentId}
-      // Same token is on the marker too — keep it here: when a conversation starts the marker folds away and this is the only DOM telling the backend (ADR-0145).
+      // Same token is on the marker too — keep it here: when a conversation starts the marker folds away and this is the only DOM telling the harness (ADR-0145).
       data-rich-brand={branding.brand}
       data-rich-awaiting-history={awaitingHistory ? '1' : undefined}
     >
@@ -434,9 +437,11 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           Only the mascot shrinks when space shrinks (shrink + overflow-hidden), so it is cut off naturally while the text and input box stay whole (flex-none); a threshold-height hide-all was rejected as abrupt. */}
       {showEmpty && (
         <div data-rich-empty="1" className="flex min-h-0 flex-col items-center px-4 pb-8">
-          <div className="min-h-0 shrink overflow-hidden">
-            <branding.Mascot />
-          </div>
+          {branding.Mascot && (
+            <div className="min-h-0 shrink overflow-hidden">
+              <branding.Mascot />
+            </div>
+          )}
           <div className="mt-3 flex-none text-[20px] font-semibold tracking-tight text-foreground">
             {branding.title}
           </div>
@@ -447,7 +452,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           The textarea is the same element in both layouts (ADR-0145): fixed position (parent children index), only className·rows swap, so React does not remount — splitting would make
           send · IME · focus guard two sets and break the focus being typed in at the transition. The list likewise holds one child position via `{cond && …}`. */}
       <div className={showEmpty ? 'flex flex-none flex-col' : 'flex flex-none flex-col border-t border-border'}>
-        {hasQueued && <QueuedInputList agentId={agentId} entries={queued} />}
+        {/* ADR-0475: hidden while preparing — the rows are an earlier incarnation's and there is no session to cancel them against. */}
+        {hasQueued && !preparing && <QueuedInputList agentId={agentId} entries={queued} />}
         {/* Input box — Enter sends / Shift+Enter newline. Focus guard: stopPropagation keeps keys from leaking to parent/global keybindings (same as the terminal slot's onData capture). */}
         <div
           className={
@@ -491,9 +497,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         </div>
       </div>
 
-      {/* ADR-0148: target agent not there (exit · connection lost · subscription cannot produce output) kills the slot; look shared by the three slots (SlotUnavailableVeil).
+      {/* ADR-0148: target agent not there (exit · connection lost · subscription cannot produce output) kills the slot; look shared by the three slots (SlotAbsenceCover —
+          the veil, or in its place the runtime panels, ADR-0475).
           Last child so earlier children's indexes do not shift and the input box is not remounted (textarea comment). */}
-      {agentUnavailable && <SlotUnavailableVeil phase={phase} />}
+      {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>
   )
 }

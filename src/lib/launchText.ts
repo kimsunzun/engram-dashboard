@@ -20,6 +20,10 @@ const FOLDER_ITEM_PREFIX = 'folder:'
 const WORKING_FOLDER_PREFIX = 'working-folder:'
 const COMMAND_LINE_PREFIX = 'command-line:'
 
+/** The two repair hints of a `tag-key-renamed` row — agent `library_commands.rs` `tag_key_fix`, restated (a test reads them from there). */
+export const TAG_KEY_FIX_RENAME = 'rename the key to harness'
+export const TAG_KEY_FIX_REMOVE = 'remove the key — this list takes no tag'
+
 /** `s` with every control character written as a hex escape — daemon text placed into a line that is shown or logged. */
 export function escapeControls(s: string): string {
   // eslint-disable-next-line no-control-regex
@@ -134,6 +138,13 @@ function noticeOwnText(row: LaunchNoticeRow): string | null {
   const args = record(row.args)
   if (args === null) return null
   switch (row.code) {
+    // ADR-0475
+    case 'acp-no-system-prompt':
+      return t('launch.acpNoSystemPrompt')
+    case 'acp-instructions-deferred':
+      return t('launch.acpInstructionsDeferred')
+    case 'acp-resumed-without-history':
+      return t('launch.acpResumedWithoutHistory')
     // ADR-0337
     case 'codex-terminal-omitted': {
       const instructions = texts(args, 'instructions')
@@ -247,7 +258,7 @@ function itemSubject(item: string): string {
   if (item.startsWith(WORKING_FOLDER_PREFIX))
     return t('launch.subjectWorkingFolder', { path: displayOsPath(item.slice(WORKING_FOLDER_PREFIX.length)) })
   if (item.startsWith(COMMAND_LINE_PREFIX))
-    return t('launch.subjectCommandLine', { backend: item.slice(COMMAND_LINE_PREFIX.length) })
+    return t('launch.subjectCommandLine', { harness: item.slice(COMMAND_LINE_PREFIX.length) })
   return item
 }
 
@@ -266,6 +277,18 @@ function subjectOf(row: ProblemRow): string {
   return line === null
     ? t('launch.subjectVia', { subject, via: chain })
     : t('launch.subjectViaLine', { subject, via: chain, line })
+}
+
+/** The daemon's repair hint of a `tag-key-renamed` row (agent `library_commands.rs` `tag_key_fix`) in the UI language; another hint as sent. */
+function tagKeyFix(fix: string | null): string | null {
+  switch (fix) {
+    case TAG_KEY_FIX_RENAME:
+      return t('launch.tagKeyFixRename')
+    case TAG_KEY_FIX_REMOVE:
+      return t('launch.tagKeyFixRemove')
+    default:
+      return fix
+  }
 }
 
 /** `reason` with the daemon's detail (`message` · `why` — the parser's or the OS's own words) when it carries one. */
@@ -301,13 +324,26 @@ function reasonOf(row: ProblemRow): string {
       return t('launch.presetMultiDocument')
     case 'preset-cycle':
       return t('launch.presetCycle')
-    case 'backend-tag-unknown': {
-      const backend = text(args, 'backend')
-      return backend === null ? t('launch.backendTagUnknownBare') : t('launch.backendTagUnknown', { backend })
+    case 'harness-tag-unknown': {
+      const harness = text(args, 'harness')
+      return harness === null ? t('launch.harnessTagUnknownBare') : t('launch.harnessTagUnknown', { harness })
     }
-    case 'backend-tag-not-allowed': {
-      const backend = text(args, 'backend')
-      return backend === null ? t('launch.backendTagNotAllowedBare') : t('launch.backendTagNotAllowed', { backend })
+    case 'harness-tag-not-allowed': {
+      const harness = text(args, 'harness')
+      return harness === null ? t('launch.harnessTagNotAllowedBare') : t('launch.harnessTagNotAllowed', { harness })
+    }
+    // ADR-0448
+    case 'tag-key-renamed': {
+      const key = text(args, 'key')
+      const reason = key === null ? t('launch.tagKeyRenamedBare') : t('launch.tagKeyRenamed', { key })
+      return withDetail(reason, tagKeyFix(text(args, 'fix')))
+    }
+    // ADR-0441
+    case 'agent-harness-unavailable': {
+      const harness = text(args, 'harness')
+      const reason =
+        harness === null ? t('launch.agentHarnessUnavailableBare') : t('launch.agentHarnessUnavailable', { harness })
+      return withDetail(reason, why)
     }
     case 'folder-path-relative':
       return t('launch.folderPathRelative')

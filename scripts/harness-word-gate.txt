@@ -1,0 +1,109 @@
+# ADR-0441 · ADR-0448: the harness-word gate's exception list (scripts/harness-word-gate.mjs).
+# One entry per line: <target> · <reason> · <until>. <target> = a path (a whole file or folder that exists for the reason),
+#   <path>:<from>-<to> (lines), or <path>@<symbol> (the item declaring it). Built from `node scripts/harness-word-gate.mjs --all`.
+# An entry that covers no occurrence fails the gate — remove it with the code it excuses. When entries overlap, the most specific one
+#   (lines or a symbol, then a file, then a folder) owns the line.
+
+# ── display tables — permanent ───────────────────────────────────────────────────────────────────────
+src/harness-display/ · display-table · permanent
+src/components/slot/richBranding.css · display-table · permanent
+src/styles/theme.css:5-7 · display-table · permanent
+# The default preset's one-line description names the settings it ships (`defaults/settings/default.yaml` holds a claude field).
+src/i18n/en.ts:1118 · display-table · permanent
+src/i18n/ko.ts:1049 · display-table · permanent
+
+# ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
+src/commands/agentCommands.ts:196 · legacy-command-id · permanent
+src/commands/agentCommands.ts:204 · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createCodex · legacy-command-id · permanent
+src/commands/agentCommands.ts@agentlist.createCodexJson · legacy-command-id · permanent
+src/commands/agentCommands.ts:237 · legacy-command-id · permanent
+src/commands/agentCommands.ts:252-253 · legacy-command-id · permanent
+src/i18n/en.ts@createTerminal · legacy-command-id · permanent
+src/i18n/en.ts@createJson · legacy-command-id · permanent
+src/i18n/en.ts@createCodex · legacy-command-id · permanent
+src/i18n/en.ts@createCodexJson · legacy-command-id · permanent
+src/i18n/ko.ts@createCodex · legacy-command-id · permanent
+src/i18n/ko.ts@createCodexJson · legacy-command-id · permanent
+
+# ── third-party asset-format tokens (hooks.json's plugin-root variable, ADR-0420) — permanent ────────
+crates/engram-dashboard-agent/src/backend/hooks.rs@BRACED · asset-format · permanent
+crates/engram-dashboard-agent/src/backend/hooks.rs@UNBRACED · asset-format · permanent
+
+# ── launch notice texts and hook-trust notices in launch.rs — until S52.5 ───────────────────────────
+crates/engram-dashboard-agent/src/launch.rs@CODEX_TERMINAL_OMITTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_TERMINAL_FOLDER_OMITTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_SAME_NAME_SKILLS · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_LEFT_OFF · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_RAW_HOOKS_TRUSTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-notice · S52.5
+crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
+# The screen's wording of those notice codes (S25 library screens, merged from master 2026-12-22).
+src/lib/launchText.ts:149-191 · launch-notice · S52.5
+src/lib/launchText.ts:378-415 · launch-notice · S52.5
+src/components/preset/agentTarget.ts:51-56 · launch-notice · S52.5
+src/components/preset/agentTarget.ts:75 · launch-notice · S52.5
+src/i18n/en.ts:570-585 · launch-notice · S52.5
+src/i18n/en.ts:639-657 · launch-notice · S52.5
+src/i18n/ko.ts:511-526 · launch-notice · S52.5
+src/i18n/ko.ts:580-596 · launch-notice · S52.5
+
+# ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
+crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263
+crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · T-263
+crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · T-263
+src-tauri/src/daemon_client/usage_interest.rs · usage-chain · T-263
+src-tauri/src/layout/types.rs:50-53 · usage-chain · T-263
+src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-263
+src-tauri/src/state/convert.rs:170-175 · usage-chain · T-263
+src-tauri/src/state/convert.rs:757-762 · usage-chain · T-263
+src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
+src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-263
+src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-263
+src-tauri/src/layout/commands.rs:741-742 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2896-2897 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2908-2910 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:3067-3068 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4196-4197 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4205-4206 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4210 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4259-4260 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4280 · usage-chain · T-263
+src/api/types.ts@AgentBackendKind · usage-chain · T-263
+src/commands/usageCommands.ts · usage-chain · T-263
+src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
+src/commands/tabCommands.ts@USAGE_SHOW_FIELDS · usage-chain · T-263
+src/components/slot/UsageSlot.tsx · usage-chain · T-263
+src/components/slot/VendorIcon.tsx · usage-chain · T-263
+src/store/usageStore.ts · usage-chain · T-263
+src/store/viewStore.ts@UsageShows · usage-chain · T-263
+src/store/viewStore.ts:259-260 · usage-chain · T-263
+src/i18n/en.ts@vendorClaude · usage-chain · T-263
+src/i18n/en.ts@vendorCodex · usage-chain · T-263
+src/i18n/ko.ts@vendorClaude · usage-chain · T-263
+src/i18n/ko.ts@vendorCodex · usage-chain · T-263
+src/styles/theme.css:53-55 · usage-chain · T-263
+
+# ── the built-in harness ids no third-party plugin may claim (the daemon's reserved list) — permanent ────
+crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · permanent
+
+# ── files that exist only as test modules (each loaded by a test-only `mod` declaration of its name) — permanent ───────────────
+crates/engram-dashboard-agent/src/log_capture.rs · test-module · permanent
+crates/engram-dashboard-agent/src/backend/stand_in.rs · test-module · permanent
+crates/engram-dashboard-agent/src/usage/testing.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/log_capture.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/panic_hook_tests.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/link/server/tests.rs · test-module · permanent
+crates/engram-dashboard-daemon/src/usage_service/fakes.rs · test-module · permanent
+src-tauri/src/daemon_client/connection/tests.rs · test-module · permanent
+src-tauri/src/layout/preset_drafts/tests.rs · test-module · permanent
+src-tauri/src/daemon_client/link/test_log.rs · test-module · permanent
+src-tauri/src/daemon_client/link/stop/tests.rs · test-module · permanent
+src-tauri/src/daemon_client/test_support.rs · test-module · permanent
+src-tauri/src/daemon_client/shutdown/tests.rs · test-module · permanent
+src-tauri/src/discovery/tests.rs · test-module · permanent
+src-tauri/src/layout/bands/golden.rs · test-module · permanent
+src-tauri/src/layout/bands/tests.rs · test-module · permanent
+src-tauri/src/settings/tests.rs · test-module · permanent
+src-tauri/src/spare/tests.rs · test-module · permanent
