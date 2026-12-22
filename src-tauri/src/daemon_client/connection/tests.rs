@@ -6070,9 +6070,11 @@ async fn the_library_file_write_envelopes_wait_the_launch_deadline_and_a_library
         reply: serde_json::value::RawValue::from_string(reply.to_string()).unwrap(),
     };
     endpoint.push(text(&answer));
+    let mut expected = serde_json::to_value(&answer).unwrap();
+    expected["CommandReply"]["socket_epoch"] = usage_socket(&h.client).into();
     assert_eq!(
         joined("the slow move", slow).await,
-        Ok(Some(serde_json::to_value(&answer).unwrap())),
+        Ok(Some(expected)),
         "a reply past 30 s is the answer"
     );
 
