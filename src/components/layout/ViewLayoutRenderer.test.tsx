@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ── Tauri / transport layer stubs ────────────────────────────────────────────────
@@ -1161,10 +1161,11 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-B', 'left_right')
   })
 
-  it('"close" → calls closeSlot(viewId, slotId)', () => {
+  it('"close" → calls closeSlot(viewId, slotId)', async () => {
     openMenu('slot-C', null)
     fireEvent.click(screen.getByText('Close'))
-    expect(closeSlotSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-C')
+    // ADR-0512: `slot.close` / `slot.empty` / `slot.popout` go through the leave seam first (async).
+    await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-C'))
   })
 
   // ── ★empty fill-ops (ADR-0063/0064/0065)★: inside the "new content" flyout → setSlotContent(view, slot, {type}) ──
@@ -1246,7 +1247,7 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   })
 
   // ── TRD S21-storage §6-8: 「no target」 · absence-veil slot = assignment kept + the agent slot menu as is (user decision 2026-10-06) ──
-  it('right-click on a 「no target」 slot → the agent slot menu as is — "clear" empties that slot', () => {
+  it('right-click on a 「no target」 slot → the agent slot menu as is — "clear" empties that slot', async () => {
     agentStoreState.agentsLoaded = true
     agentStoreState.profilesLoaded = true
     openMenu('slot-NT', 'deleted-agent')
@@ -1255,7 +1256,7 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     expect(screen.getByText('Stop agent')).toBeTruthy()
     expect(screen.queryByText('New content')).toBeNull()
     fireEvent.click(screen.getByText('Clear'))
-    expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-NT', { type: 'empty' })
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-NT', { type: 'empty' }))
   })
 
   it('the menu of an absence-veil slot (profile present · not running) is also the agent slot menu as is ("clear" present)', () => {
@@ -1280,16 +1281,16 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   })
 
   // ── ★"detach to popup" = common (ADR-0064)★: shown regardless of content kind including empty (ADR-0228) and moves (viewId, slotId). ──
-  it('"detach to popup" (common, non-empty) → calls moveSlotToWindow(viewId, slotId)', () => {
+  it('"detach to popup" (common, non-empty) → calls moveSlotToWindow(viewId, slotId)', async () => {
     openMenu('slot-P', 'agent-p')
     fireEvent.click(screen.getByText('Pop out'))
-    expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-P')
+    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-P'))
   })
 
-  it('"detach to popup" of an empty slot → calls moveSlotToWindow(viewId, slotId) (ADR-0228)', () => {
+  it('"detach to popup" of an empty slot → calls moveSlotToWindow(viewId, slotId) (ADR-0228)', async () => {
     openMenu('slot-PE', null)
     fireEvent.click(screen.getByText('Pop out'))
-    expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-PE')
+    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-PE'))
   })
 
   // ── ★viewIdOverride threading★ — the popup window path acts on the view passed in instead of activeViewId(=main) ──
@@ -1301,16 +1302,16 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     expect(splitSpy).not.toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-po', 'top_bottom')
   })
 
-  it('with viewIdOverride, "close" calls closeSlot with the override view', () => {
+  it('with viewIdOverride, "close" calls closeSlot with the override view', async () => {
     openMenu('slot-pc', null, POPUP_VIEW)
     fireEvent.click(screen.getByText('Close'))
-    expect(closeSlotSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pc')
+    await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pc'))
   })
 
-  it('with viewIdOverride, "detach to popup" moves with the override view through moveSlotToWindow', () => {
+  it('with viewIdOverride, "detach to popup" moves with the override view through moveSlotToWindow', async () => {
     openMenu('slot-pp', 'po-agent', POPUP_VIEW)
     fireEvent.click(screen.getByText('Pop out'))
-    expect(moveSlotToWindowSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pp')
+    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pp'))
   })
 
   it('without viewIdOverride (main window path) it falls back to activeViewId as before (backward compatible)', () => {

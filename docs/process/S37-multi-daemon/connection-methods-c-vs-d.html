@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Connection methods 편집 방식 · (c) vs (d)</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one lead sentence, then two option cards (d recommended first, c second), each a step strip of mocks with one caption per step, a side note and a source line; comparison table at the end. Styles copied from questions-pc-link-followups.html. */
+
+:root{
+  --bg:#121419; --win:#1b1e25; --panel:#20242c; --line:#2f3540; --fg:#dde1e8; --muted:#8a93a3;
+  --accent:#6fa8ff; --ok:#4fbf7f; --warn:#e0b25a; --bad:#e06a6a; --mark:#e5484d; --rec:#9fe0b8;
+  --ui:"Segoe UI","Malgun Gothic",system-ui,sans-serif; --mono:Consolas,"Cascadia Mono",monospace;
+  color-scheme:dark;
+}
+[hidden]{display:none!important}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:14px/1.6 var(--ui);margin:0;padding-block:28px 56px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto;display:grid;gap:28px}
+h1{font-size:21px;margin:0;text-wrap:balance}
+h2{font-size:16px;margin:0;text-wrap:balance;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+p{margin:0;max-width:72ch}
+.muted{color:var(--muted);font-size:13px}
+code{font-family:var(--mono);font-size:12px;background:#171a20;padding:0 4px;border-radius:3px}
+
+/* red markers */
+.mk{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;
+  background:var(--mark);color:#fff;font:700 12px/1 var(--ui);flex:none;box-shadow:0 0 0 2px #121419}
+h2 .mk{width:24px;height:24px;font-size:13px}
+
+/* app mock pieces */
+.win{border:1px solid #3a4150;border-radius:8px;background:var(--win);overflow:hidden;min-width:0}
+.tb{display:flex;align-items:center;gap:8px;background:#171a20;border-bottom:1px solid var(--line);padding:0 10px;font-size:12px;color:var(--muted);min-height:32px}
+.tabchip{display:flex;align-items:center;gap:8px;background:var(--win);border:1px solid var(--line);border-bottom:none;border-radius:6px 6px 0 0;padding:4px 10px;color:var(--fg);margin-top:5px}
+.tabchip .x{color:var(--muted)}
+.body{display:flex;min-width:0}
+.nav{width:132px;flex:none;border-right:1px solid var(--line);padding:8px 0;font-size:12px}
+.nav div{padding:6px 12px;color:var(--muted)}
+.nav .on{background:#2a3247;color:#fff}
+.main{flex:1;min-width:0;padding:10px 14px 14px;display:grid;gap:12px;font-size:12.5px}
+.sec h3{font-size:12.5px;margin:0 0 6px;color:#9fb4e0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sec h3 .sp{flex:1}
+.sec h4{font-size:12px;margin:8px 0 4px;color:#9fb4e0;display:flex;align-items:center;gap:8px}
+.r{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid #262a33;flex-wrap:wrap;min-width:0}
+.r:last-child{border-bottom:none}
+.r .n{flex:1;min-width:0}
+.dim{color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
+.dot.g{background:var(--ok)}.dot.x{background:#666}
+.btn{display:inline-flex;align-items:center;background:#2a2f3a;border:1px solid #3a4150;color:#dde;padding:1px 9px;border-radius:4px;font-size:12px;white-space:nowrap}
+.btn.ok{background:#2d5a3d;border-color:#3d7a52}
+.btn.off{opacity:.38}
+.btn.focus{outline:2px solid var(--accent);outline-offset:2px}
+.btn.danger{color:var(--bad)}
+.inp{background:#14161b;border:1px solid #333a46;color:#ccd;padding:1px 8px;border-radius:3px;font:12px var(--mono);min-width:0;flex:1 1 140px}
+.inp.ph{color:#6b7280}
+.inp.dirty{border-color:var(--warn);color:#f3e2bd}
+.sw{width:30px;height:16px;border-radius:8px;background:#3a3f4a;position:relative;flex:none;display:inline-block}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#cfd3da}
+.sw.on{background:var(--accent)}.sw.on::after{left:16px}
+.sw.pend{box-shadow:0 0 0 2px var(--warn)}
+.id{font-family:var(--mono);background:#111;padding:1px 6px;border-radius:3px}
+.bar{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding-top:8px;border-top:1px dashed #333a46;margin-top:6px;flex-wrap:wrap}
+.say{font-size:12px;color:var(--warn)}
+.sayline{font-size:12px;color:var(--warn);padding:6px 8px;background:#2a2618;border-radius:4px;margin-top:6px}
+.dlg{border:1px solid #445;border-radius:8px;background:#222631;padding:12px 14px;display:grid;gap:8px;font-size:12.5px;min-width:0}
+.dlg .t{font-weight:600;font-size:13px}
+.f{display:flex;align-items:center;gap:8px}
+.f label{width:68px;color:var(--muted);flex:none}
+.foot{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.warnbox{background:#3a2a1c;border:1px solid #6a4a20;color:#f0cf98;border-radius:4px;padding:6px 8px;font-size:12px}
+.backdrop{background:#0b0c10;border-radius:8px;padding:16px;display:grid;place-items:center}
+
+/* overview */
+.over{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:18px;align-items:start}
+.over .side{display:grid;gap:8px}
+.cap{font-size:12px;color:var(--muted)}
+
+/* question cards */
+.q{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;display:grid;gap:12px}
+.scene{font-size:14px}
+.scene b{color:#fff}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.opt{border:1px solid var(--line);border-radius:8px;padding:12px;display:grid;gap:10px;align-content:start;background:#1a1d24;min-width:0}
+.opt.rec{border-color:#3d7a52;background:#18231d}
+.oh{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.badge{font-weight:700;font-size:12.5px;border:1px solid var(--line);border-radius:4px;padding:0 7px;background:#232833}
+.rec .badge{border-color:#3d7a52;background:#1f3a2a;color:var(--rec)}
+.who{font-size:12px;color:var(--muted)}
+.states{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.st{display:grid;gap:4px;min-width:0}
+.st .lbl{font-size:11.5px;color:var(--muted);letter-spacing:.03em}
+.mini{border:1px solid #3a4150;border-radius:6px;background:var(--win);padding:8px 10px;font-size:12px;min-width:0}
+.trade{font-size:13px;color:#c9cfda;border-left:3px solid #3a4150;padding-left:10px}
+.trade b{color:#fff}
+ul.tight{margin:0;padding-left:18px;display:grid;gap:2px;font-size:12.5px}
+figure{margin:0;display:grid;gap:6px}
+figcaption{font-size:12px;color:var(--muted)}
+svg text{font-family:var(--ui)}
+.log{font-family:var(--mono);font-size:11.5px;background:#111317;border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:#b9c0cc;white-space:pre-wrap;word-break:break-word}
+
+/* answer table */
+.tw{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:560px}
+th,td{border-bottom:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600}
+tr:last-child td{border-bottom:none}
+td.num{width:44px}
+
+@media (max-width:820px){.over{grid-template-columns:1fr}.nav{display:none}}
+
+/* added for this page: checkboxes, step strips */
+.cb{width:13px;height:13px;border:1px solid #5a6272;border-radius:3px;background:#14161b;display:inline-flex;align-items:center;justify-content:center;flex:none;font:700 10px/1 var(--ui);color:#fff}
+.cb.on{background:var(--accent);border-color:var(--accent)}
+.cb.on::after{content:"✓"}
+.cb.pend{box-shadow:0 0 0 2px var(--warn)}
+.card{border:1px solid #3a4150;border-radius:6px;padding:8px 10px;background:#1d2129}
+.sum .r{padding:3px 0}
+.on-t{color:var(--ok)}.off-t{color:var(--muted)}
+.hl{background:#1f3a2a;border-radius:3px;padding:0 4px}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;align-items:start}
+.step{display:grid;gap:6px;align-content:start;min-width:0}
+.step .sh{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.step .num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#2a3247;color:#cfd8ea;font:700 12px/1 var(--ui);flex:none}
+.step .cap{font-size:12.5px;color:#c9cfda}
+.step .main{padding:8px 10px 10px;font-size:12px}
+.overlay{display:grid}
+.overlay>*{grid-area:1/1}
+.overlay .shade{background:rgba(8,9,12,.72);border-radius:8px;display:grid;place-items:center;padding:8px}
+.overlay .dlg{width:100%;max-width:270px;box-shadow:0 8px 24px #0008}
+.dlg .x{margin-left:auto;color:var(--muted);font-weight:400}
+.note{border:1px dashed #4a5262;border-radius:8px;padding:10px 12px;display:grid;gap:8px;font-size:12.5px;background:#1a1d24}
+.src{font-size:12px;color:var(--muted)}
+.lead{font-size:15px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;max-width:none}
+.lead b{color:#fff}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header style="display:grid;gap:10px">
+  <h1>Connection methods 편집 방식 · (c) vs (d)</h1>
+  <p class="lead">두 방식 모두 <b>Save/Apply 누르기 전에는 아무것도 바뀌지 않습니다.</b> 차이는 체크박스가 <b>탭에 바로 있느냐(c)</b>, <b>편집 창 안에 있느냐(d)</b>입니다.</p>
+  <p class="muted">같은 일을 두 방식으로 해 봅니다: <b style="color:#fff">Relay server를 켜고 주소를 넣는다.</b> 화면 속 글자는 앱 원문(영어)입니다.</p>
+</header>
+
+<!-- ============ (d) ============ -->
+<section class="q">
+  <div class="oh"><span class="badge" style="border-color:#3d7a52;background:#1f3a2a;color:var(--rec)">d ★ 추천</span><h2>편집 창</h2></div>
+  <div class="strip">
+    <div class="step"><div class="sh"><span class="num">1</span>탭</div><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec sum"><h3>Connection methods<span class="sp"></span><span class="btn">Edit…</span></h3>
+<div class="r"><span class="n">Same network · <span class="on-t">On</span></span></div>
+<div class="r"><span class="n">Relay server · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">External direct connection · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">Address lookup server · <span class="off-t">Off</span></span></div></div></div></div><div class="cap">탭에는 요약 줄만 있고 고칠 수 없습니다. [Edit…] 버튼 하나.</div></div>
+    <div class="step"><div class="sh"><span class="num">2</span>[Edit…] 누름</div><div class="overlay"><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec sum"><h3>Connection methods<span class="sp"></span><span class="btn">Edit…</span></h3>
+<div class="r"><span class="n">Same network · <span class="on-t">On</span></span></div>
+<div class="r"><span class="n">Relay server · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">External direct connection · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">Address lookup server · <span class="off-t">Off</span></span></div></div></div></div><div class="shade"><div class="dlg"><div class="t" style="display:flex">Connection methods<span class="x">✕</span></div>
+<div class="r"><span class="cb on"></span><span class="n">Same network</span></div>
+<div class="r"><span class="cb"></span><span>Relay server</span><span class="inp ph">URL</span></div>
+<div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 60px">47121</span></div>
+<div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">URL</span></div><div class="foot"><span class="btn ok">Save</span><span class="btn">Cancel</span></div></div></div></div><div class="cap">편집 창이 뜹니다. 체크박스와 입력칸은 여기에만 있습니다.</div></div>
+    <div class="step"><div class="sh"><span class="num">3</span>체크 · 입력</div><div class="overlay"><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec sum"><h3>Connection methods<span class="sp"></span><span class="btn">Edit…</span></h3>
+<div class="r"><span class="n">Same network · <span class="on-t">On</span></span></div>
+<div class="r"><span class="n">Relay server · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">External direct connection · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">Address lookup server · <span class="off-t">Off</span></span></div></div></div></div><div class="shade"><div class="dlg"><div class="t" style="display:flex">Connection methods<span class="x">✕</span></div>
+<div class="r"><span class="cb on"></span><span class="n">Same network</span></div>
+<div class="r"><span class="cb on pend"></span><span>Relay server</span><span class="inp dirty">relay.example.com</span></div>
+<div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 60px">47121</span></div>
+<div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">URL</span></div><div class="foot"><span class="btn ok">Save</span><span class="btn">Cancel</span></div></div></div></div><div class="cap">Relay를 체크하고 주소를 넣습니다. [Save] 전이라 탭은 아직 Relay · Off.</div></div>
+    <div class="step"><div class="sh"><span class="num">4</span>[Save] 누름</div><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec sum"><h3>Connection methods<span class="sp"></span><span class="btn">Edit…</span></h3>
+<div class="r"><span class="n">Same network · <span class="on-t">On</span></span></div>
+<div class="r"><span class="n"><span class="hl">Relay server · <span class="on-t">On</span> (relay.example.com)</span></span></div>
+<div class="r"><span class="n">External direct connection · <span class="off-t">Off</span></span></div>
+<div class="r"><span class="n">Address lookup server · <span class="off-t">Off</span></span></div></div></div></div><div class="cap">창이 닫히고 이때 적용됩니다. 요약 줄이 On으로 바뀝니다.</div></div>
+  </div>
+  <div class="note">
+    <div><b>잘못 눌렀으면:</b> [Cancel]이나 ✕ → 고친 게 있으면 한 번 묻고 닫힙니다. 탭은 그대로.</div>
+    <div class="backdrop" style="padding:10px"><div class="dlg" style="max-width:300px;width:100%">
+      <div>Discard changes?</div>
+      <div class="foot"><span class="btn">Discard</span><span class="btn focus">Keep editing</span></div>
+    </div></div>
+    <div class="src">Syncthing 설정 창이 닫을 때 이렇게 묻습니다.</div>
+  </div>
+  <p class="src">출처: Windows 11 프록시 설정 — [Edit] → "Edit proxy server" 창 → [Save]. Firefox — Connection Settings 창 [OK]/[Cancel]. (<code>docs/research/settings-mixed-apply-scope-2026-12-11.md</code>)</p>
+</section>
+
+<!-- ============ (c) ============ -->
+<section class="q">
+  <div class="oh"><span class="badge">c</span><h2>칸 안에 Apply</h2></div>
+  <div class="strip">
+    <div class="step"><div class="sh"><span class="num">1</span>탭</div><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec card"><h3>Connection methods</h3>
+<div class="r"><span class="cb on"></span><span class="n">Same network</span></div>
+<div class="r"><span class="cb"></span><span>Relay server</span><span class="inp ph">URL</span></div>
+<div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 60px">47121</span></div>
+<div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">URL</span></div>
+<div class="bar"><span class="btn ok off">Apply</span><span class="btn off">Reset</span></div></div></div></div><div class="cap">테두리 친 칸 안에 체크박스와 입력칸이 바로 있습니다. [Apply] [Reset]은 칸 오른쪽 아래.</div></div>
+    <div class="step"><div class="sh"><span class="num">2</span>체크 · 입력</div><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec card"><h3>Connection methods</h3>
+<div class="r"><span class="cb on"></span><span class="n">Same network</span></div>
+<div class="r"><span class="cb on pend"></span><span>Relay server</span><span class="inp dirty">relay.example.com</span></div>
+<div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 60px">47121</span></div>
+<div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">URL</span></div>
+<div class="bar"><span class="btn ok">Apply</span><span class="btn">Reset</span></div></div></div></div><div class="cap">Relay를 체크하고 주소를 넣으면 [Apply]가 눌리게 됩니다. 아직 적용 안 됨.</div></div>
+    <div class="step"><div class="sh"><span class="num">3</span>[Apply] 누름</div><div class="win"><div class="tb"><span class="tabchip">Settings <span class="x">✕</span></span></div><div class="main"><div class="dim" style="font-size:11px">… This PC · Other PCs · PCs nearby …</div><div class="sec card"><h3>Connection methods</h3>
+<div class="r"><span class="cb on"></span><span class="n">Same network</span></div>
+<div class="r"><span class="cb on"></span><span>Relay server</span><span class="inp">relay.example.com</span></div>
+<div class="r"><span class="cb"></span><span>External direct connection</span><span class="dim">Port</span><span class="inp" style="flex:0 1 60px">47121</span></div>
+<div class="r"><span class="cb"></span><span>Address lookup server</span><span class="inp ph">URL</span></div>
+<div class="bar"><span class="btn ok off">Apply</span><span class="btn off">Reset</span></div></div></div></div><div class="cap">이때 적용됩니다. 버튼은 다시 꺼집니다.</div></div>
+  </div>
+  <div class="note">
+    <div><b>적용 안 한 채 PC 탭을 떠나면:</b> 한 번 묻습니다.</div>
+    <div class="backdrop" style="padding:10px"><div class="dlg" style="max-width:340px;width:100%">
+      <div>You have unsaved changes in Connection methods.</div>
+      <div class="foot"><span class="btn ok">Apply</span><span class="btn">Discard</span><span class="btn">Cancel</span></div>
+    </div></div>
+  </div>
+  <p class="src">출처: 이 모양 그대로 쓰는 앱은 못 찾았습니다. 근거는 GitHub Primer의 "구역별 저장" 가이드입니다. (같은 보고서)</p>
+</section>
+
+<!-- ============ TABLE ============ -->
+<section style="display:grid;gap:8px">
+  <h2>한눈에</h2>
+  <div class="tw"><table>
+    <thead><tr><th></th><th>d · 편집 창 ★</th><th>c · 칸 안에 Apply</th></tr></thead>
+    <tbody>
+      <tr><td><b>누를 횟수</b></td><td>[Edit…] → 체크·입력 → [Save] — 버튼 2번</td><td>체크·입력 → [Apply] — 버튼 1번</td></tr>
+      <tr><td><b>잘못 눌렀을 때</b></td><td>[Cancel] / ✕ → "Discard changes?" → 탭은 처음 그대로</td><td>[Reset]으로 되돌림. 그냥 탭을 떠나면 [Apply] [Discard] [Cancel]을 물음</td></tr>
+      <tr><td><b>관례 출처</b></td><td>Windows 11 프록시, Firefox, Syncthing</td><td>똑같은 앱 없음 · Primer 가이드</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</div>
+</body>
+</html>

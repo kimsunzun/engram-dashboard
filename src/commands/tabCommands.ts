@@ -13,7 +13,8 @@ import type {
 import { t } from '../i18n'
 import { matchDeclaredSpelling } from './enumArg'
 import { register } from './registry'
-import { readWindowLabelFromHash, useViewStore } from '../store/viewStore'
+import { shownSettingsTab } from '../slots/settings/settingsTabs'
+import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, tabSlotIds, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 
 // Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `layout/commands.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
@@ -83,6 +84,13 @@ register({
   id: 'tab.close',
   title: () => t('tab.closeCmd'),
   category: 'tab',
+  // ADR-0512: a person's close resolves the tab before the prompt and closes that tab after it, whichever is active by then.
+  leaves: async args => {
+    const view = args?.view
+    if (typeof view === 'string') return { slots: tabSlotIds(view), args: { ...args, view } }
+    const tabs = await listTabsOf('tab.close', resolveWindow('tab.close', args))
+    return { slots: tabSlotIds(tabs.active), args: { ...args, window: tabs.label, view: tabs.active } }
+  },
   // view omitted = the active tab of the given window (window) — not this webview's active one (S4-F1).
   run: async args => {
     const window = resolveWindow('tab.close', args)
@@ -193,6 +201,17 @@ register({
   title: () => t('window.close'),
   category: 'window',
   // Popout = close · main = hide all windows (shell decides — TRD §5-4). `if_empty` matches the bus (§5-5); with it, omitting `window` falls back to this window's label, which the shell (finding only by window_id) cannot match — it closes nothing (`Kept`), so it throws.
+  // ADR-0512: a person's close of a pop-out removes every panel in it — asked first, then that window closed by its id. Main's close
+  //   hides the windows and removes nothing; the automatic `if_empty` close (a pop-out with no tab left) declares nothing.
+  leaves: args => {
+    if (args?.if_empty === true) return null
+    const target = resolveWindow('window.close', args)
+    const { windows } = useViewStore.getState()
+    const label = windows[target] !== undefined ? target : Object.keys(windows).find(l => windows[l].windowId === target)
+    if (label === undefined || label === MAIN_WINDOW_LABEL) return null
+    const win = windows[label]
+    return { slots: win.tabs.flatMap(tab => tabSlotIds(tab.id)), args: { ...args, window: win.windowId } }
+  },
   // ADR-0456: a person's call (`runAsHuman` — the title-bar button) hides as `user`; every other caller as `command`.
   run: (args, context) => {
     const raw = args?.if_empty
@@ -293,6 +312,19 @@ register({
   title: () => t('slot.setContent'),
   category: 'layout',
   // ★set_slot_content (ADR-0063)★: human right-click = one surface with the LLM (§5).
+  // ADR-0512: a person's switch of a settings slot to anything that does not show the same panel removes that panel — the settings tab
+  //   list's choice; choosing the shown tab again removes nothing.
+  leaves: args => {
+    const viewId = args?.viewId
+    const slotId = args?.slotId
+    if (typeof viewId !== 'string' || typeof slotId !== 'string') return null
+    const layout = useViewStore.getState().layouts[viewId]?.layout
+    const current = layout === undefined ? null : findSlotContent(layout, slotId)
+    if (current?.type !== 'settings') return null
+    const next = args?.content as { type?: unknown; tab?: unknown } | undefined
+    const same = next?.type === 'settings' && typeof next.tab === 'string' && shownSettingsTab(next.tab)?.id === shownSettingsTab(current.tab)?.id
+    return same ? null : { slots: [slotId], args: { ...args } }
+  },
   run: args => {
     const viewId = args?.viewId
     const slotId = args?.slotId

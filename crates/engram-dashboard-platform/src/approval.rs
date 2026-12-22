@@ -757,6 +757,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_dismissal_before_creation_closes_the_window_once_it_exists() {
+        // T-202: MS `SetWindowPos` — bringing a window to the top needs `SetForegroundWindow` permission. Measured (Windows 11): without it a
+        //   topmost raise is ignored with success returned, only for a window created while no other window existed — so the stand-in comes second.
+        let _first = crate::test_window::TestWindow::new(true);
         let stand_in = crate::test_window::TestWindow::new(true);
         let closer = DialogCloser::new();
         closer.dismiss().expect("nothing open yet");

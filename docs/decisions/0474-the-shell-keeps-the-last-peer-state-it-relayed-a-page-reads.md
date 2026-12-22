@@ -1,6 +1,6 @@
 # ADR-0474: The shell keeps the last peer state it relayed; a page reads it after attaching its listener; the app never reads peer.list at boot
 
-- Status: Proposed (2026-12-08, basis: main decided in S37 U4c review, 2026-12-08 — the user's to confirm at the U4 close)
+- Status: Accepted (2026-12-09, basis: S37 batched questions 2026-12-09, Q10 (main) — decision 1 unchanged; Proposed 2026-12-08 by main in the S37 U4c review)
 - Related: ADR-0468 (the route that makes the daemon push at subscribe) · ADR-0389 (decision 3 — the first `peer.*` call makes this PC's ID) · `docs/process/S37-multi-daemon/trd-pc-link-ui.md` (U4, §4-6)
 
 ## Context

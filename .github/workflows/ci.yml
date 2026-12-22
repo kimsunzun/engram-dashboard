@@ -726,7 +726,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          hits=$(rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic)" crates/engram-dashboard-base/src/)
+          hits=$(rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic|ko)" crates/engram-dashboard-base/src/)
           rc=$?
           set -e
           case "$rc" in

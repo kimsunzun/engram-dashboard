@@ -1,51 +1,65 @@
 // ADR-0463: the edit dialog of one listed PC (PRD R6a) — its ID (read-only), its name and, while External direct is on, its direct
-//   address; [Remove] at the bottom left, [Close] and [Save] at the right.
-// ★[Save] sends only the values on screen, and only those that differ★ (`peers.rename`, `peers.setAddress` — an empty address clears it).
-//   A typed value remembers the saved value it was typed over and goes when that saved value moves (changed elsewhere), so the field
-//   shows the new one — no silent revert by a later Save (the tab's draft rule). A refusal shows in the dialog (failure rule a) and
-//   keeps it open; nothing here turns exposure on.
-// ★[Remove] asks first★ (`ConfirmDialog`: Cancel is the default answer, Enter cancels, the confirm button waits out the hold); only its
-//   [Remove] removes. Removed for this run but not saved → the dialog stays with the restart warning and [Close]. A PC removed
-//   elsewhere while the dialog is open → it says so and offers only [Close]; an open confirm goes with it and does not come back if
-//   the same ID is listed again — `peers.remove` names only the ID, so a stale confirm would remove whatever entry is listed then.
-// ★While [Save] or [Remove] is on its way the dialog cannot be dismissed★ (Esc, the backdrop and [Close] wait) — its outcome, a refusal
-//   or the restart warning, must reach the person.
+//   address; [Close] and [Save] at the right. Removing a PC is its row's [Remove] (`PcConnectionTab.tsx`), never this dialog's — one
+//   dialog at a time (ADR-0518 d2).
+// ★[Save] sends only the values on screen, and only those that differ★ (`peers.rename`, then `peers.setAddress` — an empty address
+//   clears it), as one lock group (`useDaemonWait`) across both, each with its own deadline; the fields are read-only meanwhile.
+//   ★A typed value is a draft only while its word differs from the saved value★ (ADR-0512's card rule, PRD O15): it ends when the
+//   saved value comes to equal it, and typed back to the saved value it is no draft (shown only while focused); a saved value changed
+//   elsewhere to something else keeps a pending draft on screen and pending — [Save] then sends it over that value. ★After a refusal★ the dialog reads the
+//   list (`peerStore.read`): its own answer brings the saved values, so a field that landed is no longer pending and [Save] then sends
+//   only the rest; a read that failed or was overtaken says the state may be out of date. ★After no answer★ it infers nothing: the
+//   line says the change may or may not have been made, the fields stay and [Save] and [Close] are on again. Nothing here turns
+//   exposure on.
+// ★A name the daemon's name rule refuses (`pcName.ts`) is never sent★: its line shows under the field and [Save] stays off; a name the
+//   daemon still refuses shows its refusal.
+// A PC removed while the dialog is open → it says so and offers only [Close].
+// ★While [Save] waits, Esc does nothing★; [Close] closes (what landed stays, the outcome is then only logged — `daemonWait.tsx`). A
+//   press on the backdrop never closes it (`Modal`).
 // ADR-0394
 
 import { useEffect, useId, useRef, useState } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { runAsHuman } from '../../../commands/registry'
+import { useDaemonWait, WaitLabel } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { Modal } from '../../../components/ui/Modal'
-import { ConfirmDialog, DialogField, PlainButton } from './ConfirmDialog'
-import { Btn, groupId, input, muted, NoticeLine, Outside, Sentence, type Notice } from './peerUi'
+import { usePeerStore } from '../../../store/peerStore'
+import { DialogField, PlainButton } from './ConfirmDialog'
+import { pcNameError } from './pcName'
+import { Btn, groupId, input, muted, NoticeLine, Outside, peerCall, Sentence, type Notice } from './peerUi'
 
-/** What a person typed in a field, and the saved value it was typed over. */
-type Draft = { text: string; base: string }
-
-/** A field's value: its draft while one is typed over the current saved value, else the saved value (`null` = the PC is gone). */
+/**
+ * A field's value: what the person typed, else the saved value (`null` = the PC is gone). Typed text whose word equals the saved
+ * value is no draft — only shown while the field has the focus (`blur` drops it; `set` does not trim, so a space just typed stays
+ * on screen). A saved value that changes ends a draft equal to the new value or to the one before it (not pending then); a
+ * pending draft stays over a different value (head).
+ */
 function useDraft(saved: string | null) {
-  const [draft, setDraft] = useState<Draft | null>(null)
+  const [draft, setDraft] = useState<string | null>(null)
+  const before = useRef(saved)
   useEffect(() => {
-    if (draft !== null && draft.base !== saved) setDraft(null)
+    const was = before.current
+    before.current = saved
+    if (draft === null || saved === null) return
+    const word = draft.trim()
+    if (word === saved || word === was) setDraft(null)
   }, [saved]) // eslint-disable-line react-hooks/exhaustive-deps
   return {
-    text: draft?.text ?? saved ?? '',
+    text: draft ?? saved ?? '',
     set: (text: string) => {
-      if (saved !== null) setDraft(d => ({ text, base: d?.base ?? saved }))
+      if (saved !== null) setDraft(text)
+    },
+    blur: () => {
+      if (draft !== null && saved !== null && draft.trim() === saved) setDraft(null)
     },
     /** The trimmed value on screen while it differs from the saved one. */
     pending: (): string | undefined => {
       if (draft === null || saved === null) return undefined
-      const value = draft.text.trim()
+      const value = draft.trim()
       return value !== saved ? value : undefined
     },
   }
-}
-
-function failed(e: unknown): Notice {
-  return { kind: 'failed', message: e instanceof Error ? e.message : String(e) }
 }
 
 export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerState; onClose: () => void }) {
@@ -56,178 +70,160 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const direct = state.network?.direct === true
   const name = useDraft(pc?.name ?? null)
   const address = useDraft(pc === null ? null : (pc.address ?? ''))
-  const [busy, setBusy] = useState(false)
+  const wait = useDaemonWait()
   const [refusal, setRefusal] = useState<Notice | undefined>(undefined)
-  const [confirming, setConfirming] = useState(false)
-  const [removedNotSaved, setRemovedNotSaved] = useState(false)
+  const [readFailed, setReadFailed] = useState(false)
+  const mounted = useRef(false)
   const nameField = useRef<HTMLInputElement>(null)
-  const removeButton = useRef<HTMLDivElement>(null)
-  const box = useRef<HTMLDivElement>(null)
+  const modalBox = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const wasConfirming = useRef(false)
   const titleId = useId()
   const nameInput = useId()
   const addressInput = useId()
 
   useEffect(() => {
+    mounted.current = true
     nameField.current?.focus()
+    return () => {
+      mounted.current = false
+    }
   }, [])
-  // Back to [Remove] once the confirm is gone and this dialog is no longer inert.
-  useEffect(() => {
-    if (wasConfirming.current && !confirming) removeButton.current?.querySelector<HTMLElement>('button')?.focus()
-    wasConfirming.current = confirming
-  }, [confirming])
 
-  // Gone = removed elsewhere; the dialog's own removal shows its own outcome.
-  const gone = pc === null && !busy && !removedNotSaved
-  const ended = gone || removedNotSaved
-  // Ending takes [Save] and [Remove] away, and a push turning External direct off takes the address field away: when the focus went
-  //   with them, it goes to [Close] once ended, else to the name field — never to the body, where Esc would miss the dialog. While a
-  //   modal above makes this dialog inert it cannot take the focus; it is placed when this dialog is on top again.
+  const gone = pc === null
+  // A PC gone takes [Save] away, and a push turning External direct off takes the address field away: when the focus went with them,
+  //   it goes to [Close] once gone, else to the name field — never to the body, where Esc would miss the dialog. The focus on the
+  //   dialog box itself (a press on its text) stays. While a modal above (main's approval popup) makes this dialog inert it cannot take
+  //   the focus; it is placed when this dialog is on top again.
   const lead = () => {
-    const el = box.current
+    const el = modalBox.current
     if (el === null || el.contains(document.activeElement) || el.closest('[inert]') !== null) return
-    if (ended) closeButton.current?.focus()
+    if (gone) closeButton.current?.focus()
     else nameField.current?.focus()
   }
-  useEffect(lead, [ended, direct]) // eslint-disable-line react-hooks/exhaustive-deps
-  // The confirm goes when the PC does (head).
-  useEffect(() => {
-    if (ended) setConfirming(false)
-  }, [ended])
+  useEffect(lead, [gone, direct]) // eslint-disable-line react-hooks/exhaustive-deps
   const newName = name.pending()
   const newAddress = direct ? address.pending() : undefined
-  const canSave = !busy && !ended && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== ''
+  const nameError = newName !== undefined ? pcNameError(newName) : null
+  const canSave =
+    !wait.waiting && !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== '' && nameError === null
 
   const save = async () => {
-    setBusy(true)
-    setRefusal(undefined)
-    try {
-      if (newName !== undefined) await runAsHuman('peers.rename', { id, name: newName })
-      if (newAddress !== undefined) await runAsHuman('peers.setAddress', { id, address: newAddress })
-    } catch (e) {
-      setRefusal(failed(e))
-      setBusy(false)
-      return
+    const result = await wait.run(
+      async () => {
+        setRefusal(undefined)
+        setReadFailed(false)
+        // ADR-0519: an address refused after the rename landed says the name was saved.
+        let renamed = false
+        if (newName !== undefined) {
+          await peerCall('rename', () => runAsHuman('peers.rename', { id, name: newName }))
+          renamed = true
+        }
+        if (newAddress !== undefined) {
+          const op = renamed ? 'setAddressAfterRename' : 'setAddress'
+          await peerCall(op, () => runAsHuman('peers.setAddress', { id, address: newAddress }))
+        }
+      },
+      'save',
+      { noAnswerLabel: 'pcLink.noAnswerChange' },
+    )
+    if ('busy' in result || !mounted.current) return
+    if ('ok' in result) {
+      onClose()
+    } else if ('noAnswer' in result) {
+      setRefusal({ kind: 'line', key: 'pcLink.noAnswerChange' })
+    } else {
+      setRefusal(result.failed)
+      // The rebase (head): the group stays locked while the list is read, so [Save] sends what is pending after it.
+      const read = await wait.run(() => usePeerStore.getState().read(), 'rebase')
+      if (mounted.current && 'ok' in read && 'failed' in read.ok) setReadFailed(true)
     }
-    onClose()
-  }
-
-  const remove = async () => {
-    setBusy(true)
-    setRefusal(undefined)
-    try {
-      const answer = await runAsHuman('peers.remove', { id })
-      if ((answer as { saved?: unknown } | null)?.saved !== false) {
-        onClose()
-        return
-      }
-      setRemovedNotSaved(true)
-    } catch (e) {
-      setRefusal(failed(e))
-    }
-    setBusy(false)
   }
 
   return (
-    <>
-      <Modal
-        testId="pc-edit-overlay"
-        labelledBy={titleId}
-        maxWidth={460}
-        fill
-        onBackdrop={busy ? undefined : onClose}
-        onTopAgain={lead}
-        onKeyDown={e => {
-          if (e.key === 'Escape') {
-            e.preventDefault()
-            e.stopPropagation()
-            if (!busy) onClose()
-          }
-        }}
-      >
-        <div ref={box} data-testid="pc-edit-dialog">
-          <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
-            <Sentence text={t('pcLink.editTitle', { name: '{name}' })} values={{ name: lastName.current }} />
-          </h2>
-          <div style={{ margin: '0 0 8px' }}>
-            <div style={muted}>{t('pcLink.id')}</div>
-            <div data-testid="pc-edit-id">
-              <Outside mono>{groupId(id)}</Outside>
-            </div>
+    <Modal
+      testId="pc-edit-overlay"
+      labelledBy={titleId}
+      maxWidth={460}
+      fill
+      boxRef={modalBox}
+      onTopAgain={lead}
+      onKeyDown={e => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!wait.waiting) onClose()
+        }
+      }}
+    >
+      <div data-testid="pc-edit-dialog">
+        <h2 id={titleId} style={{ fontSize: 13, margin: '0 0 8px' }}>
+          <Sentence text={t('pcLink.editTitle', { name: '{name}' })} values={{ name: lastName.current }} />
+        </h2>
+        <div style={{ margin: '0 0 8px' }}>
+          <div style={muted}>{t('pcLink.id')}</div>
+          <div data-testid="pc-edit-id">
+            <Outside mono>{groupId(id)}</Outside>
           </div>
-          <DialogField label={t('pcLink.name')} inputId={nameInput}>
+        </div>
+        <DialogField label={t('pcLink.name')} inputId={nameInput}>
+          <input
+            ref={nameField}
+            id={nameInput}
+            data-testid="pc-edit-name"
+            aria-invalid={!gone && nameError !== null ? true : undefined}
+            readOnly={gone || wait.waiting}
+            style={input}
+            value={name.text}
+            onBlur={name.blur}
+            onChange={e => {
+              name.set(e.target.value)
+              setRefusal(undefined)
+            }}
+          />
+          {!gone && nameError !== null && (
+            <div role="alert" data-testid="pc-edit-name-error" style={{ color: 'var(--status-danger)' }}>
+              {t(nameError)}
+            </div>
+          )}
+        </DialogField>
+        {direct && (
+          <DialogField label={t('peers.address')} inputId={addressInput}>
             <input
-              ref={nameField}
-              id={nameInput}
-              data-testid="pc-edit-name"
-              readOnly={ended}
+              id={addressInput}
+              data-testid="pc-edit-address"
+              readOnly={gone || wait.waiting}
               style={input}
-              value={name.text}
+              value={address.text}
+              onBlur={address.blur}
               onChange={e => {
-                name.set(e.target.value)
+                address.set(e.target.value)
                 setRefusal(undefined)
               }}
             />
           </DialogField>
-          {direct && (
-            <DialogField label={t('peers.address')} inputId={addressInput}>
-              <input
-                id={addressInput}
-                data-testid="pc-edit-address"
-                readOnly={ended}
-                style={input}
-                value={address.text}
-                onChange={e => {
-                  address.set(e.target.value)
-                  setRefusal(undefined)
-                }}
-              />
-            </DialogField>
-          )}
-          {gone && (
-            <div role="alert" data-testid="pc-edit-gone" style={{ margin: '0 0 8px' }}>
-              {t('pcLink.alreadyRemoved')}
-            </div>
-          )}
-          {removedNotSaved && (
-            <div role="alert" data-testid="pc-edit-not-saved" style={{ margin: '0 0 8px' }}>
-              {t('pcLink.removeNotSaved')}
-            </div>
-          )}
-          <NoticeLine notice={refusal} />
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 }}>
-            {!ended && (
-              <div ref={removeButton}>
-                <Btn testId="pc-edit-remove" off={busy} onClick={() => setConfirming(true)}>
-                  <span style={{ color: 'var(--status-danger)' }}>{t('peers.remove')}</span>
-                </Btn>
-              </div>
-            )}
-            <span style={{ flex: 1 }} />
-            <PlainButton buttonRef={closeButton} testId="pc-edit-close" off={busy} onClick={onClose}>
-              {t('pcLink.close')}
-            </PlainButton>
-            {!ended && (
-              <Btn testId="pc-edit-save" off={!canSave} onClick={() => void save()}>
-                {t('peers.save')}
-              </Btn>
-            )}
+        )}
+        {gone && (
+          <div role="alert" data-testid="pc-edit-gone" style={{ margin: '0 0 8px' }}>
+            {t('pcLink.alreadyRemoved')}
           </div>
+        )}
+        <NoticeLine notice={refusal} />
+        {readFailed && (
+          <div role="status" data-testid="pc-edit-read-failed" style={{ ...muted, marginTop: 4 }}>
+            {t('pcLink.readFailedStale')}
+          </div>
+        )}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+          <PlainButton buttonRef={closeButton} testId="pc-edit-close" onClick={onClose}>
+            {t('pcLink.close')}
+          </PlainButton>
+          {!gone && (
+            <Btn testId="pc-edit-save" off={!canSave} onClick={() => void save()}>
+              <WaitLabel wait={wait} tag="save" label={t('peers.save')} busyLabel={t('pcLink.saving')} />
+            </Btn>
+          )}
         </div>
-      </Modal>
-      {confirming && !ended && (
-        <ConfirmDialog
-          testId="pc-remove"
-          title={<Sentence text={t('pcLink.removeTitle', { name: '{name}' })} values={{ name: lastName.current }} />}
-          confirmLabel={t('peers.remove')}
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => {
-            setConfirming(false)
-            void remove()
-          }}
-        />
-      )}
-    </>
+      </div>
+    </Modal>
   )
 }
