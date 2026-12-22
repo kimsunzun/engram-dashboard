@@ -172,7 +172,7 @@ impl TreeRoot {
     // ADR-0454: exit is proven by the pinned handles, never by the group's count.
     pub fn kill(&self, child: &mut Child) -> io::Result<()> {
         #[cfg(windows)]
-        let tree = kill_group(&self.group, &mut self.lock_kills());
+        let tree = kill_group(&self.group, &mut self.lock_kills(), 1);
         #[cfg(unix)]
         let tree = {
             use std::process::Stdio;
@@ -199,7 +199,7 @@ impl TreeRoot {
     pub fn end_after_exit(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
-            self.group.terminate(1)
+            self.group.end_members_unpinned(1)
         }
         #[cfg(unix)]
         {
@@ -258,10 +258,10 @@ impl TreeRoot {
     }
 }
 
-/// The group operations a tree kill and its exit check need — [`crate::group::GroupOwner`] in production, a scripted fake in the
-///   tests (ADR-0266 decision 5).
+/// The group operations a tree kill and its exit check need — [`crate::group::GroupOwner`] in production (for [`TreeRoot`] and for
+///   the owner's own [`crate::group::GroupOwner::terminate`]), a scripted fake in the tests (ADR-0266 decision 5).
 #[cfg(any(windows, test))]
-trait TreeGroup {
+pub(crate) trait TreeGroup {
     type Pin: MemberPin;
     fn list_members(&self) -> io::Result<Vec<u32>>;
     /// `Ok(None)` = gone, or not a member.
@@ -272,7 +272,7 @@ trait TreeGroup {
 
 /// A member pinned by [`TreeGroup::pin`].
 #[cfg(any(windows, test))]
-trait MemberPin {
+pub(crate) trait MemberPin {
     /// Has it exited now — does not wait.
     fn exited(&self) -> io::Result<bool>;
 }
@@ -290,8 +290,9 @@ impl TreeGroup for crate::group::GroupOwner {
         weak_handle(self)?.pin_member(pid, false)
     }
 
+    /// The ending alone — the caller's [`kill_group`] did the listing and pinning.
     fn end_members(&self, exit_code: u32) -> io::Result<()> {
-        self.terminate(exit_code)
+        self.end_members_unpinned(exit_code)
     }
 
     fn counts(&self) -> io::Result<ProcessCounts> {
@@ -314,9 +315,10 @@ fn weak_handle(group: &crate::group::GroupOwner) -> io::Result<crate::group::Gro
         .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
 }
 
-/// What the kills of one [`TreeRoot`] learned — pins live until the tree handle drops and later kills add to them.
+/// What the kills of one [`TreeRoot`] (or one [`crate::group::GroupOwner`]) learned — pins live until that handle drops and later
+///   kills add to them.
 #[cfg(any(windows, test))]
-struct KillState<Pin> {
+pub(crate) struct KillState<Pin> {
     pins: Vec<Pin>,
     /// False once any listing or pin failed.
     coverage_complete: bool,
@@ -326,7 +328,13 @@ struct KillState<Pin> {
 
 #[cfg(any(windows, test))]
 impl<Pin> KillState<Pin> {
-    fn new() -> Self {
+    /// How many members the kills pinned.
+    #[cfg(test)]
+    pub(crate) fn pinned(&self) -> usize {
+        self.pins.len()
+    }
+
+    pub(crate) fn new() -> Self {
         Self {
             pins: Vec::new(),
             coverage_complete: true,
@@ -340,7 +348,11 @@ impl<Pin> KillState<Pin> {
 ///   before the listing and after the ending give [`KillState::late`]. Returns the ending's result.
 // ADR-0454
 #[cfg(any(windows, test))]
-fn kill_group<G: TreeGroup>(group: &G, state: &mut KillState<G::Pin>) -> io::Result<()> {
+pub(crate) fn kill_group<G: TreeGroup>(
+    group: &G,
+    state: &mut KillState<G::Pin>,
+    exit_code: u32,
+) -> io::Result<()> {
     let before = group.counts();
     match group.list_members() {
         Ok(pids) => {
@@ -354,7 +366,7 @@ fn kill_group<G: TreeGroup>(group: &G, state: &mut KillState<G::Pin>) -> io::Res
         }
         Err(_) => state.coverage_complete = false,
     }
-    let ended = group.end_members(1);
+    let ended = group.end_members(exit_code);
     state.late = match (before, group.counts()) {
         (Ok(before), Ok(after)) if after.total > before.total => LateMember::Possible,
         (Ok(_), Ok(_)) => LateMember::NotSeen,
@@ -371,6 +383,19 @@ fn group_exited<G: TreeGroup>(group: &G, state: &KillState<G::Pin>) -> bool {
         state.pins.iter().map(MemberPin::exited),
         group.counts().map(|counts| counts.active),
     )
+}
+
+/// [`crate::group::GroupOwner::confirm_gone`]'s answer from the same check: `Err` when a kill could not list or pin every member
+///   (exit can never be proven then, so a caller need not wait it out), else [`group_exited`].
+// ADR-0454
+#[cfg(any(windows, test))]
+pub(crate) fn confirm_exit<G: TreeGroup>(group: &G, state: &KillState<G::Pin>) -> io::Result<bool> {
+    if !state.coverage_complete {
+        return Err(io::Error::other(
+            "a group member could not be listed or pinned before the terminate; its exit cannot be proven",
+        ));
+    }
+    Ok(group_exited(group, state))
 }
 
 /// The tree has exited only when coverage is complete, every pin reports exited (a failed query = not exited) and the active
@@ -1366,7 +1391,7 @@ mod tests {
     fn a_kill_pins_every_listed_member_before_ending_the_group() {
         let group = ScriptedGroup::new(&[7, 8], &[counts(2, 2), counts(0, 2)]);
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("the ending");
+        kill_group(&group, &mut state, 1).expect("the ending");
         assert_eq!(
             group.took_calls(),
             ["counts", "list", "pin 7", "pin 8", "end 1", "counts"]
@@ -1383,13 +1408,35 @@ mod tests {
         assert!(group_exited(&group, &state));
     }
 
+    /// ADR-0454: the owner's confirmation passes the ending's exit code on, waits for the pins past a zero count, and answers
+    ///   `Err` (not a wait that cannot end) when a member could not be pinned.
+    #[test]
+    fn the_owner_confirmation_stands_on_the_pins_and_refuses_on_incomplete_coverage() {
+        let group = ScriptedGroup::new(&[7], &[counts(1, 1), counts(0, 1)]);
+        let mut state = KillState::new();
+        kill_group(&group, &mut state, 9).expect("the ending");
+        assert!(group.took_calls().contains(&"end 9".to_owned()));
+        assert!(
+            !confirm_exit(&group, &state).expect("complete coverage answers"),
+            "confirmed on a zero count while the pin is alive"
+        );
+        group.set_exit(7, Some(true));
+        assert!(confirm_exit(&group, &state).expect("complete coverage answers"));
+
+        let mut unpinned = ScriptedGroup::new(&[7], &[counts(1, 1), counts(0, 1)]);
+        unpinned.pin_errors = vec![7];
+        let mut state = KillState::new();
+        kill_group(&unpinned, &mut state, 1).expect("the ending");
+        assert!(confirm_exit(&unpinned, &state).is_err());
+    }
+
     /// ADR-0454 (D2a): a failed listing still ends the group, and exit then stays unproven.
     #[test]
     fn a_failed_listing_still_ends_the_group_and_leaves_exit_unproven() {
         let group = ScriptedGroup::new(&[], &[counts(1, 1), counts(0, 1)]);
         *group.listing.borrow_mut() = None;
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("the ending");
+        kill_group(&group, &mut state, 1).expect("the ending");
         assert_eq!(group.took_calls(), ["counts", "list", "end 1", "counts"]);
         assert!(!state.coverage_complete);
         assert!(
@@ -1404,7 +1451,7 @@ mod tests {
         let mut group = ScriptedGroup::new(&[7, 8], &[counts(2, 2), counts(0, 2)]);
         group.pin_errors = vec![7];
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("the ending");
+        kill_group(&group, &mut state, 1).expect("the ending");
         assert_eq!(
             group.took_calls(),
             ["counts", "list", "pin 7", "pin 8", "end 1", "counts"]
@@ -1426,10 +1473,10 @@ mod tests {
     fn a_later_kill_keeps_the_earlier_pins() {
         let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(0, 1)]);
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("first ending");
+        kill_group(&group, &mut state, 1).expect("first ending");
         *group.listing.borrow_mut() = Some(Vec::new());
         group.set_counts(&[counts(0, 1), counts(0, 1)]);
-        kill_group(&group, &mut state).expect("second ending");
+        kill_group(&group, &mut state, 1).expect("second ending");
         assert!(state.coverage_complete);
         assert!(
             !group_exited(&group, &state),
@@ -1445,11 +1492,11 @@ mod tests {
         let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(1, 1)]);
         *group.listing.borrow_mut() = None;
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("first ending");
+        kill_group(&group, &mut state, 1).expect("first ending");
         assert!(!state.coverage_complete);
         *group.listing.borrow_mut() = Some(vec![5]);
         group.set_counts(&[counts(1, 1), counts(0, 1)]);
-        kill_group(&group, &mut state).expect("second ending");
+        kill_group(&group, &mut state, 1).expect("second ending");
         assert_eq!(
             state.pins.iter().map(|pin| pin.pid).collect::<Vec<_>>(),
             [5],
@@ -1471,7 +1518,7 @@ mod tests {
     fn a_failed_count_read_leaves_exit_to_the_pins() {
         let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(0, 1)]);
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("the ending");
+        kill_group(&group, &mut state, 1).expect("the ending");
         group.set_counts(&[None]);
         assert!(!group_exited(&group, &state), "gone with the pin alive");
         group.set_exit(5, None);
@@ -1488,7 +1535,7 @@ mod tests {
     fn total_growth_across_a_kill_reports_a_possible_late_member() {
         let group = ScriptedGroup::new(&[5], &[counts(1, 1), counts(0, 2)]);
         let mut state = KillState::new();
-        kill_group(&group, &mut state).expect("the ending");
+        kill_group(&group, &mut state, 1).expect("the ending");
         assert_eq!(state.late, LateMember::Possible);
         assert!(state.coverage_complete);
         group.set_exit(5, Some(true));
@@ -1500,7 +1547,7 @@ mod tests {
     fn a_failed_accounting_read_reports_an_unknown_late_member() {
         let group = ScriptedGroup::new(&[5], &[None, counts(0, 1)]);
         let mut state = KillState::new();
-        assert!(kill_group(&group, &mut state).is_ok());
+        assert!(kill_group(&group, &mut state, 1).is_ok());
         assert_eq!(state.late, LateMember::Unknown);
         assert!(state.coverage_complete);
 
@@ -1508,7 +1555,7 @@ mod tests {
         failing.end_fails = true;
         let mut state = KillState::new();
         assert!(
-            kill_group(&failing, &mut state).is_err(),
+            kill_group(&failing, &mut state, 1).is_err(),
             "the ending's error was lost"
         );
         assert_eq!(state.late, LateMember::Unknown);
