@@ -100,7 +100,7 @@ async fn case40_ws_spawn_by_cwd() {
             extra_args: vec![],
         }),
         request_id: req,
-        deliver_notices: false,
+        delivery: engram_dashboard_protocol::SpawnDelivery::Withheld,
     };
     ws.send(Message::Text(serde_json::to_string(&cmd).unwrap().into()))
         .await

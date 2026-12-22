@@ -9,10 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ProtocolClient } from './protocolClient'
 import connectionCoreSource from '../../crates/engram-dashboard-daemon/src/connection_core.rs?raw'
+import agentTypesSource from '../../crates/engram-dashboard-agent/src/types.rs?raw'
 import { StructuredEventAccumulator } from '../components/slot/structuredAccumulator'
 import {
   BusCommandError,
+  CommandDeadlineError,
   INPUT_LOCKED_REFUSAL,
+  LaunchRefusedError,
+  OutcomeUnknownError,
+  PEER_COMMAND_DEADLINE_MS,
   type ConnectionState,
   type OutputChunk,
   type RuntimeReading,
@@ -43,12 +48,16 @@ class MockTransport implements Transport {
   }
 
   private _band: Band | null = null
+  private _cause: string | null = null
 
   get connectionState(): ConnectionState {
     return this._state
   }
   get connectionBand(): Band | null {
     return this._band
+  }
+  get connectionCause(): string | null {
+    return this._cause
   }
   onConnectionStateChange(cb: (s: ConnectionState) => void): () => void {
     this.stateCbs.add(cb)
@@ -61,8 +70,11 @@ class MockTransport implements Transport {
       if (this.msgCb === cb) this.msgCb = null
     }
   }
-  send(payload: unknown): void {
+  /** Set = each send returns this promise (a carrier whose send completes later, like `TauriTransport`); `null` = it completes at once. */
+  sendCompletion: Promise<void> | null = null
+  send(payload: unknown): void | Promise<void> {
     this.sent.push(payload)
+    return this.sendCompletion ?? undefined
   }
   ensureReady(): Promise<void> {
     this.ensureReadyCalls += 1
@@ -83,6 +95,9 @@ class MockTransport implements Transport {
     return Promise.resolve(gen)
   }
   usagePull: UsageSnapshotPull = { socketEpoch: 0, snapshots: [] }
+  getCachedPeerState(): Promise<null> {
+    return Promise.resolve(null)
+  }
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return Promise.resolve(this.usagePull)
   }
@@ -124,9 +139,10 @@ class MockTransport implements Transport {
     this._state = s
     for (const cb of this.stateCbs) cb(s)
   }
-  /** The shell's `(state, band)` status, as `TauriTransport` notifies it — a band change alone notifies too. */
-  setStatus(s: ConnectionState, band: Band | null): void {
+  /** The shell's `(state, band, cause)` status, as `TauriTransport` notifies it — a band or cause change alone notifies too. */
+  setStatus(s: ConnectionState, band: Band | null, cause: string | null = null): void {
     this._band = band
+    this._cause = cause
     this.setState(s)
   }
   lastSent<T = Record<string, unknown>>(key: string): T | undefined {
@@ -162,15 +178,155 @@ describe('request_id pending matching', () => {
     await Promise.resolve()
     const sent = t.lastSent<{ request_id: string; cwd: string; launch: unknown }>('SpawnByCwd')!
     // The whole packet as the v10 wire reads it: the picked harness rides in `launch` (no default — the daemon refuses a missing one), no mode
-    //   = the harness's default. The webview does not show `Spawned.notices` yet, so it must not ask the daemon to record them as shown
-    //   (ADR-0348 — absent = false; TRD S25 step 20 §7-1, step 11 turns it on).
+    //   = the harness's default. ADR-0491: the screen's popup records the set by acknowledging it — never the reply (a lost window would
+    //   consume it).
     expect(sent).toEqual({
       cwd: 'C:/work',
       launch: { kind: 'Harness', harness: 'codex', extra_args: [] },
       request_id: sent.request_id,
+      delivery: 'PopupAcknowledged',
     })
     t.control({ Spawned: { request_id: sent.request_id, agent: { id: 'a1' } } })
-    expect(await p).toEqual({ id: 'a1' })
+    expect(await p).toEqual({ agent: { id: 'a1' }, notices: [], noticeToken: null, noticesChanged: false })
+  })
+
+  // ADR-0491 decision 3 · 4: both webview activations resolve the acknowledgement token and the changed flag with the answer.
+  it('Spawned carries notice_token and notices_changed to spawnAgent and spawnProfile — parsing a token-bearing answer, one without rows included (the daemon sends no token for an empty set, ADR-0503 d2)', async () => {
+    const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: …' }
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const byCwd = c.spawnAgent('C:/work', 'claude')
+    await Promise.resolve()
+    const cwdRid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+    t.control({ Spawned: { request_id: cwdRid, agent: { id: 'a1' }, notices: [row], notice_token: 'tok-1', notices_changed: true } })
+    expect(await byCwd).toEqual({ agent: { id: 'a1' }, notices: [row], noticeToken: 'tok-1', noticesChanged: true })
+    const byProfile = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const profileRid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Spawned: { request_id: profileRid, agent: { id: 'p1' }, notice_token: 'tok-2', notices_changed: true } })
+    expect(await byProfile).toEqual({ agent: { id: 'p1' }, notices: [], noticeToken: 'tok-2', noticesChanged: true })
+  })
+
+  it('a notice_token that is not a string is dropped with a warning — nothing to acknowledge', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Spawned: { request_id: rid, agent: { id: 'p1' }, notice_token: 7, notices_changed: 'yes' } })
+    expect(await p).toEqual({ agent: { id: 'p1' }, notices: [], noticeToken: null, noticesChanged: false })
+    expect(warn).toHaveBeenCalledWith('[launchReply] notice_token is not a string; dropped type=number')
+  })
+
+  // ADR-0348 · ADR-0491: the double-click path resolves the launch notices with the agent — a row that does not read is dropped.
+  it('spawnProfile resolves the agent and the readable launch notice rows of Spawned', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: 3, text: 'Notice: …' }
+    t.control({ Spawned: { request_id: rid, agent: { id: 'p1' }, notices: [row, { code: 7 }] } })
+    expect(await p).toEqual({ agent: { id: 'p1' }, notices: [row], noticeToken: null, noticesChanged: false })
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  // ADR-0348: the structured part of a refused activation survives as a typed rejection.
+  it('a refused activation with block reasons or a created-asleep agent rejects with LaunchRefusedError', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: ['team/p.yaml'], code: 'yaml-syntax', args: { message: 'bad' } }
+    const p = c.spawnAgent('C:/work', 'claude')
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+    t.control({
+      Error: { request_id: rid, message: 'launch refused', launch_blocked: { reasons: [reason] }, created_agent_id: 'a9' },
+    })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(LaunchRefusedError)
+    const refused = err as LaunchRefusedError
+    expect(refused.message).toBe('launch refused')
+    expect(refused.blocked).toEqual({ reasons: [reason] })
+    expect(refused.createdAgentId).toBe('a9')
+    // ADR-0491: the bus agent.spawn refusal's code and args — created and asleep = INTERNAL with the agent and the reasons.
+    expect(refused.code).toBe('INTERNAL')
+    expect(refused.args).toEqual({ reasons: [reason], agent_id: 'a9' })
+  })
+
+  it('a refusal without block reasons or a created agent stays a plain Error', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Error: { request_id: rid, message: 'NOT_FOUND: no such agent' } })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(LaunchRefusedError)
+    expect((err as Error).message).toBe('NOT_FOUND: no such agent')
+  })
+
+  // ADR-0348: either structured field alone makes the typed rejection, and the other stays empty.
+  it('a refusal with only block reasons, or only a created-asleep agent, rejects with LaunchRefusedError', async () => {
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    for (const [fields, blocked, created] of [
+      [{ launch_blocked: { reasons: [reason] } }, { reasons: [reason] }, null],
+      [{ created_agent_id: 'a9' }, null, 'a9'],
+    ] as const) {
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const p = c.spawnAgent('C:/work', 'claude')
+      await Promise.resolve()
+      const rid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+      t.control({ Error: { request_id: rid, message: 'launch refused', ...fields } })
+      const err = await p.then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(err).toBeInstanceOf(LaunchRefusedError)
+      expect((err as LaunchRefusedError).blocked).toEqual(blocked)
+      expect((err as LaunchRefusedError).createdAgentId).toBe(created)
+      // Nothing created = CONFLICT with the reasons; created asleep = INTERNAL with its id.
+      expect((err as LaunchRefusedError).code).toBe(created === null ? 'CONFLICT' : 'INTERNAL')
+      expect((err as LaunchRefusedError).args).toEqual(created === null ? { reasons: [reason] } : { agent_id: created })
+    }
+  })
+
+  // ADR-0348: a reason whose item, chain or conflict items do not read would break the block's wording, so it is dropped —
+  //   with one warning that carries no row content (args can hold a pass-through override).
+  it('a block reason whose item, via or items do not read is dropped with one warning; the rest stay', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const good = { kind: 'broken', item: 'team/p.yaml', via: ['team/p.yaml'], code: 'yaml-syntax', args: {} }
+    const secret = { arg: 'hooks.Stop=SECRET' }
+    const bad = [
+      { kind: 'broken', item: 42, code: 'codex-passthrough-hooks', args: secret },
+      { kind: 'broken', item: 'team/p.yaml', via: 'team/p.yaml', code: 'yaml-syntax', args: secret },
+      { kind: 'broken', item: 'team/p.yaml', via: [7], code: 'yaml-syntax', args: secret },
+      { kind: 'conflict', items: [{ item: 7, via: [] }], code: 'skill-name-conflict', args: secret },
+      { kind: 'conflict', items: [{ item: 'team/a', via: 'team/p.yaml' }], code: 'skill-name-conflict', args: secret },
+      { kind: 'conflict', items: 'team/a', code: 'skill-name-conflict', args: secret },
+    ]
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Error: { request_id: rid, message: 'launch refused', launch_blocked: { reasons: [good, ...bad] } } })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((err as LaunchRefusedError).blocked).toEqual({ reasons: [good] })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET')
   })
 
   it('killAgent → resolves void on Ack{request_id}', async () => {
@@ -734,6 +890,109 @@ describe('when the connection drops, views go detached — keep screen and progr
     t.setState('reconnecting')
     await expect(p).rejects.toThrow('connection lost')
   })
+
+  it('that rejection is OutcomeUnknownError — the send had completed, so it may have been applied', async () => {
+    const t = new MockTransport('connected')
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.approve', { request: 'r1' })
+    await Promise.resolve()
+    expect(t.sent).toHaveLength(1)
+    t.setState('down')
+    await expect(p).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
+
+  it('its String(e) reads as before it was typed', async () => {
+    const t = new MockTransport('connected')
+    const c = new ProtocolClient(t)
+    const p = c.killAgent('a1')
+    await Promise.resolve()
+    t.setState('reconnecting')
+    const e = await p.catch((err: unknown) => err)
+    expect(String(e)).toBe('Error: connection lost')
+  })
+
+  describe('a peerCommand whose send is still in progress when the connection drops', () => {
+    function inProgress() {
+      const t = new MockTransport('connected')
+      let done!: () => void
+      let fail!: (e: unknown) => void
+      t.sendCompletion = new Promise<void>((res, rej) => {
+        done = res
+        fail = rej
+      })
+      const c = new ProtocolClient(t)
+      return { t, c, done: () => done(), fail: (e: unknown) => fail(e) }
+    }
+
+    it('the drop alone settles nothing — the send decides', async () => {
+      const { t, c, fail } = inProgress()
+      let settled = false
+      void c.peerCommand('peer.approve', { request: 'r1' }).then(
+        () => (settled = true),
+        () => (settled = true),
+      )
+      await Promise.resolve()
+      t.setState('down')
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      fail('done') // settle it, so its deadline timer clears
+    })
+
+    it('the send then rejects as not sent → that rejection, not OutcomeUnknownError', async () => {
+      const { t, c, fail } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      const unsent = 'daemon disconnected — command not sent (safe to resend)'
+      fail(unsent)
+      await expect(p).rejects.toBe(unsent)
+    })
+
+    it('the send then completes with no reply matched → OutcomeUnknownError', async () => {
+      const { t, c, done } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      done()
+      await expect(p).rejects.toBeInstanceOf(OutcomeUnknownError)
+    })
+
+    it('a reply raised before the send completes still resolves it', async () => {
+      const { t, c, done } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      done()
+      await expect(p).resolves.toEqual({ outcome: 'applied' })
+    })
+
+    it('any other entry (a roster pull) is refused at once even mid-send, and its late reply finds nothing', async () => {
+      const { t, c, done } = inProgress()
+      const p = c.getAgents()
+      await Promise.resolve()
+      expect(t.sent).toHaveLength(1)
+      t.setState('down')
+      const e = await p.catch((err: unknown) => err)
+      expect(e).toBeInstanceOf(OutcomeUnknownError)
+      expect(String(e)).toBe('Error: connection lost')
+      expect((c as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
+      t.control({ AgentList: { request_id: 'req-1', agents: [] } })
+      done()
+      await Promise.resolve()
+      expect((c as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
+    })
+
+    it('close() still rejects it at once', async () => {
+      const { t, c } = inProgress()
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await Promise.resolve()
+      t.setState('down')
+      c.close()
+      await expect(p).rejects.toThrow('client closed')
+    })
+  })
 })
 
 describe('roster attach — continuing the same incarnation vs rebuilding for a different incarnation', () => {
@@ -1060,7 +1319,7 @@ describe('roster attach — continuing the same incarnation vs rebuilding for a 
   })
 })
 
-// ── connection failure reason (ADR-0134) ────────────────────────────────────────────────────────
+// ── connection failure reason (ADR-0134 · ADR-0442: the shell's status carries it) ───────────────────────────────
 describe('the connection failure reason is carried on the connection state surface too', () => {
   it('subscribers are notified when a reason appears even if the state stays the same', () => {
     const t = new MockTransport('down')
@@ -1070,52 +1329,45 @@ describe('the connection failure reason is carried on the connection state surfa
     expect(seen).toEqual(['down']) // once right at registration
     expect(c.connectionError).toBeNull()
 
-    c.reportConnectionError('cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
+    t.setStatus('down', null, 'cannot write to the data folder (C:\\x): Access is denied. (os error 5) — please extract to a writable location')
 
     // The state string stays 'down', but it must be notified again for the screen to draw the reason.
     expect(seen).toEqual(['down', 'down'])
     expect(c.connectionError).toContain('writable location')
   })
 
-  it('reporting the same reason again does not notify', () => {
+  it('the reason is the shell\'s — it goes when the shell\'s status drops it', () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-    c.reportConnectionError('same reason')
-    c.reportConnectionError('same reason')
-    expect(seen.length).toBe(2) // first 1 + change 1
+    t.setStatus('down', null, 'folder problem')
+    expect(c.connectionError).toBe('folder problem')
+    t.setStatus('down', null, null)
+    expect(c.connectionError).toBeNull()
   })
 
   it('the reason is cleared on the transition to connected', () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
+    t.setStatus('down', null, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
     t.setState('connected')
     expect(c.connectionError).toBeNull()
   })
 
-  // ★R4 regression guard★: recording a reason while connected means the clearing transition never comes and the banner sticks; this surface is exposed as window.__ENGRAM_AGENT__ (LLM and cdp reach it).
+  // ★R4 regression guard★: a reason must never show while connected; this surface is exposed as window.__ENGRAM_AGENT__ (LLM and cdp reach it).
   it('a reason reported while already connected does not stay', () => {
     const t = new MockTransport('connected')
     const c = new ProtocolClient(t)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-
-    c.reportConnectionError('a reason that came in while connected')
-
+    t.setStatus('connected', null, 'a reason that came in while connected')
     expect(c.connectionError).toBeNull()
-    expect(seen).toEqual(['connected']) // only the registration once — no notification either
   })
 
   it('a reason recorded after the disconnect stays until the reconnect', () => {
     const t = new MockTransport('connected')
     const c = new ProtocolClient(t)
-    t.setState('down')
-    c.reportConnectionError('folder problem')
+    t.setStatus('down', null, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
-    t.setState('connected')
+    t.setStatus('connected', null, null)
     expect(c.connectionError).toBeNull()
   })
 
@@ -1125,7 +1377,7 @@ describe('the connection failure reason is carried on the connection state surfa
     const seen: Array<ConnectionState> = []
     const off = c.onConnectionStateChange((s) => seen.push(s))
     off()
-    c.reportConnectionError('reason')
+    t.setStatus('down', null, 'reason')
     t.setState('connected')
     expect(seen).toEqual(['down'])
   })
@@ -1136,6 +1388,8 @@ describe('connection band and the start cause', () => {
   const plain: Band = { kind: 'not_connected', refused: false }
   const refused: Band = { kind: 'not_connected', refused: true }
   const version: Band = { kind: 'version', can_stop: true }
+  const account: Band = { kind: 'account', unverified: false }
+  const volume: Band = { kind: 'volume', unreadable: false }
 
   it('notifies listeners on a band change with the same state word and reads the band through', () => {
     const t = new MockTransport('down')
@@ -1154,47 +1408,35 @@ describe('connection band and the start cause', () => {
   it("keeps a failed start's cause through that attempt's own plain band ①", () => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
-    t.setStatus('down', plain)
+    t.setStatus('down', plain, 'folder problem')
     expect(c.connectionError).toBe('folder problem')
   })
 
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
-  ])('clears the cause when %s arrives', (_name, band) => {
+    ['the account band', account],
+    ['the volume band', volume],
+  ])('does not read the cause while %s holds', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    c.reportConnectionError('folder problem')
-    t.setStatus('down', band)
+    t.setStatus('down', band, 'folder problem')
     expect(c.connectionError).toBeNull()
   })
 
+  // A version-mismatch boot records the failed start's text; ② hides it; the tray stop's re-add then shows a plain ①. The shell's
+  //   routing drops the cause on the refusal (link/route.rs `shows_a_plain_one_with_no_stale_cause_after_a_refusal_and_a_stop`);
+  //   here: the client keeps no cause of its own past the shell's status.
   it.each([
     ['band ②', version],
     ['band ① refused', refused],
-  ])('ignores a cause set while %s holds', (_name, band) => {
+    ['the account band', account],
+    ['the volume band', volume],
+  ])('keeps no cause of its own: the plain ① after %s shows the shell status\'s none', (_name, band) => {
     const t = new MockTransport('down')
     const c = new ProtocolClient(t)
-    t.setStatus('down', band)
-    const seen: Array<ConnectionState> = []
-    c.onConnectionStateChange((s) => seen.push(s))
-    c.reportConnectionError('a reason that came late')
-    expect(c.connectionError).toBeNull()
-    expect(seen).toEqual(['down']) // registration only — nothing changed
-  })
-
-  // A version-mismatch boot records the failed start's text; ② hides it; the tray stop's re-add then shows a plain ① — which must not carry that stale text.
-  it.each([
-    ['band ②', version],
-    ['band ① refused', refused],
-  ])('shows a plain ① with no stale cause after %s and a stop', (_name, band) => {
-    const t = new MockTransport('down')
-    const c = new ProtocolClient(t)
-    c.reportConnectionError('protocol version mismatch')
-    t.setStatus('down', band)
-    c.reportConnectionError('protocol version mismatch') // a retried start under the same band
-    t.setStatus('down', plain)
+    t.setStatus('down', band, 'protocol version mismatch')
+    t.setStatus('down', plain, null)
     expect(c.connectionBand).toEqual(plain)
     expect(c.connectionError).toBeNull()
   })
@@ -1768,6 +2010,163 @@ describe('usage — broadcast branch · ⟳ · shell cache pull', () => {
   })
 })
 
+// ── peer (ADR-0394) ───────────────────────────────────────────────────────────────────
+describe('peer state and peer commands', () => {
+  it('PeerStateUpdated → onPeerStateUpdated(state) · nothing after off', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const seen: unknown[] = []
+    const off = c.onPeerStateUpdated(s => seen.push(s))
+    t.control({ PeerStateUpdated: { state: { state: 'ready' } } })
+    expect(seen).toEqual([{ state: 'ready' }])
+    off()
+    t.control({ PeerStateUpdated: { state: { state: 'ready' } } })
+    expect(seen).toHaveLength(1)
+  })
+
+  it('peerCommand → one Command envelope; the CommandReply with its request_id resolves it with the Ok value', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.approve', { request: 'r1' })
+    await Promise.resolve()
+    expect(t.sent).toEqual([
+      { Command: { envelope: { name: 'peer.approve', request_id: 'req-1', owner: 'daemon', proto_ver: 1, args: { request: 'r1' } } } },
+    ])
+    t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+    await expect(p).resolves.toEqual({ outcome: 'applied' })
+  })
+
+  it('an Err reply rejects with the code and message', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.deny', { request: 'gone' })
+    await Promise.resolve()
+    t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Err: { code: 'NOT_FOUND', message: 'no such request' } } } } })
+    await expect(p).rejects.toMatchObject({ name: 'BusCommandError', code: 'NOT_FOUND', message: 'NOT_FOUND: no such request' })
+  })
+
+  it('a name outside peer.* is refused before anything is sent', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    await expect(c.peerCommand('agent.list' as `peer.${string}`, {})).rejects.toThrow(/not a peer command/)
+    expect(t.sent).toEqual([])
+  })
+
+  describe('the client deadline (PEER_COMMAND_DEADLINE_MS)', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('no reply → rejects with CommandDeadlineError at the deadline, not before; a later reply settles nothing', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      let settled: unknown = null
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      p.catch((e: unknown) => {
+        settled = e
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS - 1)
+      expect(settled).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBeInstanceOf(CommandDeadlineError)
+      expect((settled as CommandDeadlineError).message).toMatch(/^TIMEOUT: no reply to peer\.approve within 10 s/)
+      // The pending entry is gone, so the late reply finds nothing to settle.
+      expect((c as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
+      t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      await expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+    })
+
+    it('a reply before the deadline resolves and clears its timer', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(1)
+      t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      await expect(p).resolves.toEqual({ outcome: 'applied' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a command still waiting for the connection at its deadline is never sent', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      let ready!: () => void
+      t.ensureReadyImpl = () =>
+        new Promise<void>(r => {
+          ready = r
+        })
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.add', { id: 'x', name: 'y' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      await rejected
+      ready()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toEqual([])
+    })
+
+    it('a connection made in the same turn as the deadline, before its timer runs, does not send', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      // Armed before peerCommand's own timer (ensureReady runs inside the call first), so at 10 s it fires first.
+      t.ensureReadyImpl = () => new Promise<void>(r => setTimeout(r, PEER_COMMAND_DEADLINE_MS))
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.add', { id: 'x', name: 'y' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      await rejected
+      expect(t.sent).toEqual([])
+    })
+
+    it('once the deadline timer ran nothing is sent, even if the clock reads earlier (a coarsened performance.now)', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      let ready!: () => void
+      t.ensureReadyImpl = () =>
+        new Promise<void>(r => {
+          ready = r
+        })
+      const c = new ProtocolClient(t)
+      vi.spyOn(performance, 'now').mockReturnValue(0)
+      const p = c.peerCommand('peer.add', { id: 'x', name: 'y' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      await rejected
+      ready()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toEqual([])
+    })
+
+    it('a reply settled in the same turn as the deadline, before its timer runs, is dropped', async () => {
+      vi.useFakeTimers()
+      const t = new MockTransport()
+      // Armed before peerCommand's timer, so at 10 s the reply lands first.
+      setTimeout(() => {
+        t.control({ CommandReply: { reply: { request_id: 'req-1', outcome: { Ok: { outcome: 'applied' } } } } })
+      }, PEER_COMMAND_DEADLINE_MS)
+      const c = new ProtocolClient(t)
+      const p = c.peerCommand('peer.approve', { request: 'r1' })
+      const rejected = expect(p).rejects.toBeInstanceOf(CommandDeadlineError)
+      await vi.advanceTimersByTimeAsync(PEER_COMMAND_DEADLINE_MS)
+      expect(t.sent).toHaveLength(1)
+      await rejected
+    })
+
+    // The UI's wait equals the CLI's wait for the same daemon seat (`docs/reference/settings-ui-conventions.md` rule 6): the daemon's
+    //   compile-time check keeps its 7 s seat + 1 s sweep + 2 s margin within the CLI value, so the daemon's own TIMEOUT normally comes first.
+    it('is 10 s, equal to the CLI wait CLI_CONTROL_READ_TIMEOUT_SECS', () => {
+      const cli = /pub const CLI_CONTROL_READ_TIMEOUT_SECS: u64 = (\d+);/.exec(agentTypesSource)
+      expect(cli).not.toBeNull()
+      expect(PEER_COMMAND_DEADLINE_MS).toBe(10_000)
+      expect(PEER_COMMAND_DEADLINE_MS).toBe(Number(cli![1]) * 1000)
+    })
+  })
+})
+
 // ── close ───────────────────────────────────────────────────────────────────────────
 describe('close', () => {
   it('close() → pending reject + transport.close called + timers cleaned up', async () => {
@@ -2157,6 +2556,23 @@ describe('busCommand — one Command envelope, settled by its CommandReply', () 
     const { request_id } = await sent(t)
     t.control({ CommandReply: { reply: { request_id } } })
     await expect(p).rejects.toThrow('INTERNAL: a command reply with no outcome')
+  })
+
+  // ADR-0519: no outcome does not say the command was not applied — the no-answer class, never a refusal.
+  it.each([
+    ['no outcome', {}],
+    ['an empty outcome', { outcome: {} }],
+    ['an Err that is not an object', { outcome: { Err: 'refused' } }],
+  ])('a reply with %s rejects as OutcomeUnknownError with its text, not as a BusCommandError', async (_name, shape) => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.peerCommand('peer.remove', { id: 'x' })
+    const { request_id } = await sent(t)
+    t.control({ CommandReply: { reply: { request_id, ...shape } } })
+    const err = await p.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
+    expect(err).not.toBeInstanceOf(BusCommandError)
+    expect((err as Error).message).toBe('INTERNAL: a command reply with no outcome')
   })
 
   it('a reply without a request_id wakes nothing and is logged', async () => {

@@ -6,8 +6,9 @@
 //! shell-only gate: a [`SHELL_ONLY`] command is refused to the two routes, which carry no connection (ADR-0419).
 //! If the table is not plugged into the slot, the two routes are 503 and delivery is a stage-1 miss.
 //! Declarations are not here: the contracts of `agent.*`·`usage.*`·`library.*`·`preset.*` belong to agent (ADR-0155 decision 1); this file plugs the
-//! daemon's real things (manager · roster notification fanout · usage service · library service) into them. Daemon-own commands (`mail.*`)
-//! would add their declaration block here.
+//! daemon's real things (manager · roster notification fanout · usage service · library service) into them. The daemon's own `peer.*` table is
+//! declared beside its producer (`link::peer::commands`) and joined here ([`DaemonTable::with_peer`]); its approval gate runs inside
+//! [`call_daemon_command`], from the typed [`Caller`] (ADR-0394).
 // ADR-0155
 
 use std::sync::Arc;
@@ -17,17 +18,18 @@ use engram_dashboard_agent::commands::{
     make_table, resolve_in, AgentCommandHost, AgentOutputFormat, AgentRosterRow, LibraryAddMountOk,
     LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
-    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk,
-    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
-    PresetSetHarnessOk, PresetView, RefreshErrorRow, RosterChanged, RuntimeStatusHost,
-    TrashAddressRow, UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
+    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
+    PresetView, ProblemRow, RefreshErrorRow, RosterChanged, RuntimeStatusHost, TrashAddressRow,
+    UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
-    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput, PresetEntries,
-    ReferenceGraphPortView,
+    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetCandidates, PresetDraftInput,
+    PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::AgentProfile;
@@ -42,8 +44,9 @@ use engram_dashboard_command::{
 };
 use futures_util::FutureExt as _;
 
-use crate::command_delivery::LocalCommands;
+use crate::command_delivery::{Caller, LocalCommands};
 use crate::connection_core::INPUT_LOCKED_REFUSAL;
+use crate::link::peer::commands::{PeerCall, PeerCaller, PeerCommands, Requester};
 
 use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
 
@@ -88,29 +91,62 @@ pub fn make_daemon_table(
         ),
         roster: manager,
         lease,
+        peer: None,
     }
 }
 
-/// The daemon command table — the `agent.*` table plus the material for checking input-affecting commands ([`INPUT_AFFECTING`]) (roster · lease port) as one value.
+/// The daemon command table — the `agent.*` table plus the material for checking input-affecting commands ([`INPUT_AFFECTING`]) (roster · lease port) as one value,
+/// and the daemon's own `peer.*` table with its approval gate when the assembly runs the peer link ([`DaemonTable::with_peer`]).
 ///
 /// One value, since separate plugging would allow a table with an empty lease port, skipping the lease without a signal; all three enter the slot together.
-/// No door takes out the inner [`CommandTable`]: a second entrance skipping [`call_daemon_command`] would drop all three checks (ADR-0157 arguments · ADR-0231 lease · ADR-0419 shell-only gate).
+/// No door takes out an inner [`CommandTable`]: a second entrance skipping [`call_daemon_command`] would drop the checks (ADR-0157 arguments · ADR-0231 lease ·
+/// ADR-0394 approval gate · ADR-0419 shell-only gate).
 // ADR-0231
 pub struct DaemonTable {
     table: CommandTable,
     /// The roster that resolves target tokens — the host the verb bodies use, so the checked agent = the executing agent.
     roster: Arc<dyn AgentCommandHost>,
     lease: Arc<dyn InputLease>,
+    /// `peer.*` — absent in assemblies without the peer link (smoke bins · harnesses), where those names are not this daemon's.
+    peer: Option<PeerCommands>,
 }
 
 impl DaemonTable {
+    /// Joins the `peer.*` table (production: `lib.rs` `run`). Its names never collide with `agent.*`·`usage.*` (another family).
+    pub(crate) fn with_peer(mut self, peer: PeerCommands) -> Self {
+        self.peer = Some(peer);
+        self
+    }
+
     pub fn specs(&self) -> impl Iterator<Item = &'static CommandSpec> + '_ {
-        self.table.specs()
+        self.table
+            .specs()
+            .chain(self.peer.iter().flat_map(|peer| peer.specs()))
     }
 
     pub fn decls(&self) -> Vec<CommandDecl> {
-        self.table.decls()
+        let mut decls = self.table.decls();
+        if let Some(peer) = &self.peer {
+            decls.extend(peer.decls());
+        }
+        decls
     }
+
+    /// The inner table that holds `name` — `None` = not this daemon's name.
+    fn holder(&self, name: &str) -> Option<Holder<'_>> {
+        if self.table.contains(name) {
+            return Some(Holder::Agent(&self.table));
+        }
+        self.peer
+            .as_ref()
+            .filter(|peer| peer.contains(name))
+            .map(Holder::Peer)
+    }
+}
+
+enum Holder<'a> {
+    Agent(&'a CommandTable),
+    Peer(&'a PeerCommands),
 }
 
 /// The input lease port — may a command that moves a live agent's input reach that agent.
@@ -245,7 +281,21 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryListOk, PortRefusal> {
         Self::refused()
     }
-    fn read(&self, _path: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, _path: &str, _text: bool) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_members(
+        &self,
+        _folder: &str,
+        _cursor: Option<&str>,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_member(
+        &self,
+        _folder: &str,
+        _path: &str,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
         Self::refused()
     }
     fn reference_graph(
@@ -287,6 +337,7 @@ impl LibraryCommandHost for NoLibrary {
         &self,
         _path: &str,
         _draft: &PresetDraftInput,
+        _candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal> {
         Self::refused()
     }
@@ -345,6 +396,15 @@ impl LibraryCommandHost for NoLibrary {
         Self::refused()
     }
     fn agent_presets(&self, _agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
+        Self::refused()
+    }
+    fn roster_summary(
+        &self,
+        _agents: &[AgentId],
+    ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Self::refused()
+    }
+    fn launch_blocks(&self, _agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
         Self::refused()
     }
     fn attach_preset(
@@ -437,6 +497,19 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryRestoreOk, PortRefusal> {
         Self::refused()
     }
+    fn restore_default(
+        &self,
+        _path: &str,
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_deleted_defaults(
+        &self,
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+        Self::refused()
+    }
     fn empty_trash(
         &self,
         _bundles: &[ListedBundleArg],
@@ -465,42 +538,77 @@ impl LibraryCommandHost for NoLibrary {
 /// `OUTCOME_UNKNOWN` · `command_delivery::fold_local`), and do not split by declared effect (`usage.get` is `Read` yet changes the shared usage book).
 /// `entrance` is a log label: a contract violation below (an async handler) shows as one error reply, so the log must say which surface.
 /// The input lease check is this one too (ADR-0231): [`INPUT_AFFECTING`] commands go through `admit_input` after the argument check; placing it
-/// elsewhere (`DaemonLocalCommands::run`) would skip `/control/agent`. `caller` = the calling connection (bus `Some(origin)`, CLI routes `None`).
-/// So is the shell-only gate (ADR-0419): a [`SHELL_ONLY`] name with no calling connection is refused before the argument check and the
-/// host is never called ([`shell_only_refusal`]).
+/// elsewhere (`DaemonLocalCommands::run`) would skip `/control/agent`. `caller` = who calls ([`Caller`]): the bus a live shell connection, the
+/// two CLI routes the agent token's identity.
+/// The approval gate of `peer.*` is this one too (ADR-0394): after the argument check, the peer table's gate decides from the typed caller
+/// whether the call runs, becomes a pending request answered at once, or is refused (agents never answer an approval). Placed anywhere
+/// else, one entrance would apply trust changes for agents.
+/// So is the shell-only gate (ADR-0419): a [`SHELL_ONLY`] name from a caller that is not a shell connection is refused before the argument
+/// check and the host is never called ([`shell_only_refusal`]).
 // ADR-0155
 // ADR-0157
 // ADR-0231
 // ADR-0293
+// ADR-0394
 // ADR-0419
 pub fn call_daemon_command(
     table: &DaemonTable,
     name: &str,
     args: &mut serde_json::Value,
     entrance: &'static str,
-    caller: Option<ConnId>,
+    caller: Caller,
 ) -> Option<Result<serde_json::Value, CommandError>> {
     // Names not in the table are split off before the check: `check_args` lets unknown names through, so reversing the order would pass someone else's name as "no argument problem" all the way down.
-    if !table.table.contains(name) {
-        return None;
-    }
-    // ADR-0419: `caller == None` is what marks a non-shell caller. `/control/call` (`catalog::handle_call`) and `/control/agent` pass
-    //   `None`; socket stage 1 passes the sending connection, and only the shell connects there with the daemon token. `CommandBus::invoke`
-    //   makes a synthetic `ConnId` for a connectionless caller but refuses the daemon's own names before stage 1. A new door that passes a
-    //   connection number for a non-shell caller (a seat for these commands on the control route — tracking T-133) opens this gate: keep it
-    //   shut there on purpose. Each door has a test.
-    if caller.is_none() && SHELL_ONLY.contains(&name) {
-        return Some(Err(shell_only_refusal(name)));
-    }
-    if let Err(rejection) = table.table.check_args(name, args) {
-        return Some(Err(rejection));
-    }
-    if let Err(refusal) = admit_input(table, name, args, caller) {
-        return Some(Err(refusal));
-    }
-    // Passed `contains` above and the table is immutable during this call, so `None` is not reached.
-    let future = table.table.call(name, args)?;
+    let future = match table.holder(name)? {
+        Holder::Agent(inner) => {
+            // ADR-0419: only `Caller::Shell` may run a shell-only name. `/control/call` (`catalog::handle_call`) and `/control/agent` pass
+            //   `Caller::Agent`; socket stage 1 passes the sending connection, and only the shell connects there with the daemon token.
+            //   `CommandBus::invoke` refuses the daemon's own names before stage 1. A new door that passes `Caller::Shell` for a non-shell
+            //   caller (a seat for these commands on the control route — tracking T-133) opens this gate: keep it shut there on purpose.
+            //   Each door has a test.
+            if caller.lease_holder().is_none() && SHELL_ONLY.contains(&name) {
+                return Some(Err(shell_only_refusal(name)));
+            }
+            if let Err(rejection) = inner.check_args(name, args) {
+                return Some(Err(rejection));
+            }
+            if let Err(refusal) = admit_input(table, name, args, caller.lease_holder()) {
+                return Some(Err(refusal));
+            }
+            // Passed `holder` above and the table is immutable during this call, so `None` is not reached.
+            inner.call(name, args)?
+        }
+        // The peer table runs its own gate before any handler; it holds no input-affecting name, so there is no lease to check.
+        Holder::Peer(peer) => {
+            let caller = peer_caller(table, caller);
+            if let Err(rejection) = peer.check_args(name, args, &caller) {
+                return Some(Err(rejection));
+            }
+            match peer.call(name, args, &caller) {
+                Ok(PeerCall::Run(future)) => future,
+                Ok(PeerCall::Answered(answer)) => return Some(Ok(answer)),
+                Err(refusal) => return Some(Err(refusal)),
+            }
+        }
+    };
     Some(drive_to_completion(future, name, entrance))
+}
+
+/// The typed caller as the peer gate sees it — the agent named by its token's id, with its current roster name for the question text.
+// ADR-0394
+fn peer_caller(table: &DaemonTable, caller: Caller) -> PeerCaller {
+    match caller {
+        Caller::Shell(_) => PeerCaller::Human,
+        Caller::Agent(identity) => PeerCaller::Agent(Requester {
+            name: table
+                .roster
+                .roster()
+                .into_iter()
+                .find(|row| row.id == identity.agent_id)
+                .map(|row| row.canonical_name),
+            id: identity.agent_id.to_string(),
+        }),
+    }
 }
 
 /// The lease check of input-affecting commands — on pass, replaces `args.target` with the resolved id.
@@ -622,14 +730,15 @@ impl LocalCommands for DaemonLocalCommands {
     }
 
     /// The entrance label and caller are received and passed on, not made up: two entrances call this adapter — socket dispatch (`bus`, the calling
-    /// connection) and `/control/call` (`cli`, no connection — `catalog::handle_call`). A hardcoded label would merge their accidents under one tag, and a
-    /// hardcoded caller would make the lease decision entrance-independent (test: `the_entrance_label_is_forwarded_not_hardcoded`).
+    /// shell connection) and `/control/call` (`cli`, the agent token's identity — `catalog::handle_call`). A hardcoded label would merge their accidents
+    /// under one tag, and a hardcoded caller would make the lease decision and the approval gate entrance-independent (test:
+    /// `the_entrance_label_is_forwarded_not_hardcoded`).
     fn run(
         &self,
         name: &str,
         args: &mut serde_json::Value,
         entrance: &'static str,
-        caller: Option<ConnId>,
+        caller: Caller,
     ) -> Option<Result<serde_json::Value, CommandError>> {
         call_daemon_command(self.0.get()?, name, args, entrance, caller)
     }
@@ -668,7 +777,7 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+        AgentProfile, ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
     use engram_dashboard_agent::types::{
@@ -678,7 +787,18 @@ mod tests {
     use serde_json::json;
 
     use super::super::agent::RosterBroadcast;
+    use super::super::registry::BoundIdentity;
     use super::*;
+
+    /// An agent on a control route — the caller of the two CLI routes.
+    const AGENT: BoundIdentity = BoundIdentity {
+        agent_id: uuid::Uuid::nil(),
+        epoch: 0,
+    };
+
+    fn agent() -> Caller {
+        Caller::Agent(AGENT)
+    }
     use crate::usage_service::clock::OsUsageClock;
     use crate::usage_service::fakes::{self, ProbeGate};
 
@@ -687,12 +807,12 @@ mod tests {
         saved: Mutex<Vec<AgentProfile>>,
     }
     impl ProfileStore for MemProfileStore {
-        fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
-            *self.saved.lock().expect("store poisoned") = profiles.to_vec();
+        fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
+            *self.saved.lock().expect("store poisoned") = profiles.profiles.clone();
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.saved.lock().expect("store poisoned").clone()
+        fn load(&self) -> StoredProfiles {
+            self.saved.lock().expect("store poisoned").clone().into()
         }
     }
 
@@ -737,7 +857,7 @@ mod tests {
         name: &str,
         mut args: serde_json::Value,
     ) -> Result<serde_json::Value, CommandError> {
-        call_daemon_command(table, name, &mut args, "test", None).expect("a name in the table")
+        call_daemon_command(table, name, &mut args, "test", agent()).expect("a name in the table")
     }
 
     /// A verb that adds one roster entry — the cheapest place to hang a notification (no launch, no harness).
@@ -755,22 +875,28 @@ mod tests {
     /// multi-word resolution (`agent.resolve` — ADR-0307) are outside `CLI_AGENT_VERBS`, called via the bus and generic calls (`engram <name> …`). A
     /// table name not in the list grew without deciding on a CLI verb, so this stops. `usage.*`, `library.*` and `preset.*` are not the `agent`
     /// family and never reach `/control/agent`; they, the four agent-preset commands, `agent.setWorkspace` and
-    /// `agent.duplicate` are reached by full name (ADR-0386) — except the shell-only `library.emptyTrash`, which only the
+    /// `agent.duplicate` are reached by full name (ADR-0386), as are the new-agent preset pair (ADR-0490) and the two
+    /// roster reads `agent.rosterSummary` · `agent.launchBlocks` — except the shell-only `library.emptyTrash`, which only the
     /// socket runs (ADR-0419).
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 43] = [
+        const BUS_ONLY: [&str; 53] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.listQueuedInputs",
+            "agent.newAgentPreset",
             "agent.newProgram",
+            "agent.noticesShown",
             "agent.presets",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "harness.list",
             "library.addMount",
@@ -792,8 +918,13 @@ mod tests {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
+            "preset.backendTags",
             "preset.check",
             "preset.get",
             "preset.previewFolder",
@@ -930,11 +1061,11 @@ mod tests {
         let table = slot.get().expect("table").clone();
         let typo = json!({ "cwdd": "C:/work/x" });
 
-        let direct = call_daemon_command(&table, "agent.new", &mut typo.clone(), "cli", None)
+        let direct = call_daemon_command(&table, "agent.new", &mut typo.clone(), "cli", agent())
             .expect("a name of this table")
             .expect_err("an unknown field is bounced");
         let over_bus = bus
-            .run("agent.new", &mut typo.clone(), "bus", Some(2))
+            .run("agent.new", &mut typo.clone(), "bus", Caller::Shell(2))
             .expect("a name of this table")
             .expect_err("an unknown field is bounced");
 
@@ -955,7 +1086,9 @@ mod tests {
         let mut args = json!({ "window": "main", "unknown": 1 });
 
         assert!(bus.claim("tab.create").is_none());
-        assert!(bus.run("tab.create", &mut args, "bus", Some(2)).is_none());
+        assert!(bus
+            .run("tab.create", &mut args, "bus", Caller::Shell(2))
+            .is_none());
         assert_eq!(args, json!({ "window": "main", "unknown": 1 }));
     }
 
@@ -966,7 +1099,7 @@ mod tests {
 
         assert!(bus.claim("agent.list").is_none());
         assert!(bus
-            .run("agent.list", &mut json!({}), "bus", Some(2))
+            .run("agent.list", &mut json!({}), "bus", Caller::Shell(2))
             .is_none());
         assert!(bus.decls().is_empty());
         assert!(
@@ -1051,6 +1184,7 @@ mod tests {
             table,
             roster: manager(),
             lease: Arc::new(NoInputLeases),
+            peer: None,
         }));
         slot
     }
@@ -1066,7 +1200,7 @@ mod tests {
             let (code, lines) = crate::log_capture::capture_loud(|| {
                 let adapter = DaemonLocalCommands::new(pending_table_slot());
                 adapter
-                    .run(PENDING_SPEC.name, &mut json!({}), entrance, None)
+                    .run(PENDING_SPEC.name, &mut json!({}), entrance, agent())
                     .expect("a name of this table")
                     .expect_err("if the first poll does not finish, it does not make up an outcome")
                     .code()
@@ -1201,6 +1335,7 @@ mod tests {
             table,
             roster: manager,
             lease,
+            peer: None,
         }));
         (slot, seen)
     }
@@ -1233,7 +1368,12 @@ mod tests {
     ) -> Vec<(String, String)> {
         let bus = DaemonLocalCommands::new(slot.clone());
         let over_bus = match bus
-            .run(CANCEL, &mut cancel_args(target), "bus", Some(bus_caller))
+            .run(
+                CANCEL,
+                &mut cancel_args(target),
+                "bus",
+                Caller::Shell(bus_caller),
+            )
             .expect("a name of this table")
         {
             Ok(payload) => ("OK".to_string(), payload.to_string()),
@@ -1247,6 +1387,7 @@ mod tests {
                 args: command_args(cancel_args(target)),
                 request_id: None,
             },
+            AGENT,
         ) {
             super::super::catalog::CallOutcome::Answered(result) => flatten(result),
             super::super::catalog::CallOutcome::Relay { .. } => {
@@ -1259,6 +1400,7 @@ mod tests {
                 verb: "cancelQueuedInput".to_string(),
                 args: command_args(cancel_args(target)),
             },
+            AGENT,
         ));
         vec![over_bus, over_call, over_agent]
     }
@@ -1311,7 +1453,7 @@ mod tests {
             "nobody holds this agent's lease: {answers:?}"
         );
         let by_holder = DaemonLocalCommands::new(slot.clone())
-            .run(CANCEL, &mut cancel_args("beta"), "bus", Some(7))
+            .run(CANCEL, &mut cancel_args("beta"), "bus", Caller::Shell(7))
             .expect("a name of this table");
         assert!(by_holder.is_ok(), "the holder passes: {by_holder:?}");
 
@@ -1344,7 +1486,7 @@ mod tests {
         let (slot, seen) = gated_slot(manager, lease.clone());
 
         let err = DaemonLocalCommands::new(slot)
-            .run(CANCEL, &mut cancel_args("ghost"), "bus", Some(2))
+            .run(CANCEL, &mut cancel_args("ghost"), "bus", Caller::Shell(2))
             .expect("a name of this table")
             .expect_err("missing agent");
 
@@ -1376,7 +1518,7 @@ mod tests {
                 CANCEL,
                 &mut json!({ "target": target, "input_id": "q1" }),
                 "bus",
-                Some(2),
+                Caller::Shell(2),
             )
             .expect("a name of this table")
             .expect_err("bounce");
@@ -1415,7 +1557,7 @@ mod tests {
             "agent.listQueuedInputs",
             &mut json!({ "target": "alpha" }),
             "cli",
-            None,
+            agent(),
         )
         .expect("a name of this table")
         .expect_err("a sleeping agent holds no list");
@@ -1425,7 +1567,7 @@ mod tests {
             "agent.rename",
             &mut json!({ "target": "alpha", "name": "gamma" }),
             "cli",
-            None,
+            agent(),
         )
         .expect("a name of this table")
         .expect("roster verbs are unrelated to the lease");
@@ -1466,7 +1608,7 @@ mod tests {
                 "agent.resolve",
                 &mut json!({ "targets": ["beta", ids[0].to_string()] }),
                 "bus",
-                Some(2),
+                Caller::Shell(2),
             )
             .expect("a name of this table")
             .expect("both resolve");
@@ -1563,8 +1705,9 @@ mod tests {
         // Imitates a blocking pool thread — the entrance is called from a thread outside the runtime.
         let worker = std::thread::spawn(move || {
             let mut args = json!({ "harness": "Claude" });
-            let outcome = call_daemon_command(&caller, "usage.get", &mut args, "bus", Some(1))
-                .expect("a name of this table");
+            let outcome =
+                call_daemon_command(&caller, "usage.get", &mut args, "bus", Caller::Shell(1))
+                    .expect("a name of this table");
             let _ = answered.send(outcome);
         });
 
@@ -1627,6 +1770,14 @@ mod tests {
             ("library.folders", json!({})),
             ("library.list", json!({})),
             ("library.read", json!({ "path": "a.md" })),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review" }),
+            ),
+            (
+                "library.skillMember",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.md" }),
+            ),
             ("library.newFolder", json!({ "name": "x" })),
             (
                 "library.newFile",
@@ -1707,7 +1858,7 @@ mod tests {
             ("agent.presets", json!({ "target": target })),
             (
                 "agent.attachPreset",
-                json!({ "target": target, "presets": ["engram/default"] }),
+                json!({ "target": target, "presets": ["built-in/presets/default.yaml"] }),
             ),
             (
                 "agent.detachPreset",
@@ -1730,8 +1881,9 @@ mod tests {
     }
 
     /// Without a library, `agent.new {presets}` applies the attach rule with no catalog: a library preset refuses the
-    /// whole call `CONFLICT` `library-unavailable` and creates nothing; `engram/default` alone creates the agent with
-    /// its skip, and a given `root_generation` is not compared (there is no root).
+    /// whole call `CONFLICT` `library-unavailable` and creates nothing; `built-in/presets/default.yaml` alone creates the agent with
+    /// the Default slot on — the list is judged over an agent with nothing attached (ADR-0490 decision 5) — and a given
+    /// `root_generation` is not compared (there is no root).
     // ADR-0386
     #[test]
     fn a_table_without_a_library_judges_new_agent_presets_by_the_attach_rule() {
@@ -1751,7 +1903,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "harness": "Claude", "presets": ["engram/default", "p.yaml"] }),
+            json!({ "cwd": "C:/work/probe", "harness": "Claude", "presets": ["built-in/presets/default.yaml", "p.yaml"] }),
         )
         .expect_err("a library preset with no library");
         assert_eq!(err.code(), ErrorCode::Conflict);
@@ -1765,19 +1917,15 @@ mod tests {
             &table,
             "agent.new",
             json!({
-                "cwd": "C:/work/probe", "harness": "Claude", "presets": ["engram/default"],
+                "cwd": "C:/work/probe", "harness": "Claude", "presets": ["built-in/presets/default.yaml"],
                 "root_generation": 123_456,
             }),
         )
         .expect("the Default slot alone needs no library");
-        assert_eq!(
-            created["skipped"],
-            json!([{
-                "item": "engram/default", "code": "already-present",
-                "args": { "path": "engram/default" }, "line": null,
-            }])
-        );
-        assert_eq!(manager.roster().len(), 1);
+        assert_eq!(created["skipped"], json!([]));
+        let roster = manager.agent_snapshots();
+        assert_eq!(roster.len(), 1);
+        assert!(roster[0].default_preset && roster[0].presets.is_empty());
     }
 
     /// Without a library, a refresh `folder` that is not a library path is still refused as the real service refuses
@@ -1857,6 +2005,7 @@ mod tests {
             table,
             roster: manager(),
             lease: Arc::new(NoInputLeases),
+            peer: None,
         };
 
         for (name, mut args) in [
@@ -1864,14 +2013,14 @@ mod tests {
             ("usage.get", json!({ "harness": "Claude" })),
             ("agent.rename", json!({ "target": "alpha", "name": "beta" })),
         ] {
-            let contained = call_daemon_command(&table, name, &mut args, "test", None)
+            let contained = call_daemon_command(&table, name, &mut args, "test", agent())
                 .expect("a name of this table")
                 .expect("the body's answer");
             assert_eq!(contained, json!(false), "{name}");
         }
 
         let err = engram_dashboard_command::testing::with_quiet_panic_hook(|| {
-            call_daemon_command(&table, "agent.list", &mut json!({}), "test", None)
+            call_daemon_command(&table, "agent.list", &mut json!({}), "test", agent())
                 .expect("a name of this table")
                 .expect_err("body panic")
         });
@@ -1880,6 +2029,213 @@ mod tests {
             err.message(),
             "command handler panicked: body panic · marked false"
         );
+    }
+
+    // ── the `peer.*` table and its approval gate (ADR-0394) ──────────────────────────────────────────────
+
+    /// A daemon table with the `peer.*` table over fake trust operations; the app's UI is built (subscribed), so no dialog opens.
+    fn peer_table(
+        manager: Arc<AgentManager>,
+    ) -> (
+        Arc<CommandTableSlot>,
+        Arc<crate::link::peer::testing::FakeOps>,
+    ) {
+        use crate::ask_user::fakes::{FakeApp, FakeDialogs};
+        use crate::link::peer::approvals::Approvals;
+        use crate::link::peer::testing::{source, FakeOps};
+
+        let ops = Arc::new(FakeOps::default());
+        let (dialogs, _shown) = FakeDialogs::new();
+        let app = Arc::new(FakeApp::default());
+        app.set_present(true);
+        let approvals = Approvals::start(
+            source(ops.clone()),
+            dialogs,
+            app,
+            Arc::new(crate::ask_user::fakes::FakeLanguage::default()),
+            Arc::new(engram_dashboard_transport::testing::ManualClock::new()),
+            &crate::ask_user::fakes::runtime(),
+        );
+        let slot = Arc::new(CommandTableSlot::new());
+        slot.set(Arc::new(
+            make_daemon_table(
+                manager,
+                Arc::new(RosterBroadcastSlot::new()),
+                Arc::new(NoInputLeases),
+                Arc::new(NoUsageLimits),
+                Arc::new(NoLibrary),
+                Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+                Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                    "no runtime store in this assembly",
+                )),
+            )
+            .with_peer(PeerCommands::new(approvals)),
+        ));
+        (slot, ops)
+    }
+
+    fn add_args(byte: u8, name: &str) -> serde_json::Value {
+        json!({ "id": crate::link::peer::testing::pc(byte).to_text(), "name": name })
+    }
+
+    /// ADR-0394 d2: human vs agent comes from the typed caller of each entrance — the bus's live shell connection applies, the full-name
+    ///   route's agent token only requests, and the entrance label decides nothing (a `"test"` label with an agent caller is an agent).
+    #[test]
+    fn the_peer_gate_reads_the_typed_caller_of_each_entrance() {
+        let (slot, ops) = peer_table(manager());
+        let bus = DaemonLocalCommands::new(slot.clone());
+
+        let over_bus = bus
+            .run(
+                "peer.add",
+                &mut add_args(0x11, "office"),
+                "bus",
+                Caller::Shell(3),
+            )
+            .expect("a name of this table")
+            .expect("a human's add applies");
+        assert_eq!(over_bus["outcome"], "applied");
+
+        let over_call = match super::super::catalog::handle_call(
+            &bus,
+            &crate::command_roster::CommandRoster::new(),
+            super::super::catalog::CallRequest {
+                name: "peer.add".to_string(),
+                args: command_args(add_args(0x22, "laptop")),
+                request_id: None,
+            },
+            AGENT,
+        ) {
+            super::super::catalog::CallOutcome::Answered(result) => flatten(result),
+            super::super::catalog::CallOutcome::Relay { .. } => {
+                panic!("the daemon's own names are not relayed")
+            }
+        };
+        assert_eq!(over_call.0, "OK", "{over_call:?}");
+        assert!(
+            over_call.1.contains("\"outcome\":\"requested\""),
+            "{over_call:?}"
+        );
+
+        let table = slot.get().expect("table").clone();
+        let labelled_test = call_daemon_command(
+            &table,
+            "peer.regenerateKey",
+            &mut json!({}),
+            "test",
+            agent(),
+        )
+        .expect("a name of this table")
+        .expect("an agent's gated call is answered");
+        assert_eq!(labelled_test["outcome"], "requested");
+
+        let request = labelled_test["request"]
+            .as_str()
+            .expect("request id")
+            .to_string();
+        let refused = call_daemon_command(
+            &table,
+            "peer.approve",
+            &mut json!({ "request": request }),
+            "bus",
+            agent(),
+        )
+        .expect("a name of this table")
+        .expect_err("agents cannot approve");
+        assert_eq!(refused.code(), ErrorCode::Conflict);
+        let approved = call_daemon_command(
+            &table,
+            "peer.approve",
+            &mut json!({ "request": request }),
+            "test",
+            Caller::Shell(3),
+        )
+        .expect("a name of this table")
+        .expect("a human approves");
+        assert_eq!(approved["outcome"], "applied");
+        assert_eq!(ops.calls(), ["add office", "regenerate"]);
+    }
+
+    /// The `peer.*` names are the daemon's own: discovery lists them, delivery claims them (with their declared effect), and the entrance
+    ///   check bounces an unknown field before the gate.
+    #[test]
+    fn the_peer_table_joins_the_daemon_table() {
+        let (slot, ops) = peer_table(manager());
+        let bus = DaemonLocalCommands::new(slot.clone());
+        assert_eq!(
+            bus.claim("peer.list").map(|(effect, _)| effect),
+            Some(Effect::Read)
+        );
+        assert_eq!(
+            bus.claim("peer.add").map(|(effect, _)| effect),
+            Some(Effect::Write)
+        );
+        assert!(bus
+            .decls()
+            .iter()
+            .any(|decl| decl.name == "peer.setNetwork"));
+        assert_eq!(
+            bus.claim("agent.list").map(|(effect, _)| effect),
+            Some(Effect::Read),
+            "agent.* stays"
+        );
+
+        let table = slot.get().expect("table").clone();
+        let typo = call_daemon_command(
+            &table,
+            "peer.add",
+            &mut json!({ "id": "x", "nmae": "x" }),
+            "cli",
+            agent(),
+        )
+        .expect("a name of this table")
+        .expect_err("an unknown field is bounced");
+        assert_eq!(typo.code(), ErrorCode::InvalidArgument);
+        assert!(ops.calls().is_empty());
+
+        let without_peer = make_daemon_table(
+            manager(),
+            Arc::new(RosterBroadcastSlot::new()),
+            Arc::new(NoInputLeases),
+            Arc::new(NoUsageLimits),
+            Arc::new(NoLibrary),
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
+        );
+        assert!(
+            call_daemon_command(&without_peer, "peer.list", &mut json!({}), "cli", agent())
+                .is_none(),
+            "an assembly without the peer link does not hold peer.*"
+        );
+    }
+
+    /// A request names the agent from its token — the roster name comes along for the question text.
+    #[test]
+    fn a_request_names_the_calling_agent() {
+        let (manager, ids) = manager_with(&["alpha"]);
+        let (slot, _ops) = peer_table(manager);
+        let table = slot.get().expect("table").clone();
+        let alpha = Caller::Agent(BoundIdentity {
+            agent_id: ids[0],
+            epoch: 0,
+        });
+        call_daemon_command(
+            &table,
+            "peer.add",
+            &mut add_args(0x11, "office"),
+            "cli",
+            alpha,
+        )
+        .expect("a name of this table")
+        .expect("requested");
+        let listed = call_daemon_command(&table, "peer.list", &mut json!({}), "cli", alpha)
+            .expect("a name of this table")
+            .expect("listed");
+        assert_eq!(listed["requests"][0]["agent_id"], ids[0].to_string());
+        // Quoted as the dialog quotes it (ADR-0394 d6).
+        assert_eq!(listed["requests"][0]["agent_name"], "\"alpha\"");
     }
 
     /// ADR-0419: with no library service every file and trash command answers `library-unavailable` (`Unavailable` —
@@ -1989,8 +2345,22 @@ mod tests {
         ) -> Result<LibraryListOk, PortRefusal> {
             NoLibrary.list(folder, query, kinds)
         }
-        fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
-            NoLibrary.read(path)
+        fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
+            NoLibrary.read(path, text)
+        }
+        fn skill_members(
+            &self,
+            folder: &str,
+            cursor: Option<&str>,
+        ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+            NoLibrary.skill_members(folder, cursor)
+        }
+        fn skill_member(
+            &self,
+            folder: &str,
+            path: &str,
+        ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
+            NoLibrary.skill_member(folder, path)
         }
         fn reference_graph(
             &self,
@@ -2031,8 +2401,9 @@ mod tests {
             &self,
             path: &str,
             draft: &PresetDraftInput,
+            candidates: Option<&PresetCandidates>,
         ) -> Result<PresetCheckOk, PortRefusal> {
-            NoLibrary.preset_check(path, draft)
+            NoLibrary.preset_check(path, draft, candidates)
         }
         fn preset_add(
             &self,
@@ -2090,6 +2461,15 @@ mod tests {
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             NoLibrary.agent_presets(agent)
+        }
+        fn roster_summary(
+            &self,
+            agents: &[AgentId],
+        ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+            NoLibrary.roster_summary(agents)
+        }
+        fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+            NoLibrary.launch_blocks(agent)
         }
         fn attach_preset(
             &self,
@@ -2188,6 +2568,19 @@ mod tests {
         ) -> Result<LibraryRestoreOk, PortRefusal> {
             NoLibrary.restore(rows, keep_both, root_generation)
         }
+        fn restore_default(
+            &self,
+            path: &str,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+            NoLibrary.restore_default(path, root_generation)
+        }
+        fn restore_deleted_defaults(
+            &self,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+            NoLibrary.restore_deleted_defaults(root_generation)
+        }
         fn empty_trash(
             &self,
             bundles: &[ListedBundleArg],
@@ -2227,10 +2620,15 @@ mod tests {
         let (slot, library) = counting_slot();
         let table = slot.get().expect("table").clone();
         for args in [json!({ "rows": [] }), json!({ "nope": 1 })] {
-            let err =
-                call_daemon_command(&table, "library.emptyTrash", &mut args.clone(), "cli", None)
-                    .expect("a name of this table")
-                    .expect_err("refused");
+            let err = call_daemon_command(
+                &table,
+                "library.emptyTrash",
+                &mut args.clone(),
+                "cli",
+                agent(),
+            )
+            .expect("a name of this table")
+            .expect_err("refused");
             assert_eq!(err.code(), ErrorCode::Unsupported, "{args}");
             assert_eq!(err.retry(), engram_dashboard_command::RetryMode::Never);
             assert_eq!(
@@ -2258,6 +2656,7 @@ mod tests {
             &socket,
             &crate::command_roster::CommandRoster::new(),
             request,
+            AGENT,
         );
         assert!(
             matches!(
@@ -2271,7 +2670,7 @@ mod tests {
         let request: super::super::agent::AgentRequest =
             serde_json::from_value(json!({ "verb": "library.emptyTrash", "rows": [] }))
                 .expect("a verb body");
-        let answer = super::super::agent::handle_agent(&table, request);
+        let answer = super::super::agent::handle_agent(&table, request, AGENT);
         assert!(
             matches!(
                 &answer,
@@ -2286,7 +2685,7 @@ mod tests {
                 "library.emptyTrash",
                 &mut json!({ "rows": [] }),
                 "bus",
-                Some(2),
+                Caller::Shell(2),
             )
             .expect("a name of this table")
             .expect_err("NoLibrary answers no library");
@@ -2310,6 +2709,7 @@ mod tests {
                     engram_dashboard_command::RequestId::new(),
                     name.to_string(),
                     json!({ "rows": [] }),
+                    AGENT,
                 )
                 .await;
             let err = reply.outcome.expect_err("refused");

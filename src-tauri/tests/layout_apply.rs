@@ -22,10 +22,12 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 
+use engram_dashboard_command::ErrorCode;
 use engram_dashboard_lib::layout::SpawnChoice;
 use uuid::Uuid;
 
 use engram_dashboard_lib::commands::popout::{popup_label, PopupCounter};
+use engram_dashboard_lib::commands::reference_graph::open_refusal;
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
     MoveStep, NewWindow, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync, TabBarSpot,
@@ -40,7 +42,10 @@ use engram_dashboard_lib::layout::rows::{LayoutRow, RowFilter, SlotKind};
 use engram_dashboard_lib::layout::target::{
     self as target, LocateError, Located, Target, TargetBy,
 };
-use engram_dashboard_lib::layout::window_ctl::{self, CloseOutcome};
+use engram_dashboard_lib::layout::window_ctl::{
+    self, Activation, Applied, CloseOutcome, HideOrigin, OsWindowState, ShowAll, UnloadAll,
+    WindowAction, WindowControl,
+};
 use engram_dashboard_lib::layout::{
     tree, LayoutNode, LayoutState, SlotContent, SpatialToken, SplitDir, SplitRatioOutcome,
     UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement, MAIN_WINDOW_LABEL,
@@ -179,6 +184,8 @@ struct Host {
     closed: Mutex<Vec<String>>,
     placed: Mutex<Vec<String>>,
     during_open: Mutex<Option<DuringOpen>>,
+    /// Runs once at the next `is_open` — a write slipping into phase B of a move into an existing window.
+    during_is_open: Mutex<Option<DuringOpen>>,
     opened_at: Mutex<Vec<(String, WindowPlace, bool)>>,
     moves: Mutex<Vec<(String, WindowPlace)>>,
     steps: Mutex<Vec<MoveStep>>,
@@ -196,7 +203,13 @@ struct Host {
     vanished: Mutex<Vec<String>>,
     /// If true, `close` only records — a window removed from the model while its OS window remains (TRD S26-window-chrome §2-3).
     close_does_nothing: AtomicBool,
+    /// No UI exists — as the real port: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool. Each refusal is journaled as `refused:<method>`.
+    no_ui: AtomicBool,
 }
+
+/// The refusal text this fake port answers with no UI.
+const NO_UI: &str =
+    "the Engram UI is not open (test port) — open it with window.showAll, then retry";
 
 impl Host {
     fn new(state: &LayoutState, fail_open: bool, journal: Journal) -> Self {
@@ -208,6 +221,7 @@ impl Host {
             closed: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
             during_open: Mutex::new(None),
+            during_is_open: Mutex::new(None),
             opened_at: Mutex::new(Vec::new()),
             moves: Mutex::new(Vec::new()),
             steps: Mutex::new(Vec::new()),
@@ -219,7 +233,16 @@ impl Host {
             generation: AtomicU32::new(0),
             vanished: Mutex::new(Vec::new()),
             close_does_nothing: AtomicBool::new(false),
+            no_ui: AtomicBool::new(false),
         }
+    }
+
+    fn ui(&self, method: &str) -> Result<(), String> {
+        if !self.no_ui.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.journal.note(format!("refused:{method}"));
+        Err(NO_UI.to_string())
     }
 
     // Blows up if the same claim ticket or a different one is received.
@@ -277,11 +300,13 @@ impl WindowHost for Host {
     // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
     fn open(&self, label: &str) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open");
+        self.ui("open")?;
         self.opening("open", label)
     }
 
     fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open_at");
+        self.ui("open_at")?;
         self.opened_at
             .lock()
             .unwrap()
@@ -291,6 +316,7 @@ impl WindowHost for Host {
 
     fn claim_spare(&self) -> Option<SpareClaim> {
         self.probe.assert_outside("WindowHost::claim_spare");
+        self.ui("claim_spare").ok()?;
         self.claims_asked.fetch_add(1, Ordering::Relaxed);
         let label = self.spare.lock().unwrap().take()?;
         let claim = SpareClaim {
@@ -318,6 +344,10 @@ impl WindowHost for Host {
     // Contract = port docs: position → size, stops at the first failure; an empty field skips that step.
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed> {
         self.probe.assert_outside("WindowHost::move_window");
+        self.ui("move_window").map_err(|error| MoveFailed {
+            step: MoveStep::Position,
+            error,
+        })?;
         self.moves.lock().unwrap().push((label.to_string(), *at));
         if let Some(hook) = self.during_move.lock().unwrap().take() {
             hook(&self.probe.0);
@@ -355,9 +385,17 @@ impl WindowHost for Host {
     // True for main (a static config window this fake never opened but always up in the real app; returning a popup slot to main uses it); otherwise only windows this fake opened and did not close.
     fn is_open(&self, label: &str) -> bool {
         self.probe.assert_outside("WindowHost::is_open");
+        if let Some(hook) = self.during_is_open.lock().unwrap().take() {
+            hook(&self.probe.0);
+        }
         label == MAIN_WINDOW_LABEL
             || (self.opened.lock().unwrap().iter().any(|l| l == label)
                 && !self.closed.lock().unwrap().iter().any(|l| l == label))
+    }
+
+    fn require_ui(&self) -> Result<(), String> {
+        self.probe.assert_outside("WindowHost::require_ui");
+        self.ui("require_ui")
     }
 }
 
@@ -392,6 +430,8 @@ impl Spawner {
                 id: agent.to_string(),
                 notices: Vec::new(),
                 runtime: None,
+                notice_token: None,
+                notices_changed: false,
             }),
         )
     }
@@ -461,6 +501,7 @@ impl World {
     }
 
     fn build(fail_open: bool) -> Self {
+        LazyLock::force(&ASK_ALWAYS);
         let state = LayoutState::new();
         let journal = Journal::default();
         World {
@@ -1004,10 +1045,10 @@ fn a_closed_popouts_number_waits_for_its_destroyed() {
         "skips the numbers of the two closing windows"
     );
 
-    engram_dashboard_lib::layout::release_window_number(&w.state, &b);
+    engram_dashboard_lib::layout::release_window_number(&w.state, &b, || false);
     let d = w.popup();
     assert_eq!(number_of(&w, &d), 3);
-    engram_dashboard_lib::layout::release_window_number(&w.state, &a);
+    engram_dashboard_lib::layout::release_window_number(&w.state, &a, || false);
     let e = w.popup();
     assert_eq!(number_of(&w, &e), 2);
 }
@@ -1263,7 +1304,7 @@ fn close_if_empty_keeps_a_window_with_tabs_and_never_reaches_a_new_window() {
     w.host.close_does_nothing.store(true, Ordering::Relaxed);
     apply::close_window(&w.state, &w.subs, &w.host, &left).unwrap();
     w.host.close_does_nothing.store(false, Ordering::Relaxed);
-    engram_dashboard_lib::layout::release_window_number(&w.state, &left);
+    engram_dashboard_lib::layout::release_window_number(&w.state, &left, || false);
     let newcomer = w.popup();
     assert_eq!(
         number_of(&w, &newcomer),
@@ -1643,6 +1684,8 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
         apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
             .unwrap_err();
 
+    assert_eq!(open_refusal(err.clone()).code(), ErrorCode::Internal);
+    let err = err.to_string();
     assert!(err.contains("deadline"), "err={err}");
     assert_eq!(
         tree::find_slot(&w.snapshot(view).layout, slot),
@@ -1651,20 +1694,311 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
     assert_eq!(w.layout_events(), 0);
 }
 
-/// No empty slot in main's active tab: refused with the way out (`layout.setSlotContent` into an occupied area).
+/// No empty slot in main's active tab: a typed refusal (ADR-0503 d7) with the way out (`layout.setSlotContent` into an occupied
+/// area); the Tauri adapter answers it as CONFLICT with the reason the screen words, the text unchanged.
 #[test]
 fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
     let w = World::new();
     let (_view, _slot, _content) = w.view_with_filled_slot();
 
-    let err = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+    let refused = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
 
+    assert!(
+        matches!(refused, apply::OpenGraphError::NoEmptySlot(_)),
+        "{refused:?}"
+    );
+    let err = refused.to_string();
+    let answer = open_refusal(refused);
+    assert_eq!(answer.code(), ErrorCode::Conflict);
+    assert_eq!(answer.message(), err);
+    assert_eq!(
+        answer.args().and_then(|args| args.get("reason")),
+        Some(&serde_json::json!("no-empty-slot"))
+    );
     assert!(err.contains("no empty slot"), "err={err}");
     assert!(
         err.contains("layout.setSlotContent <area> --content ReferenceGraph"),
         "err={err}"
     );
     assert_eq!(w.layout_events(), 1, "only the fill above");
+}
+
+// ── settings slot (ADR-0462) ──
+
+/// The window state port `open_settings` raises a reused settings window through — records `"<label>:<action>"` and checks it is
+/// called outside the lock (the real one runs a main-thread job that takes the same lock).
+struct Raises {
+    probe: Probe,
+    calls: Mutex<Vec<String>>,
+    /// What `apply` answers.
+    answer: Mutex<Applied>,
+}
+
+impl Raises {
+    fn new(state: &LayoutState) -> Self {
+        Raises {
+            probe: Probe::new(state),
+            calls: Mutex::new(Vec::new()),
+            answer: Mutex::new(Applied::default()),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl WindowControl for Raises {
+    fn apply(&self, label: &str, action: WindowAction) -> Result<Applied, String> {
+        self.probe.assert_outside("WindowControl::apply");
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("{label}:{action:?}"));
+        Ok(*self.answer.lock().unwrap())
+    }
+
+    fn show_all(&self, _how: Activation) -> ShowAll {
+        unreachable!("open_settings never shows every window")
+    }
+
+    fn hide_all(&self, _origin: HideOrigin) {
+        unreachable!("open_settings never hides windows")
+    }
+
+    fn unload_all(&self) -> UnloadAll {
+        unreachable!("open_settings never unloads windows")
+    }
+
+    fn state(&self, _label: &str) -> Option<OsWindowState> {
+        None
+    }
+}
+
+fn settings(tab: &str) -> SlotContent {
+    SlotContent::Settings {
+        tab: tab.to_string(),
+    }
+}
+
+impl World {
+    fn open_settings(
+        &self,
+        raises: &Raises,
+        tab: Option<&str>,
+    ) -> Result<apply::SettingsOpened, apply::OpenSettingsError> {
+        apply::open_settings(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            &self.host,
+            &self.labels,
+            raises,
+            tab,
+        )
+    }
+
+    /// Writes straight into the model, past the write check (as a saved file can hold it).
+    fn write_raw(&self, view: Uuid, slot: Uuid, content: SlotContent) {
+        self.state
+            .0
+            .lock()
+            .unwrap()
+            .set_slot_content(view, slot, content)
+            .unwrap();
+    }
+}
+
+/// No settings slot: the window opens before it enters the model (with its one settings slot), the notices go out after the lock,
+/// then the placement is recorded — the order of `create_window` — and nothing is raised.
+#[test]
+fn open_settings_opens_a_popout_then_inserts_its_settings_slot() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+
+    let opened = w.open_settings(&raises, Some("pc_connection")).unwrap();
+
+    let label = opened.window.window.clone();
+    assert!(!opened.reused);
+    assert!(!opened.pending);
+    assert_eq!(
+        w.journal.take(),
+        vec![
+            format!("open:{label}"),
+            "layout".to_string(),
+            format!("tabs:{label}"),
+            format!("place:{label}"),
+        ]
+    );
+    let tabs = apply::list_tabs(&w.state, &label).unwrap();
+    assert_eq!((tabs.tabs.len(), tabs.active), (1, opened.view));
+    assert_eq!(w.slots(opened.view), vec![opened.slot]);
+    assert_eq!(
+        tree::find_slot(&w.snapshot(opened.view).layout, opened.slot),
+        Some(&settings("pc_connection"))
+    );
+    assert_eq!(
+        opened
+            .rows
+            .iter()
+            .map(|row| row.content)
+            .collect::<Vec<_>>(),
+        vec![SlotKind::Settings]
+    );
+    assert!(w.resyncs() >= 1);
+    assert!(raises.calls().is_empty());
+}
+
+/// A settings slot exists (in an inactive tab of main): it is reused — its tab set, its layout tab shown, its window raised after
+/// the lock — and no window is opened.
+#[test]
+fn open_settings_reuses_the_settings_slot_and_raises_its_window_after_the_lock() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let first = w.main_active();
+    let slot = w.empty_slot(first);
+    w.write_raw(first, slot, settings("from_the_future"));
+    let second = apply::create_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, None).unwrap();
+    assert_eq!(w.main_active(), second);
+    w.journal.take();
+
+    let opened = w.open_settings(&raises, Some("pc_connection")).unwrap();
+
+    assert!(opened.reused);
+    assert!(!opened.pending);
+    assert_eq!(
+        (opened.window.window.as_str(), opened.view, opened.slot),
+        (MAIN_WINDOW_LABEL, first, slot)
+    );
+    assert_eq!(w.main_active(), first);
+    assert_eq!(
+        tree::find_slot(&w.snapshot(first).layout, slot),
+        Some(&settings("pc_connection"))
+    );
+    assert_eq!(raises.calls(), vec![format!("{MAIN_WINDOW_LABEL}:Raise")]);
+    assert_eq!(
+        w.journal.take(),
+        vec!["layout".to_string(), format!("tabs:{MAIN_WINDOW_LABEL}")],
+        "no window opens"
+    );
+}
+
+/// A reused settings window still waiting for its first paint is not raised: `pending` carries that into the answer instead of a
+/// plain success.
+#[test]
+fn open_settings_reports_a_reused_window_waiting_for_its_first_paint_as_pending() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    w.write_raw(view, slot, settings("pc_connection"));
+    *raises.answer.lock().unwrap() = Applied {
+        pending: true,
+        ..Applied::default()
+    };
+
+    let opened = w.open_settings(&raises, None).unwrap();
+
+    assert!(opened.reused);
+    assert!(opened.pending);
+    assert_eq!(raises.calls(), vec![format!("{MAIN_WINDOW_LABEL}:Raise")]);
+}
+
+/// Another call made a settings slot while this one built its window: that slot is shown, and the new window goes back.
+#[test]
+fn a_settings_slot_made_while_the_window_was_built_is_reused_and_the_new_window_goes_back() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        state
+            .0
+            .lock()
+            .unwrap()
+            .set_slot_content(view, slot, settings("pc_connection"))
+            .unwrap();
+    }));
+
+    let opened = w.open_settings(&raises, None).unwrap();
+
+    assert!(opened.reused);
+    assert_eq!((opened.view, opened.slot), (view, slot));
+    let label = w.host.opened.lock().unwrap()[0].clone();
+    assert_eq!(w.host.closed.lock().unwrap().as_slice(), &[label.clone()]);
+    assert!(!w.state.0.lock().unwrap().windows.contains_key(&label));
+    assert_eq!(raises.calls(), vec![format!("{MAIN_WINDOW_LABEL}:Raise")]);
+}
+
+/// ADR-0447: with no UI nothing is opened or written — the refusal comes before either path.
+#[test]
+fn open_settings_with_no_ui_opens_and_writes_nothing() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    w.write_raw(view, slot, settings("from_the_future"));
+    w.host.no_ui.store(true, Ordering::Relaxed);
+    let version = w.state.0.lock().unwrap().version;
+
+    let error = w.open_settings(&raises, Some("pc_connection")).unwrap_err();
+
+    assert_eq!(
+        error,
+        apply::OpenSettingsError::NotApplied(NO_UI.to_string())
+    );
+    assert_eq!(w.journal.take(), vec!["refused:require_ui".to_string()]);
+    assert_eq!(w.state.0.lock().unwrap().version, version);
+    assert!(raises.calls().is_empty());
+}
+
+/// A window that could not open leaves the model as it was.
+#[test]
+fn open_settings_whose_window_fails_to_open_leaves_the_model_untouched() {
+    let w = World::failing_host();
+    let raises = Raises::new(&w.state);
+    let windows = w.state.0.lock().unwrap().windows.len();
+
+    let error = w.open_settings(&raises, None).unwrap_err();
+
+    assert!(
+        matches!(error, apply::OpenSettingsError::NotApplied(_)),
+        "{error:?}"
+    );
+    assert_eq!(w.state.0.lock().unwrap().windows.len(), windows);
+    assert_eq!(w.layout_events(), 0);
+}
+
+/// ADR-0462: the Tauri write (`set_slot_content`) takes only an openable settings tab — the same check as the bus.
+#[test]
+fn set_slot_content_refuses_a_settings_tab_that_is_not_openable() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+
+    let error =
+        apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, settings("shortcuts"))
+            .unwrap_err();
+
+    assert!(error.contains("pc_connection"), "{error}");
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::Empty)
+    );
+    assert_eq!(w.layout_events(), 0);
+    apply::set_slot_content(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        view,
+        slot,
+        settings("pc_connection"),
+    )
+    .unwrap();
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&settings("pc_connection"))
+    );
 }
 
 #[test]
@@ -2483,7 +2817,8 @@ async fn spawn_into_creates_tab_and_places_agent() {
         "C:/tmp".to_string(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
 
     assert_eq!(id, agent.to_string());
     assert_eq!(spawner.calls(), 1);
@@ -2556,7 +2891,8 @@ async fn spawn_into_forwards_a_known_backend() {
             "C:/tmp".to_string(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .id;
 
         assert_eq!(id, agent.to_string());
         assert_eq!(
@@ -2592,7 +2928,8 @@ async fn spawn_into_accepts_blank_backend_as_unspecified() {
         "C:/tmp".to_string(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
 
     // A blank backend passed as "unspecified" is told from the rejection path only after the layout step too (rejection: zero spawns, zero layouts).
     assert_eq!(spawner.calls(), 1);
@@ -2864,6 +3201,8 @@ async fn the_spawn_notices_reach_the_caller_placed_or_not() {
         id: agent.to_string(),
         notices: notices.clone(),
         runtime: None,
+        notice_token: None,
+        notices_changed: false,
     };
 
     let w = World::new();
@@ -4840,9 +5179,11 @@ impl Default for Captured {
     }
 }
 
-// tracing-core 0.1.36: if only one subscriber was alive at the last registration, a callsite's first registration asks only that thread's default subscriber (`Dispatchers::rebuilder` → `JustOne`). A test thread outside the capture hitting a shared place such as "docking applied" first during a capture pins "no interest" globally and the capture comes up empty (38 of 120 runs at 6 parallel). Held for the whole binary, the first registration asks all live subscribers, and this one always answers "ask every time". The remaining gap — the same race at its first setup — is untested.
-static ASK_ALWAYS: LazyLock<tracing::Dispatch> =
-    LazyLock::new(|| tracing::Dispatch::new(AskAlways));
+// T-200: tracing-core 0.1.36 answers a callsite's first registration from the registering thread's default alone if only one dispatcher was alive at the last dispatcher registration (`Dispatchers::rebuilder` → `JustOne`), and that answer can land after a capture's registration rebuilt the callsite — a test thread outside the capture that hits a shared place such as "docking applied" first then pins "no interest" and the capture comes up empty. As the global default this subscriber is such a thread's default and answers "ask every time"; it is installed before any test runs layout code (`World::build`, `Captured::default`), since a registration during the install still finds no default. `probe_fires_on_both_sides_of_the_lock` builds no `World` and reaches neither line the captures check.
+static ASK_ALWAYS: LazyLock<()> = LazyLock::new(|| {
+    tracing::subscriber::set_global_default(AskAlways)
+        .expect("no other global subscriber in this test binary")
+});
 
 struct AskAlways;
 
@@ -6810,4 +7151,405 @@ fn a_reused_detach_whose_tab_left_and_whose_window_closed_answers_moved_by_targe
         );
         assert_invariants(&w);
     }
+}
+
+// ── No UI (ADR-0447) — the port refuses and the model stays as it was ─────────────────────────
+
+impl World {
+    fn without_ui(&self) {
+        self.host.no_ui.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn with_no_ui_create_window_is_refused_and_changes_nothing() {
+    let w = World::new();
+    let spare = w.prewarm();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+    w.without_ui();
+
+    let err = apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels).unwrap_err();
+
+    assert_eq!(err, NO_UI);
+    assert_eq!(w.journal.take(), ["refused:claim_spare", "refused:open"]);
+    assert_eq!(w.version(), version);
+    assert_eq!(w.resyncs(), resyncs);
+    assert_eq!(apply::list_windows(&w.state).unwrap(), [MAIN_WINDOW_LABEL]);
+    assert_eq!(
+        w.host.spare.lock().unwrap().as_deref(),
+        Some(spare.as_str()),
+        "the pool was not asked"
+    );
+}
+
+// `move_slot` asks once at its start: no label, no claim, no phase A (its resync and temporary View), no open or existence check.
+#[test]
+fn with_no_ui_a_slot_move_is_refused_before_phase_a_into_a_new_or_an_existing_window() {
+    for existing in [false, true] {
+        let w = World::new();
+        let target = existing.then(|| w.popup());
+        let (view, slot, content) = w.view_with_filled_slot();
+        let spare = w.prewarm();
+        let (version, views, resyncs) = (w.version(), w.view_count(), w.resyncs());
+        w.forget();
+        w.without_ui();
+
+        let err = apply::move_slot_to_window(
+            &w.state,
+            &w.subs,
+            &w.ev,
+            &w.host,
+            &w.labels,
+            view,
+            slot,
+            target.clone(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            err, NO_UI,
+            "not \"target window not found\" — existing={existing}"
+        );
+        assert_eq!(
+            w.journal.take(),
+            ["refused:require_ui"],
+            "existing={existing}"
+        );
+        assert_eq!(
+            w.resyncs(),
+            resyncs,
+            "phase A did not run — existing={existing}"
+        );
+        assert_eq!(
+            w.view_count(),
+            views,
+            "no temporary View — existing={existing}"
+        );
+        assert_eq!(w.version(), version, "existing={existing}");
+        assert_eq!(
+            tree::find_slot(&w.snapshot(view).layout, slot),
+            Some(&content),
+            "existing={existing}"
+        );
+        assert_eq!(
+            w.host.spare.lock().unwrap().as_deref(),
+            Some(spare.as_str()),
+            "existing={existing}"
+        );
+    }
+}
+
+#[test]
+fn with_no_ui_a_docking_new_window_is_refused_and_changes_nothing() {
+    let w = World::new();
+    let source = apply::create_tab(&w.state, &w.subs, &w.ev, MAIN_WINDOW_LABEL, None).unwrap();
+    let (version, resyncs) = (w.version(), w.resyncs());
+    w.forget();
+    w.without_ui();
+
+    let out = w.dock(source, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e == NO_UI),
+        "{out:?}"
+    );
+    assert_eq!(w.journal.take(), ["refused:claim_spare", "refused:open_at"]);
+    assert_eq!(w.version(), version);
+    assert_eq!(w.resyncs(), resyncs);
+    assert_eq!(w.owner(source).as_deref(), Some(MAIN_WINDOW_LABEL));
+    assert_invariants(&w);
+}
+
+#[test]
+fn with_no_ui_a_reuse_dock_is_refused_before_the_window_moves() {
+    let w = World::new();
+    let (label, view) = w.lone_popout();
+    let version = w.version();
+    w.forget();
+    w.without_ui();
+
+    let out = w.dock(view, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal);
+
+    assert!(
+        matches!(&out, Err(DockError::WindowOpen(e)) if e.contains(NO_UI)),
+        "{out:?}"
+    );
+    assert_eq!(w.journal.take(), ["refused:move_window"]);
+    assert!(w.host.steps().is_empty(), "no setter ran");
+    assert!(w.host.placed.lock().unwrap().is_empty());
+    assert_eq!(w.version(), version);
+    assert_eq!(w.owner(view).as_deref(), Some(label.as_str()));
+    assert_invariants(&w);
+}
+
+// ── Library{n} uniqueness on the move path (ADR-0428) ──────────────────────────
+
+impl World {
+    /// Main's visible tab split in two; the first area shows Library 1. Returns (tab, library area, other area).
+    fn library_and_spare(&self) -> (Uuid, Uuid, Uuid) {
+        let view = self.main_active();
+        let slot = self.empty_slot(view);
+        let other = apply::split_slot(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            view,
+            slot,
+            SplitDir::LeftRight,
+        )
+        .unwrap();
+        apply::set_slot_content(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            view,
+            slot,
+            SlotContent::Library { number: 1 },
+        )
+        .unwrap();
+        (view, slot, other)
+    }
+
+    /// The live areas showing Library 1 (in a window — the pop-out's temporary view is none).
+    fn library_one_holders(&self) -> Vec<Uuid> {
+        let mgr = self.state.0.lock().unwrap();
+        let wanted = engram_dashboard_lib::layout::find_focus::Wanted {
+            library: Some(1),
+            ..engram_dashboard_lib::layout::find_focus::Wanted::kind(
+                engram_dashboard_lib::layout::find_focus::FocusKind::Library,
+            )
+        };
+        mgr.candidates(&wanted, None)
+            .into_iter()
+            .map(|c| c.slot)
+            .collect()
+    }
+}
+
+#[test]
+fn a_second_library_slot_for_one_number_is_refused_at_the_public_write() {
+    let w = World::new();
+    let (view, slot, other) = w.library_and_spare();
+    let err = apply::set_slot_content(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        view,
+        other,
+        SlotContent::Library { number: 1 },
+    )
+    .unwrap_err();
+    assert!(err.contains("Library 1 is already open"), "{err}");
+    apply::set_slot_content(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        view,
+        slot,
+        SlotContent::Library { number: 1 },
+    )
+    .expect("writing the number again into its own area is no conflict");
+    assert_eq!(w.library_one_holders(), vec![slot]);
+}
+
+#[test]
+fn a_library_pop_out_and_dock_back_keeps_one_holder_throughout() {
+    let w = World::new();
+    let (view, slot, _) = w.library_and_spare();
+    // Phase B (the window is being made, the copy in a view in no window): the source is still the one holder.
+    let during: Arc<Mutex<Option<Vec<Uuid>>>> = Arc::default();
+    let seen = Arc::clone(&during);
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mgr = state.0.lock().unwrap();
+        let wanted = engram_dashboard_lib::layout::find_focus::Wanted {
+            library: Some(1),
+            ..engram_dashboard_lib::layout::find_focus::Wanted::kind(
+                engram_dashboard_lib::layout::find_focus::FocusKind::Library,
+            )
+        };
+        *seen.lock().unwrap() = Some(
+            mgr.candidates(&wanted, None)
+                .into_iter()
+                .map(|c| c.slot)
+                .collect(),
+        );
+    }));
+    let moved = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap();
+    assert_eq!(
+        during.lock().unwrap().clone(),
+        Some(vec![slot]),
+        "during: the source alone"
+    );
+    let holders = w.library_one_holders();
+    assert_eq!(holders.len(), 1, "out: one holder");
+    assert_eq!(
+        w.state.0.lock().unwrap().slot_window(holders[0]).as_deref(),
+        Some(moved.window.as_str())
+    );
+    assert!(!w.slots(view).contains(&slot), "the source area closed");
+    w.state
+        .0
+        .lock()
+        .unwrap()
+        .dock(
+            moved.tab,
+            DockTo::TabBar {
+                window: MAIN_WINDOW_LABEL.to_string(),
+                index: None,
+                after: None,
+            },
+            FocusPolicy::Keep,
+            DockMove::default(),
+        )
+        .unwrap();
+    let back = w.library_one_holders();
+    assert_eq!(back, holders, "back: the same one holder, now in main");
+    assert_eq!(
+        w.state.0.lock().unwrap().slot_window(back[0]).as_deref(),
+        Some(MAIN_WINDOW_LABEL)
+    );
+}
+
+#[test]
+fn a_library_number_opened_elsewhere_while_the_window_is_made_rolls_the_pop_out_back() {
+    let w = World::new();
+    let (view, slot, other) = w.library_and_spare();
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mut mgr = state.0.lock().unwrap();
+        mgr.set_slot_content(view, slot, SlotContent::Empty)
+            .unwrap();
+        mgr.set_slot_content(view, other, SlotContent::Library { number: 1 })
+            .expect("the number is free once the source let it go");
+    }));
+    let views_before = w.view_count();
+
+    let err = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap_err();
+
+    assert!(err.contains("Library 1 changed"), "{err}");
+    assert_eq!(
+        w.library_one_holders(),
+        vec![other],
+        "one holder — the area that took it"
+    );
+    assert_eq!(w.view_count(), views_before, "the temporary view went back");
+    let opened = w.host.opened.lock().unwrap().clone();
+    assert_eq!(
+        &*w.host.closed.lock().unwrap(),
+        &opened,
+        "the window opened for the move was withdrawn"
+    );
+    assert!(w.host.placed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_window_open_keeps_the_library_in_its_source_area() {
+    let w = World::failing_host();
+    let (view, slot, _) = w.library_and_spare();
+    let views_before = w.view_count();
+    let err = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap_err();
+    assert!(err.contains("window creation failed"), "{err}");
+    assert_eq!(w.library_one_holders(), vec![slot]);
+    assert_eq!(
+        tree::find_slot(&w.snapshot(view).layout, slot),
+        Some(&SlotContent::Library { number: 1 })
+    );
+    assert_eq!(w.view_count(), views_before);
+}
+
+// A library pop-out docked back by a seam into main's tab: one holder, the same slot, and the same content generation — a focus
+// report sent with it still counts.
+#[test]
+fn a_library_popped_out_and_seam_docked_back_keeps_one_holder_and_its_generation() {
+    let w = World::new();
+    let (view, slot, _) = w.library_and_spare();
+    let moved = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap();
+    let holder = w.library_one_holders()[0];
+    let generation = w.state.0.lock().unwrap().content_generation(holder);
+    w.dock(
+        moved.tab,
+        DockDest::Seam {
+            target: view,
+            anchor: DockAnchor::Outer,
+            side: DockSide::Left,
+            share: DOCK_NEW_SHARE,
+        },
+        FocusPolicy::Reveal,
+    )
+    .unwrap();
+    assert_eq!(w.library_one_holders(), vec![holder]);
+    let mut mgr = w.state.0.lock().unwrap();
+    assert_eq!(mgr.slot_window(holder).as_deref(), Some(MAIN_WINDOW_LABEL));
+    assert!(
+        !mgr.list_windows().contains(&moved.window),
+        "the emptied pop-out left"
+    );
+    assert_eq!(mgr.content_generation(holder), generation);
+    assert_eq!(
+        mgr.report_focus(holder, generation, 10, MAIN_WINDOW_LABEL),
+        Ok(())
+    );
+}
+
+// Into an existing window: the number opened elsewhere during phase B rolls the move back — the copy goes, the target window stays.
+#[test]
+fn a_library_number_opened_elsewhere_during_a_move_into_an_existing_window_rolls_back_and_keeps_the_window(
+) {
+    let w = World::new();
+    let (view, slot, other) = w.library_and_spare();
+    let popup = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, other, None,
+    )
+    .unwrap();
+    let popup_slot = w.slots(popup.tab)[0];
+    let target = popup.window.clone();
+    let popup_tab = popup.tab;
+    *w.host.during_is_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mut mgr = state.0.lock().unwrap();
+        mgr.set_slot_content(view, slot, SlotContent::Empty)
+            .unwrap();
+        mgr.set_slot_content(popup_tab, popup_slot, SlotContent::Library { number: 1 })
+            .expect("the number is free once the source let it go");
+    }));
+    let views_before = w.view_count();
+    let closed_before = w.host.closed.lock().unwrap().clone();
+
+    let err = apply::move_slot_to_window(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &w.host,
+        &w.labels,
+        view,
+        slot,
+        Some(target.clone()),
+    )
+    .unwrap_err();
+
+    assert!(err.contains("Library 1 changed"), "{err}");
+    assert_eq!(w.library_one_holders(), vec![popup_slot]);
+    assert_eq!(w.view_count(), views_before, "the temporary view went back");
+    assert_eq!(
+        *w.host.closed.lock().unwrap(),
+        closed_before,
+        "no window withdrawn"
+    );
+    assert!(w.state.0.lock().unwrap().list_windows().contains(&target));
+    assert_eq!(
+        w.slots(popup_tab),
+        vec![popup_slot],
+        "the target tab is untouched"
+    );
 }

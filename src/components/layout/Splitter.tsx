@@ -12,6 +12,7 @@ import {
 } from 'react'
 
 import type { SplitDir, SplitRect } from '../../api/layoutTypes'
+import { lockBody, unlockBody } from '../ui/dragBodyLock'
 import { ratioFromPointer } from './splitPreview'
 
 const HIT_PX = 8
@@ -60,33 +61,6 @@ interface Press {
 
 const axisOf = (dir: SplitDir, e: { clientX: number; clientY: number }): number =>
   dir === 'left_right' ? e.clientX : e.clientY
-
-// Drags can overlap (two dividers, two pointers). The first drag saves the original body style once and the last restores it — per-drag save/restore would let the first to end release the lock of the remaining drag, or let the last revive another drag's lock value as the "original".
-const bodyLocks = new Map<object, string>()
-let bodyOriginal: { cursor: string; userSelect: string } | null = null
-
-function lockBody(owner: object, cursor: string): void {
-  if (bodyLocks.size === 0) {
-    bodyOriginal = { cursor: document.body.style.cursor, userSelect: document.body.style.userSelect }
-  }
-  bodyLocks.set(owner, cursor)
-  document.body.style.cursor = cursor
-  document.body.style.userSelect = 'none'
-}
-
-function unlockBody(owner: object): void {
-  if (!bodyLocks.delete(owner)) return
-  if (bodyLocks.size > 0) {
-    const cursors = [...bodyLocks.values()]
-    document.body.style.cursor = cursors[cursors.length - 1]
-    return
-  }
-  if (bodyOriginal !== null) {
-    document.body.style.cursor = bodyOriginal.cursor
-    document.body.style.userSelect = bodyOriginal.userSelect
-    bodyOriginal = null
-  }
-}
 
 // pointerId → cancel function of the divider holding that pointer's press, shared among dividers so a new press by the same pointer on another divider can close the earlier press.
 const pointerOwners = new Map<number, () => void>()

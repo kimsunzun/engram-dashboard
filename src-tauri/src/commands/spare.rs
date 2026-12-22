@@ -45,13 +45,13 @@ pub(crate) fn is_spare_window(app: &AppHandle, label: &str) -> bool {
         .is_some_and(|spare| spare.is_spare(label))
 }
 
-/// The pool branch of window `Destroyed` (TRD §3-9 「rebuild」): a pool window is taken out of the pool and rebuilt; an adoption window awaiting show is a rebuild completion (neither builds while exiting · pool off — decision = `SpareState::on_destroyed`). The only place that erases a closing window's pool entry. Called outside the layout lock (`lib.rs`).
+/// The pool branch of window `Destroyed` (TRD §3-9 「rebuild」): a pool window is taken out of the pool and rebuilt; an adoption window awaiting show is a rebuild completion (neither builds while exiting · pool off · no UI — decision = `SpareState::on_destroyed`). The only place that erases a closing window's pool entry. Called outside the layout lock (`lib.rs`).
 // ADR-0295 · ADR-0299
 pub(crate) fn on_spare_window_destroyed(app: &AppHandle, label: &str) {
     let Some(spare) = app.try_state::<Arc<SpareState>>() else {
         return;
     };
-    if spare.on_destroyed(label) {
+    if spare.on_destroyed(label, crate::ui_host::require_ui(app).is_ok()) {
         spawn_spare_build(app);
     }
 }
@@ -211,10 +211,22 @@ pub(crate) fn on_app_exiting(app: &AppHandle) {
 // [unverified — GUI] the look of the first show of a window that waited hidden: spike S8's prebuilt window (0 flicker) stayed visible off-screen. If it leaks, the symptom = a few frames of black · white · the previous picture on first show.
 // Build on a worker thread: building inside a synchronous IPC handler deadlocks on Windows (spike), and the main thread's event handler (`Destroyed`) is also a caller.
 
-/// Build one prewarmed window on a worker thread — neither builds nor takes a pop-out number if the pool already has one (including one being built), an adoption window awaits show, the app is exiting or the pool is off (`SpareState::build`).
+/// Build one prewarmed window on a worker thread — neither builds nor takes a pop-out number if the pool already has one (including one being built), an adoption window awaits show, the app is exiting or the pool is off (`SpareState::build`), or there is no UI (`ui_host::require_ui` — the build failed, or none started).
 pub(crate) fn spawn_spare_build(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || build_spare(&app));
+    tauri::async_runtime::spawn_blocking(move || {
+        build_with_ui(crate::ui_host::require_ui(&app).is_ok(), || {
+            build_spare(&app)
+        });
+    });
+}
+
+// ADR-0447: asked at the worker's entry, not at the call — a build queued while the UI was building that first runs after it failed is refused too. A spare already being built may finish (it stays hidden).
+fn build_with_ui(ui_open: bool, build: impl FnOnce()) {
+    match ui_open {
+        true => build(),
+        false => tracing::info!(module = "spare", "spare build skipped: no UI"),
+    }
 }
 
 // While waiting, no visibility-changing window call is made on this window — the tao visibility flag (false) stays matched with the OS visibility. When showing, use Tauri `show()`: shown with raw Win32 the flag stays false and tray hide does nothing (with no changed flag, tao 0.35.3 `apply_diff` returns doing nothing). The window is built without focus, so tao shows it without activating (`SW_SHOWNOACTIVATE`).
@@ -244,6 +256,23 @@ mod tests {
     use super::*;
     use crate::layout::LabelSource;
     use crate::spare::{CommitOutcome, PaintGate, SpareBuild, SpareSeams};
+    use crate::ui_host::{ui_gate, UiPhase};
+
+    // ADR-0447: the build worker's entry asks the UI gate — after the UI build failed (or before one started) no spare is built.
+    #[test]
+    fn the_spare_build_runs_only_while_a_ui_exists() {
+        for (phase, builds) in [
+            (UiPhase::Absent, false),
+            (UiPhase::Building, true),
+            (UiPhase::Built, true),
+            (UiPhase::Unloading, false),
+            (UiPhase::Failed, false),
+        ] {
+            let mut built = false;
+            build_with_ui(ui_gate(phase).is_ok(), || built = true);
+            assert_eq!(built, builds, "{phase:?}");
+        }
+    }
 
     struct OpenGate;
 
@@ -335,7 +364,7 @@ mod tests {
         let (spare, label) = adopted();
         let (built, build) = counter();
         assert!(
-            spare.on_destroyed(&label),
+            spare.on_destroyed(&label, true),
             "destroyed comes first and builds"
         );
         complete_when_overdue(spare, label, Duration::from_secs(3), build).await;

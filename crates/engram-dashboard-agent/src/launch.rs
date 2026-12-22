@@ -129,7 +129,7 @@ fn cmp_number(a: &Number, b: &Number) -> Ordering {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRef {
     /// Where the source comes from, in one of three forms: a library path from the root (`/`-separated), a built-in
-    /// `engram/…` reference, or for a folder entry `folder:` + the normalized absolute folder path (e.g.
+    /// `built-in/…` reference, or for a folder entry `folder:` + the normalized absolute folder path (e.g.
     /// `folder:D:\rules\company`) — then [`SourceRef::file`] is the instruction file chosen inside that folder.
     /// A `folder:` string must not be matched against a library path (a folder inside the library is still a folder).
     // ADR-0341
@@ -175,7 +175,7 @@ pub struct LaunchPlan {
     /// that backend's [`crate::backend::settings_check::NoticeCodes::hooks_omitted`] notice instead).
     // ADR-0420
     pub hooks: Vec<HookRef>,
-    /// Whether the merged instructions take 「Default」's priming (the shipped `builtin\`). Meaningful only when
+    /// Whether the merged instructions take 「Default」's priming (the shipped `defaults\`). Meaningful only when
     /// [`LaunchPlan::real`] — otherwise nobody reads it, and the launch carries no priming at all (ADR-0370).
     pub include_priming: bool,
     pub notices: Vec<Notice>,
@@ -268,6 +268,10 @@ pub const FOLDER_ITEM_PREFIX: &str = "folder:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchBlocked {
     pub reasons: Vec<BlockReason>,
+    /// The rows of `reasons` only the launch check finds — the working folder and the command-line fit, which a
+    /// resolution of the agent's presets (`agent.rosterSummary`) does not check; what
+    /// [`crate::profile::AgentProfile::last_refusal`] keeps.
+    pub launch_only: Vec<BlockReason>,
 }
 
 impl fmt::Display for LaunchBlocked {
@@ -389,8 +393,9 @@ pub(crate) fn put_reason(row: &mut Map<String, Value>, reason: &Reason) {
 }
 
 /// Notice code: codex terminal mode does not load the preset instructions and skills. `args` =
-/// `{instructions: [library paths], skills: [names]}`.
+/// `{instructions: [library paths], skills: [names], skill_paths: [library paths of the same skills]}`.
 // ADR-0337
+// ADR-0503 d4
 pub const CODEX_TERMINAL_OMITTED: &str = "codex-terminal-omitted";
 
 /// Notice code: codex terminal mode does not load a folder entry. `args` = `{folder, items: [relative paths]}`.
@@ -448,8 +453,9 @@ pub const FOLDER_LISTING_SKIPPED: &str = "folder-listing-skipped";
 /// How many of [`FOLDER_LISTING_SKIPPED`]'s paths its sentence names; the rest are counted.
 const FOLDER_LISTING_SKIPPED_NAMED: usize = 3;
 
-/// Notice code: a built-in asset could not be read, so the resolution applied an empty stand-in for it. `args` =
-/// `{path, why}` — `path` = the built-in's spelling (`engram/default`), `why` = why it could not be read.
+/// Notice code: a well-known built-in path (the default preset, the priming, the default settings) could not be used —
+/// missing, unreadable, broken or of another kind — so the resolution went on with nothing from it. `args` =
+/// `{path, why}` — `path` = its spelling (`built-in/presets/default.yaml`), `why` = why it could not be used.
 // ADR-0361
 // ADR-0364
 pub const BUILTIN_UNAVAILABLE: &str = "builtin-unavailable";
@@ -706,7 +712,7 @@ fn own_wording(notice: &Notice) -> Option<String> {
             let path = escape_controls(args.get("path")?.as_str()?);
             let why = escape_controls(args.get("why")?.as_str()?);
             Some(format!(
-                "Notice: could not read built-in {path}; applied it with empty content. Reason: {why}"
+                "Notice: could not read the built-in item {path}; went on without it. Reason: {why}"
             ))
         }
         MISSING_ITEM_SKIPPED => {
@@ -879,7 +885,8 @@ impl std::error::Error for PrepareError {}
 /// The four scope methods ([`LaunchKitSource::begin_launch`] · [`LaunchKitSource::check_in`] ·
 /// [`LaunchKitSource::prepare_in`] · [`LaunchKitSource::working_folder`]) are overridden all together or not at all,
 /// and a wrapper forwards all four. [`LaunchKitSource::stat_folder`] is outside a launch — the manager's working-folder
-/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too.
+/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too, as it does
+/// [`LaunchKitSource::default_preset_present`].
 // ADR-0334
 // ADR-0324
 // ADR-0386
@@ -976,6 +983,15 @@ pub trait LaunchKitSource: Send + Sync + 'static {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err("missing".to_owned()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Whether the default preset ([`crate::profile::DEFAULT_PRESET_PATH`]) is there for a new agent's Default slot —
+    /// the creation-time judgement every creation path shares: without it the new agent gets no Default slot, while an
+    /// existing agent keeps its slot and is told at launch. Asked outside any launch, waiting for no scan. The default
+    /// answers `true`: a source with no library (the Noop kits — tests and harnesses) has nothing to judge it by.
+    // ADR-0520 decision 6
+    fn default_preset_present(&self) -> bool {
+        true
     }
 }
 
@@ -1891,6 +1907,7 @@ mod tests {
                     reason: reason("library-unavailable", Value::Null, None),
                 },
             ],
+            launch_only: Vec::new(),
         };
         assert_eq!(
             blocked.to_string(),
@@ -1918,6 +1935,7 @@ mod tests {
                     items: vec![("x\r/s".to_string(), Vec::new())],
                 },
             ],
+            launch_only: Vec::new(),
         };
         let line = blocked.to_string();
         assert_eq!(
@@ -2665,12 +2683,12 @@ mod tests {
     fn the_builtin_unavailable_notice_gives_its_own_wording_and_falls_back_on_another_shape() {
         for (args, text) in [
             (
-                json!({ "path": "engram/default", "why": "yaml-syntax: bad" }),
-                "Notice: could not read built-in engram/default; applied it with empty content. Reason: yaml-syntax: bad",
+                json!({ "path": "built-in/presets/default.yaml", "why": "yaml-syntax: bad" }),
+                "Notice: could not read the built-in item built-in/presets/default.yaml; went on without it. Reason: yaml-syntax: bad",
             ),
             (
-                json!({ "path": "engram/priming", "why": "a\nb\u{1b}" }),
-                "Notice: could not read built-in engram/priming; applied it with empty content. Reason: a\\nb\\u{1b}",
+                json!({ "path": "built-in/instructions/priming.md", "why": "a\nb\u{1b}" }),
+                "Notice: could not read the built-in item built-in/instructions/priming.md; went on without it. Reason: a\\nb\\u{1b}",
             ),
         ] {
             let rendered = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
@@ -2678,11 +2696,11 @@ mod tests {
             assert_eq!(rendered, text, "{args}");
         }
         for args in [
-            json!({ "path": "engram/default" }),
+            json!({ "path": "built-in/presets/default.yaml" }),
             json!({ "why": "no `kind`" }),
-            json!({ "path": "engram/default", "why": 1 }),
-            json!({ "path": ["engram/default"], "why": "x" }),
-            json!("engram/default"),
+            json!({ "path": "built-in/presets/default.yaml", "why": 1 }),
+            json!({ "path": ["built-in/presets/default.yaml"], "why": "x" }),
+            json!("built-in/presets/default.yaml"),
         ] {
             let text = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
             assert!(
@@ -3064,6 +3082,7 @@ mod tests {
                     reason: reason("no-library", json!({}), None),
                 },
             ],
+            launch_only: Vec::new(),
         };
         let args = blocked.to_args();
         assert_eq!(args.len(), 1, "only `reasons` — callers add their own keys");

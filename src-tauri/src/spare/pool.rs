@@ -1,6 +1,6 @@
 //! Prewarmed window pool (TRD S21-slot-docking §3-9 「pool」) — a pure state machine of one field: only data and decisions, it neither creates nor touches windows and knows nothing of locks · condition variables · the first-paint gate (that part = [`super::SpareState`]).
 //! 「Is it a prewarmed window」 is the current state, not a property of the label, so this pool decides it, not a prefix — an adopted window usually becomes a popout and its label cannot change.
-//! - A window of the label the field holds (being built · built · handed over · closing) is excluded from tray show · hide · `--hidden` and placement recording ([`SparePool::contains`]); after handover and before commit, even if that label is already in the model, the pool's predicate wins.
+//! - A window of the label the field holds (being built · built · handed over · closing) is excluded from tray show · hide and placement recording ([`SparePool::contains`]); after handover and before commit, even if that label is already in the model, the pool's predicate wins.
 //! - That window's webview measurement report is recorded here instead of the model ([`SparePool::record`]) — the commit moves it to the model.
 //! - A build is one per field — the place is secured first ([`SparePool::reserve`]) and the popout number taken after (I13 — a rejected build does not burn a number).
 //! - While an adopted window awaits show (`awaiting_reveal`) no build happens — a rebuild is kicked off only by that window's show completion (I25).

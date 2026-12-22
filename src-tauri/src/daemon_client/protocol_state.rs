@@ -28,6 +28,25 @@ pub fn reply_from_wire(
     serde_json::from_str(raw.get())
 }
 
+/// The daemon's bus command `name` with `args` as a packet the shell sends itself. `owner` is the destination token, which the
+/// daemon fills from its own table by name; `proto_ver` is diagnostics only and the shell declares nothing it sends here, so 1
+/// (as the webview's `busCommand`).
+pub fn daemon_command(
+    name: &str,
+    args: serde_json::Value,
+) -> Result<AgentCommand, serde_json::Error> {
+    let envelope = CommandEnvelope {
+        name: name.to_owned(),
+        request_id: engram_dashboard_command::RequestId::new(),
+        owner: engram_dashboard_command::OwnerToken::new("daemon"),
+        proto_ver: 1,
+        args,
+    };
+    Ok(AgentCommand::Command {
+        envelope: serde_json::value::to_raw_value(&envelope)?,
+    })
+}
+
 /// Wraps an inbound command's outcome into the raw field of an outcome packet (`AgentCommand::CommandOutcome`; ADR-0272 decision 4).
 pub fn reply_to_wire(
     reply: &engram_dashboard_command::CommandReply,
@@ -135,6 +154,9 @@ pub fn command_request_id(cmd: &AgentCommand) -> Option<RequestId> {
         | AgentCommand::Subscribe { .. }
         | AgentCommand::Unsubscribe { .. }
         | AgentCommand::UsageSubscribe { .. }
+        | AgentCommand::SetUiLanguage { .. }
+        // ADR-0394: a full replacement with no answer.
+        | AgentCommand::PeerSubscribe { .. }
         // `CommandOutcome` is a reply I send, so `None`: its correlation key belongs to a request the daemon gave me, not my pending table — `Some` would create an empty pending slot at send that stays until the connection drops.
         | AgentCommand::CommandOutcome { .. } => None,
     }
@@ -175,6 +197,8 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::HarnessesChanged { .. }
         | AgentEvent::RuntimeChanged { .. }
         | AgentEvent::UsageLimitsUpdated { .. }
+        // ADR-0394: a broadcast to subscribed connections.
+        | AgentEvent::PeerStateUpdated { .. }
         // `CommandRequest` is an incoming request, so `None` (load-bearing): its envelope's request_id is the daemon's key, not mine — `Some` makes the receiving side read it as the reply it was waiting for and swallow the envelope, so the command is not executed and the sender hangs until the deadline.
         | AgentEvent::CommandRequest { .. } => None,
     }

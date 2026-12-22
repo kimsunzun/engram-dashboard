@@ -31,7 +31,8 @@ pub enum SplitDir {
 // ★Persisted in state.json★: serde names (variants, fields, the `type` tag key) are stored — keep an old name readable with `#[serde(alias)]`
 //   (`state/schema.rs` "Rename rule"; the tag key takes no alias).
 // Adding or removing a variant also touches lists the compiler does not check: `SLOT_CONTENT_TYPES` (`src/commands/tabCommands.ts`),
-//   the control-slot `hideOn` in `slotContentCommands.ts`, and the content lists in `prompts/engram-help.md` (ADR-0428).
+//   the control-slot `hideOn` in `slotContentCommands.ts`, the slot renderer branch in `LayoutLeaf.tsx`, and the content lists in
+//   `prompts/engram-help.md` (ADR-0428).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
@@ -53,6 +54,66 @@ pub enum SlotContent {
     },
     /// Reference graph of the asset library — a unit with no fields; the viewer fetches its own data. Kept as a variant until all slot kinds move to a registry together (ADR-0428).
     ReferenceGraph,
+    /// The settings screen; `tab` = the id of the tab it shows. The tabs are frontend registrations (`src/slots/settings`).
+    /// A write takes only an openable id ([`SlotContent::check_write`]); a saved id this version does not know loads as written,
+    /// and the frontend then shows its first openable tab without writing back.
+    // ADR-0462
+    Settings { tab: String },
+    /// One numbered library view (`number` 1–4 — [`LIBRARY_NUMBERS`]); at most one live slot holds a number (the layout
+    /// manager refuses a second — `ViewManager::set_slot_content`). Its view state is the shell's, per number (`library_view`).
+    // ADR-0428
+    Library { number: u8 },
+    /// One agent's preset editor — no number, so several may show the same agent. Not an output view: `agent_id` here is
+    /// no subscription ([`SlotContent::agent_id`] answers `None`).
+    // ADR-0428
+    AgentPresets { agent_id: String },
+}
+
+/// The library numbers a `SlotContent::Library` slot may hold — a write takes only these; restore folds any other to an empty slot.
+pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
+
+/// The settings tabs a write may open — the shell's list of openable ids. A coming-soon entry of the frontend registry is not
+/// one of them. Adding a tab = a variant here (and in [`Self::ALL`]) + its frontend registration.
+// The compiler does not see the tab lists in `prompts/engram-help.md` (`settings.open` · `layout.setSlotContent`) or the
+//   `settings.open` · `layout.setSlotContent` summaries in `layout/commands.rs` (a summary change bumps `catalog_version`).
+// ★The spelling is persisted★ as the `tab` text of `SlotContent::Settings` — renaming a variant strands saved slots on an id
+//   this version no longer opens.
+// ADR-0462
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SettingsTabId {
+    PcConnection,
+    /// "Agents" — the confirmation reset (S25).
+    Agents,
+}
+
+impl SettingsTabId {
+    // Add a new variant here too — a tab missing from this list is refused on every write.
+    pub const ALL: [SettingsTabId; 2] = [SettingsTabId::PcConnection, SettingsTabId::Agents];
+    /// The tab a new settings slot opens on when none is given.
+    pub const DEFAULT: SettingsTabId = SettingsTabId::PcConnection;
+
+    /// The id as written in `SlotContent::Settings` — the serde spelling (a test holds the two together).
+    pub const fn id(self) -> &'static str {
+        match self {
+            SettingsTabId::PcConnection => "pc_connection",
+            SettingsTabId::Agents => "agents",
+        }
+    }
+
+    /// An openable id, or the refusal text that lists them.
+    pub fn parse(id: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.id() == id)
+            .ok_or_else(|| {
+                format!(
+                    "unknown settings tab {id:?} — the tabs are: {}",
+                    Self::ALL.map(SettingsTabId::id).join(", ")
+                )
+            })
+    }
 }
 
 fn enabled() -> bool {
@@ -70,7 +131,22 @@ impl SlotContent {
             SlotContent::Empty
             | SlotContent::AgentList
             | SlotContent::Usage { .. }
-            | SlotContent::ReferenceGraph => None,
+            | SlotContent::ReferenceGraph
+            | SlotContent::Settings { .. }
+            | SlotContent::Library { .. }
+            | SlotContent::AgentPresets { .. } => None,
+        }
+    }
+
+    /// Whether a write (bus or Tauri) may put this content — `Err` = the refusal text. A settings tab must be openable and a
+    /// library number one of [`LIBRARY_NUMBERS`]. Restore does not ask: a saved settings id loads as written (a saved library
+    /// number outside the range folds to an empty slot — `state::convert`).
+    // ADR-0462
+    pub fn check_write(&self) -> Result<(), String> {
+        match self {
+            SlotContent::Settings { tab } => SettingsTabId::parse(tab).map(|_| ()),
+            SlotContent::Library { number } => check_library_number(u32::from(*number)).map(|_| ()),
+            _ => Ok(()),
         }
     }
 }
@@ -183,11 +259,26 @@ pub struct ViewSnapshot {
     // ADR-0227
     pub ratio_min: f64,
     pub ratio_max: f64,
+    /// The content generation of each slot of this view, in tree preorder — the shell raises a slot's generation on every content
+    /// write to it and when a restore accept brings the slot in (`0` = neither in this run). A focus report carries it, and the shell drops a report whose generation is not
+    /// the slot's live one (a report sent for the content a write just replaced).
+    pub slot_generations: Vec<SlotGeneration>,
     /// +1 per change (ViewManager.version).
     /// The ts-rs u64 default mapping is bigint, but serde_json serializes it as a number (runtime = JS number) → the type is also fixed to number
     /// (on a mismatch the frontend race guard `snap.version > pulled` raises a bigint/number mixing error, FIX-1). As a counter, 2^53 is unrealistic.
     #[ts(type = "number")]
     pub version: u64,
+}
+
+/// One slot's content generation (see [`ViewSnapshot::slot_generations`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct SlotGeneration {
+    #[ts(type = "string")]
+    pub slot_id: Uuid,
+    /// The counter fits a JS number: one step per content write in one run.
+    #[ts(type = "number")]
+    pub generation: u64,
 }
 
 /// The outcome of a ratio write (`set_split_ratio`).
@@ -242,6 +333,20 @@ pub struct UiMetrics {
     pub min_pane_px: u32,
 }
 
+/// A library number from outside input, or the refusal text naming the range.
+pub fn check_library_number(number: u32) -> Result<u8, String> {
+    u8::try_from(number)
+        .ok()
+        .filter(|n| LIBRARY_NUMBERS.contains(n))
+        .ok_or_else(|| {
+            format!(
+                "library number {number} does not exist — the libraries are {}–{}",
+                LIBRARY_NUMBERS.start(),
+                LIBRARY_NUMBERS.end()
+            )
+        })
+}
+
 impl LayoutNode {
     pub fn new_empty_slot() -> Self {
         LayoutNode::Slot {
@@ -253,7 +358,33 @@ impl LayoutNode {
 
 #[cfg(test)]
 mod tests {
-    use super::SlotContent;
+    use super::{SettingsTabId, SlotContent};
+
+    /// The removed PC list kind (`peers`) is no longer a slot content — a saved one stays unknown content (`state/schema.rs`);
+    ///   the variants older files hold still read as before.
+    #[test]
+    fn a_peers_tag_is_not_slot_content_and_older_variants_still_read() {
+        assert!(serde_json::from_str::<SlotContent>(r#"{"type":"peers"}"#).is_err());
+        for (old, want) in [
+            (r#"{"type":"empty"}"#, SlotContent::Empty),
+            (r#"{"type":"agent_list"}"#, SlotContent::AgentList),
+            (
+                r#"{"type":"agent","agent_id":"a"}"#,
+                SlotContent::Agent {
+                    agent_id: "a".to_string(),
+                },
+            ),
+            (
+                r#"{"type":"usage"}"#,
+                SlotContent::Usage {
+                    show_claude: true,
+                    show_codex: true,
+                },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<SlotContent>(old).unwrap(), want);
+        }
+    }
 
     #[test]
     fn a_usage_slot_reads_missing_flags_as_on() {
@@ -297,5 +428,108 @@ mod tests {
         );
         assert_eq!(SlotContent::ReferenceGraph.agent_id(), None);
         assert!(!SlotContent::ReferenceGraph.is_empty());
+    }
+
+    // ADR-0462: the tab travels as data inside one variant; an id this version does not know still reads as written.
+    #[test]
+    fn a_settings_slot_carries_its_tab_and_reads_an_unknown_tab_as_written() {
+        let wire = serde_json::json!({ "type": "settings", "tab": "pc_connection" });
+        let slot = SlotContent::Settings {
+            tab: "pc_connection".to_string(),
+        };
+        assert_eq!(serde_json::to_value(&slot).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<SlotContent>(wire).unwrap(), slot);
+        assert_eq!(
+            serde_json::from_str::<SlotContent>(r#"{"type":"settings","tab":"from_the_future"}"#)
+                .unwrap(),
+            SlotContent::Settings {
+                tab: "from_the_future".to_string()
+            }
+        );
+        assert_eq!(slot.agent_id(), None);
+        assert!(!slot.is_empty());
+    }
+
+    #[test]
+    fn every_openable_settings_tab_id_is_its_serde_spelling() {
+        for tab in SettingsTabId::ALL {
+            assert_eq!(
+                serde_json::to_value(tab).unwrap(),
+                serde_json::json!(tab.id())
+            );
+            assert_eq!(SettingsTabId::parse(tab.id()), Ok(tab));
+        }
+        assert!(SettingsTabId::ALL.contains(&SettingsTabId::DEFAULT));
+    }
+
+    #[test]
+    fn library_and_agent_preset_slots_are_snake_case_tags_with_their_fields() {
+        let library = SlotContent::Library { number: 2 };
+        let wire = serde_json::json!({ "type": "library", "number": 2 });
+        assert_eq!(serde_json::to_value(&library).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SlotContent>(wire).unwrap(),
+            library
+        );
+        let presets = SlotContent::AgentPresets {
+            agent_id: "a-1".to_string(),
+        };
+        let wire = serde_json::json!({ "type": "agent_presets", "agent_id": "a-1" });
+        assert_eq!(serde_json::to_value(&presets).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SlotContent>(wire).unwrap(),
+            presets
+        );
+        // Neither is an output view — no agent subscription comes from them.
+        assert_eq!(library.agent_id(), None);
+        assert_eq!(presets.agent_id(), None);
+        assert!(!library.is_empty() && !presets.is_empty());
+    }
+
+    #[test]
+    fn a_write_takes_only_library_numbers_one_to_four() {
+        for number in 1..=4u8 {
+            assert_eq!(SlotContent::Library { number }.check_write(), Ok(()));
+        }
+        for number in [0u8, 5, 255] {
+            let refused = SlotContent::Library { number }.check_write().unwrap_err();
+            assert!(refused.contains("1–4"), "{refused}");
+        }
+        assert!(super::check_library_number(300).is_err());
+        assert_eq!(super::check_library_number(4), Ok(4));
+    }
+
+    // ADR-0462: a write takes only an openable tab, and the refusal names the ones there are.
+    #[test]
+    fn a_write_refuses_a_settings_tab_that_is_not_openable_and_names_the_tabs() {
+        let refused = SlotContent::Settings {
+            tab: "shortcuts".to_string(),
+        }
+        .check_write()
+        .unwrap_err();
+        assert!(refused.contains("\"shortcuts\""), "{refused}");
+        assert!(refused.contains("pc_connection"), "{refused}");
+        assert_eq!(
+            SlotContent::Settings {
+                tab: "pc_connection".to_string()
+            }
+            .check_write(),
+            Ok(())
+        );
+        assert_eq!(SlotContent::Empty.check_write(), Ok(()));
+    }
+
+    // ADR-0462: the S25 tab is openable under the persisted spelling `agents`.
+    #[test]
+    fn the_agents_settings_tab_is_openable_as_agents() {
+        assert_eq!(SettingsTabId::Agents.id(), "agents");
+        assert_eq!(SettingsTabId::parse("agents"), Ok(SettingsTabId::Agents));
+        assert_eq!(
+            SlotContent::Settings {
+                tab: "agents".to_string()
+            }
+            .check_write(),
+            Ok(())
+        );
     }
 }

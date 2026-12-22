@@ -101,6 +101,64 @@ fn writes_are_refused_until_enabled() {
 
 // ── set ──
 
+// ADR-0493: one unknown id refuses the whole value — the ids travel in the error, nothing is written and nothing changes.
+#[test]
+fn an_unknown_confirmation_id_is_refused_with_the_ids_and_writes_nothing() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let err = svc
+        .set("confirm.hidden", "mount-remove,no-such-confirmation")
+        .unwrap_err();
+    assert_eq!(
+        err,
+        SettingsError::UnknownIds {
+            message: err.to_string(),
+            key: "confirm.hidden".to_string(),
+            unknown: vec!["no-such-confirmation".to_string()],
+            unknown_count: 1,
+            known: vec![
+                "app.quit".to_string(),
+                "detach-default".to_string(),
+                "mount-remove".to_string()
+            ],
+        }
+    );
+    assert!(err.to_string().starts_with("confirm.hidden: "), "{err}");
+    assert_eq!(files.disk().writes, 0);
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+    assert_eq!(svc.get(None).unwrap().rev, 0);
+}
+
+// ADR-0493: the Settings reset button and the LLM both clear the set with `reset confirm.hidden`.
+#[test]
+fn hidden_confirmations_round_trip_through_set_reset_and_a_reload() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let set = svc
+        .set("confirm.hidden", " mount-remove , DETACH-DEFAULT ")
+        .unwrap();
+    assert_eq!(set.value, "detach-default,mount-remove");
+    assert!(set.changed);
+    assert_eq!(
+        value_of(&service(&files), "confirm.hidden"),
+        "detach-default,mount-remove",
+        "survives a reload"
+    );
+
+    let reset = svc.reset("confirm.hidden").unwrap();
+    assert_eq!(reset.reset, vec!["confirm.hidden".to_string()]);
+    assert_eq!(
+        reset.changed,
+        vec![SettingItem {
+            key: "confirm.hidden".to_string(),
+            value: String::new(),
+            is_default: true,
+        }]
+    );
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+    assert_eq!(value_of(&service(&files), "confirm.hidden"), "");
+}
+
 #[test]
 fn set_writes_the_canonical_value_and_bumps_rev() {
     let files = MemFiles::default();
@@ -363,7 +421,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
     let svc = service(&files);
     let all = svc.get(None).unwrap();
     assert_eq!(all.rev, 0);
-    assert_eq!(all.items.len(), 13);
+    assert_eq!(all.items.len(), 15);
     assert_eq!(all.items[0].key, "theme.default");
     let line = all
         .items
@@ -388,7 +446,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
 #[test]
 fn schema_describes_each_key() {
     let svc = service(&MemFiles::default());
-    assert_eq!(svc.schema(None).unwrap().len(), 13);
+    assert_eq!(svc.schema(None).unwrap().len(), 15);
     let theme = svc.schema(Some("theme.default")).unwrap();
     assert_eq!(
         theme,
@@ -455,6 +513,10 @@ impl SettingsEvents for Heard {
 
     fn ui_language_changed(&self) {
         self.order.lock().unwrap().push("language");
+    }
+
+    fn daemon_start_on_launch_changed(&self) {
+        self.order.lock().unwrap().push("start_on_launch");
     }
 }
 
@@ -576,6 +638,112 @@ fn the_ui_language_key_constant_names_a_key_whose_choices_are_the_shell_language
     assert_eq!(schema[0].default, crate::ui_text::Lang::default().code());
 }
 
+// ADR-0442: the launch reads the effective value — the stored one, else the default.
+#[test]
+fn the_launch_reads_the_effective_start_on_launch_value() {
+    assert!(
+        service(&MemFiles::default()).starts_daemon_on_launch(),
+        "default on"
+    );
+    let off = service(&MemFiles::with_text(r#"{"daemon.startOnLaunch":"false"}"#));
+    assert!(!off.starts_daemon_on_launch());
+    let on = service(&MemFiles::with_text(r#"{"daemon.startOnLaunch":"true"}"#));
+    assert!(on.starts_daemon_on_launch());
+}
+
+// T-234 · ADR-0513: each Quit click asks unless `app.quit` is in the effective `confirm.hidden` — the stored set, else none.
+#[test]
+fn a_quit_click_asks_unless_the_quit_id_is_in_the_hidden_set() {
+    assert!(service(&MemFiles::default()).confirms_quit(), "default on");
+    let hidden = service(&MemFiles::with_text(r#"{"confirm.hidden":"app.quit"}"#));
+    assert!(!hidden.confirms_quit());
+    let others = service(&MemFiles::with_text(
+        r#"{"confirm.hidden":"detach-default,mount-remove"}"#,
+    ));
+    assert!(others.confirms_quit(), "other hidden ids leave Quit asking");
+    let svc = service(&MemFiles::default());
+    svc.set("confirm.hidden", "app.quit").unwrap();
+    assert!(!svc.confirms_quit(), "a write is read by the next click");
+}
+
+// T-234: the old `app.confirmQuit` is dropped with no migration — a stored value hides nothing, is no key, and the load goes on.
+#[test]
+fn a_stored_app_confirm_quit_value_is_ignored() {
+    let svc = service(&MemFiles::with_text(r#"{"app.confirmQuit":"false"}"#));
+    assert!(svc.confirms_quit());
+    assert_eq!(svc.effective("app.confirmQuit"), None);
+    assert!(matches!(
+        svc.set("app.confirmQuit", "true"),
+        Err(SettingsError::NotFound(_))
+    ));
+}
+
+// T-234: the tray Quit's "Don't ask again" adds its id to the set read at the write, keeping the ids already there.
+#[test]
+fn hiding_a_confirmation_adds_its_id_and_keeps_the_others() {
+    let files = MemFiles::with_text(r#"{"confirm.hidden":"mount-remove"}"#);
+    let svc = service(&files);
+    let heard = Heard::default();
+    let added = hide_confirm_and_notify(&svc, &heard, QUIT_CONFIRM_ID).unwrap();
+    assert_eq!(
+        (added.value.as_str(), added.changed),
+        ("app.quit,mount-remove", true)
+    );
+    assert!(!svc.confirms_quit());
+    assert_eq!(
+        value_of(&service(&files), "confirm.hidden"),
+        "app.quit,mount-remove",
+        "survives a reload"
+    );
+    let again = hide_confirm_and_notify(&svc, &heard, QUIT_CONFIRM_ID).unwrap();
+    assert!(!again.changed);
+    assert_eq!(
+        heard.changes(),
+        vec![SettingsSnapshot {
+            rev: 1,
+            items: vec![SettingItem {
+                key: "confirm.hidden".to_string(),
+                value: "app.quit,mount-remove".to_string(),
+                is_default: false,
+            }],
+        }],
+        "one notification, for the write that changed the set"
+    );
+    assert!(matches!(
+        hide_confirm_and_notify(&svc, &heard, "no-such-confirmation"),
+        Err(SettingsError::UnknownIds { .. })
+    ));
+    for not_one in ["", " ", "detach-default,mount-remove"] {
+        assert!(
+            matches!(
+                hide_confirm_and_notify(&svc, &heard, not_one),
+                Err(SettingsError::InvalidArgument(_))
+            ),
+            "{not_one:?}"
+        );
+    }
+    let tray_then_window = service(&MemFiles::default());
+    hide_confirm_and_notify(&tray_then_window, &heard, QUIT_CONFIRM_ID).unwrap();
+    hide_confirm_and_notify(&tray_then_window, &heard, " Mount-Remove ").unwrap();
+    assert_eq!(
+        value_of(&tray_then_window, "confirm.hidden"),
+        "app.quit,mount-remove",
+        "a window's add after the tray's keeps both, in the table spelling"
+    );
+    assert_eq!(value_of(&svc, "confirm.hidden"), "app.quit,mount-remove");
+}
+
+// T-234: the reset button's and the LLM's `reset confirm.hidden` brings the Quit confirmation back with every other one.
+#[test]
+fn resetting_the_hidden_set_brings_the_quit_confirmation_back() {
+    let svc = service(&MemFiles::default());
+    svc.set("confirm.hidden", "app.quit,mount-remove").unwrap();
+    assert!(!svc.confirms_quit());
+    svc.reset("confirm.hidden").unwrap();
+    assert!(svc.confirms_quit());
+    assert_eq!(value_of(&svc, "confirm.hidden"), "");
+}
+
 #[test]
 fn the_ui_language_hook_fires_on_a_changing_set_and_reset_of_that_key_only() {
     let files = MemFiles::default();
@@ -617,6 +785,86 @@ fn a_prefix_reset_that_covers_the_ui_language_fires_its_hook() {
     reset_and_notify(&svc, &heard, "ui.").unwrap();
     assert_eq!(heard.order(), vec!["changed", "changed", "language"]);
     assert_eq!(value_of(&svc, "ui.language"), "en");
+}
+
+// ADR-0444 decision 6: the tray check follows every writer of the key.
+#[test]
+fn the_start_on_launch_hook_fires_on_a_changing_set_toggle_and_reset_of_that_key_only() {
+    let svc = service(&MemFiles::default());
+    let heard = Heard::default();
+
+    set_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH, "false").unwrap();
+    assert_eq!(heard.order(), vec!["changed", "start_on_launch"]);
+    set_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH, "false").unwrap();
+    set_and_notify(&svc, &heard, "ui.language", "ko").unwrap();
+    assert_eq!(
+        heard.order(),
+        vec!["changed", "start_on_launch", "changed", "language"],
+        "no change, or another key — no start-on-launch hook"
+    );
+
+    toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!(
+        heard.order()[4..],
+        ["changed", "start_on_launch", "changed", "start_on_launch"]
+    );
+    // Two toggles from "false" end on "false" — the reset changes it back.
+    reset_and_notify(&svc, &heard, "daemon.").unwrap();
+    assert_eq!(heard.order()[8..], ["changed", "start_on_launch"]);
+    reset_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!(heard.order().len(), 10, "already the default — no hook");
+}
+
+// ADR-0444 decision 6: a toggle writes the inverse of the effective value it read — two toggles end where they started, and the
+//   answer and the notification carry the value written.
+#[test]
+fn a_toggle_writes_the_inverse_of_the_effective_value() {
+    let files = MemFiles::default();
+    let svc = service(&files);
+    let heard = Heard::default();
+
+    let off = toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!(
+        (off.value.as_str(), off.changed, off.rev),
+        ("false", true, 1)
+    );
+    assert!(!svc.starts_daemon_on_launch());
+    let on = toggle_and_notify(&svc, &heard, DAEMON_START_ON_LAUNCH).unwrap();
+    assert_eq!((on.value.as_str(), on.changed, on.rev), ("true", true, 2));
+    assert!(svc.starts_daemon_on_launch());
+    let values: Vec<String> = heard
+        .changes()
+        .into_iter()
+        .map(|change| change.items[0].value.clone())
+        .collect();
+    assert_eq!(values, ["false", "true"]);
+    assert_eq!(
+        SettingsService::load(Box::new(files.clone())).effective(DAEMON_START_ON_LAUNCH),
+        Some("true".to_string()),
+        "the default again — written back to the file as no key"
+    );
+}
+
+#[test]
+fn only_a_true_false_key_toggles_and_a_closed_service_writes_nothing() {
+    let svc = service(&MemFiles::default());
+    let heard = Heard::default();
+    assert!(matches!(
+        toggle_and_notify(&svc, &heard, "theme.default"),
+        Err(SettingsError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        toggle_and_notify(&svc, &heard, "daemon."),
+        Err(SettingsError::NotFound(_))
+    ));
+    let closed = SettingsService::load(Box::new(MemFiles::default()));
+    assert!(matches!(
+        toggle_and_notify(&closed, &heard, DAEMON_START_ON_LAUNCH),
+        Err(SettingsError::Internal(_))
+    ));
+    assert!(heard.order().is_empty());
+    assert_eq!(value_of(&svc, "theme.default"), "dark");
 }
 
 // ── real disk ──
@@ -1165,6 +1413,8 @@ impl SettingsEvents for ReadingEvents {
         );
         self.language.lock().unwrap().push(held);
     }
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 #[test]
@@ -1239,6 +1489,8 @@ impl SettingsEvents for HoldingEvents {
     fn theme_default_changed(&self) {}
 
     fn ui_language_changed(&self) {}
+
+    fn daemon_start_on_launch_changed(&self) {}
 }
 
 /// Does not catch the regression every time: with the order lock missing, B's notification may go out before A is released or after (scheduler's call); with the fixed code it is always green.
@@ -1272,6 +1524,35 @@ fn notifications_leave_in_rev_order_across_writers() {
     assert_eq!(first.join().unwrap().rev, 1);
     assert_eq!(second.join().unwrap().rev, 2);
     assert_eq!(*events.heard.lock().unwrap(), vec![1, 2]);
+}
+
+// ADR-0444 decision 6: a toggle that starts while a `set` of the same key is in its disk write reads the value that set leaves.
+// Does not catch the regression every time: a toggle reading outside `io` might still read after the set committed (scheduler's
+//   call); with the fixed code it is always green.
+#[test]
+fn a_toggle_racing_a_set_reads_the_value_the_set_left() {
+    let (entered, release, svc) = gated_service();
+    let set = {
+        let svc = Arc::clone(&svc);
+        std::thread::spawn(move || svc.set(DAEMON_START_ON_LAUNCH, "false").unwrap())
+    };
+    entered.recv().unwrap();
+    let toggle = {
+        let svc = Arc::clone(&svc);
+        std::thread::spawn(move || {
+            toggle_and_notify(&svc, &Heard::default(), DAEMON_START_ON_LAUNCH).unwrap()
+        })
+    };
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+
+    assert_eq!(set.join().unwrap().value, "false");
+    let toggled = toggle.join().unwrap();
+    assert_eq!(
+        toggled.value, "true",
+        "the inverse of the set's \"false\", not of the default"
+    );
+    assert!(svc.starts_daemon_on_launch());
 }
 
 // ── load log — goes out after the logger is up (enable_writes) ──

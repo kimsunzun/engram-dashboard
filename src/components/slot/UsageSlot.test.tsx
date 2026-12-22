@@ -31,7 +31,7 @@ import usageLinksSource from '../../../src-tauri/capabilities/usage-links.json?r
 import '../../commands/usageCommands' // side-effect: usageSlot.* registration
 import { useUsageStore } from '../../store/usageStore'
 import UsageSlot, { USAGE_PAGE_URL } from './UsageSlot'
-import { ANCHOR_GAP } from './SlotContextMenu'
+import { ANCHOR_GAP } from '../ui/floatingPlacement'
 import { formatAge, formatClock, formatResetAt, STALE_AFTER_SECS, statusLine, statusSentence } from './usageFormat'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.

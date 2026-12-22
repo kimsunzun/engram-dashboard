@@ -1,0 +1,379 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const daemon = vi.hoisted(() => ({
+  busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
+  libraryChanged: new Set<() => void>(),
+}))
+vi.mock('../../api/clientFactory', () => ({
+  agentClient: {
+    busCommand: (name: string, args: unknown) => daemon.busCommand(name, args),
+    onLibraryChanged: (cb: () => void) => {
+      daemon.libraryChanged.add(cb)
+      return () => daemon.libraryChanged.delete(cb)
+    },
+  },
+}))
+
+import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
+import type { LibraryListOk } from '../../api/busTypes'
+import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
+import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
+import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
+
+// The virtual window draws the rows that fit the scroll box's height; jsdom lays nothing out.
+const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
+})
+afterAll(() => {
+  if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight)
+})
+
+const preset = (path: string, description = ''): SearchRow => ({
+  path,
+  kind: 'Preset',
+  name: path.split('/').pop()!,
+  references: 0,
+  description,
+})
+
+let value: { preset?: string | null; set: boolean } | Error | Promise<unknown> = { set: false }
+let setAnswer: (args: { preset: string | null }) => unknown = args => ({ preset: args.preset, set: true })
+let rows: SearchRow[] = []
+const calls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name).map(([, args]) => args)
+
+async function advance(ms = 0) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
+const slotMenu = vi.fn()
+
+async function mount() {
+  // The slot around it, with its own right-click menu.
+  render(
+    <div onContextMenu={slotMenu}>
+      <NewAgentPresetPicker />
+    </div>,
+  )
+  await advance()
+}
+
+const button = () => screen.getByTestId('new-agent-preset-button')
+const option = (name: string) => screen.getAllByRole('option').find(o => o.textContent?.startsWith(name))!
+const pinned = (name: string) => within(screen.getByRole('dialog')).getByRole('button', { name })
+
+async function openAndSearch(text: string) {
+  fireEvent.click(button())
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search presets' }), { target: { value: text } })
+  await advance(SEARCH_DELAY_MS)
+  await advance()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  value = { set: false }
+  setAnswer = args => ({ preset: args.preset, set: true })
+  rows = []
+  daemon.libraryChanged.clear()
+  slotMenu.mockClear()
+  daemon.busCommand.mockReset()
+  daemon.busCommand.mockImplementation(async (name, args) => {
+    switch (name) {
+      case 'agent.newAgentPreset':
+        if (value instanceof Error) throw value
+        return value
+      case 'agent.setNewAgentPreset':
+        return setAnswer(args as { preset: string | null })
+      case 'library.list': {
+        const answer: LibraryListOk = { rows: (args as { query: string | null }).query === null ? [] : rows, folders: [], unavailable: [] }
+        return answer
+      }
+      default:
+        throw new Error(`unexpected ${name}`)
+    }
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  clearLibraryQueriesForTest()
+  vi.useRealTimers()
+})
+
+describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
+  it('shows labels, not paths: not set = Default (built-in), set to nothing = None, a user preset = its name', async () => {
+    await mount()
+    expect(button().textContent).toContain('Default (built-in)')
+    cleanup()
+    value = { preset: null, set: true }
+    await mount()
+    expect(button().textContent).toContain('None')
+    cleanup()
+    value = { preset: 'team/starter.yaml', set: true }
+    await mount()
+    expect(button().textContent).toContain('starter')
+    expect(button().textContent).not.toContain('team/')
+  })
+
+  it('the popup: None and Default (built-in) above a separator and a search; every other preset only as a result, the pinned Default left out', async () => {
+    rows = [preset('team/starter.yaml', 'For new agents'), preset('built-in/presets/default.yaml'), preset('built-in/presets/mine.yaml')]
+    await mount()
+    await openAndSearch('a')
+    expect(calls('library.list').slice(-1)[0]).toEqual({ folder: null, query: 'a', kinds: ['Preset'] })
+    const dialog = screen.getByRole('dialog')
+    const group = screen.getByRole('group')
+    expect([...group.querySelectorAll('button')].map(b => b.textContent)).toEqual(['None', 'Default (built-in)'])
+    // The separator comes between the pinned buttons and the search.
+    expect(group.compareDocumentPosition(screen.getByRole('separator')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const options = screen.getAllByRole('option').map(o => o.textContent)
+    expect(options).toHaveLength(2)
+    const starter = options.find(o => o?.includes('starter.yaml'))
+    expect(starter).toContain('For new agents')
+    // ADR-0490: a preset the user made in the built-in mount is an ordinary choice.
+    expect(options.some(o => o?.includes('mine.yaml'))).toBe(true)
+    expect(pinned('Default (built-in)').getAttribute('aria-pressed')).toBe('true')
+    expect(dialog.contains(group)).toBe(true)
+  })
+
+  // The daemon's path identity ignores case on Windows: the default preset renamed only in case keeps its role.
+  it('a case-only rename of the default preset stays the pinned Default: no second entry, labelled and pressed as Default', async () => {
+    rows = [preset('built-in/presets/Default.yaml'), preset('team/starter.yaml')]
+    value = { preset: 'built-in/presets/Default.yaml', set: true }
+    await mount()
+    expect(button().textContent).toContain('Default (built-in)')
+    await openAndSearch('a')
+    const options = screen.getAllByRole('option').map(o => o.textContent)
+    expect(options).toHaveLength(1)
+    expect(options[0]).toContain('starter.yaml')
+    expect(pinned('Default (built-in)').getAttribute('aria-pressed')).toBe('true')
+    expect(pinned('None').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('a click on a result sets agent.setNewAgentPreset to its path and closes; the button shows the name', async () => {
+    rows = [preset('team/starter.yaml')]
+    await mount()
+    await openAndSearch('star')
+    fireEvent.click(option('starter.yaml'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await advance()
+    expect(calls('agent.setNewAgentPreset')).toEqual([{ preset: 'team/starter.yaml' }])
+    expect(button().textContent).toContain('starter')
+  })
+
+  it('None sends null, not an absent field', async () => {
+    await mount()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(calls('agent.setNewAgentPreset')).toEqual([{ preset: null }])
+    expect(button().textContent).toContain('None')
+  })
+
+  it('draws at most 100 results', async () => {
+    rows = Array.from({ length: 150 }, (_, i) => preset(`team/p${i}.yaml`))
+    await mount()
+    await openAndSearch('p')
+    const inner = screen.getByRole('listbox').firstElementChild as HTMLElement
+    expect(inner.style.height).toBe(`${PICKER_RESULT_CAP * SEARCH_ROW_HEIGHT}px`)
+  })
+
+  it('a refused write shows under the button and keeps the value', async () => {
+    setAnswer = () => {
+      throw new BusCommandError({ code: 'NOT_FOUND', message: 'no such preset', args: { code: 'not-found' } })
+    }
+    await mount()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(screen.getByRole('alert').textContent).toBe('Not changed: the preset is no longer there (moved, renamed or deleted)')
+    expect(button().textContent).toContain('Default (built-in)')
+  })
+
+  it('a write that got no answer says the setting may have changed — not "Not changed" — and reads the value again; a failed read keeps it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setAnswer = () => {
+      value = new Error('link down')
+      throw new OutcomeUnknownError('connection lost')
+    }
+    await mount()
+    const chooseNone = async () => {
+      fireEvent.click(button())
+      fireEvent.click(pinned('None'))
+      await advance()
+    }
+    await chooseNone()
+    expect(screen.getAllByRole('alert').map(a => a.textContent)).toEqual(['Engram did not answer in time. The setting may have been changed.'])
+    expect(button().textContent).toContain('Default (built-in)')
+    setAnswer = () => {
+      value = { preset: null, set: true }
+      throw new OutcomeUnknownError('connection lost')
+    }
+    await chooseNone()
+    expect(button().textContent).toContain('None')
+  })
+
+  it.each([
+    ['the old value', { set: false }],
+    ['a failure', new Error('link down')],
+  ])('a refresh during a write does not undo its reply with %s: it reads once the write has settled', async (_name, during) => {
+    await mount()
+    let reply: (answer: unknown) => void = () => {}
+    setAnswer = () => new Promise(resolve => (reply = resolve))
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    value = during as typeof value
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(1)
+    value = { preset: null, set: true }
+    reply({ preset: null, set: true })
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    expect(button().textContent).toContain('None')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    ['accepted', () => ({ preset: null, set: true }), 'None', []],
+    [
+      'left without an answer',
+      () => {
+        throw new OutcomeUnknownError('connection lost')
+      },
+      'Default (built-in)',
+      ['Engram did not answer in time. The setting may have been changed.'],
+    ],
+  ])('a refresh queued behind a write that is %s keeps the value shown when its read fails', async (_name, outcome, shown, alerts) => {
+    await mount()
+    let settle: () => void = () => {}
+    setAnswer = () => new Promise<void>(resolve => (settle = resolve)).then(outcome)
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    value = new Error('link down') as typeof value
+    settle()
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    expect(button().textContent).toContain(shown)
+    expect(screen.queryAllByRole('alert').map(a => a.textContent)).toEqual(alerts)
+  })
+
+  it.each([
+    ['the old value', (settle: { resolve: (a: unknown) => void }) => settle.resolve({ set: false })],
+    ['a failure', (settle: { reject: (e: Error) => void }) => settle.reject(new Error('link down'))],
+  ])('a read sent before a write and answered after its reply with %s is dropped', async (_name, answerRead) => {
+    await mount()
+    let settle!: { resolve: (a: unknown) => void; reject: (e: Error) => void }
+    value = new Promise((resolve, reject) => (settle = { resolve, reject }))
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(button().textContent).toContain('None')
+    answerRead(settle)
+    await advance()
+    expect(button().textContent).toContain('None')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a read that comes back after a newer choice was answered is dropped', async () => {
+    await mount()
+    setAnswer = () => {
+      throw new OutcomeUnknownError('connection lost')
+    }
+    let late: (answer: unknown) => void = () => {}
+    value = new Promise(resolve => (late = resolve))
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    setAnswer = () => ({ preset: 'team/starter.yaml', set: true })
+    fireEvent.click(button())
+    fireEvent.click(pinned('Default (built-in)'))
+    await advance()
+    expect(button().textContent).toContain('starter')
+    late({ preset: null, set: true })
+    await advance()
+    expect(button().textContent).toContain('starter')
+  })
+
+  it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {
+    await mount()
+    value = { preset: 'team/moved.yaml', set: true }
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    expect(button().textContent).toContain('moved')
+  })
+
+  it('a failed read says why', async () => {
+    value = new Error('link down')
+    await mount()
+    expect(screen.getByRole('alert').textContent).toBe('The setting could not be read: link down')
+  })
+
+  it('None and Default (built-in) are buttons with tab stops; Enter on one chooses it and the focus goes back to the button', async () => {
+    await mount()
+    fireEvent.click(button())
+    const none = pinned('None')
+    expect(none.tagName).toBe('BUTTON')
+    expect(none.tabIndex).toBe(0)
+    none.focus()
+    // A button runs its click on Enter; jsdom does not, so the click stands for it.
+    fireEvent.click(none)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(button())
+  })
+
+  it('Esc in the search or on a pinned button closes it and puts the focus back on the button', async () => {
+    await mount()
+    fireEvent.click(button())
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(button())
+    fireEvent.click(button())
+    pinned('None').focus()
+    fireEvent.keyDown(pinned('None'), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(button())
+  })
+
+  it('a press outside on nothing focusable puts the focus back on the button, not <body>', async () => {
+    await mount()
+    fireEvent.click(button())
+    screen.getByRole('searchbox').blur()
+    fireEvent.mouseDown(document.body)
+    await advance()
+    expect(document.activeElement).toBe(button())
+  })
+
+  it('a right-click inside the popup does not open the slot menu', async () => {
+    await mount()
+    fireEvent.click(button())
+    fireEvent.contextMenu(screen.getByRole('searchbox'))
+    expect(slotMenu).not.toHaveBeenCalled()
+  })
+
+  it('closes on a press outside it; the button toggles it', async () => {
+    await mount()
+    fireEvent.click(button())
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(button())
+    fireEvent.mouseDown(button())
+    fireEvent.click(button())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})

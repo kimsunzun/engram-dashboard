@@ -9,9 +9,8 @@
   "replace": {
     // The tool cannot find the license file names (LICENSE_MIT · LICENSE_APACHE-2.0). Of the dual license, MIT is picked — the same priority as the Rust side.
     "@tauri-apps/api@2.11.0": "../../node_modules/@tauri-apps/api/LICENSE_MIT",
-    // These two carry only an SPDX metadata document (LICENSE.spdx) instead of a license file, and the tool picks that as the text. The LICENSE_MIT that the Rust
-    //   crates of the same version (tauri-plugin-dialog · tauri-plugin-opener) carry is identical, letter for letter, to the one of @tauri-apps/api above (measured 2026-10-15).
-    "@tauri-apps/plugin-dialog@2.7.1": "../../node_modules/@tauri-apps/api/LICENSE_MIT",
+    // This one carries only an SPDX metadata document (LICENSE.spdx) instead of a license file, and the tool picks that as the text. The LICENSE_MIT that the Rust
+    //   crate of the same version (tauri-plugin-opener) carries is identical, letter for letter, to the one of @tauri-apps/api above (measured 2026-10-15).
     "@tauri-apps/plugin-opener@2.5.4": "../../node_modules/@tauri-apps/api/LICENSE_MIT",
     // The platform binary packages have no license file — the one of the main package installed alongside at the same version (esbuild · rollup) is used.
     "@esbuild/win32-x64@0.25.12": "../../node_modules/esbuild/LICENSE.md",

@@ -3,7 +3,13 @@ import type { AgentRefRow } from "./AgentRefRow";
 import type { GitTreeRow } from "./GitTreeRow";
 import type { MoveItemRow } from "./MoveItemRow";
 import type { MovePairRow } from "./MovePairRow";
+import type { NewAgentPresetRow } from "./NewAgentPresetRow";
 import type { PathReasonRow } from "./PathReasonRow";
 import type { RelinkStopRow } from "./RelinkStopRow";
 
-export type LibraryMoveOk = { items: Array<MoveItemRow>, mapping: Array<MovePairRow>, detached: Array<string>, written: Array<string>, skipped: Array<PathReasonRow>, trees: Array<GitTreeRow>, agents: Array<AgentRefRow>, stopped?: RelinkStopRow | null, };
+export type LibraryMoveOk = { items: Array<MoveItemRow>, mapping: Array<MovePairRow>, detached: Array<string>, written: Array<string>, skipped: Array<PathReasonRow>, trees: Array<GitTreeRow>, agents: Array<AgentRefRow>, stopped?: RelinkStopRow | null, 
+/**
+ * "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
+ * preset, or reset to the default by a detach); `null` = unchanged.
+ */
+new_agent_preset?: NewAgentPresetRow | null, };

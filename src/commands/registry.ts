@@ -2,6 +2,8 @@
 // Consumers (human clicks · global keydown · window.__engramCmd) all go through the single run(id, args, context?) (§5).
 // ★Stay DOM-free★: a pure Map, unit-tested headless (vitest); DOM/Tauri dependence lives in adapters (*Commands.ts) and the keybinding listener.
 
+import { confirmLeave } from '../slots/settings/leaveCheck'
+
 /** Each handler destructures only the keys it needs (no variadic arguments, ADR-0055). */
 export type CommandArgs = Record<string, unknown>
 
@@ -13,6 +15,11 @@ export type CommandArgs = Record<string, unknown>
  */
 export interface RunContext {
   requestId?: string
+  /**
+   * Set by [`runAsHuman`] alone ([`run`] drops it from its caller's context) — the call is a person's click or key. A handler whose shell action reads who started it passes
+   * it on (`window.close` → the hide's `origin`, ADR-0456: only a person's hide may show the first-hide notice).
+   */
+  human?: true
 }
 
 /**
@@ -56,6 +63,22 @@ export interface CommandHelp {
   args?: Record<string, CommandArgSchema>
   /** Argument names that must be present. */
   required?: string[]
+  /**
+   * Argument names that take an agent — the webview's `#[agent_ref]` (ADR-0308): on the bus the daemon turns a name there into the
+   * agent id before the call reaches `run`, answering `NOT_FOUND` / `CONFLICT` itself. An in-window call (`__engramCmd`) skips the
+   * daemon, so the handler still gets whatever was passed and must check it is an id. Only declared `args` count (shell
+   * `ViewCommandHelp::agent_args` in `src-tauri/src/view_commands.rs`).
+   */
+  // ADR-0503 d6
+  agentArgs?: string[]
+}
+
+/** What a person's call of a command removes from the page ([`Command.leaves`]). */
+export interface LeaveTarget {
+  /** The slots whose panels the call removes. */
+  slots: string[]
+  /** The call's arguments with every target the command would resolve when it runs made explicit. */
+  args: CommandArgs
 }
 
 export interface Command {
@@ -77,14 +100,20 @@ export interface Command {
    *
    * ★Check before writing — this field is an exception to §5, and an exception needs a reason★: 「a UI the LLM cannot get past is in the way」 is **not** a reason (a defect to fix). A legitimate reason is 「a **policy decision** that a human must be there, whose canonical source lives elsewhere」.
    *
-   * ★Today **no command** uses this field★ — its only users, the two codex creation doors, lifted the gate, and ADR-0448 removed the per-harness LLM creation policy (the head comment of `agentCommands`).
-   * ★Even so do not remove this field★: it is the means to close on the day a policy decision recurs. The gate's behavior is still measured by `registry.test.ts` with a synthetic command.
+   * ★Today's users = the PC link UI's trust actions (`peers.*` in `peerCommands.ts`)★ — canonical source = ADR-0394 (humans approve trust changes): those commands call the daemon's `peer.*` on the shell's own connection, which the daemon types as the human, so a relayed run would turn an agent's call into a human one. (The two codex creation doors once used it and lifted the gate, and ADR-0448 removed the per-harness LLM creation policy — the head comment of `agentCommands`.)
+   * The gate's behavior is measured by `registry.test.ts` with a synthetic command and by `peerCommands.test.ts`.
    *
    * ★On a different axis from `help`★ — no `help` = **not advertised** on the daemon registry, and that does not block execution (the bus bridge's `settle` calls `run` as long as there is a name). Removing the advertisement is not closing it.
    */
   humanOnly?: string
   /** Exposure/executability condition (a later when-context is outside the skeleton, ADR-0055). */
   when?: () => boolean
+  /**
+   * ADR-0512: the slots a person's call would remove from the page — [`runAsHuman`] asks the in-page leave seam (`confirmLeave`) about
+   * them first and then runs the command with the `args` resolved here, so the prompt cannot change the target. `null` = this call
+   * removes none. Only [`runAsHuman`] reads it; [`run`] (agents, the bus) never asks.
+   */
+  leaves?: (args?: CommandArgs) => LeaveTarget | null | Promise<LeaveTarget | null>
   /** Route to an existing store action/invoke. The return is passed through as is — some are Promises (e.g. layout createTab → Promise<id>), so cdp/call sites must be able to await. */
   run: (args?: CommandArgs, context?: RunContext) => unknown
 }
@@ -120,20 +149,36 @@ export function run(id: string, args?: CommandArgs, context?: RunContext): unkno
       `[commands] '${id}' is not run through this surface (LLM · bus) — ${cmd.humanOnly}`,
     )
   }
-  return context === undefined ? cmd.run(args) : cmd.run(args, context)
+  if (context === undefined) return cmd.run(args)
+  // ADR-0456: the human mark belongs to `runAsHuman` alone — a caller of this surface (`__engramCmd.run` passes its third argument
+  //   here) cannot claim it.
+  const passed: RunContext = { ...context }
+  delete passed.human
+  return cmd.run(args, passed)
 }
 
 /**
- * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget` is the only caller, and that file is the copy template); not passing the `humanOnly` gate is why it exists.
+ * ★The entry point of the human path★ — only clicks · keybindings call it (`dispatch.fireAndForget`, the copy template, the PC link buttons of the PC connection tab, its dialogs and main's approval popup, which await the answer to show it — `useHumanAct` in `slots/settings/pcLink/peerUi.tsx` — and the screen's link helpers `showInReferenceGraph` in `commands/referenceGraphCommands.ts` and `showAgentLink` in `commands/agentLinks.ts`); not passing the `humanOnly` gate is why it exists.
  * ★Do not expose this to `__engramCmd` (`store/eventBus.ts`) or the bus bridge (`commands/viewCommandBridge.ts`)★ — exposing it gives the gate of [`run`] a bypass. ★No gate measures that prohibition (call-site discipline)★ — `commands/registry.test.ts` only shows the two entry points behave differently.
+ * ★A command that declares [`Command.leaves`] waits for the in-page leave seam★ (ADR-0512) and so returns a Promise — of its result, or
+ * `undefined` when the person cancels (a resolve, not a rejection: `fireAndForget` logs nothing). For every other command it returns
+ * the handler's own result unchanged, at once — a Promise only when the handler itself returns one.
  */
 export function runAsHuman(id: string, args?: CommandArgs): unknown {
-  return resolve(id).run(args)
+  const cmd = resolve(id)
+  const leaves = cmd.leaves
+  if (leaves === undefined) return cmd.run(args, { human: true })
+  return (async () => {
+    // The targets are resolved once, before the prompt, and the command runs with them after it.
+    const target = await leaves(args)
+    if (target !== null && !(await confirmLeave(target.slots))) return undefined
+    return cmd.run(target === null ? args : target.args, { human: true })
+  })()
 }
 
 /**
  * ★Give `help` as a value copy — a shallow copy is not enough★: the snapshot contract of the two functions below broke at that field once `help` became an object (`list().find(...)!.help.summary = 'x'` directly changed a registered command, bypassing the Map entry).
- * Split down through the two nested levels (each field of `args`, the `enum` array) so no alias remains.
+ * Split down through the nested levels (each field of `args`, the `enum` array, `required`, `agentArgs`) so no alias remains.
  */
 function copyHelp(help: CommandHelp | undefined): CommandHelp | undefined {
   if (!help) return undefined
@@ -149,6 +194,7 @@ function copyHelp(help: CommandHelp | undefined): CommandHelp | undefined {
     ...help,
     ...(args ? { args } : {}),
     ...(help.required ? { required: [...help.required] } : {}),
+    ...(help.agentArgs ? { agentArgs: [...help.agentArgs] } : {}),
   }
 }
 

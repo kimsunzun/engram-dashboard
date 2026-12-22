@@ -1,0 +1,744 @@
+// ApprovalPopup (ADR-0468) — main's in-app approval popup over the real peer store, the real `peers.*` commands and the real modal
+// stack; only the daemon call, the shortcut pause and the window API are fakes. Measures: one question at a time (only the `popup` row)
+// with "{n} more waiting", the modal's 1 s guard on every button and Esc after each attention event (the focus on the box, no layout-move
+// hold), ✕ / Esc = deny, Tab from the plain no, a backdrop press answers nothing, the buttons per kind (Start fresh behind its confirm),
+// topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise, and the answers on the waiting piece — each
+// reply settling only its own answer, no answer never kept as a refusal, `NOT_FOUND` said as "no longer waiting" (T-206).
+
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { useRef } from 'react'
+import { createPortal } from 'react-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
+
+const client = vi.hoisted(() => ({
+  peerCommand: vi.fn(async (_name: string, _args: Record<string, unknown>) => ({}) as unknown),
+}))
+vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
+
+const keys = vi.hoisted(() => ({ paused: [] as boolean[] }))
+vi.mock('../../../commands/keybindings', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../commands/keybindings')>()),
+  pauseKeybindings: () => {
+    keys.paused.push(true)
+    return () => keys.paused.push(false)
+  },
+}))
+
+// Every way a page could raise, show, restore or focus its OS window — none may be called.
+const win = vi.hoisted(() => ({
+  label: 'main',
+  show: vi.fn(),
+  setFocus: vi.fn(),
+  unminimize: vi.fn(),
+  maximize: vi.fn(),
+  requestUserAttention: vi.fn(),
+  setAlwaysOnTop: vi.fn(),
+}))
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => win }))
+const invoke = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('@tauri-apps/api/core', () => ({ invoke }))
+
+vi.mock('./PcDialogs', () => ({ PcDialogHost: () => null }))
+
+import '../../../commands/peerCommands' // side-effect: peers.* registration
+import { useModalLayer } from '../../../components/ui/modalStack'
+import { setLanguage, t } from '../../../i18n'
+import { en } from '../../../i18n/en'
+import { usePeerStore } from '../../../store/peerStore'
+import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import ApprovalPopup from './ApprovalPopup'
+import PcConnectionTab from './PcConnectionTab'
+import { HOLD_MS } from './peerUi'
+
+const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
+
+function request(kind: string, over: Partial<PeerStateRequest> = {}): PeerStateRequest {
+  return {
+    request: 'r1',
+    kind,
+    summary: 'summary',
+    agent_id: '6f1c2a90-0000-4000-8000-000000000001',
+    agent_name: '"builder"',
+    origin: null,
+    asked_at_ms: 0,
+    expires_in_s: 100,
+    title: 'Engram — approval needed',
+    heading: 'Allow agent “builder” to add PC “office”?',
+    lines: ['Approving adds it.'],
+    popup: false,
+    ...over,
+  }
+}
+
+const system = (kind: string, over: Partial<PeerStateRequest> = {}) =>
+  request(kind, { agent_id: null, agent_name: null, heading: `question ${kind}`, ...over })
+
+function state(requests: PeerStateRequest[]): PeerState {
+  return {
+    state: 'ready',
+    reason: null,
+    id: 'a'.repeat(64),
+    addresses: [],
+    network: {
+      enabled: true,
+      lan: true,
+      relay_on: false,
+      relay: 'default',
+      direct: false,
+      port: null,
+      listen_port: 47120,
+      lookup_on: false,
+      address_lookup: 'default',
+      lan_name: null,
+    },
+    name: 'DESKTOP-1',
+    endpoint: 'up',
+    endpoint_error: null,
+    pcs: [],
+    knocks: [],
+    nearby: [],
+    requests,
+    actions: [],
+  }
+}
+
+/** A pushed state, as the store receives it — the reads after an answer get it too. */
+function push(requests: PeerStateRequest[]) {
+  const s = state(requests)
+  client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? s : {}))
+  act(() => usePeerStore.getState().receive(s))
+}
+
+async function pastHold() {
+  await act(async () => {
+    vi.advanceTimersByTime(HOLD_MS)
+  })
+}
+
+async function click(el: HTMLElement) {
+  fireEvent.click(el)
+  await act(async () => {})
+}
+
+const popup = () => screen.queryByTestId('approval-popup-overlay')
+const box = () => within(screen.getByTestId('approval-popup-overlay')).getByRole('alertdialog')
+const inPopup = () => within(box())
+const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
+/** The answer buttons of the shown question, in order (the ✕ is not one). */
+const answers = () =>
+  Array.from(box().querySelectorAll<HTMLButtonElement>('[data-request] button')).map(b => b.textContent)
+const answerCalls = () => client.peerCommand.mock.calls.filter(([name]) => name !== 'peer.list')
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  client.peerCommand.mockReset()
+  client.peerCommand.mockImplementation(async () => ({}))
+  keys.paused.length = 0
+  usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+describe('what it shows', () => {
+  it('nothing while no row carries popup — no overlay, no pause', () => {
+    render(<ApprovalPopup />)
+    push([request('add'), system('acceptList', { request: 's1' })])
+    expect(popup()).toBeNull()
+    expect(screen.queryByTestId('approval-popup-overlay')).toBeNull()
+    expect(keys.paused).toEqual([])
+  })
+
+  it('one question at a time — only the popup row — with "{n} more waiting" for the rest', () => {
+    render(<ApprovalPopup />)
+    push([
+      request('add', { request: 'r1', heading: 'first' }),
+      request('rename', { request: 'r2', heading: 'second', popup: true }),
+      system('acceptList', { request: 's1' }),
+    ])
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+    expect(inPopup().getByText('second')).toBeTruthy()
+    expect(inPopup().queryByText('first')).toBeNull()
+    expect(screen.getByRole('alertdialog', { name: 'Engram — approval needed' })).toBeTruthy()
+    expect(screen.getByTestId('approval-popup-more').textContent).toBe(t('pcLink.moreWaiting', { count: '2' }))
+
+    push([request('rename', { request: 'r2', heading: 'second', popup: true })])
+    expect(screen.queryByTestId('approval-popup-more')).toBeNull()
+  })
+
+  it('goes when the daemon moves the flag off, and shows the next flagged question in its place', () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true, heading: 'first' })])
+    push([request('add', { request: 'r2', popup: true, heading: 'next' })])
+    expect(inPopup().getByText('next')).toBeTruthy()
+    push([request('add', { request: 'r2', heading: 'next' })])
+    expect(popup()).toBeNull()
+  })
+})
+
+describe('answers', () => {
+  it('Allow, the third answer, the plain no and ✕ all wait out the 1 s hold when the question appears; the focus stays on the box', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    const allow = inPopup().getByTestId('peers-approve')
+    const deny = inPopup().getByTestId('peers-deny')
+    const stop = inPopup().getByTestId('peers-deny-stop')
+    const close = screen.getByTestId('approval-popup-close')
+    expect(document.activeElement).toBe(box())
+    expect([isOff(allow), isOff(deny), isOff(stop), isOff(close)]).toEqual([true, true, true, true])
+    for (const b of [allow, deny, stop, close]) await click(b)
+    expect(answerCalls()).toEqual([])
+
+    await pastHold()
+    expect([isOff(allow), isOff(deny), isOff(stop), isOff(close)]).toEqual([false, false, false, false])
+    expect(document.activeElement).toBe(box())
+    await click(stop)
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1', stop_asking: true }]])
+  })
+
+  it('a new question is held again — the hold starts when it appears', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    push([request('add', { request: 'r2', popup: true })])
+    const allow = inPopup().getByTestId('peers-approve')
+    expect(isOff(allow)).toBe(true)
+    expect(document.activeElement).toBe(box())
+    await pastHold()
+    await click(allow)
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r2' }]])
+  })
+
+  it('✕ denies — once its hold is over (a click aimed at main can land on it)', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await click(screen.getByTestId('approval-popup-close'))
+    expect(answerCalls()).toEqual([])
+    await pastHold()
+    await click(screen.getByTestId('approval-popup-close'))
+    expect(screen.getByTestId('approval-popup-close').getAttribute('aria-label')).toBe(t('pcLink.popupClose'))
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
+  })
+
+  it('Esc does nothing for 1 s after the question appears and denies after it; the focus stays on the box', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    await act(async () => {
+      vi.advanceTimersByTime(999)
+    })
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([])
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(document.activeElement).toBe(box())
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
+  })
+
+  it('a click at exactly 1000 ms acts, even before the render that lifts the look', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    const allow = inPopup().getByTestId('peers-approve')
+    act(() => {
+      vi.advanceTimersByTime(1000)
+      // The release render has not run yet: Allow still looks held.
+      expect(isOff(allow)).toBe(true)
+      fireEvent.click(allow)
+    })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
+  })
+
+  it('the first Tab from the box lands on the plain no, a Shift+Tab on the button before it; the modal wraps at the ends', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    const deny = inPopup().getByTestId('peers-deny')
+    const stop = inPopup().getByTestId('peers-deny-stop')
+    const close = screen.getByTestId('approval-popup-close')
+    const allow = inPopup().getByTestId('peers-approve')
+    expect(fireEvent.keyDown(box(), { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(deny)
+    box().focus()
+    fireEvent.keyDown(box(), { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(allow)
+    // From a button the modal's trap goes by page order: ✕ first, the third answer last.
+    stop.focus()
+    fireEvent.keyDown(stop, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(stop)
+  })
+
+  it('every attention event rearms the guard: the box takes the focus, every button and Esc are held again for 1 s', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    fireEvent.keyDown(box(), { key: 'Tab' })
+    const deny = inPopup().getByTestId('peers-deny')
+    expect(document.activeElement).toBe(deny)
+    for (const event of ['focus', 'visibilitychange'] as const) {
+      act(() => {
+        ;(event === 'focus' ? window : document).dispatchEvent(new Event(event))
+      })
+      expect(document.activeElement).toBe(box())
+      const allow = inPopup().getByTestId('peers-approve')
+      const close = screen.getByTestId('approval-popup-close')
+      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([true, true, true])
+      for (const b of [allow, deny, close]) await click(b)
+      expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+      await act(async () => {})
+      expect(answerCalls()).toEqual([])
+      await pastHold()
+      expect([isOff(allow), isOff(deny), isOff(close)]).toEqual([false, false, false])
+      fireEvent.keyDown(box(), { key: 'Tab' })
+      expect(document.activeElement).toBe(deny)
+    }
+  })
+
+  it('a layout move holds nothing — Allow acts at once', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(false)
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
+  })
+
+  it('the question\'s heading describes the dialog', () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true, heading: 'Allow it?' })])
+    const described = document.getElementById(box().getAttribute('aria-describedby') as string)
+    expect(described?.textContent).toBe('Allow it?')
+  })
+
+  it('a press on the backdrop answers nothing and keeps the focus inside', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const overlay = screen.getByTestId('approval-popup-overlay')
+    expect(fireEvent.mouseDown(overlay, { button: 0 })).toBe(false)
+    fireEvent.click(overlay)
+    await act(async () => {})
+    expect(answerCalls()).toEqual([])
+    expect(popup()).not.toBeNull()
+  })
+
+  it('a question answered here stays up until its reply when a push takes its row first; a success then closes it', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let reply: (value: unknown) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise(resolve => (reply = resolve)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    await click(inPopup().getByTestId('peers-deny'))
+    push([])
+    expect(popup()).not.toBeNull()
+    await act(async () => reply({}))
+    expect(popup()).toBeNull()
+  })
+
+  it('a refusal that comes after a push took the row away still shows — the answers off, ✕ closes it and sends nothing', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let refuse: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    await click(inPopup().getByTestId('peers-deny'))
+    push([])
+    await act(async () => refuse(new Error('INTERNAL: could not save the decision')))
+    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    const close = inPopup().getByTestId('approval-popup-close')
+    expect(close.getAttribute('aria-label')).toBe(t('pcLink.close'))
+    const sentBefore = answerCalls().length
+    await click(close)
+    expect(popup()).toBeNull()
+    expect(answerCalls()).toHaveLength(sentBefore)
+  })
+
+  it('a question pushed again after its answer failed on a dropped connection is a new dialog — held again, focus on the box', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let refuse: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    const deny = inPopup().getByTestId('peers-deny')
+    deny.focus()
+    await click(deny)
+    act(() => usePeerStore.getState().dropRequests())
+    await act(async () => refuse(new Error('connection lost')))
+    push([request('add', { popup: true })])
+    expect(document.activeElement).toBe(box())
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    const sentBefore = answerCalls().length
+    await click(inPopup().getByTestId('peers-deny'))
+    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    await act(async () => {})
+    expect(answerCalls()).toHaveLength(sentBefore)
+  })
+
+  it('a refused answer whose row is listed again without the flag leaves no dialog behind when that row goes later', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    let refuse: (e: Error) => void = () => {}
+    client.peerCommand.mockImplementation((name: string) =>
+      name === 'peer.deny' ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve(name === 'peer.list' ? state([]) : {}),
+    )
+    await click(inPopup().getByTestId('peers-deny'))
+    push([])
+    await act(async () => refuse(new Error('INTERNAL: could not save the decision')))
+    expect(popup()).not.toBeNull()
+    push([request('add')])
+    expect(popup()).toBeNull()
+    push([])
+    expect(popup()).toBeNull()
+  })
+
+  it('a failed answer says why and keeps the question', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.deny') throw new Error('NOT_FOUND')
+      return {}
+    })
+    await click(inPopup().getByTestId('peers-deny'))
+    expect(inPopup().getByRole('status').textContent).toBe(`${t('pcLink.refusedAnswer')} NOT_FOUND`)
+    expect(popup()).not.toBeNull()
+  })
+})
+
+// ADR-0519: what a refused answer says — from the daemon's code and reason, worded at render.
+describe('a refused answer', () => {
+  async function refusedWith(error: unknown) {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.approve') throw error
+      return name === 'peer.list' ? usePeerStore.getState().state : {}
+    })
+    await click(inPopup().getByTestId('peers-approve'))
+    return inPopup().getByRole('status')
+  }
+  const appliedFailed = (code: string) =>
+    new BusCommandError({ code, message: 'the request was approved and is used up, but applying it failed: x', args: { reason: 'applied_failed' } })
+
+  it.each(['NOT_FOUND', 'INTERNAL', 'CONFLICT'])(
+    'an approval used up whose apply failed (%s) says it was recorded and not applied — no other line, no action',
+    async code => {
+      const status = await refusedWith(appliedFailed(code))
+      expect(status.textContent).toBe(`${t('pcLink.refusedAppliedFailed')} the request was approved and is used up, but applying it failed: x`)
+    },
+  )
+
+  it.each([
+    ['asked', 'pcLink.reaskedAsked'],
+    ['pending', 'pcLink.reaskedPending'],
+    ['not_asked', 'pcLink.reaskedNotAsked'],
+  ] as const)('a re-asked request (%s) says nothing was changed and why', async (reask, key) => {
+    const status = await refusedWith(new BusCommandError({ code: 'CONFLICT', message: 'asked again', args: { reason: 'reasked', reask, request: 'r9' } }))
+    expect(status.textContent).toBe(`${t(key)} asked again`)
+  })
+
+  it('a language switch re-words the kept refusal; the cause stays as the daemon wrote it', async () => {
+    const status = await refusedWith(new BusCommandError({ code: 'INTERNAL', message: 'could not save the decision' }))
+    expect(status.textContent).toBe(`${t('pcLink.refusedAnswer')} ${t('pcLink.refusalTryAgain')} could not save the decision`)
+    try {
+      act(() => {
+        setLanguage('ko')
+      })
+      expect(inPopup().getByRole('status').textContent).toBe(`${t('pcLink.refusedAnswer')} ${t('pcLink.refusalTryAgain')} could not save the decision`)
+      expect(t('pcLink.refusedAnswer')).not.toBe(en.pcLink.refusedAnswer)
+    } finally {
+      act(() => {
+        setLanguage('en')
+      })
+    }
+  })
+})
+
+describe('waiting for the daemon (T-206 — each answer by its token)', () => {
+  /** Each `name` call waits until the returned function settles the latest one; `peer.list` answers the requests now pushed. */
+  function holdCommand(name: string) {
+    let settle: (r: { ok: unknown } | { error: unknown }) => void = () => {}
+    client.peerCommand.mockImplementation((n: string) =>
+      n === name
+        ? new Promise((resolve, reject) => (settle = r => ('ok' in r ? resolve(r.ok) : reject(r.error))))
+        : Promise.resolve(n === 'peer.list' ? usePeerStore.getState().state : {}),
+    )
+    return (r: { ok: unknown } | { error: unknown }) =>
+      act(async () => {
+        settle(r)
+      })
+  }
+  /** A push that keeps the reads after it answering the same state — and the held command still held. */
+  function pushOnly(requests: PeerStateRequest[]) {
+    act(() => usePeerStore.getState().receive(state(requests)))
+  }
+  const noAnswer = () => new CommandDeadlineError('peer.deny', 10_000)
+  const notFound = () => new BusCommandError({ code: 'NOT_FOUND', message: 'no request r1 is waiting' })
+
+  it('the answers and ✕ are off at once while an answer waits; only the pressed one says Denying… after 1 s', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    for (const id of ['peers-approve', 'peers-deny', 'peers-deny-stop', 'approval-popup-close']) expect(isOff(inPopup().getByTestId(id))).toBe(true)
+    expect(fireEvent.keyDown(box(), { key: 'Escape' })).toBe(false)
+    await click(inPopup().getByTestId('approval-popup-close'))
+    expect(answerCalls()).toHaveLength(1)
+    await act(async () => {
+      vi.advanceTimersByTime(SHOW_AFTER_MS)
+    })
+    expect(inPopup().getByTestId('peers-deny').textContent).toBe(t('pcLink.denying'))
+    expect(inPopup().getByTestId('peers-approve').textContent).toBe(t('peers.approve'))
+    expect(inPopup().getByTestId('peers-deny-stop').textContent).toBe(t('peers.denyAndStop'))
+  })
+
+  it('no answer: the line stays and the answers come back on while the request is listed; its row going then closes the popup', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const reply = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    await reply({ error: noAnswer() })
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    for (const id of ['peers-approve', 'peers-deny', 'peers-deny-stop', 'approval-popup-close']) expect(isOff(inPopup().getByTestId(id))).toBe(false)
+    // Not a refusal: nothing keeps the question up once the daemon no longer lists it.
+    pushOnly([])
+    expect(popup()).toBeNull()
+  })
+
+  it('after no answer ✕ still denies; a repeat to a question already answered says it is no longer waiting, and that stays when the row goes', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const first = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    await first({ error: noAnswer() })
+    const close = inPopup().getByTestId('approval-popup-close')
+    expect(close.getAttribute('aria-label')).toBe(t('pcLink.popupClose'))
+    const repeat = holdCommand('peer.deny')
+    await click(close)
+    expect(answerCalls()).toEqual([
+      ['peer.deny', { request: 'r1' }],
+      ['peer.deny', { request: 'r1' }],
+    ])
+    await repeat({ error: notFound() })
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
+    pushOnly([])
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
+    expect(inPopup().getByTestId('approval-popup-close').getAttribute('aria-label')).toBe(t('pcLink.close'))
+    await click(inPopup().getByTestId('approval-popup-close'))
+    expect(popup()).toBeNull()
+    expect(answerCalls()).toHaveLength(2)
+  })
+
+  it('a refusal that comes before the push removing the row survives that push — ✕ then closes it', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const reply = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    await reply({ error: new Error('INTERNAL: could not save the decision') })
+    // Still listed: the refusal with the answers on again.
+    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(false)
+    pushOnly([])
+    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    await click(inPopup().getByTestId('approval-popup-close'))
+    expect(popup()).toBeNull()
+  })
+
+  it('the reply to an answer from before the dialog started over settles nothing — the newer answer keeps its question up', async () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const old = holdCommand('peer.deny')
+    await click(inPopup().getByTestId('peers-deny'))
+    // The row goes and is pushed again (a dropped connection): a new dialog, answered again.
+    act(() => usePeerStore.getState().dropRequests())
+    pushOnly([request('add', { popup: true })])
+    await pastHold()
+    let resolveNew: (v: unknown) => void = () => {}
+    client.peerCommand.mockImplementation((n: string) =>
+      n === 'peer.approve' ? new Promise(resolve => (resolveNew = resolve)) : Promise.resolve(n === 'peer.list' ? usePeerStore.getState().state : {}),
+    )
+    await click(inPopup().getByTestId('peers-approve'))
+    await old({ ok: {} })
+    pushOnly([])
+    expect(popup()).not.toBeNull()
+    await act(async () => resolveNew({}))
+    expect(popup()).toBeNull()
+  })
+})
+
+describe('buttons per kind (the tab\'s, in their dialog form)', () => {
+  it.each<[string, PeerStateRequest, string[], string]>([
+    ['an agent request', request('add', { popup: true }), [t('peers.approve'), t('peers.deny'), t('peers.denyAndStop')], t('peers.deny')],
+    ['the trusted-list question', system('acceptList', { popup: true }), [t('peers.acceptList'), t('peers.notNow'), t('peers.notThisRun')], t('peers.notNow')],
+    ['the adopt question', system('adopt', { popup: true }), [t('peers.adopt'), t('peers.notThisRun'), t('peers.startFresh')], t('peers.notThisRun')],
+  ])('%s', async (_name, r, labels, plainNo) => {
+    render(<ApprovalPopup />)
+    push([r])
+    expect(answers()).toEqual(labels)
+    // Every answer is held when the question appears; after the hold all are open and the first Tab lands on the plain no.
+    const buttons = Array.from(box().querySelectorAll<HTMLButtonElement>('[data-request] button'))
+    expect(buttons.map(b => isOff(b))).toEqual(labels.map(() => true))
+    await pastHold()
+    expect(buttons.map(b => isOff(b))).toEqual(labels.map(() => false))
+    fireEvent.keyDown(box(), { key: 'Tab' })
+    expect((document.activeElement as HTMLElement).textContent).toBe(plainNo)
+  })
+
+  it('the trusted-list question: "Not this run" (its third answer) waits out the hold too', async () => {
+    render(<ApprovalPopup />)
+    push([system('acceptList', { popup: true })])
+    await click(inPopup().getByText(t('peers.notThisRun')))
+    expect(answerCalls()).toEqual([])
+    await pastHold()
+    await click(inPopup().getByText(t('peers.notThisRun')))
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1', stop_asking: true }]])
+  })
+
+  it('Start fresh is behind its confirm — a second click no sooner than the hold', async () => {
+    render(<ApprovalPopup />)
+    push([system('adopt', { popup: true })])
+    await pastHold()
+    await click(inPopup().getByTestId('peers-start-fresh'))
+    expect(answerCalls()).toEqual([])
+    expect(inPopup().getByTestId('peers-start-fresh').textContent).toBe(t('peers.confirmAgain'))
+    await click(inPopup().getByTestId('peers-start-fresh'))
+    expect(answerCalls()).toEqual([])
+    await pastHold()
+    await click(inPopup().getByTestId('peers-start-fresh'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1', start_fresh: true }]])
+  })
+})
+
+describe('the window', () => {
+  it('is topmost on the modal stack — over the new-ID-key confirm open before it, which gets its turn back after', async () => {
+    client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state([]) : {}))
+    render(
+      <>
+        <PcConnectionTab viewId={null} slotId="s1" />
+        <ApprovalPopup />
+      </>,
+    )
+    await act(async () => {})
+    await click(screen.getByTestId('pc-new-key'))
+    const confirm = screen.getByTestId('pc-new-key-overlay')
+    expect(confirm.hasAttribute('inert')).toBe(false)
+
+    push([request('add', { popup: true })])
+    const overlay = screen.getByTestId('approval-popup-overlay')
+    expect(overlay.parentElement).toBe(document.body)
+    expect(overlay.hasAttribute('inert')).toBe(false)
+    expect(confirm.hasAttribute('inert')).toBe(true)
+
+    push([])
+    expect(screen.queryByTestId('approval-popup-overlay')).toBeNull()
+    expect(confirm.hasAttribute('inert')).toBe(false)
+  })
+
+  it('on top again when a modal above it closes — the box takes the focus and the hold starts over', async () => {
+    function Above() {
+      const ref = useRef<HTMLDivElement>(null)
+      useModalLayer(ref)
+      return createPortal(
+        <div ref={ref} data-above="">
+          <button type="button" data-testid="above-button">
+            Allow
+          </button>
+        </div>,
+        document.body,
+      )
+    }
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    const above = render(<Above />)
+    expect(screen.getByTestId('approval-popup-overlay').hasAttribute('inert')).toBe(true)
+    screen.getByTestId('above-button').focus()
+    await pastHold()
+    above.unmount()
+    expect(screen.getByTestId('approval-popup-overlay').hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(box())
+    expect(isOff(inPopup().getByTestId('peers-approve'))).toBe(true)
+    expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(true)
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([])
+    await pastHold()
+    expect(document.activeElement).toBe(box())
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    await act(async () => {})
+    expect(answerCalls()).toEqual([['peer.deny', { request: 'r1' }]])
+  })
+
+  it('gives the focus back to what had it when the last question goes — not to something gone', async () => {
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    expect(document.activeElement).toBe(box())
+    const opener = vi.fn()
+    input.addEventListener('focus', opener)
+    push([request('add', { request: 'r2', popup: true })])
+    // The swap to the next question gives main no focus in between.
+    expect(opener).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(box())
+    push([])
+    expect(document.activeElement).toBe(input)
+
+    push([request('add', { popup: true })])
+    input.remove()
+    push([])
+    expect(document.activeElement).not.toBe(input)
+  })
+
+  it('pauses the shortcuts while it shows and releases them when it goes', () => {
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    expect(keys.paused).toEqual([true])
+    push([request('add')])
+    expect(keys.paused).toEqual([true, false])
+  })
+
+  it('never raises, shows, restores or focuses the window — showing and answering alike', async () => {
+    const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(answerCalls()).toEqual([['peer.approve', { request: 'r1' }]])
+    for (const fn of [win.show, win.setFocus, win.unminimize, win.maximize, win.requestUserAttention, win.setAlwaysOnTop]) {
+      expect(fn).not.toHaveBeenCalled()
+    }
+    expect(focus).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+    focus.mockRestore()
+  })
+})

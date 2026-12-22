@@ -3,17 +3,23 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
+import { LaunchRefusedError, readLaunchBlocked, readLaunchNotices, readNoticeToken } from '../api/agentClient'
 import type {
   LayoutNode,
   SlotContent,
+  SpawnIntoAnswer,
+  SpawnIntoRefusal,
   WindowCloseResult,
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
+import { closeAsking, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
+import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
 import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
-import { register } from './registry'
-import { readWindowLabelFromHash, useViewStore } from '../store/viewStore'
+import { CommandFailure, register } from './registry'
+import { shownSettingsTab } from '../slots/settings/settingsTabs'
+import { MAIN_WINDOW_LABEL, readWindowLabelFromHash, tabSlotIds, useViewStore } from '../store/viewStore'
 import type { WindowTabsPayload } from '../store/viewStore'
 
 // Empty, blank-only or non-string values do not fold into the fallback — an empty argument is usually an unfilled shell variable and folding would touch another window (same clause as `text` in the bus `layout/commands.rs`). Only undefined · null (as in optionalUuidArg) falls back to this webview window.
@@ -83,11 +89,23 @@ register({
   id: 'tab.close',
   title: () => t('tab.closeCmd'),
   category: 'tab',
+  // ADR-0512: a person's close resolves the tab before the prompt and closes that tab after it, whichever is active by then.
+  leaves: async args => {
+    const view = args?.view
+    if (typeof view === 'string') return { slots: tabSlotIds(view), args: { ...args, view } }
+    const tabs = await listTabsOf('tab.close', resolveWindow('tab.close', args))
+    return { slots: tabSlotIds(tabs.active), args: { ...args, window: tabs.label, view: tabs.active } }
+  },
   // view omitted = the active tab of the given window (window) — not this webview's active one (S4-F1).
-  run: async args => {
+  // ADR-0338 decision 10: a person's close, its view already resolved by `leaves`, then asks about the dirty preset drafts that tab
+  //   shows in this window; other callers close without asking.
+  run: async (args, context) => {
     const window = resolveWindow('tab.close', args)
     const view = args?.view
-    if (typeof view === 'string') return useViewStore.getState().closeTab(window, view)
+    if (typeof view === 'string') {
+      const close = () => useViewStore.getState().closeTab(window, view)
+      return context?.human ? closeAsking(tabCanvas(view), close) : close()
+    }
     const tabs = await listTabsOf('tab.close', window)
     return useViewStore.getState().closeTab(tabs.label, tabs.active)
   },
@@ -145,7 +163,7 @@ register({
 })
 
 // ── Window state commands (TRD S26-window-chrome §6-4) ──
-// Same ids as the shell bus table — ★no `help`★ (the same name on the daemon roster again bounces the whole registration packet — `offeredCommands` in `viewCommandBridge.ts`). All go to the single invoke `window_control`; the answer is trimmed to the bus answer's shape so both surfaces return the same fields.
+// Same ids as the shell bus table — ★no `help`★ (the same name on the daemon roster again bounces the whole registration packet — `offeredCommands` in `viewCommandBridge.ts`). All go to the single invoke `window_control`; each `answer` keeps exactly the fields of that bus answer (`layout/commands.rs` declarations) so both surfaces return the same fields.
 
 // The `outcome` spelling of the bus `window.close` — the invoke answer's `close` is snake_case.
 const CLOSE_OUTCOME: Record<WindowCloseResult, 'Closed' | 'HiddenAll' | 'Kept'> = {
@@ -185,14 +203,27 @@ registerWindowControl('window.raise', () => t('window.raise'), 'raise', o => ({
   pending: o.pending,
 }))
 registerWindowControl('window.hideAll', () => t('window.hideAll'), 'hide_all', () => ({}))
-registerWindowControl('window.showAll', () => t('window.showAll'), 'show_all', o => ({ focused: o.focused }))
+// ADR-0443: `ui` (shown · building) is part of the bus `window.showAll` answer — dropping it here would hide a UI still being built.
+registerWindowControl('window.showAll', () => t('window.showAll'), 'show_all', o => ({ focused: o.focused, ui: o.ui }))
 
 register({
   id: 'window.close',
   title: () => t('window.close'),
   category: 'window',
   // Popout = close · main = hide all windows (shell decides — TRD §5-4). `if_empty` matches the bus (§5-5); with it, omitting `window` falls back to this window's label, which the shell (finding only by window_id) cannot match — it closes nothing (`Kept`), so it throws.
-  run: args => {
+  // ADR-0512: a person's close of a pop-out removes every panel in it — asked first, then that window closed by its id. Main's close
+  //   hides the windows and removes nothing; the automatic `if_empty` close (a pop-out with no tab left) declares nothing.
+  leaves: args => {
+    if (args?.if_empty === true) return null
+    const target = resolveWindow('window.close', args)
+    const { windows } = useViewStore.getState()
+    const label = windows[target] !== undefined ? target : Object.keys(windows).find(l => windows[l].windowId === target)
+    if (label === undefined || label === MAIN_WINDOW_LABEL) return null
+    const win = windows[label]
+    return { slots: win.tabs.flatMap(tab => tabSlotIds(tab.id)), args: { ...args, window: win.windowId } }
+  },
+  // ADR-0456: a person's call (`runAsHuman` — the title-bar button) hides as `user`; every other caller as `command`.
+  run: (args, context) => {
     const raw = args?.if_empty
     if (raw !== undefined && raw !== null && typeof raw !== 'boolean') {
       throw new Error(`[window.close] if_empty must be a boolean (got: ${describeArg(raw)})`)
@@ -201,10 +232,18 @@ register({
     if (ifEmpty && (args?.window === undefined || args.window === null)) {
       throw new Error('[window.close] if_empty requires window (the window_id of that window)')
     }
-    return tagShellRejection(
-      'window.close',
-      useViewStore.getState().controlWindow(resolveWindow('window.close', args), 'close', ifEmpty),
-    ).then(o => ({ outcome: o.close === null ? null : CLOSE_OUTCOME[o.close] }))
+    const target = resolveWindow('window.close', args)
+    const close = () =>
+      tagShellRejection(
+        'window.close',
+        useViewStore.getState().controlWindow(target, 'close', ifEmpty, context?.human ? 'user' : 'command'),
+      ).then(o => ({ outcome: o.close === null ? null : CLOSE_OUTCOME[o.close] }))
+    // ADR-0338 decision 10: a person closing this pop-out (its title-bar ✕) is asked about its dirty preset drafts first; main's ✕
+    //   only hides, and other callers close without asking. `leaves` has turned a known window's label into its window_id.
+    const own = readWindowLabelFromHash()
+    const isOwn = target === own || target === useViewStore.getState().windows[own]?.windowId
+    const asking = context?.human && !ifEmpty && isOwn && own !== MAIN_WINDOW_LABEL
+    return asking ? Promise.resolve(closeAsking('window', close)).then(done => done ?? { outcome: null }) : close()
   },
 })
 
@@ -223,7 +262,16 @@ function optionalUuidArg(v: unknown, name: string): string | null {
 }
 
 // SlotContent union tag whitelist (set_slot_content validation — ADR-0060/0063). ★Order = declared spelling★: whatever letter case the caller uses, the tag sent to the backend folds to an element of this array (CLI and this surface must agree).
-const SLOT_CONTENT_TYPES = ['empty', 'agent', 'agent_list', 'usage', 'reference_graph'] as const
+const SLOT_CONTENT_TYPES = [
+  'empty',
+  'agent',
+  'agent_list',
+  'usage',
+  'reference_graph',
+  'settings',
+  'library',
+  'agent_presets',
+] as const
 
 const USAGE_SHOW_FIELDS = ['show_claude', 'show_codex'] as const
 
@@ -262,6 +310,29 @@ function validateSlotContent(content: { type: string } & Record<string, unknown>
     case 'reference_graph':
       // Unit variant with no extra fields — passes when the tag matches (extra fields are ignored by the backend).
       break
+    case 'library':
+      // Only the shape is checked here — the shell refuses a number outside 1–4 and a number another slot shows (ADR-0428).
+      if (typeof content.number !== 'number' || !Number.isInteger(content.number)) {
+        throw new Error(
+          `[layout.setSlotContent] library variant requires an integer number (got: ${JSON.stringify(content)})`,
+        )
+      }
+      break
+    case 'agent_presets':
+      if (typeof content.agent_id !== 'string' || content.agent_id.length === 0) {
+        throw new Error(
+          `[layout.setSlotContent] agent_presets variant requires a string agent_id (got: ${JSON.stringify(content)})`,
+        )
+      }
+      break
+    case 'settings':
+      // Only the shape is checked here — the shell refuses a tab it does not open and lists the ones it does (ADR-0462).
+      if (typeof content.tab !== 'string' || content.tab.length === 0) {
+        throw new Error(
+          `[layout.setSlotContent] settings variant requires a string tab (got: ${JSON.stringify(content)})`,
+        )
+      }
+      break
     case 'usage':
       // Missing fields are not filled here — the caller fills them with that slot's current value (`mergeUsageShows`).
       for (const field of USAGE_SHOW_FIELDS) {
@@ -281,6 +352,19 @@ register({
   title: () => t('slot.setContent'),
   category: 'layout',
   // ★set_slot_content (ADR-0063)★: human right-click = one surface with the LLM (§5).
+  // ADR-0512: a person's switch of a settings slot to anything that does not show the same panel removes that panel — the settings tab
+  //   list's choice; choosing the shown tab again removes nothing.
+  leaves: args => {
+    const viewId = args?.viewId
+    const slotId = args?.slotId
+    if (typeof viewId !== 'string' || typeof slotId !== 'string') return null
+    const layout = useViewStore.getState().layouts[viewId]?.layout
+    const current = layout === undefined ? null : findSlotContent(layout, slotId)
+    if (current?.type !== 'settings') return null
+    const next = args?.content as { type?: unknown; tab?: unknown } | undefined
+    const same = next?.type === 'settings' && typeof next.tab === 'string' && shownSettingsTab(next.tab)?.id === shownSettingsTab(current.tab)?.id
+    return same ? null : { slots: [slotId], args: { ...args } }
+  },
   run: args => {
     const viewId = args?.viewId
     const slotId = args?.slotId
@@ -301,11 +385,41 @@ register({
   },
 })
 
+function isSpawnIntoRefusal(e: unknown): e is SpawnIntoRefusal {
+  return typeof e === 'object' && e !== null && typeof (e as { message?: unknown }).message === 'string'
+}
+
+/**
+ * A `spawn_into` refusal handed to the screen's launch consumer, then made the thrown error: a launch block or a created-asleep agent
+ * is a [`LaunchRefusedError`]; a start that was not placed is a `CONFLICT` [`CommandFailure`] with `{agent_id, notices}` — the shell
+ * bus `agent.spawnInto`'s placement refusal — and its notices reach the consumer too, shown and never acknowledged (a refusal
+ * carries no token, so the set shows again on the next launch). Any other rejection passes as is.
+ */
+// ADR-0348
+// ADR-0491
+function spawnIntoFailure(e: unknown): unknown {
+  if (!isSpawnIntoRefusal(e)) return e
+  if (e.live_agent_id) {
+    const notices = readLaunchNotices(e.notices)
+    receiveLaunchNotices(e.live_agent_id, notices, null, false)
+    return new CommandFailure('CONFLICT', e.message, { agent_id: e.live_agent_id, notices })
+  }
+  if (e.launch_blocked == null && e.created_agent_id == null) return new Error(e.message)
+  const refusal = new LaunchRefusedError(e.message, readLaunchBlocked(e.launch_blocked), e.created_agent_id)
+  receiveLaunchRefusal(null, refusal)
+  return refusal
+}
+
 register({
   id: 'agent.spawnInto',
   title: () => t('agent.spawnInto'),
   category: 'agent',
-  // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Returns the new AgentId. Slot policy and failure visibility are the backend's.
+  // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Slot policy and failure visibility are the backend's.
+  // ADR-0491: answers `{agent_id, notices}` like the shell bus `agent.spawnInto` — the notice rows a person sees in the popup
+  //   (failure-reporting rule e); they and a refusal's block reasons also go to the screen's launch consumer, which shows them
+  //   and acknowledges the answer's token, and drops a waiting set when the answer's set changed to empty (ADR-0503 d2). A refusal carries `code` / `args` on the thrown error (`spawnIntoFailure`). This
+  //   command has no `help`, so it is not on the bus — an in-window caller (`__engramCmd`) reads them; were it relayed, the
+  //   shell would keep `args` only for `CONFLICT` / `NOT_FOUND` (`WEBVIEW_ERROR_CODES`).
   // ★FIX 5★: tab/slot get UUID validation before invoke (bad value → throw before the spawn).
   run: args => {
     const cwd = args?.cwd
@@ -316,13 +430,22 @@ register({
     //   one place that refuses a missing or unknown id; the mode folds to its declared spelling here (the shell reads it as an enum).
     const harness = typeof args?.harness === 'string' ? args.harness : null
     const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
-    return invoke<string>('spawn_into', {
+    return invoke<SpawnIntoAnswer>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),
       tab,
       slot,
       harness,
       mode,
       cwd,
-    })
+    }).then(
+      (answer) => {
+        const notices = readLaunchNotices(answer.notices)
+        receiveLaunchNotices(answer.agent_id, notices, readNoticeToken(answer.notice_token), answer.notices_changed === true)
+        return { agent_id: answer.agent_id, notices }
+      },
+      (e: unknown) => {
+        throw spawnIntoFailure(e)
+      },
+    )
   },
 })

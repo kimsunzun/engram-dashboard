@@ -37,11 +37,15 @@
 //! - **Bounded jobs** ([`BoundedIo::run_all`]): store calls a caller must bound as a whole — a mount's `.trash` read
 //!   for the trash view (ADR-0409 M15) — run each on a worker of its own against the required allowance, never joined
 //!   and never stored; a job that does not answer in time runs on and its answer is dropped.
+//! - **Shared bounded jobs** ([`BoundedIo::run_shared`]): the same, except a job joins the worker in flight for its
+//!   [`JobKey`] instead of starting one — so a caller that asks again while a worker it gave up on still runs starts
+//!   no second one. Its entry follows the entry lifetime above; an answer is handed to every joiner, never stored.
 //! - No OS branch here: OS behaviour comes from std, `dunce` and platform (the busy-file retry, the share a path is on).
 // ADR-0341
 // ADR-0360
 // TRD S25 step-7 §3-8 · §6
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -112,6 +116,8 @@ pub enum IoKey {
     Stat(PathKey),
     List(PathKey),
     Canonical(PathKey),
+    /// [`FolderOps::canonical_exact`].
+    CanonicalExact(PathKey),
     Identity(PathKey),
     Read(PathKey),
 }
@@ -122,6 +128,7 @@ impl IoKey {
             IoKey::Stat(key)
             | IoKey::List(key)
             | IoKey::Canonical(key)
+            | IoKey::CanonicalExact(key)
             | IoKey::Identity(key)
             | IoKey::Read(key) => key,
         }
@@ -150,6 +157,11 @@ pub trait FolderOps: Send + Sync {
     fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus>;
     /// The canonical path the agent manager would use for `p` (`dunce::canonicalize` — agent `manager.rs`).
     fn canonical(&self, p: &Path) -> io::Result<PathBuf>;
+    /// The canonical path of `p` in `std::fs::canonicalize`'s form (on Windows always `\\?\`-prefixed) — the one form
+    /// base `file::resolve_within` compares a mount folder in (ADR-0492). Default: std.
+    fn canonical_exact(&self, p: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(p)
+    }
     /// The file identity of `p` (platform `fs::file_identity` — links followed; `Unsupported` where the volume gives
     /// none).
     fn identity(&self, p: &Path) -> io::Result<FileIdentity>;
@@ -329,6 +341,84 @@ impl Pending {
 
 type Inflight = Arc<Mutex<HashMap<IoKey, Arc<Pending>>>>;
 
+/// What a shared bounded job ([`BoundedIo::run_shared`]) works on — the asks of one key share the worker in flight.
+/// Each kind answers one type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum JobKey {
+    /// A scan of `under` in a mount, reading its files: (mount name, mount folder, `under`).
+    Scan {
+        mount: String,
+        folder: PathKey,
+        under: String,
+    },
+    /// The store's link probe of `path` below the mount folder `folder`.
+    Link { folder: PathKey, path: String },
+}
+
+/// The shared jobs in flight, each a `SharedSlot<T>` of its kind's answer type.
+type SharedJobs = Arc<Mutex<HashMap<JobKey, Arc<dyn Any + Send + Sync>>>>;
+
+/// One shared job's answer, handed to every ask that joined it.
+struct SharedSlot<T> {
+    answer: Mutex<Option<Result<T, FolderStatus>>>,
+    done: Condvar,
+}
+
+impl<T: Clone> SharedSlot<T> {
+    fn wait_until(&self, deadline: Instant) -> Option<Result<T, FolderStatus>> {
+        let mut slot = lock(&self.answer);
+        loop {
+            if let Some(answer) = slot.as_ref() {
+                return Some(answer.clone());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            slot = self
+                .done
+                .wait_timeout(slot, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// A shared job's completion guard — as [`Completion`]: it fills the slot and wakes the joiners, then removes its own
+/// entry, on every exit (an answer, a panic, a spawn that dropped the job unrun).
+struct SharedCompletion<T> {
+    key: JobKey,
+    slot: Arc<SharedSlot<T>>,
+    jobs: SharedJobs,
+    answer: Option<T>,
+    ran: bool,
+}
+
+impl<T> Drop for SharedCompletion<T> {
+    fn drop(&mut self) {
+        let answer = self.answer.take().ok_or_else(|| {
+            let reason = if self.ran {
+                WORKER_PANICKED
+            } else {
+                SPAWN_FAILED
+            };
+            FolderStatus::Unreadable(reason.to_owned())
+        });
+        {
+            let mut slot = lock(&self.slot.answer);
+            *slot = Some(answer);
+            self.slot.done.notify_all();
+        }
+        let mut jobs = lock(&self.jobs);
+        if jobs
+            .get(&self.key)
+            .is_some_and(|entry| std::ptr::addr_eq(Arc::as_ptr(entry), Arc::as_ptr(&self.slot)))
+        {
+            jobs.remove(&self.key);
+        }
+    }
+}
+
 /// The worker's completion guard — it runs on every exit of the job, including a panic (test builds — in the daemon
 /// the panic hook ends the process first) and a job dropped unrun.
 struct Completion {
@@ -370,6 +460,7 @@ pub struct BoundedIo {
     launch: LaunchWaits,
     list_cap: usize,
     inflight: Inflight,
+    shared: SharedJobs,
     ops: Arc<dyn FolderOps>,
     spawn: Arc<dyn Spawn>,
     /// The network share a path is on — production platform `fs::share_root`; tests put a fake share in its place.
@@ -391,6 +482,7 @@ impl BoundedIo {
             launch,
             list_cap,
             inflight: Arc::new(Mutex::new(HashMap::new())),
+            shared: Arc::new(Mutex::new(HashMap::new())),
             ops,
             spawn,
             share_root: engram_dashboard_platform::fs::share_root,
@@ -512,6 +604,22 @@ impl BoundedIo {
             .collect()
     }
 
+    /// [`BoundedIo::canonical_all`] in [`FolderOps::canonical_exact`]'s form — a mount folder for base's containment
+    /// check (ADR-0492).
+    pub fn canonical_exact_all(
+        &self,
+        io: &LaunchIo,
+        paths: &[(PathBuf, Need)],
+    ) -> HashMap<PathKey, Result<PathBuf, FolderStatus>> {
+        self.ask(io, IoKey::CanonicalExact, paths, false)
+            .into_iter()
+            .map(|(key, answer)| match answer {
+                IoAnswer::Canonical(path) => (key, path),
+                _ => unreachable!("a canonical key holds a canonical answer"),
+            })
+            .collect()
+    }
+
     /// One answer per distinct path key of `paths` (module rules), on the same budget as [`BoundedIo::canonical_all`].
     /// `Ok(None)` = the op answered with an OS error — `Unsupported` (the volume gives no identity) or any other: the
     /// path has no identity to compare. `Err` = no answer ([`TIMEOUT`], [`NOT_CHECKED`] or a failed worker).
@@ -613,6 +721,78 @@ impl BoundedIo {
             })
             .collect();
         drop(answers);
+        let waited = began.elapsed().min(left);
+        let mut allowance = lock(allowance);
+        *allowance = allowance.saturating_sub(waited);
+        out
+    }
+
+    /// [`BoundedIo::run_all`] whose jobs are shared by key (module rules): a job whose key has a worker in flight joins
+    /// it — its own closure is dropped unrun — and waits for that worker's answer.
+    // ADR-0360 decision 4
+    pub(crate) fn run_shared<T: Clone + Send + 'static>(
+        &self,
+        io: &LaunchIo,
+        jobs: Vec<(JobKey, Box<dyn FnOnce() -> T + Send>)>,
+    ) -> Vec<Result<T, FolderStatus>> {
+        let allowance = io.budget.allowance(Need::Required);
+        if lock(allowance).is_zero() {
+            return jobs
+                .iter()
+                .map(|_| Err(FolderStatus::Unreadable(NOT_CHECKED.to_owned())))
+                .collect();
+        }
+        let mut slots = Vec::with_capacity(jobs.len());
+        let mut starts = Vec::new();
+        {
+            let mut shared = lock(&self.shared);
+            for (key, job) in jobs {
+                let slot = match shared.get(&key) {
+                    Some(entry) => Arc::clone(entry)
+                        .downcast::<SharedSlot<T>>()
+                        .unwrap_or_else(|_| unreachable!("one job kind answers one type")),
+                    None => {
+                        let slot = Arc::new(SharedSlot {
+                            answer: Mutex::new(None),
+                            done: Condvar::new(),
+                        });
+                        shared.insert(key.clone(), Arc::clone(&slot) as Arc<dyn Any + Send + Sync>);
+                        starts.push((key, job, Arc::clone(&slot)));
+                        slot
+                    }
+                };
+                slots.push(slot);
+            }
+        }
+        for (key, job, slot) in starts {
+            let guard = SharedCompletion {
+                key,
+                slot,
+                jobs: Arc::clone(&self.shared),
+                answer: None,
+                ran: false,
+            };
+            let run = Box::new(move || {
+                let mut guard = guard;
+                guard.ran = true;
+                guard.answer = Some(job());
+            });
+            if let Err(e) = self.spawn.spawn(WORKER_NAME, run) {
+                tracing::warn!(
+                    "folder-io spawn failed; a shared job answers unanswered(SPAWN_FAILED): {e}"
+                );
+            }
+        }
+        let left = *lock(allowance);
+        let began = Instant::now();
+        let deadline = began + left;
+        let out = slots
+            .iter()
+            .map(|slot| {
+                slot.wait_until(deadline)
+                    .unwrap_or_else(|| Err(FolderStatus::Unreadable(TIMEOUT.to_owned())))
+            })
+            .collect();
         let waited = began.elapsed().min(left);
         let mut allowance = lock(allowance);
         *allowance = allowance.saturating_sub(waited);
@@ -808,6 +988,9 @@ fn run_op(ops: &dyn FolderOps, key: &IoKey, path: &Path, list_cap: usize) -> IoA
         IoKey::Stat(_) => IoAnswer::Stat(ops.stat(path)),
         IoKey::List(_) => IoAnswer::List(ops.list(path, list_cap)),
         IoKey::Canonical(_) => IoAnswer::Canonical(ops.canonical(path).map_err(|e| status_of(&e))),
+        IoKey::CanonicalExact(_) => {
+            IoAnswer::Canonical(ops.canonical_exact(path).map_err(|e| status_of(&e)))
+        }
         IoKey::Identity(_) => IoAnswer::Identity(Ok(match ops.identity(path) {
             Ok(identity) => Some(identity),
             Err(e) => {
@@ -829,7 +1012,7 @@ fn unanswered(key: &IoKey, reason: &str) -> IoAnswer {
     match key {
         IoKey::Stat(_) => IoAnswer::Stat(status),
         IoKey::List(_) => IoAnswer::List(Err(status)),
-        IoKey::Canonical(_) => IoAnswer::Canonical(Err(status)),
+        IoKey::Canonical(_) | IoKey::CanonicalExact(_) => IoAnswer::Canonical(Err(status)),
         IoKey::Identity(_) => IoAnswer::Identity(Err(status)),
         IoKey::Read(_) => IoAnswer::Read(Err(ReadFail {
             kind: io::ErrorKind::TimedOut,
@@ -1273,6 +1456,36 @@ mod tests {
         fn spawn(&self, _name: &str, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
             drop(job);
             Err(io::Error::other("no threads left"))
+        }
+    }
+
+    /// Runs the spawns whose index (0-based, in spawn order) is in `threaded` on a thread and every other spawn inline,
+    /// before `spawn` returns — so a wait bounds only the job a test holds on purpose, and every other job has answered
+    /// before the wait starts, however loaded the machine is. A job run inline on a held op blocks the asker: hold only a
+    /// threaded one.
+    struct ScriptedSpawn {
+        spawned: AtomicUsize,
+        threaded: HashSet<usize>,
+    }
+
+    impl ScriptedSpawn {
+        fn threading(threaded: &[usize]) -> Arc<ScriptedSpawn> {
+            Arc::new(ScriptedSpawn {
+                spawned: AtomicUsize::new(0),
+                threaded: threaded.iter().copied().collect(),
+            })
+        }
+    }
+
+    impl Spawn for ScriptedSpawn {
+        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+            let at = self.spawned.fetch_add(1, Ordering::SeqCst);
+            if self.threaded.contains(&at) {
+                return ThreadSpawn.spawn(name, job);
+            }
+            // A panic is answered by the job's own guard ("worker panicked"), as on a thread; the asker goes on.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            Ok(())
         }
     }
 
@@ -2157,26 +2370,35 @@ mod tests {
 
     #[test]
     fn an_abandoned_call_is_removed_when_it_completes_and_the_next_ask_starts_fresh() {
-        let ops = Arc::new(FakeOps::default());
-        ops.hold("/k");
-        let io = bounded(&ops, ms(5_000), waits(ms(100), ms(1_000)));
-        let first = io.begin_launch();
-        assert_eq!(
-            io.stat_all(&first, &[req("/k")])[&k("/k")],
-            unreadable(TIMEOUT)
-        );
-        assert_eq!(
-            lock(&io.inflight).len(),
-            1,
-            "the abandoned call is still running"
-        );
+        within(|| {
+            let ops = Arc::new(FakeOps::default());
+            ops.hold("/k");
+            // Only the first, held ask's worker gets a thread; the second ask's stat answers before its wait starts.
+            let io = BoundedIo::new(
+                ms(5_000),
+                waits(ms(100), ms(1_000)),
+                LIST_CAP,
+                Arc::clone(&ops) as Arc<dyn FolderOps>,
+                ScriptedSpawn::threading(&[0]),
+            );
+            let first = io.begin_launch();
+            assert_eq!(
+                io.stat_all(&first, &[req("/k")])[&k("/k")],
+                unreadable(TIMEOUT)
+            );
+            assert_eq!(
+                lock(&io.inflight).len(),
+                1,
+                "the abandoned call is still running"
+            );
 
-        ops.release("/k");
-        assert_inflight_empty(&io);
-        let next = io.begin_launch();
-        assert_eq!(io.stat_all(&next, &[req("/k")])[&k("/k")], FolderStatus::Ok);
-        assert_eq!(ops.count("stat", "/k"), 2);
-        assert_inflight_empty(&io);
+            ops.release("/k");
+            assert_inflight_empty(&io);
+            let next = io.begin_launch();
+            assert_eq!(io.stat_all(&next, &[req("/k")])[&k("/k")], FolderStatus::Ok);
+            assert_eq!(ops.count("stat", "/k"), 2);
+            assert_inflight_empty(&io);
+        });
     }
 
     // ── the production listing ────────────────────────────────────────────────────────────────────────────
@@ -2565,12 +2787,13 @@ mod tests {
     #[test]
     fn bounded_jobs_answer_in_order_within_the_required_budget() {
         within(|| {
+            // Only the held job (index 1) gets a thread: the budget bounds it alone.
             let bounded = BoundedIo::new(
                 ms(300),
                 LaunchWaits::LAUNCH,
                 LIST_CAP,
                 Arc::new(FakeOps::default()),
-                Arc::new(ThreadSpawn),
+                ScriptedSpawn::threading(&[1]),
             );
             let io = bounded.begin_read();
             let (hold, held) = mpsc::channel::<()>();

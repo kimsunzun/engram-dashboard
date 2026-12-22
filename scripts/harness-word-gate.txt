@@ -8,14 +8,17 @@
 src/harness-display/ · display-table · permanent
 src/components/slot/richBranding.css · display-table · permanent
 src/styles/theme.css:5-7 · display-table · permanent
+# The default preset's one-line description names the settings it ships (`defaults/settings/default.yaml` holds a claude field).
+src/i18n/en.ts:1109 · display-table · permanent
+src/i18n/ko.ts:1040 · display-table · permanent
 
 # ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
-src/commands/agentCommands.ts:191 · legacy-command-id · permanent
-src/commands/agentCommands.ts:199 · legacy-command-id · permanent
+src/commands/agentCommands.ts:196 · legacy-command-id · permanent
+src/commands/agentCommands.ts:204 · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodex · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodexJson · legacy-command-id · permanent
-src/commands/agentCommands.ts:232 · legacy-command-id · permanent
-src/commands/agentCommands.ts:247-248 · legacy-command-id · permanent
+src/commands/agentCommands.ts:237 · legacy-command-id · permanent
+src/commands/agentCommands.ts:252-253 · legacy-command-id · permanent
 src/i18n/en.ts@createTerminal · legacy-command-id · permanent
 src/i18n/en.ts@createJson · legacy-command-id · permanent
 src/i18n/en.ts@createCodex · legacy-command-id · permanent
@@ -35,27 +38,37 @@ crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_LEFT_OFF · launch-notic
 crates/engram-dashboard-agent/src/launch.rs@CODEX_RAW_HOOKS_TRUSTED · launch-notice · S52.5
 crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-notice · S52.5
 crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
+# The screen's wording of those notice codes (S25 library screens, merged from master 2026-12-22).
+src/lib/launchText.ts:138-180 · launch-notice · S52.5
+src/lib/launchText.ts:342-379 · launch-notice · S52.5
+src/components/preset/agentTarget.ts:51-56 · launch-notice · S52.5
+src/components/preset/agentTarget.ts:75 · launch-notice · S52.5
+src/i18n/en.ts:567-582 · launch-notice · S52.5
+src/i18n/en.ts:630-648 · launch-notice · S52.5
+src/i18n/ko.ts:508-523 · launch-notice · S52.5
+src/i18n/ko.ts:571-587 · launch-notice · S52.5
 
 # ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
 crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263
 crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · T-263
 crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · T-263
 src-tauri/src/daemon_client/usage_interest.rs · usage-chain · T-263
-src-tauri/src/layout/types.rs:50-52 · usage-chain · T-263
+src-tauri/src/layout/types.rs:50-53 · usage-chain · T-263
 src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-263
-src-tauri/src/state/convert.rs:168-172 · usage-chain · T-263
-src-tauri/src/state/convert.rs:697-701 · usage-chain · T-263
+src-tauri/src/state/convert.rs:170-175 · usage-chain · T-263
+src-tauri/src/state/convert.rs:757-762 · usage-chain · T-263
 src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-263
 src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-263
-src-tauri/src/layout/commands.rs:636-637 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2183 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2191-2193 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2959-2960 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2968-2969 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2971 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:2989-2990 · usage-chain · T-263
-src-tauri/src/layout/commands.rs:3001 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:741-742 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2896-2897 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2908-2910 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:3067-3068 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4196-4197 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4205-4206 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4210 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4259-4260 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:4280 · usage-chain · T-263
 src/api/types.ts@AgentBackendKind · usage-chain · T-263
 src/commands/usageCommands.ts · usage-chain · T-263
 src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
@@ -64,12 +77,12 @@ src/components/slot/UsageSlot.tsx · usage-chain · T-263
 src/components/slot/VendorIcon.tsx · usage-chain · T-263
 src/store/usageStore.ts · usage-chain · T-263
 src/store/viewStore.ts@UsageShows · usage-chain · T-263
-src/store/viewStore.ts:227-228 · usage-chain · T-263
+src/store/viewStore.ts:259-260 · usage-chain · T-263
 src/i18n/en.ts@vendorClaude · usage-chain · T-263
 src/i18n/en.ts@vendorCodex · usage-chain · T-263
 src/i18n/ko.ts@vendorClaude · usage-chain · T-263
 src/i18n/ko.ts@vendorCodex · usage-chain · T-263
-src/styles/theme.css:46-48 · usage-chain · T-263
+src/styles/theme.css:53-55 · usage-chain · T-263
 
 # ── the built-in harness ids no third-party plugin may claim (the daemon's reserved list) — permanent ────
 crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · permanent
@@ -84,6 +97,7 @@ crates/engram-dashboard-daemon/src/test_doubles.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/link/server/tests.rs · test-module · permanent
 crates/engram-dashboard-daemon/src/usage_service/fakes.rs · test-module · permanent
 src-tauri/src/daemon_client/connection/tests.rs · test-module · permanent
+src-tauri/src/layout/preset_drafts/tests.rs · test-module · permanent
 src-tauri/src/daemon_client/link/test_log.rs · test-module · permanent
 src-tauri/src/daemon_client/link/stop/tests.rs · test-module · permanent
 src-tauri/src/daemon_client/test_support.rs · test-module · permanent

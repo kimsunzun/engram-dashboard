@@ -51,6 +51,8 @@ const PLUGINS_DIR: &str = "plugins";
 const RUNTIME_DIR: &str = "runtime";
 const CACHE_DIR: &str = "cache";
 const WASM_CACHE_DIR: &str = "wasm";
+/// The built-in copy (ADR-0515 decision 2).
+const BUILTIN_COPY_DIR: &str = "built-in";
 
 /// The data folder [`default_data_root`] finds — the path only.
 pub fn default_data_dir() -> PathBuf {
@@ -199,14 +201,16 @@ pub(crate) fn install_root_of(exe: &Path, release: bool) -> Option<PathBuf> {
     exe.parent().map(|p| p.to_path_buf())
 }
 
-/// The distribution's built-in asset folder (`engram/…` — the asset library's `builtin_dir` value):
-/// `<install root>\builtin`, on the anchor of [`find_install_root`] — the exe's folder for a release (the release zip puts
-/// `builtin\` beside the exes), the repo root for a checkout build. An install resource, not data, so `ENGRAM_DATA_DIR`
-/// does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked (the asset library
-/// stands in for what it cannot read).
+/// The distribution's shipped originals of the built-in mount — what the built-in copy
+/// ([`DataLayout::builtin_copy_dir`]) is synced from at every start (the asset library's `defaults::sync`):
+/// `<install root>\defaults`, on the anchor of [`find_install_root`] — the exe's folder for a release (the release zip puts
+/// `defaults\` beside the exes), the repo root for a checkout build. An install resource, not data, so `ENGRAM_DATA_DIR`
+/// does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked (the sync logs what it
+/// cannot read and starts anyway).
 // ADR-0092
 // ADR-0361
 // ADR-0368
+// ADR-0515
 // TRD S25 step-17
 pub fn find_builtin_dir() -> Option<PathBuf> {
     builtin_dir_of(&std::env::current_exe().ok()?, RELEASE_BUILD)
@@ -228,7 +232,7 @@ pub fn find_install_plugins_dir() -> Option<PathBuf> {
 /// `exe`'s install plugins folder. A release (`release`) = `<exe folder>\plugins`, whether or not it is there. A checkout
 /// build = `<exe folder>\plugins` when it holds the built-in plugin's folder; else `<repo>\plugins` for an exe in a cargo
 /// output folder under `<workspace root>\target\` ([`find_workspace_root`]'s walk-up, [`in_cargo_output`]); else
-/// `<exe folder>\plugins` — unlike its `builtin` and `prompts`, a checkout build outside a cargo output never walks up, so a
+/// `<exe folder>\plugins` — unlike its `defaults` and `prompts`, a checkout build outside a cargo output never walks up, so a
 /// copy missing its own built-in plugin has no claude or codex rather than trusting an ancestor's. `None` = `exe` has no
 /// parent.
 // ADR-0453: the built-in plugin runs without asking, so only the dev layout may reach a folder outside the exe's own.
@@ -267,7 +271,8 @@ pub fn holds_builtin_plugin(plugins: &Path) -> bool {
 /// The built-in folder's name under the install root — `scripts/build-release.ps1` ships a folder of this name beside
 /// the exes.
 // ADR-0368
-const BUILTIN_DIR: &str = "builtin";
+// ADR-0515
+const BUILTIN_DIR: &str = "defaults";
 
 fn find_workspace_root(start: &Path) -> Option<PathBuf> {
     let mut cur: Option<&Path> = if start.is_dir() {
@@ -353,6 +358,13 @@ impl DataLayout {
         std::path::absolute(&place).unwrap_or(place)
     }
 
+    /// The built-in copy — the folder of the asset library's mount `built-in`, synced from [`find_builtin_dir`] at every
+    /// start before the library service is made.
+    // ADR-0515 decision 2
+    pub fn builtin_copy_dir(&self) -> PathBuf {
+        self.root.join(BUILTIN_COPY_DIR)
+    }
+
     pub fn daemon_state_dir(&self) -> PathBuf {
         self.root.join(DAEMON_DIR).join(STATE_DIR)
     }
@@ -374,6 +386,14 @@ impl DataLayout {
     ///   `scripts/rebuild-run-release.bat` (`target\release\data\…`).
     pub fn daemon_file(&self) -> PathBuf {
         self.daemon_run_dir().join(DAEMON_FILE)
+    }
+
+    /// This account's shell-token file (`account` = platform `account::current_account_id`), next to [`Self::daemon_file`]; the name is
+    ///   protocol's [`engram_dashboard_protocol::token_file_name`], which the shell builds too.
+    // ADR-0395
+    pub fn token_file(&self, account: &str) -> PathBuf {
+        self.daemon_run_dir()
+            .join(engram_dashboard_protocol::token_file_name(account))
     }
 
     pub fn mcp_config_dir(&self) -> PathBuf {
@@ -730,7 +750,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
 
         let got = builtin_dir_of(&deps.join("engram-dashboard-daemon.exe"), false).unwrap();
-        assert_eq!(got, root.join("builtin"));
+        assert_eq!(got, root.join("defaults"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -745,7 +765,7 @@ mod tests {
         let got = builtin_dir_of(&root.join("engram-dashboard-daemon.exe"), false).unwrap();
         assert_eq!(
             got,
-            root.join("builtin"),
+            root.join("defaults"),
             "no marker above — the exe's folder"
         );
 
@@ -755,7 +775,7 @@ mod tests {
     /// The release puts the built-in folder beside the exes under the name this daemon looks for
     /// (`$BuiltinDirName` in `scripts/build-release.ps1` = [`BUILTIN_DIR`]) — the direction no other test sees: the
     /// tests above pin the daemon side only, so renaming the script's folder alone stays green there, and the release
-    /// daemon then finds no built-in folder and every built-in stands in (ADR-0361).
+    /// daemon then finds no shipped folder to sync the built-in copy from (ADR-0361 · ADR-0515).
     // TRD S25 step-17
     #[test]
     fn the_release_ships_builtin_under_the_folder_name_the_daemon_reads() {
@@ -1194,11 +1214,20 @@ mod tests {
     }
 
     #[test]
+    fn the_builtin_copy_is_built_in_in_the_data_folder() {
+        let root = std::env::temp_dir().join("engram-data");
+        assert_eq!(
+            DataLayout::new(&root).builtin_copy_dir(),
+            root.join("built-in")
+        );
+    }
+
+    #[test]
     fn find_builtin_dir_hangs_off_the_install_root() {
         let got = find_builtin_dir().expect("current_exe is readable under test");
         assert_eq!(
             Some(got),
-            find_install_root().map(|root| root.join("builtin"))
+            find_install_root().map(|root| root.join("defaults"))
         );
     }
 
@@ -1352,6 +1381,12 @@ mod tests {
         assert_eq!(
             l.daemon_file(),
             root.join("daemon").join("run").join("daemon.json")
+        );
+        assert_eq!(
+            l.token_file("S-1-5-21-9"),
+            root.join("daemon")
+                .join("run")
+                .join("daemon-token.S-1-5-21-9")
         );
         assert_eq!(
             l.mcp_config_dir(),

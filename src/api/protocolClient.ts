@@ -17,7 +17,16 @@
 // and the held amount is bounded only by the hold cap — on overflow it returns to the buffer phase and claims a full replay again (`holdLive`).
 
 import type { Band } from '../../src-tauri/bindings/Band'
-import { BusCommandError } from './agentClient'
+import {
+  BusCommandError,
+  CommandDeadlineError,
+  LaunchRefusedError,
+  OutcomeUnknownError,
+  PEER_COMMAND_DEADLINE_MS,
+  readLaunchBlocked,
+  readLaunchNotices,
+  readNoticeToken,
+} from './agentClient'
 import type {
   AgentClient,
   BusCommands,
@@ -27,6 +36,8 @@ import type {
   QueuedInputListing,
   ReplayLiveInfo,
   RuntimeReading,
+  PeerCommandName,
+  SpawnAnswer,
   UsageSnapshotPull,
   ViewOutputState,
   ViewPhase,
@@ -37,6 +48,7 @@ import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bind
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { RuntimeEntry } from '../../crates/engram-dashboard-protocol/bindings/RuntimeEntry'
 import type { RuntimeEntryRow, RuntimeStatusOk } from './busTypes'
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { InboundMessage, Transport } from './transport'
 import type {
   AgentBackendKind,
@@ -126,6 +138,12 @@ interface Pending {
   reject: (e: unknown) => void
   /** Resolve a `CommandReply` as `{ ok, socketEpoch }` instead of the bare value (`runtimeStatus`). */
   withSocket?: boolean
+  /**
+   * Only on a `peerCommand` entry — what a connection drop must wait for. `done` = the transport's send has completed: at once for a
+   * synchronous send (the socket carrier wrote it), at the end of the round trip for `TauriTransport` (its invoke resolves with the reply).
+   * `lost` = the connection dropped before that; the send's own settlement then decides the outcome.
+   */
+  send?: { done: boolean; lost: boolean }
 }
 
 /** The shell's socket marker as the carrier passed it on; anything else (a direct carrier sends none) = 0, marker unknown. */
@@ -139,9 +157,9 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === 'object' && raw !== null
 }
 
-/** Band ② or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
+/** Band ②, the account band (ADR-0395), the volume band (ADR-0399) or ① `refused` — the bands a start attempt's cause never shows under (TRD S21 trd-3-2-u5 R21). */
 function refusesCause(band: Band | null): boolean {
-  return band !== null && (band.kind === 'version' || band.refused)
+  return band !== null && (band.kind !== 'not_connected' || band.refused)
 }
 
 /** A harness launch as the create packets carry it. `mode` omitted = the key is left out, not sent empty — the daemon fills it per packet: `SpawnByCwd` the harness's default, `CreateProfile` `Terminal`. */
@@ -194,6 +212,7 @@ export class ProtocolClient implements AgentClient {
   private restoreCbs = new Set<(report: RestoreReport) => void>()
   private profileListCbs = new Set<(profiles: AgentProfile[]) => void>()
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
+  private peerStateCbs = new Set<(state: PeerState) => void>()
   private libraryCbs = new Set<() => void>()
   private harnessCbs = new Set<(revision: number) => void>()
   private runtimeCbs = new Set<(reading: RuntimeReading) => void>()
@@ -203,8 +222,6 @@ export class ProtocolClient implements AgentClient {
 
   private lastState: ConnectionState
 
-  // ADR-0134: failure reason on the same surface as the connection state; held here because subscribers must be notified even when the state string does not change (the transport knows only state transitions).
-  private connError: string | null = null
   private stateCbs = new Set<(state: ConnectionState) => void>()
 
   constructor(transport: Transport) {
@@ -215,16 +232,23 @@ export class ProtocolClient implements AgentClient {
       const prev = this.lastState
       this.lastState = s
       if (s === 'connected' && prev !== 'connected') {
-        this.connError = null
         // Views are not revived here: socket up ≠ agent exists. Re-requests come from the roster observation (observeRoster) — pushed by broadcast or pulled by getAgents of eventBus.resyncAfterReconnect.
       } else if (s !== 'connected' && prev === 'connected') {
-        const lost = new Error('connection lost')
-        for (const p of this.pending.values()) p.reject(lost)
-        this.pending.clear()
+        // Every entry is refused at once (a late reply then finds nothing — a stale roster pull must not land after the drop), except a
+        //   `peerCommand` still sending: its send says whether the command went out (the shell's not-sent / not-connected rejection =
+        //   failed, its sent-without-reply = outcome unknown — `TauriTransport.send`; completed with no reply matched = outcome unknown,
+        //   `sendCompleted`), bounded by its deadline. A refused entry was handed to the transport, so its outcome is unknown.
+        const lost = new OutcomeUnknownError('connection lost')
+        for (const [id, p] of this.pending) {
+          if (p.send !== undefined && !p.send.done) {
+            p.send.lost = true
+          } else {
+            this.pending.delete(id)
+            p.reject(lost)
+          }
+        }
         this.detachAllViews()
       }
-      // TRD S21 trd-3-2-u5 R21: a cause never shows under band ② or ① `refused` — drop it when one arrives.
-      if (refusesCause(transport.connectionBand)) this.connError = null
       this.notifyState()
     })
   }
@@ -238,18 +262,11 @@ export class ProtocolClient implements AgentClient {
     return this.transport.connectionBand
   }
 
+  // ADR-0442: the shell is the one writer of the cause (its `ConnectionStatus`); it is read through, never kept here.
   get connectionError(): string | null {
-    return this.connError
-  }
-
-  reportConnectionError(reason: string | null): void {
-    // ★Not recorded while connected, under ② or under ① `refused` (load-bearing)★: the clears are transitions into those states, so a cause written while one holds would wait for a clear that never comes
-    //   (contract on `AgentClient.reportConnectionError`).
-    const blocked = this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)
-    const next = blocked ? null : reason
-    if (this.connError === next) return
-    this.connError = next
-    this.notifyState()
+    // TRD S21 trd-3-2-u5 R21: a cause never shows while connected, under band ②, the account band, the volume band or under ① `refused`.
+    if (this.transport.connectionState === 'connected' || refusesCause(this.transport.connectionBand)) return null
+    return this.transport.connectionCause ?? null
   }
 
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void {
@@ -683,14 +700,42 @@ export class ProtocolClient implements AgentClient {
       this.resolvePending(c.request_id, c.profile)
       return
     }
+    // ADR-0348 · ADR-0491: an activation's answer carries its launch notices and the token that acknowledges them; the caller
+    //   hands them to the screen's consumer.
     if ('Spawned' in msg) {
-      const s = msg.Spawned as { request_id: string; agent: AgentInfo }
-      this.resolvePending(s.request_id, s.agent)
+      const s = msg.Spawned as {
+        request_id: string
+        agent: AgentInfo
+        notices?: unknown
+        notice_token?: unknown
+        notices_changed?: unknown
+      }
+      const answer: SpawnAnswer = {
+        agent: s.agent,
+        notices: readLaunchNotices(s.notices),
+        noticeToken: readNoticeToken(s.notice_token),
+        noticesChanged: s.notices_changed === true,
+      }
+      this.resolvePending(s.request_id, answer)
       return
     }
+    // ADR-0348: a refused activation's block reasons and created-asleep id ride the same `Error` — kept as a typed rejection.
     if ('Error' in msg) {
-      const e = msg.Error as { request_id?: string | null; message: string }
-      if (e.request_id) this.rejectPending(e.request_id, new Error(e.message))
+      const e = msg.Error as {
+        request_id?: string | null
+        message: string
+        launch_blocked?: unknown
+        created_agent_id?: unknown
+      }
+      const structured = e.launch_blocked != null || e.created_agent_id != null
+      const err = structured
+        ? new LaunchRefusedError(
+            e.message,
+            readLaunchBlocked(e.launch_blocked),
+            typeof e.created_agent_id === 'string' ? e.created_agent_id : null,
+          )
+        : new Error(e.message)
+      if (e.request_id) this.rejectPending(e.request_id, err)
       else console.warn('[ProtocolClient] backend error:', e.message)
       return
     }
@@ -748,7 +793,7 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.runtimeCbs) cb(reading)
       return
     }
-    // ADR-0272: the reply of `busCommand`, the pair of the `Command` envelope it sends — without this branch that promise never resolves
+    // ADR-0272: the reply of `busCommand` and `peerCommand` (ADR-0394), the pair of the `Command` envelope they send — without this branch that promise never resolves
     //   (`AgentEvent::CommandReply` doc in messages.rs). The correlation key is inside `reply`: the envelope's `request_id`.
     if ('CommandReply' in msg) {
       const c = msg.CommandReply as { reply?: unknown; socketEpoch?: unknown }
@@ -760,6 +805,11 @@ export class ProtocolClient implements AgentClient {
       const u = msg.UsageLimitsUpdated as { snapshot: UsageLimitSnapshot; socketEpoch?: unknown }
       const socketEpoch = typeof u.socketEpoch === 'number' ? u.socketEpoch : 0
       for (const cb of this.usageCbs) cb(u.snapshot, socketEpoch)
+      return
+    }
+    if ('PeerStateUpdated' in msg) {
+      const p = msg.PeerStateUpdated as { state: PeerState }
+      for (const cb of this.peerStateCbs) cb(p.state)
       return
     }
     if ('Snapshot' in msg) {
@@ -805,7 +855,8 @@ export class ProtocolClient implements AgentClient {
 
   /**
    * Settles the `busCommand` waiting on one `CommandReply`: `Ok` resolves its value, `Err` rejects a [`BusCommandError`]. A reply whose shape does not read
-   * still rejects its waiter when the number reads, so it does not hang; one without a number wakes nothing and is logged — the shell never passes one
+   * still rejects its waiter when the number reads, so it does not hang — as an [`OutcomeUnknownError`]: no outcome does not say the command
+   * was not applied. One without a number wakes nothing and is logged — the shell never passes one
    * (its pairing gives such a reply no number, and that wait ends at the shell's reply limit).
    */
   private settleCommandReply(reply: unknown, socketEpoch: number): void {
@@ -822,7 +873,8 @@ export class ProtocolClient implements AgentClient {
     } else if (isRecord(outcome.Err)) {
       this.rejectPending(r.request_id, new BusCommandError(outcome.Err))
     } else {
-      this.rejectPending(r.request_id, new Error('INTERNAL: a command reply with no outcome'))
+      // ADR-0519
+      this.rejectPending(r.request_id, new OutcomeUnknownError('INTERNAL: a command reply with no outcome'))
     }
   }
 
@@ -842,24 +894,48 @@ export class ProtocolClient implements AgentClient {
     }
   }
 
-  private async sendCommand<T>(build: (requestId: string) => unknown, withSocket = false): Promise<T> {
+  /**
+   * `opts.withSocket` = resolve a `CommandReply` as `{ ok, socketEpoch }` (`runtimeStatus`); `opts.waitForSend` = a `peerCommand`
+   * entry: a connection drop waits for its send (`Pending.send`).
+   */
+  private async sendCommand<T>(
+    build: (requestId: string) => unknown,
+    opts: { withSocket?: boolean; waitForSend?: boolean } = {},
+  ): Promise<T> {
     await this.transport.ensureReady()
     const requestId = crypto.randomUUID()
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(requestId, { resolve: resolve as (v: unknown) => void, reject, withSocket })
+      const entry: Pending = { resolve: resolve as (v: unknown) => void, reject, withSocket: opts.withSocket }
+      if (opts.waitForSend) entry.send = { done: false, lost: false }
+      this.pending.set(requestId, entry)
       try {
         const r = this.transport.send(build(requestId))
-        if (r && typeof (r as Promise<void>).catch === 'function') {
-          ;(r as Promise<void>).catch((e) => {
-            this.pending.delete(requestId)
-            reject(e)
-          })
+        if (r && typeof (r as Promise<void>).then === 'function') {
+          ;(r as Promise<void>).then(
+            () => this.sendCompleted(requestId, entry),
+            (e) => {
+              this.pending.delete(requestId)
+              reject(e)
+            },
+          )
+        } else if (entry.send) {
+          entry.send.done = true
         }
       } catch (e) {
         this.pending.delete(requestId)
         reject(e)
       }
     })
+  }
+
+  /** A `peerCommand` send that resolved after the connection dropped, its reply not matched by then: it went out, so outcome unknown. */
+  private sendCompleted(requestId: string, entry: Pending): void {
+    if (!entry.send) return
+    entry.send.done = true
+    if (entry.send.lost && this.pending.get(requestId) === entry) {
+      this.pending.delete(requestId)
+      entry.reject(new OutcomeUnknownError('connection lost'))
+    }
   }
 
   // ── output subscription (per view, ADR-0046 F1) ─────────────────────────────────────────────────
@@ -954,9 +1030,10 @@ export class ProtocolClient implements AgentClient {
    * Resending an activation of the same id before the answer arrives is forbidden too (two requests land together in the daemon's check/register window).
    * Canonical contract: 「the call contract of the activation set」 at the head of `AgentCommand` in `crates/engram-dashboard-protocol/src/messages.rs`.
    */
-  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<AgentInfo> {
-    return this.sendCommand<AgentInfo>((request_id): WireCommand => ({
-      SpawnByCwd: { cwd, launch: harnessLaunch(harness, mode, []), request_id },
+  // ADR-0491: the screen's launch-notice popup records the set by acknowledging it (`agent.noticesShown`).
+  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<SpawnAnswer> {
+    return this.sendCommand<SpawnAnswer>((request_id): WireCommand => ({
+      SpawnByCwd: { cwd, launch: harnessLaunch(harness, mode, []), request_id, delivery: 'PopupAcknowledged' },
     }))
   }
   killAgent(agentId: string): Promise<void> {
@@ -1028,8 +1105,8 @@ export class ProtocolClient implements AgentClient {
     }))
   }
   /** Use that agent id only after awaiting the answer — contract on `spawnAgent`'s doc. */
-  spawnProfile(agentId: string, resume: boolean): Promise<AgentInfo> {
-    return this.sendCommand<AgentInfo>((request_id) => ({
+  spawnProfile(agentId: string, resume: boolean): Promise<SpawnAnswer> {
+    return this.sendCommand<SpawnAnswer>((request_id) => ({
       SpawnProfile: { profile_id: agentId, resume, request_id },
     }))
   }
@@ -1061,7 +1138,7 @@ export class ProtocolClient implements AgentClient {
   async runtimeStatus(): Promise<RuntimeReading> {
     const { ok, socketEpoch } = await this.sendCommand<{ ok: RuntimeStatusOk; socketEpoch: number }>(
       (request_id) => busEnvelope('runtime.status', request_id, {}),
-      /*withSocket*/ true,
+      { withSocket: true },
     )
     return { snapshot: runtimeSnapshot(ok), socketEpoch }
   }
@@ -1072,6 +1149,46 @@ export class ProtocolClient implements AgentClient {
   }
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return this.transport.getUsageSnapshot()
+  }
+  getCachedPeerState(): Promise<PeerState | null> {
+    return this.transport.getCachedPeerState()
+  }
+
+  // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
+  // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
+  peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown> {
+    if (!name.startsWith('peer.')) return Promise.reject(new Error(`[ProtocolClient] not a peer command: ${name}`))
+    // ★The deadline is elapsed time, not the timer having run★: a connection or a reply settled in the same turn as the overdue timer, but
+    //   before its callback, must already see the deadline as passed.
+    const deadlineAt = performance.now() + PEER_COMMAND_DEADLINE_MS
+    let expired = false
+    // `expired` makes "after the timer ran" hold even if `performance.now()` is coarsened below the deadline then.
+    const overdue = () => expired || performance.now() >= deadlineAt
+    let requestId: string | null = null
+    const reply = this.sendCommand<unknown>((request_id) => {
+      // Past the deadline the caller was told "no answer" — a send still waiting for the connection must not go out after that.
+      if (overdue()) throw new Error(`[ProtocolClient] ${name} not sent: its deadline passed while connecting`)
+      requestId = request_id
+      return { Command: { envelope: { name, request_id, owner: 'daemon', proto_ver: 1, args } } }
+    }, { waitForSend: true })
+    return new Promise<unknown>((resolve, reject) => {
+      const expire = () => {
+        expired = true
+        // Without its pending entry a late `CommandReply` finds nothing to settle and is dropped.
+        if (requestId !== null) this.pending.delete(requestId)
+        reject(new CommandDeadlineError(name, PEER_COMMAND_DEADLINE_MS))
+      }
+      const timer = setTimeout(expire, PEER_COMMAND_DEADLINE_MS)
+      const settle = (done: () => void) => {
+        clearTimeout(timer)
+        if (overdue()) expire()
+        else done()
+      }
+      reply.then(
+        (v) => settle(() => resolve(v)),
+        (e) => settle(() => reject(e)),
+      )
+    })
   }
 
   // ── status/list/restore/profile events — registry registration + remove disposer ──────────────────
@@ -1105,6 +1222,13 @@ export class ProtocolClient implements AgentClient {
       this.usageCbs.delete(cb)
     }
   }
+  onPeerStateUpdated(cb: (state: PeerState) => void): () => void {
+    this.peerStateCbs.add(cb)
+    return () => {
+      this.peerStateCbs.delete(cb)
+    }
+  }
+
   onLibraryChanged(cb: () => void): () => void {
     this.libraryCbs.add(cb)
     return () => {

@@ -5,39 +5,46 @@ Who talks to whom over what, and the runtime invariants. Extracted from the curr
 ## Connection diagram
 
 ```text
-[앱 프로세스 engram-dashboard.exe]
-  프론트(React, 창마다 한 벌)
+[tray launcher engram-tray.exe — crates/engram-dashboard-tray-launch, std only]
+    │  starts the sibling engram-dashboard.exe with --hidden and exits (app already running → single-instance no-op)
+    ▼
+[app process engram-dashboard.exe]
+  frontend (React, one per window)
     │  Tauri invoke · event · Channel
     ▼
-  셸(src-tauri)
-    │  WS 127.0.0.1 — 연결 1개, daemon.json 으로 찾는다
+  shell (src-tauri)
+    │  WS 127.0.0.1 — one connection, found through daemon.json
     │  (daemon launch = outside the Job — Windows WMI · unix setsid; stop = StopDaemon frame)
+    │  (daemon start = the app process only — at launch per daemon.startOnLaunch, the tray item, explicit requests; windows only attach — ADR-0442)
     ▼
-[데몬 프로세스 engram-dashboard-daemon.exe]
-  link (WS row, on transport) · agent (runtime) · plugin-host (harness plugins, wasm) · command bus · messaging (mail) · control plane (HTTP)
-    │  PTY(터미널 모드) · ACP over stdio(채팅 모드)
-    ▼
-[에이전트 N — claude · codex · 셸]
-    │  engram.exe(CLI) · MCP 툴 → HTTP /control/* · /mcp (Bearer 토큰)
-    └──▶ 데몬 제어 평면
+[daemon process engram-dashboard-daemon.exe]
+  link (WS row — on transport) · agent (runtime) · plugin-host (harness plugins, wasm) · command bus (+ peer.* and their approvals)
+  · messaging (mail) · control plane (HTTP) · ask_user (app, else the OS approval dialog)
+    │  PTY (terminal mode) · ACP over stdio (chat mode)   ║  peer link (link/peer — transport iroh,
+    ▼                                                     ║  UDP / QUIC, node keys, trusted PCs only)
+[agents N — claude · codex · shell]                       ║
+    │  engram.exe (CLI) · MCP tools → HTTP /control/* · /mcp (Bearer token)
+    └──▶ daemon control plane                             ╚══▶ [the same user's daemons on other PCs]
 ```
 
 Crate dependencies (arrow = depends on, the production graph):
 
 ```text
 src-tauri     ─▶ protocol · command · base · platform · transport(ws)      (agent 는 의존하지 않는다)
-daemon        ─▶ agent · asset-library · plugin-host · protocol · transport(ws) · messaging · command · base · platform
+daemon        ─▶ agent · asset-library · plugin-host · protocol · transport(ws · iroh) · messaging · command · base · platform
 plugin-host   ─▶ agent · agent-harness-api · base · platform    (wasmtime; implements the agent crate's AgentHarness, which reads the registry only through a port — ADR-0439 · ADR-0441)
 cli           ─▶ agent · command
 agent         ─▶ command · base · platform
 asset-library ─▶ agent · command · base · platform
-base · platform · command · messaging · transport · protocol
+base · platform · command · messaging · transport · protocol · tray-launch
               ─▶ 워크스페이스 의존 0
 ```
 
 ## Modules
 
 Module responsibilities are not repeated here: the list = `CLAUDE.md` 「모듈」, each crate's boundary and gates = the header of its `src/lib.rs`, and a promise other code relies on = the comment right above the code that would break it.
+
+Not yet folded into code comments (S37 multi-daemon, written before the S48 fold): `structure/daemon-link.md` (shell ↔ daemon link, daemon side) · `structure/peer-link.md` (daemon ↔ daemon peer link over transport `iroh`, cross-PC mail and agent directory — ADR-0388) · `structure/messaging.md` (messaging kernel and daemon host) · `structure/command-bus.md` · `structure/transport.md`. Each is to be folded into the comments above the code it describes and then deleted.
 
 ## Runtime invariants
 
@@ -70,7 +77,7 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 
 ## Frontend rules
 
-- Agent · daemon communication passes through a single `agentClient`. Only the state the shell owns (layout · window · settings · restore) uses Tauri invoke/listen directly. `WsTransport` is not used in production (only tests import it).
+- Agent · daemon communication passes through a single `agentClient`. Only the state the shell owns (layout · window · settings · restore · the preset edit drafts — `draft_*` invokes and `preset-draft:updated` · `drafts:*` events, `src-tauri/src/layout/preset_drafts/`, ADR-0525) uses Tauri invoke/listen directly. `WsTransport` is not used in production (only tests import it).
 - The lifetime of subscriptions (callbacks) is owned by `eventBus` through the abstract subscription of `agentClient`, and the side that attaches Tauri `listen` directly owns its own disposer. Do not count the places that attach — find them: `rg "from '@tauri-apps/api/event'" src/`.
 - Subscription effect deps = `[viewId, agentId]` (excluding the incarnation marker — I6). Before subscribing `terminal.reset()`.
 - The hold caps `HELD_MAX_FRAMES` · `HELD_MAX_BYTES` (`src/api/protocolClient.ts`) are set smaller than the daemon ring caps `REPLAY_MAX_EVENTS` · `REPLAY_MAX_BYTES` — if larger, overflow recovery always ends in truncation. On overflow it goes to `startBuffering`. (ADR-0231)
@@ -79,12 +86,16 @@ The 「리뷰」 column = what a reviewer checks in a change that touches that a
 - The structured view re-checks the waiting list against the daemon at every `'live'` (`ListQueuedInputs` → applied after being delivered up to the snapshot `as_of_seq` · an old answer is dropped by the check generation). (ADR-0231)
 - Detaching a Channel is `delete channel.onmessage` (not assigning null) and is a no-op in real Tauri — the frames in the re-registration gap rely on that no-op, so do not make the detach real.
 - Terminal resize is debounced at 50ms.
-- A popup opened from a slot (menu, tooltip, dialog, detail popup) renders in the window's top layer through a portal, never inside the slot's DOM subtree — at its natural size, kept on screen (flip / shift), and capped at the window size with its own scroll — a tooltip, which takes no pointer, is clipped instead and its content names what it left out. Inside a slot = slot size; a popup = full size. An ancestor's CSS transform breaks a `position: fixed` popup placed inside it (the React Flow canvas; the note in `LayoutLeaf.tsx`). `SlotContextMenu` predates the rule and is audited later. Example: `src/slots/reference-graph/Popup.tsx`. (ADR-0429)
+- A popup opened from a slot (menu, tooltip, dialog, detail popup) renders in the window's top layer through a portal, never inside the slot's DOM subtree — at its natural size, kept on screen (flip / shift), and capped at the window size with its own scroll — a tooltip, which takes no pointer, is clipped instead and its content names what it left out. Inside a slot = slot size; a popup = full size. An ancestor's CSS transform breaks a `position: fixed` popup placed inside it (the React Flow canvas; the note in `LayoutLeaf.tsx`). `SlotContextMenu` predates the rule and is audited later. Every popup is placed through `src/components/ui/FloatingLayer.tsx` (one placement rule, `floatingPlacement.ts`); `SlotContextMenu` uses it with `portal={false}` until that audit. Example: `src/slots/reference-graph/Popup.tsx`. (ADR-0429 · ADR-0493)
+- Modals render through `src/components/ui/Modal.tsx` (portal, modal stack, backdrop, Tab trap, shortcut pause) — no modal of its own; a press on the backdrop never closes or answers a modal (`settings-ui-conventions.md` rule 12); a popup the user did not open sets `guard` (its buttons and Esc do nothing for 1 s after each attention event). (ADR-0484)
+- A yes/no confirmation in the webview is `src/components/ui/ConfirmDialog.tsx` — no confirm of its own. Every "Do not ask me again" lives in the shell's hidden-confirmation set (`confirm.hidden`) under its own id, added through the shell one id at a time (`settings_hide_confirm` · `hide_confirm_and_notify`), never written whole from a copy: the webview dialog's check and the tray Quit's native dialog (`app.quit`, `src-tauri/src/tray/quit.rs`) both write it, and Settings › Agents' reset / `settings.reset confirm.hidden` brings every one back. (ADR-0493 · ADR-0513)
+- The PC connection tab's unsaved connection-method edits are asked about only when a person leaves the tab from inside the page — every in-page leave control awaits the one seam `confirmLeave` (`src/slots/settings/leaveCheck.ts`: `runAsHuman` for commands that declare `leaves`, the tab strip's ✕); every other path (agent or bus commands, the OS close, tray, Quit, a tab drag, a reload) discards them silently. (ADR-0512)
 
 ## Windows
 
-- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at boot at the saved position.
+- The static window is main only — declared in `src-tauri/tauri.conf.json` but `"create": false`, so the shell creates it at the saved position whenever it builds the UI (`ui_host` — built on demand, unloaded by Close windows): at boot, at the first show after a tray-only launch (`--hidden` builds no window), and at the first show after Close windows destroyed every window while the process and the tray stayed. (ADR-0443 · ADR-0460)
 - Pop-outs are created at run time (`/popup` route · `PopoutPage` — it owns the tabs, ADR-0057). label = `slot-popup-<실행 표식>-<n>`, so it changes with every run — what points to the same window across restarts is the persistent id. (ADR-0302)
+- Launch-block windows are created at run time only on an explicit show request (bus `agentPresets.showBlocked` · invoke `show_launch_blocked`) — `/launch-blocked` route · `LaunchBlockedPage`, rendered without the app root but booting its own daemon attach and library read cache for the agent's preset editor (`noCard` mode); label = `launch-blocked-<n>`, never reused in a run; frameless, owned by main (not always-on-top), at most one per agent (`src-tauri/src/launch_block.rs` — the `Destroyed` arm drops the agent's entry). They are built by the one runtime builder of the pop-outs (`popout::build_runtime_webview`). (ADR-0460)
 - All code that creates a window passes through `WebviewEnv::finish` (`src-tauri/src/webview_env.rs` — webview data folder · browser arguments · background · OS frame). On an OS where the app draws the window buttons (currently Windows) the OS frame is withdrawn (`decorations(false)` · `shadow(true)`) and a web title bar stands in its place. (ADR-0054 · ADR-0283)
 - The window buttons call registry commands (invoke `window_control`) — the same service as the bus window state commands. OS window title · minimum window size = the shell `chrome` module. (ADR-0300 · ADR-0301 · ADR-0302 · ADR-0303)
 

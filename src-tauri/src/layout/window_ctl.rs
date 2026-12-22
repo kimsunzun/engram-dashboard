@@ -21,11 +21,27 @@ pub enum WindowAction {
 /// Branches of show-all-windows (TRD §6-2) — both skip the prewarmed window.
 /// - `TrayClick` = only a person's hand (tray icon click · the single instance's second launch): also withdraws the wait of a window waiting for first paint, shows it and focuses per window (main last — the click grants foreground permission).
 /// - `NoSteal` = everything else (bus `window.showAll` · `window.raise` of a hidden window · invoke `show_main_ui`): skips windows waiting for first paint and runs [`show_one_no_steal`] per window — focus goes only to main, and only when our process already holds the foreground.
-// ADR-0302
+/// - Exception for both: with no UI (a tray-only launch, or after Close windows), the show starts the UI build instead, and its windows are shown and activated at first paint like a launch (`ui_host::gate`).
+// ADR-0302 · ADR-0443
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activation {
     TrayClick,
     NoSteal,
+}
+
+/// Who started a hide of every window — only a hide a person started may show the first-hide notice.
+/// - `User` = a person's hide: the title-bar eye-slash (the registry's human path, `runAsHuman`) and the OS close of main.
+/// - `Command` = every other caller: bus `window.hideAll` · bus `window.close` on main · an in-page `run` / `__engramCmd` of
+///   `window.close` or `window.hideAll` · invoke `hide_main_ui`. Also what invoke `window_control` takes when the caller names none.
+///
+/// The wire value (invoke `window_control` `origin`) is snake_case.
+// ADR-0456 decision 5: a hide by a command never shows or uses up the notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HideOrigin {
+    User,
+    Command,
 }
 
 /// The answer of one action — bus `window.maximize` · `window.unmaximize` carry `deferred`, `window.raise` the other three.
@@ -39,6 +55,58 @@ pub struct Applied {
     pub pending: bool,
     pub shown_all: bool,
     pub focused: bool,
+}
+
+/// What a show of all windows answers an LLM caller (bus `window.showAll` · invoke `show_main_ui` · invoke `window_control` `show_all`) — decided by the UI phase (or the exiting flag) when the call came, and once built by whether the show job answered; none of them waits for a UI build.
+// ADR-0443 — the caller learns a build failure on its next call
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShowAll {
+    /// Today's show ran on the windows that exist; `focused` = main is then the OS foreground window.
+    Shown { focused: bool },
+    /// The UI is being built (this call may have started it) and its windows show at first paint — call again.
+    Building,
+    /// The UI could not be built in this app session; only a restart opens it.
+    Failed,
+    /// The app is quitting: nothing was built or shown.
+    Quitting,
+    /// The UI exists, but today's show job gave no answer — it may not have run.
+    NoAnswer(NoAnswer),
+}
+
+/// The text of [`ShowAll::Quitting`].
+pub const QUITTING: &str = "Engram is quitting; nothing was shown";
+
+/// What Close windows answers an LLM caller (bus `window.unloadAll`) — decided on the main thread when the call came; it never waits for the windows to go.
+// ADR-0460 decision 6
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnloadAll {
+    /// The windows are being destroyed — this call started the unload or retried it.
+    Unloading,
+    /// No UI is open; nothing to close.
+    Absent,
+    /// The crash-copy question is unanswered; nothing was closed.
+    CrashCopyOpen,
+    /// The UI is still being built; nothing was closed.
+    Building,
+    /// The UI could not be built in this app session; nothing to close.
+    Failed,
+    /// The app is quitting.
+    Quitting,
+    /// The close job on the main thread gave no answer — it may not have run.
+    NoAnswer(NoAnswer),
+}
+
+/// A main-thread job of the real port that gave no answer: `timed_out` = none within the deadline (the job may still run later); otherwise it never ran. `text` says which job and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoAnswer {
+    pub timed_out: bool,
+    pub text: String,
+}
+
+impl From<NoAnswer> for String {
+    fn from(no_answer: NoAnswer) -> String {
+        no_answer.text
+    }
 }
 
 /// Snapshot of the OS state of one window. All false (`Default`) = the OS window could not be read (`window.list` row — TRD §6-3).
@@ -134,16 +202,19 @@ pub trait WindowOps {
     fn show_all_no_steal(&self);
 }
 
-/// Window state port the service calls. The real one (`commands::window_ctl`) runs `apply` · `show_all` · `hide_all` each as one main-thread job (`run_on_main_thread`) and waits for the answer (TRD §5-2 · §6-2); the bus runs the verbs calling it in the blocking pool (`offloaded_handler` of `super::commands`).
+/// Window state port the service calls. The real one (`commands::window_ctl`) runs `apply` · `hide_all` each as one main-thread job (`run_on_main_thread`) and waits for the answer (TRD §5-2 · §6-2); `show_all` does so only once the UI is built — while it builds, the show is posted without waiting, and with no UI (or while quitting) no job runs. With no UI `apply` refuses before any job. The bus runs the verbs calling it in the blocking pool (`offloaded_handler` of `super::commands`).
 /// - Do not call it while holding the layout lock: the job takes the same lock again (non-reentrant — from the main thread the same thread locks twice; from another thread the caller waits for the job while the job waits for the lock).
 /// - Calling from the main thread is not a deadlock: tauri-runtime-wry 2.11.3 `send_user_message` runs a job passed from the main thread on the spot. So the real one receives the answer through a buffered channel (`mpsc::channel()` · `sync_channel(1)`) — with a zero-capacity channel the send of a job running on that spot waits forever for a receive not yet issued.
-/// - The real one waits with `recv_timeout` so a stalled main thread does not hold the calling thread; after the deadline `apply` = `Err` · `show_all` = false · `hide_all` = no-op.
+/// - The real one waits with `recv_timeout` so a stalled main thread does not hold the calling thread; after the deadline `apply` = `Err` · `show_all` = [`ShowAll::NoAnswer`] · `hide_all` = no-op.
 // ADR-0302
 pub trait WindowControl: Send + Sync {
     fn apply(&self, label: &str, action: WindowAction) -> Result<Applied, String>;
-    fn show_all(&self, how: Activation) -> bool;
-    /// ADR-0229
-    fn hide_all(&self);
+    fn show_all(&self, how: Activation) -> ShowAll;
+    /// `origin` = who started it (the first-hide notice reads it). ADR-0229
+    fn hide_all(&self, origin: HideOrigin);
+    /// Close windows — destroys every window and keeps the layout model, so the next show rebuilds them. The real one decides and posts the destroys in one main-thread job and answers without waiting for the windows to go (`ui_host::unload_ui`).
+    // ADR-0460
+    fn unload_all(&self) -> UnloadAll;
     fn state(&self, label: &str) -> Option<OsWindowState>;
     /// Is it a window outside the model — a `label` not in the model whose popout OS window is open and not a prewarm pool window (TRD S26-window-chrome §6-2 「window outside the model」 — e.g. an old popout on the boot failure screen). The service checks the model first. Default false.
     fn is_unmodeled(&self, _label: &str) -> bool {
@@ -363,7 +434,7 @@ pub enum CloseOutcome {
     Kept,
 }
 
-/// Closes a window (TRD §5-4) — order: ① digits-only argument → `NumberGiven` (even with `if_empty`) ② with `if_empty`, [`close_if_empty`] (argument = persistent id, bypasses the resolver — that window is usually already not in the model) ③ resolve the argument; main → hide all windows, popout → `apply::close_window`. An argument not in the model that is the label of a window outside the model is closed by [`close_unmodeled`] and gives `Closed`.
+/// Closes a window (TRD §5-4) — order: ① digits-only argument → `NumberGiven` (even with `if_empty`) ② with `if_empty`, [`close_if_empty`] (argument = persistent id, bypasses the resolver — that window is usually already not in the model) ③ resolve the argument; main → hide all windows (as `origin`), popout → `apply::close_window`. An argument not in the model that is the label of a window outside the model is closed by [`close_unmodeled`] and gives `Closed`.
 pub fn close(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -371,6 +442,7 @@ pub fn close(
     control: &dyn WindowControl,
     window: &str,
     if_empty: bool,
+    origin: HideOrigin,
 ) -> Result<CloseOutcome, WindowCtlError> {
     window_arg::reject_number(window)?;
     if if_empty {
@@ -387,7 +459,7 @@ pub fn close(
     };
     if label == MAIN_WINDOW_LABEL {
         // ADR-0229
-        control.hide_all();
+        control.hide_all(origin);
         return Ok(CloseOutcome::HiddenAll);
     }
     apply::close_window(state, subs, host, &label).map_err(WindowCtlError::NotApplied)?;
@@ -542,7 +614,7 @@ mod tests {
             (Unmaximize, awaiting(false, false), Plan::Settle(false)),
             (Unmaximize, awaiting(false, true), Plan::Defer(false)),
             (Raise, awaiting(false, false), Plan::Pending),
-            // hidden (hide all · --hidden)
+            // hidden (hide all)
             (Minimize, hidden(false, false), hidden_refused),
             (Minimize, hidden(true, false), hidden_refused),
             (Maximize, hidden(false, false), Plan::Defer(true)),
@@ -1364,13 +1436,18 @@ mod tests {
             Ok(Applied::default())
         }
 
-        fn show_all(&self, how: Activation) -> bool {
+        fn show_all(&self, how: Activation) -> ShowAll {
             self.outside(format!("show_all:{how:?}"));
-            false
+            ShowAll::Shown { focused: false }
         }
 
-        fn hide_all(&self) {
-            self.outside("hide_all".to_string());
+        fn hide_all(&self, origin: HideOrigin) {
+            self.outside(format!("hide_all:{origin:?}"));
+        }
+
+        fn unload_all(&self) -> UnloadAll {
+            self.outside("unload_all".to_owned());
+            UnloadAll::Unloading
         }
 
         fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -1450,6 +1527,10 @@ mod tests {
         fn committed(&self, _claim: &SpareClaim) {}
 
         fn release_spare(&self, _claim: &SpareClaim) {}
+
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     struct Subs;
@@ -1553,7 +1634,15 @@ mod tests {
         host.open_os(POP);
 
         assert_eq!(
-            close(&layout, &Subs, &host, &control, POP, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                POP,
+                false,
+                HideOrigin::Command
+            ),
             Ok(CloseOutcome::Closed)
         );
         assert_eq!(host.closed(), [POP]);
@@ -1563,7 +1652,15 @@ mod tests {
             "no model window stands under that label"
         );
         assert_eq!(
-            close(&layout, &Subs, &host, &control, POP2, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                POP2,
+                false,
+                HideOrigin::Command
+            ),
             Err(WindowCtlError::Arg(WindowArgError::NotFound(
                 POP2.to_string()
             )))
@@ -1587,7 +1684,15 @@ mod tests {
         fn open(&self, label: &str) -> Result<(), String> {
             self.host.open_os(label);
             assert_eq!(
-                close(&self.host.layout, &Subs, self, self.control, label, false),
+                close(
+                    &self.host.layout,
+                    &Subs,
+                    self,
+                    self.control,
+                    label,
+                    false,
+                    HideOrigin::Command
+                ),
                 Ok(CloseOutcome::Closed)
             );
             Ok(())
@@ -1621,6 +1726,10 @@ mod tests {
         fn committed(&self, _claim: &SpareClaim) {}
 
         fn release_spare(&self, _claim: &SpareClaim) {}
+
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     struct NextIsPop;
@@ -1723,7 +1832,15 @@ mod tests {
         host.open_os(POP);
 
         assert_eq!(
-            close(&layout, &Subs, &host, &control, POP, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                POP,
+                false,
+                HideOrigin::Command
+            ),
             Ok(CloseOutcome::Closed)
         );
         assert_eq!(host.closed(), [POP]);
@@ -1744,15 +1861,35 @@ mod tests {
         let (control, host) = (Control::new(&layout), Host::new(&layout));
         host.open_os(POP);
         assert_eq!(
-            close(&layout, &Subs, &host, &control, MAIN_WINDOW_LABEL, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                MAIN_WINDOW_LABEL,
+                false,
+                HideOrigin::User
+            ),
             Ok(CloseOutcome::HiddenAll)
         );
-        assert_eq!(control.calls(), ["hide_all"]);
+        assert_eq!(
+            control.calls(),
+            ["hide_all:User"],
+            "main hides with the caller's origin"
+        );
         assert!(host.closed().is_empty(), "main is not closed");
 
         let id = window_id(&layout, POP);
         assert_eq!(
-            close(&layout, &Subs, &host, &control, &id, false),
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                &id,
+                false,
+                HideOrigin::Command
+            ),
             Ok(CloseOutcome::Closed)
         );
         assert_eq!(host.closed(), [POP]);
@@ -1766,7 +1903,15 @@ mod tests {
         let (control, host) = (Control::new(&layout), Host::new(&layout));
         for if_empty in [false, true] {
             assert_eq!(
-                close(&layout, &Subs, &host, &control, " 2 ", if_empty),
+                close(
+                    &layout,
+                    &Subs,
+                    &host,
+                    &control,
+                    " 2 ",
+                    if_empty,
+                    HideOrigin::Command
+                ),
                 Err(WindowCtlError::Arg(WindowArgError::NumberGiven)),
                 "if_empty={if_empty}"
             );
@@ -1782,7 +1927,17 @@ mod tests {
         host.open_os(POP);
         host.open_os(POP2);
         let (gone, kept) = (window_id(&layout, POP), window_id(&layout, POP2));
-        let close_if_empty_of = |id: &str| close(&layout, &Subs, &host, &control, id, true);
+        let close_if_empty_of = |id: &str| {
+            close(
+                &layout,
+                &Subs,
+                &host,
+                &control,
+                id,
+                true,
+                HideOrigin::Command,
+            )
+        };
 
         assert_eq!(
             close_if_empty_of(&kept),

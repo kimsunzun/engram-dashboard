@@ -6,8 +6,30 @@
 //! Scope of this crate (ADR-0130): the application layer, assembly (`run()` decides the call order of the parts), and process
 //! housekeeping — the single-instance guard (`instance`) and `daemon.json` (`portfile`). The accepting side runs on the transport crate
 //! (`link`) and meets the upper layers through the connection port contract (`conn_port`).
+//!
+//! Other OS accounts (ADR-0395): the shell token is written to this account's owner-only `daemon-token.<account>` under the held lock and
+//! before `daemon.json` (which carries the owner account but no token); the shell link and the control listener refuse a client of another
+//! account before any handshake (`account_gate`).
+//!
+//! The peer link to this user's daemons on other PCs (`link::peer`, ADR-0389) starts on its own task after `daemon.json` is published —
+//! loading this account's identity and trusted list (disk, DPAPI, the identity lock) never holds up the accept loop — and stops first at
+//! shutdown, within its own deadline. It runs its endpoint only while "Connect with other PCs" and a connection method are on (ADR-0463); a failure to start it leaves the daemon running
+//! without it. Mail between agents on different PCs and the agent directory ride on it: the messaging kernel is assembled with the
+//! remote side (`messaging_host::messaging_with_peers` — addresses resolve across the listed PCs, read from `peer_slot` at send time)
+//! and the same adapter is the link's mail host; the profile store and the status chain ring the directory bell the link's publisher
+//! listens to (ADR-0390, ADR-0391).
+//!
+//! Trust changes need a human (ADR-0394): the daemon's own `peer.*` table joins the command table behind its one entrance
+//! (`control::commands::call_daemon_command`), which takes a typed caller — a live shell connection is a human, an agent token an agent —
+//! and an agent's trust change becomes a pending request (`link::peer::approvals`). A human answers in the app or in the native dialog
+//! of the shared "ask the user" seam (`ask_user`), whose thread the approvals own; questions the peer state raises (accept a changed
+//! trusted list, adopt an identity) go the same way. The app's side of that seam is `peer_state`: the shell says per connection whether its
+//! UI is built; the subscribed connections get the peer state on every change, and the questions go to the app while any connection is
+//! subscribed, its windows on screen or not (ADR-0468).
 
+mod account_gate;
 pub mod agent_conn;
+mod ask_user;
 pub mod command_delivery;
 pub mod command_roster;
 pub mod conn_port;
@@ -26,6 +48,7 @@ mod log_capture;
 pub mod messaging_host;
 #[cfg(test)]
 mod panic_hook_tests;
+pub mod peer_state;
 pub mod portfile;
 pub mod runtime_wiring;
 pub mod status_fanout;
@@ -57,6 +80,7 @@ use data_dir::{ensure_data_dir_writable, DataLayout};
 use engram_dashboard_agent::usage::{OsProbeSpawner, ProbeSpawner, UsageProbe};
 use engram_dashboard_asset_library::backends::AgentBackends;
 use engram_dashboard_asset_library::config::LibraryConfig;
+use engram_dashboard_asset_library::defaults::ShippedDigests;
 use engram_dashboard_asset_library::folder::{
     BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP,
 };
@@ -83,7 +107,7 @@ use crate::portfile::DAEMON_FILE;
 
 // ── data dir / token ──────────────────────────────────────────────────────────────
 
-/// Security: do not print the return value to logs (it is written only to daemon.json).
+/// Security: do not print the return value to logs (it is written only to the owner-only token file — ADR-0395).
 pub fn generate_token() -> Result<String, getrandom::Error> {
     let mut buf = [0u8; 32];
     getrandom::getrandom(&mut buf)?;
@@ -189,6 +213,9 @@ struct DaemonWiring {
     registry: ConnRegistry,
     /// The service the `manager`'s status sink chain feeds — the connection layer subscribes and ⟳s on the same one.
     usage: Arc<UsageService>,
+    /// The peer-state subscriptions — the connection layer records them, `run()` plugs the approvals in as their source and as the
+    ///   app route of the "ask the user" seam (ADR-0394).
+    peer_state: Arc<peer_state::PeerStateHub>,
     /// The library service plugged in as `manager`'s launch-kit source — the same one answers the library commands
     /// ([`DaemonWiring::library_commands`]) — with `manager` plugged into it as its profile-edit port. `None` = the
     /// Noop kits (the test server). Production also reads it for the first-start step and the boot scan
@@ -220,17 +247,13 @@ impl DaemonWiring {
 }
 
 /// What the daemon asks again once its plugin modules have loaded (the module load's own thread runs it): what the
-/// library answered while the built-in harnesses were loading named them unavailable. First the built-in default settings
-/// (checked when the service was made — before any module loads; no file read), then every view is told to read again
+/// library answered while the built-in harnesses were loading named them unavailable. First every view is told to read again
 /// at once (`library_changed`; what a view pulled during the load is pulled again), then — after the first scan, which may
 /// itself have checked during the load — only the settings files whose verdict was answered while loading are re-read;
 /// a re-read that changes one tells the views again through the library's own changed port. Nothing answered while
 /// loading = no library walk at all.
 // ADR-0441
 fn after_plugin_load(library: Option<&LibraryService>, library_changed: &dyn Fn()) {
-    if let Some(library) = library {
-        library.recheck_builtin_settings();
-    }
     library_changed();
     let Some(library) = library else {
         return;
@@ -273,9 +296,13 @@ fn build_daemon_wiring(
     acp: AcpPorts,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
+    directory: link::peer::directory::DirectoryBell,
 ) -> DaemonWiring {
     let state_dir = layout.daemon_state_dir();
-    let profile_store = Arc::new(FileProfileStore::new(state_dir.clone()));
+    let profile_store = Arc::new(DirectoryRingingStore {
+        inner: FileProfileStore::new(state_dir.clone()),
+        bell: directory.clone(),
+    });
     let scratch_root = layout.usage_probe_dir();
     // The safety of this sweep depends on timing: after taking the instance lock (no other daemon can be querying in the folder) and before any
     //   scheduler or query starts. Moved before the lock or after [`build_usage_service`], it could delete a live query's folder.
@@ -285,8 +312,18 @@ fn build_daemon_wiring(
     //   could have its fresh folder removed.
     let launch_root = layout.launch_dir();
     engram_dashboard_asset_library::launch::sweep_launch_dir(&launch_root);
+    // ADR-0515: the built-in copy is synced before the service is made, which reads the copy as this sync left it. The
+    //   sync never blocks the start (ADR-0361 decision 2).
+    let builtin_copy = layout.builtin_copy_dir();
+    let shipped = data_dir::find_builtin_dir();
+    let shipped_digests = engram_dashboard_asset_library::defaults::sync(
+        shipped.as_deref(),
+        &builtin_copy,
+        &state_dir,
+    );
     let start = LibraryStart {
         config: engram_dashboard_asset_library::config::load(&state_dir),
+        shipped_digests,
         default_root: layout.default_library_root(),
         daemon_id: identity::load_or_create(&state_dir),
         root_generation_base: root_generation_base(),
@@ -301,7 +338,8 @@ fn build_daemon_wiring(
         },
         Some(LaunchInputs {
             launch_root,
-            builtin_dir: data_dir::find_builtin_dir(),
+            builtin_dir: Some(builtin_copy),
+            shipped_dir: shipped,
             start,
         }),
         harnesses,
@@ -309,6 +347,7 @@ fn build_daemon_wiring(
         acp,
         flush_tx,
         idle_coalescer,
+        directory,
     );
     // After the service is built and before `run()` sets the command table, so no command meets a first start
     //   halfway; production only — the test server builds no service. The step logs its own failure or unsaved root.
@@ -330,17 +369,22 @@ fn build_daemon_wiring(
 struct LaunchInputs {
     /// The volatile launch folder (`DataLayout::launch_dir`).
     launch_root: PathBuf,
-    /// The built-in assets folder (`data_dir::find_builtin_dir`); `None` = none could be found.
+    /// The built-in copy folder (`DataLayout::builtin_copy_dir`); `None` = there is none.
     builtin_dir: Option<PathBuf>,
+    /// The shipped originals (`data_dir::find_builtin_dir`); `None` = none known.
+    shipped_dir: Option<PathBuf>,
     start: LibraryStart,
 }
 
-/// The mount setting, the default place, the identity and the root generation base a library service starts with
-/// ([`LibraryValues::config`] · [`LibraryValues::default_root`] · [`LibraryValues::daemon_id`] ·
-/// [`LibraryValues::root_generation_base`]).
+/// The mount setting, the shipped digests, the default place, the identity and the root generation base a library service
+/// starts with ([`LibraryValues::config`] · [`LibraryValues::shipped_digests`] · [`LibraryValues::default_root`] ·
+/// [`LibraryValues::daemon_id`] · [`LibraryValues::root_generation_base`]).
 pub struct LibraryStart {
     /// `asset_library::config::load` over the daemon state folder — read before the service is built.
     pub config: LibraryConfig,
+    /// What `asset_library::defaults::sync` answered over the same state folder — the shipped files' digests; `None` =
+    /// not known (no shipped folder, or it could not be read).
+    pub shipped_digests: Option<ShippedDigests>,
     /// `DataLayout::default_library_root`.
     pub default_root: PathBuf,
     /// `identity::load_or_create`.
@@ -367,8 +411,9 @@ impl LibraryHost {
 }
 
 /// The library service the daemon launches through, over the production folder waits. `builtin_dir` = the built-in
-/// assets folder (`None` = there is none), `launch_root` = the volatile launch folder, `start` = the root setting read
-/// from `library.json` and the daemon identity. Building it does no disk work beyond the built-ins; the first-start
+/// mount's folder (`None` = there is none), `shipped_dir` = the shipped originals it is copied from, never a mount
+/// (`None` = none known), `launch_root` = the volatile launch folder, `start` = the root setting read
+/// from `library.json` and the daemon identity. Building it does no disk work; the first-start
 /// step is the caller's ([`build_daemon_wiring`]). The one builder for production wiring and the harness bin
 /// `roundtrip-smoke`, so the two cannot drift.
 // ADR-0311
@@ -379,6 +424,7 @@ impl LibraryHost {
 pub fn build_library_service(
     registry: Arc<ProfileRegistry>,
     builtin_dir: Option<PathBuf>,
+    shipped_dir: Option<PathBuf>,
     launch_root: PathBuf,
     host: LibraryHost,
     start: LibraryStart,
@@ -394,6 +440,8 @@ pub fn build_library_service(
             daemon_id: start.daemon_id,
             root_generation_base: start.root_generation_base,
             builtin_dir,
+            shipped_dir,
+            shipped_digests: start.shipped_digests,
             launch_root,
             home: host.home,
             env: host.env,
@@ -407,6 +455,38 @@ pub fn build_library_service(
             Arc::new(ThreadSpawn),
         ),
     )
+}
+
+/// Rings the peer directory's bell on every save of the profile list — the one point every roster-composition change (create, delete,
+///   rename) passes, from the command path and the shell's profile messages alike.
+// ADR-0391
+struct DirectoryRingingStore {
+    inner: FileProfileStore,
+    bell: link::peer::directory::DirectoryBell,
+}
+
+impl ProfileStore for DirectoryRingingStore {
+    fn save(
+        &self,
+        stored: &engram_dashboard_agent::profile::StoredProfiles,
+    ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
+        let saved = self.inner.save(stored);
+        self.bell.ring();
+        saved
+    }
+
+    fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
+        self.inner.load()
+    }
+
+    fn status(&self) -> engram_dashboard_agent::profile::StoreStatus {
+        self.inner.status()
+    }
+
+    // ADR-0485: without this the registry treats the kept agents as absent and clears the links that point at them.
+    fn kept_agents(&self) -> Vec<engram_dashboard_agent::profile::KeptAgent> {
+        self.inner.kept_agents()
+    }
 }
 
 /// The parts the usage service receives from outside the assembly — production has the real ones ([`build_daemon_wiring`]), the test server 0 probers.
@@ -427,18 +507,16 @@ fn build_daemon_wiring_with_store(
     acp: AcpPorts,
     flush_tx: tokio::sync::mpsc::UnboundedSender<messaging_host::FlushMsg>,
     idle_coalescer: Arc<messaging_host::IdleCoalescer>,
+    directory: link::peer::directory::DirectoryBell,
 ) -> DaemonWiring {
     // ADR-0129: the only place in the production assembly that makes the connection registry and its fanout face — a concrete `ConnRegistry`
     //   used to make a pair mismatch impossible by type, so creation is gathered in one place to keep that guarantee (ADR-0129 decision 3).
     let registry = ConnRegistry::new();
     let fanout: Arc<dyn FrameFanout> = Arc::new(registry.clone());
     let usage = build_usage_service(usage_inputs);
-    let status_sink = Arc::new(status_chain(
-        fanout,
-        usage.clone(),
-        flush_tx,
-        idle_coalescer,
-    ));
+    let status_sink = Arc::new(
+        status_chain(fanout, usage.clone(), flush_tx, idle_coalescer).with_directory(directory),
+    );
     let profiles = Arc::new(ProfileRegistry::new(store));
 
     let profiles_cb = profiles.clone();
@@ -462,6 +540,7 @@ fn build_daemon_wiring_with_store(
             let library = Arc::new(build_library_service(
                 profiles,
                 inputs.builtin_dir,
+                inputs.shipped_dir,
                 inputs.launch_root,
                 LibraryHost::process(),
                 inputs.start,
@@ -494,6 +573,7 @@ fn build_daemon_wiring_with_store(
         manager,
         registry,
         usage,
+        peer_state: peer_state::PeerStateHub::new(),
         library,
     }
 }
@@ -564,6 +644,8 @@ async fn run_accept_loop(
     mut shutdown_rx: watch::Receiver<bool>,
     enable_ctrl_c: bool,
     keepalive: KeepaliveConfig,
+    // The accept-time account check of the shell link (ADR-0395).
+    gate: account_gate::AccountGate,
 ) {
     // The fanout port is pulled from the very value the accept branch below registers, so "broadcast target ≠ registration target" cannot be
     //   written inside this function (ADR-0129); remaining representable places and the rule are in the `DaemonWiring` comment.
@@ -571,6 +653,7 @@ async fn run_accept_loop(
         manager,
         registry,
         usage,
+        peer_state,
         library: _,
     } = wiring;
     let fanout: Arc<dyn FrameFanout> = Arc::new(registry.clone());
@@ -585,6 +668,7 @@ async fn run_accept_loop(
             bus.deliveries().clone(),
             Arc::clone(bus.locals()),
             usage,
+            peer_state,
             shutdown_tx,
         ));
     let server = link::server::Server::new(
@@ -594,6 +678,7 @@ async fn run_accept_loop(
         &expected_token,
         PROTOCOL_VERSION,
         keepalive,
+        gate,
     );
 
     let stop = async move {
@@ -680,10 +765,11 @@ pub async fn run() -> Result<(), i32> {
 
     // 2) Single instance guard = holding that data folder's connection file (`daemon\run\daemon.json`) (ADR-0135 decision 1 — the locked file
     //    and the file clients read are the same; the scope is the folder).
-    //    The guard must live for the process lifetime (released on Drop = singleness broken). The handle obtained here writes the connection
-    //    info in 8) — acquire → write is the invariant.
+    //    The handle obtained here writes the connection info in 8) — acquire → write is the invariant. Released on Drop = singleness ends.
     //    Do not lump the three branches: duplicate (normal yield) · third-party obstruction · system error ask the user for different things.
     // ADR-0264
+    // ADR-0487: the guard lasts for run()'s life, not the process's — a create still in `spawn_blocking` when run() returns can write the
+    //   roster after the guard is released (known gap, T-98).
     use crate::instance::{AcquireError, Acquired};
     let daemon_path = layout.daemon_file();
     let mut guard = match crate::instance::acquire(&daemon_path) {
@@ -735,6 +821,18 @@ pub async fn run() -> Result<(), i32> {
         );
     }
 
+    // 2.6) The OS account this daemon runs under — names the token file, goes into daemon.json as the owner hint, and is what the two
+    //   listeners compare a client's account with (ADR-0395). Without it none of those can be done, so the start is refused.
+    let own_account = match engram_dashboard_platform::account::current_account_id() {
+        Ok(account) => account,
+        Err(e) => {
+            tracing::error!(
+                "cannot start because this process's OS account could not be read: {e}"
+            );
+            return Err(1);
+        }
+    };
+
     // 3) bind → get the actual port.
     let listening = match Listening::bind_loopback() {
         Ok(l) => l,
@@ -753,8 +851,20 @@ pub async fn run() -> Result<(), i32> {
             return Err(1);
         }
     };
+    // 4.1) Replace this account's token file — under the held lock (only the guard can) and before daemon.json is published in 8), so a
+    //   reader that takes the record first never pairs it with an older token. A failure refuses the start: an undeletable previous file
+    //   (another account's) or a file that cannot be made owner-only (a volume without file ACLs — ADR-0399).
+    // ADR-0395
+    let token_path = layout.token_file(&own_account);
+    if let Err(e) = guard.write_token_file(&token_path, &token) {
+        tracing::error!(
+            path = %token_path.display(),
+            "cannot start because the shell-token file could not be written owner-only: {e}"
+        );
+        return Err(1);
+    }
 
-    // ADR-0086: control channel token registry — a different concern from the daemon.json WS token in 4) (no mixing — ADR-0086 §Context).
+    // ADR-0086: control channel token registry — a different concern from the shell token in 4) (no mixing — ADR-0086 §Context).
     let control_registry = Arc::new(control::registry::ControlRegistry::new());
 
     // 5b) Multi-viewer negotiation state — shared by all connections.
@@ -795,7 +905,7 @@ pub async fn run() -> Result<(), i32> {
     let (control, mut mcp_server_handle): (
         Arc<dyn engram_dashboard_agent::types::ControlChannel>,
         Option<control::mcp_server::McpServerHandle>,
-    ) = match control::mcp_server::start_mcp_server_with_help(
+    ) = match control::mcp_server::start_mcp_server_gated(
         control_registry.clone(),
         manager_slot.clone(),
         messaging_slot.clone(),
@@ -804,6 +914,7 @@ pub async fn run() -> Result<(), i32> {
         // ADR-0285: the help body source is anchored at the install location — it is built here so the server does not
         //   build it inside (a test passes a known body).
         control::help::HelpSource::from_install_root(),
+        account_gate::AccountGate::os(&own_account),
     )
     .await
     {
@@ -845,8 +956,10 @@ pub async fn run() -> Result<(), i32> {
         Arc::new(harnesses::DaemonHarnesses(harness_registry.clone()));
 
     // 6) AgentManager wiring. The runtime port is given its store at 6.1: the store's pushes need the connection registry
-    //   this wiring makes.
+    //   this wiring makes. The directory bell is rung by the profile store and the status chain whenever this PC's agent
+    //   directory may have changed; the peer link's publisher (8.5) listens to it (ADR-0391).
     let runtime_port = runtime_wiring::DaemonRuntime::new();
+    let directory_bell = link::peer::directory::DirectoryBell::new();
     let wiring = build_daemon_wiring(
         &layout,
         harness_port.clone(),
@@ -857,6 +970,7 @@ pub async fn run() -> Result<(), i32> {
         },
         flush_tx.clone(),
         idle_coalescer.clone(),
+        directory_bell.clone(),
     );
     // ADR-0441: every harness state change tells every connection to read `harness.list` again — set before the modules
     //   start loading (8.5), so no change goes unannounced.
@@ -882,15 +996,44 @@ pub async fn run() -> Result<(), i32> {
     //   the order relative to the fanout set above: the table holds the slot, read at notification time (`control::commands::make_daemon_table`).
     // The lease port is that `multiview` passed to the accept loop below (ADR-0231): `clone()` is a handle on the same shared state. A new
     //   `MultiViewState::new()` is wrong — an empty table would make bus · CLI cancels silently ignore the viewer's input lease.
-    command_table_slot.set(Arc::new(control::commands::make_daemon_table(
-        manager.clone(),
-        roster_broadcast_slot.clone(),
-        Arc::new(multiview.clone()),
-        wiring.usage.clone(),
-        wiring.library_commands(),
-        harness_port.clone(),
-        runtime.status_port(),
+    // The peer link (8.5) starts after this table, so the `peer.*` table reads it from `peer_slot` at call time; until it lands those
+    //   commands answer that it is not running. Approvals own the "ask the user" seam (its dialog thread, and its app picker on this
+    //   runtime); its app route is the connection layer's peer-state hub (any connection subscribed — ADR-0468), which then gets the
+    //   approvals as its state source.
+    // ADR-0394
+    let peer_slot: Arc<std::sync::OnceLock<link::peer::runtime::PeerLink>> =
+        Arc::new(std::sync::OnceLock::new());
+    let peer_hub = wiring.peer_state.clone();
+    let approvals = link::peer::approvals::Approvals::start(
+        peer_slot.clone(),
+        Arc::new(ask_user::OsDialogs),
+        peer_hub.clone(),
+        // ADR-0372: the dialogs speak the `ui.language` the shell last sent (`AgentCommand::SetUiLanguage`).
+        control_registry.clone(),
+        Arc::new(engram_dashboard_transport::SystemClock),
+        &tokio::runtime::Handle::current(),
+    );
+    command_table_slot.set(Arc::new(
+        control::commands::make_daemon_table(
+            manager.clone(),
+            roster_broadcast_slot.clone(),
+            Arc::new(multiview.clone()),
+            wiring.usage.clone(),
+            wiring.library_commands(),
+            harness_port.clone(),
+            runtime.status_port(),
+        )
+        .with_peer(link::peer::commands::PeerCommands::new(approvals.clone())),
+    ));
+    // The app's view of the peer area: built from the same answer as `peer.list`, sent on every change of the requests here and of the
+    //   peer link once it runs (8.5). Both tasks are aborted at shutdown.
+    peer_hub.bind(Arc::new(link::peer::commands::AppPeerState::new(
+        approvals.clone(),
     )));
+    let peer_state_tasks = [
+        tokio::spawn(peer_hub.clone().run()),
+        tokio::spawn(peer_state::forward(peer_hub.clone(), approvals.changes())),
+    ];
 
     // 6.4) idle gate assembly — turn observation is loaded directly by the core from the output pump, so nothing to wire here.
     let idle_notifier = Arc::new(messaging_host::ChannelIdleNotifier::new(
@@ -902,14 +1045,17 @@ pub async fn run() -> Result<(), i32> {
         idle_notifier.clone(),
     ));
 
-    // 6.5) MessagingService assembly.
-    let messaging = Arc::new(
-        messaging_host::messaging_for_manager_gated(
-            manager.clone(),
-            control_registry.clone(),
-            busy.clone(),
-        )
-        .with_flush_trigger(idle_notifier.clone()),
+    // 6.5) MessagingService assembly — with mail to and from other PCs: addresses resolve across the listed PCs (read from `peer_slot`
+    //   at send time — before the link lands, every PC is unknown and remote rows fail `PEER_OFFLINE`), and the same adapter is the
+    //   peer link's mail host (8.5).
+    // ADR-0390
+    let (messaging, peer_mail) = messaging_host::messaging_with_peers(
+        manager.clone(),
+        control_registry.clone(),
+        busy.clone(),
+        idle_notifier.clone(),
+        peer_slot.clone(),
+        approvals.clone(),
     );
     messaging_slot.set(messaging.clone());
 
@@ -918,6 +1064,8 @@ pub async fn run() -> Result<(), i32> {
     //    An async task without `spawn_blocking`: neither sweep does a blocking write to child stdin (injection is the flush lane's job — service.rs
     //    `deliver_notice` comment), so abort takes effect at once.
     //    Coupling: the overdue decision's resolution is this period — ingress's `MIN_REPLY_BY_SECS` (1 minute) pairs with it; change both together.
+    //    It is also the receiving side's overdue sweep for other PCs' requests, which the kernel's overdue grace counts as 60 s
+    //    (`RECEIVER_SWEEP_PERIOD`, ADR-0404 d2) — keep them equal.
     const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
     let sweep_messaging = messaging.clone();
     let sweep_busy = busy.clone();
@@ -943,10 +1091,10 @@ pub async fn run() -> Result<(), i32> {
         },
     );
 
-    // 7) Keep the token for auth comparison in an Arc (the token moves into daemon.json, so a shared copy is taken first).
-    let expected_token = Arc::new(token.clone());
+    // 7) Keep the token for auth comparison in an Arc.
+    let expected_token = Arc::new(token);
 
-    // 8) Write daemon.json.
+    // 8) Write daemon.json — no token (it is in the token file of 4.1); the owner account is a hint only (ADR-0395).
     //   ★Everything before this publish counts against the shell's ensure wait★ (src-tauri `tray/mod.rs` `ENSURE_TIMEOUT`, `commands/discovery.rs`
     //   `search_timeout`, `daemon_client/link/endpoint.rs` `ensure`) — put slow work after the publish or leave it unawaited.
     let start_time = engram_dashboard_platform::process::current_process_start_time().unwrap_or(0);
@@ -954,9 +1102,9 @@ pub async fn run() -> Result<(), i32> {
         pid: std::process::id(),
         host: "127.0.0.1".to_string(),
         port,
-        token: engram_dashboard_protocol::Secret::new(token),
         protocol_version: PROTOCOL_VERSION,
         start_time,
+        owner_account: own_account.clone(),
     };
     // Write with the handle obtained in 2) (ADR-0135): a temp file + rename is refused because we hold the file with delete sharing closed, and
     //   writing before acquisition would mix two daemons' writes.
@@ -991,6 +1139,46 @@ pub async fn run() -> Result<(), i32> {
     // Do not revive a periodic job that republishes a vanished file (ADR-0135 decision 4): the file cannot be deleted while we hold it, and an app
     //   silently rewriting a file the user just deleted is reported as a bug in every precedent.
 
+    // 8.5) The peer link (daemon ↔ daemon): this account's identity and trusted list, loaded on the blocking pool; the endpoint comes up only
+    //   while "Connect with other PCs" and a connection method are on and the identity allows it. Started on its own task so a slow load (disk, DPAPI) never holds up the accept loop;
+    //   the started link lands in `peer_slot`. Its failure does not stop the daemon — this PC then has no links to other PCs. The same task
+    //   then keeps the approvals in step with the peer state (the questions it raises, request expiry) until shutdown aborts it.
+    // ADR-0389
+    let peer_start = {
+        let slot = peer_slot.clone();
+        let approvals = approvals.clone();
+        let peer_hub = peer_hub.clone();
+        let state_dir = layout.daemon_state_dir();
+        let host = link::peer::runtime::Host {
+            mail: peer_mail,
+            bell: directory_bell,
+        };
+        tokio::spawn(async move {
+            match link::peer::runtime::PeerLink::start(
+                state_dir,
+                link::peer::runtime::LinkSettings::daemon(),
+                Some(host),
+            )
+            .await
+            {
+                Ok(peer_link) => {
+                    let _ = slot.set(peer_link.clone());
+                    // A shell that subscribed while the link was still loading saw "not started" — it gets the started state now (the
+                    //   link's own change counter may have ticked before anyone listened).
+                    peer_hub.nudge();
+                    let changes = peer_link.changes();
+                    tokio::join!(
+                        link::peer::approvals::follow(peer_link, approvals),
+                        peer_state::forward(peer_hub, changes),
+                    );
+                }
+                Err(e) => tracing::error!(
+                    "the peer link could not start — this PC runs without links to other PCs: {e}"
+                ),
+            }
+        })
+    };
+
     // 9) Automatic boot resume default OFF (2026-07-09, user decision): `mgr.restore_all()`, which revived every auto_restore=true profile at boot,
     //   is not called. The auto_restore field · reaper disposition · restore_all() implementation stay; event-driven restore of specific agents will
     //   call restore_all() from an explicit command in the future. `handle` is a no-op kept for the abort/await contract below.
@@ -1015,13 +1203,33 @@ pub async fn run() -> Result<(), i32> {
         shutdown_rx,
         true, // production: Ctrl-C graceful shutdown enabled
         KeepaliveConfig::default(),
+        account_gate::AccountGate::os(&own_account),
     )
     .await;
 
     // 12) graceful shutdown.
-    // ADR-0469: the runtime store is told to stop first, without waiting, so a stalled download winds down while the agents
-    //   are cleaned up; its bounded wait comes after the plugin host's shutdown below.
+    // ADR-0469: the runtime store is told to stop first, without waiting, so a stalled download winds down while the peer
+    //   links and the agents are cleaned up; its bounded wait comes after the plugin host's shutdown below.
     runtime.cancel();
+    // The peer links close next — they tell the other PCs this one is going away. A start still loading is
+    //   aborted (its actor never spawned; the blocking load itself cannot be cancelled and finishes on its own — a hung load can delay
+    //   process exit, which the shell's graceful window bounds); a started link stops within its own deadline (`PeerLink::stop`).
+    peer_start.abort();
+    let _ = peer_start.await;
+    for task in peer_state_tasks {
+        task.abort();
+    }
+    // No new answer or request gets through from here on. `Approvals::stop` waits at most 3 s for an answer being applied, then at most
+    //   3 s for the dialog thread to end (`AskUser::stop`) — about 6 s in the worst case; the wait runs off the async workers.
+    {
+        let approvals = approvals.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || approvals.stop()).await {
+            tracing::warn!("stopping the approval dialogs failed: {e}");
+        }
+    }
+    if let Some(peer_link) = peer_slot.get() {
+        peer_link.stop().await;
+    }
     restore_handle.abort();
     let _ = restore_handle.await;
 
@@ -1176,6 +1384,9 @@ async fn start_test_server_inner(
 ) -> std::io::Result<TestServerHandle> {
     let listening = Listening::bind_loopback().map_err(std::io::Error::other)?;
     let port = listening.port();
+    // The same account check as production: the harness's clients are this test process, so the real lookup admits them.
+    let gate =
+        account_gate::AccountGate::os(&engram_dashboard_platform::account::current_account_id()?);
 
     // getrandom::Error does not implement std::error::Error, so it is converted to a message and wrapped in io::Error.
     let token =
@@ -1211,6 +1422,8 @@ async fn start_test_server_inner(
         AcpPorts::storeless(control_registry.clone()),
         flush_tx.clone(),
         idle_coalescer.clone(),
+        // No peer link on this server — nothing listens to the bell.
+        link::peer::directory::DirectoryBell::new(),
     );
     let manager = wiring.manager.clone();
     // Plug the real entrance of control verbs in the same place as production (ADR-0155): this table is stage 1 of bus delivery and the discovery
@@ -1280,6 +1493,7 @@ async fn start_test_server_inner(
                 shutdown_rx,
                 false, // test: Ctrl-C not installed (shutdown only via watch)
                 keepalive,
+                gate,
             )
             .await;
         })
@@ -1299,19 +1513,19 @@ async fn start_test_server_inner(
 #[cfg(feature = "test-support")]
 #[derive(Default)]
 struct MemProfileStore {
-    saved: std::sync::Mutex<Vec<engram_dashboard_agent::profile::AgentProfile>>,
+    saved: std::sync::Mutex<engram_dashboard_agent::profile::StoredProfiles>,
 }
 
 #[cfg(feature = "test-support")]
 impl ProfileStore for MemProfileStore {
     fn save(
         &self,
-        profiles: &[engram_dashboard_agent::profile::AgentProfile],
+        stored: &engram_dashboard_agent::profile::StoredProfiles,
     ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
-        *self.saved.lock().expect("mem store poisoned") = profiles.to_vec();
+        *self.saved.lock().expect("mem store poisoned") = stored.clone();
         Ok(())
     }
-    fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
+    fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
         self.saved.lock().expect("mem store poisoned").clone()
     }
 }
@@ -1319,6 +1533,90 @@ impl ProfileStore for MemProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0391: every profile-list save — the one point create, delete and rename pass — rings the directory bell, and the save's
+    ///   answer is the store's.
+    #[tokio::test]
+    async fn a_profile_list_save_rings_the_directory_bell() {
+        let dir = std::env::temp_dir().join(format!("engram-ring-{}", uuid::Uuid::new_v4()));
+        let bell = link::peer::directory::DirectoryBell::new();
+        let store = DirectoryRingingStore {
+            inner: FileProfileStore::new(dir.clone()),
+            bell: bell.clone(),
+        };
+        assert!(store.save(&Default::default()).is_ok());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), bell.rung())
+                .await
+                .is_ok(),
+            "the save rang"
+        );
+        assert!(store.load().profiles.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-0485: the production store wrapper passes the kept agents through — a known child of an agent of a kind this build does
+    ///   not read keeps its `parent_id` in the file across a save. A wrapper that dropped `kept_agents` would leave the registry
+    ///   treating that parent as absent, and the save would clear the link.
+    #[test]
+    fn the_ringing_store_carries_the_kept_agents_to_the_registry() {
+        use engram_dashboard_agent::profile::{
+            AgentLaunch, AgentProfile, KeptAgent, ProfileRegistry,
+        };
+
+        let dir = std::env::temp_dir().join(format!("engram-ring-kept-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let future = uuid::Uuid::new_v4();
+        let mut kid = AgentProfile::new(
+            "kid".into(),
+            AgentLaunch::Program {
+                program: "cmd.exe".into(),
+                args: vec![],
+            },
+            dir.clone(),
+            vec![],
+            false,
+        );
+        kid.parent_id = Some(future);
+        let file = serde_json::json!({
+            "schema_version": 1,
+            "profiles": [
+                kid,
+                { "id": future, "parent_id": null, "command": { "kind": "NoSuchBackend" } },
+            ]
+        });
+        std::fs::write(
+            dir.join(engram_dashboard_agent::persistence::PROFILES_FILE),
+            file.to_string(),
+        )
+        .unwrap();
+        let store = Arc::new(DirectoryRingingStore {
+            inner: FileProfileStore::new(dir.clone()),
+            bell: link::peer::directory::DirectoryBell::new(),
+        });
+        let registry = ProfileRegistry::new(store.clone());
+        assert_eq!(
+            store.kept_agents(),
+            vec![KeptAgent {
+                id: future,
+                parent_id: None
+            }]
+        );
+
+        registry.update_with(kid.id, |p| p.auto_restore = true);
+        let saved = FileProfileStore::new(dir.clone()).load();
+        assert_eq!(
+            saved
+                .profiles
+                .iter()
+                .find(|p| p.id == kid.id)
+                .unwrap()
+                .parent_id,
+            Some(future),
+            "the save kept the link to the kept agent"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// All three links are in the production status sink chain — usage observations go as far as the service and the subscribed connections (not
     /// all connections), state events as far as the fanout — a preparing launch's profile list (ADR-0475) included. Link order is tied by type in
@@ -1750,6 +2048,7 @@ mod tests {
                 AcpPorts::storeless(Arc::new(control::registry::ControlRegistry::new())),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
+                link::peer::directory::DirectoryBell::new(),
             )
         });
         let wired_in = started.elapsed();
@@ -1803,8 +2102,10 @@ mod tests {
 
     /// ★The production assembly plugs the real kits★ (WS tests run the Noop kits, so nothing else sees this): built
     /// over a temp data folder, it sweeps what an earlier daemon left in the launch folder, and the plugged service
-    /// launches a plain claude agent with the built-in default preset (`engram/default`) from the repo `builtin\` — a real plan whose merged instructions file,
-    /// in this launch's volatile folder, is the shipped priming. No process is spawned.
+    /// syncs the built-in copy from the repo `defaults\` into the data folder — every shipped file copied, the digest record
+    /// written with an entry each — and launches a plain claude agent with the default preset
+    /// (`built-in/presets/default.yaml`) from it — a real plan whose merged instructions file, in this launch's volatile
+    /// folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
         use engram_dashboard_agent::backend::CallCtx;
@@ -1826,6 +2127,38 @@ mod tests {
             .clone()
             .expect("production plugs the library");
         wait_boot_scan(&library);
+        let shipped_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+        let mut shipped = Vec::new();
+        let mut folders = vec![std::path::PathBuf::new()];
+        while let Some(rel) = folders.pop() {
+            for entry in std::fs::read_dir(shipped_dir.join(&rel)).unwrap() {
+                let entry = entry.unwrap();
+                let rel = rel.join(entry.file_name());
+                match entry.file_type().unwrap().is_dir() {
+                    true => folders.push(rel),
+                    false => shipped.push(rel),
+                }
+            }
+        }
+        let copied: Vec<(std::path::PathBuf, bool)> = shipped
+            .iter()
+            .map(|rel| {
+                let copy = std::fs::read(layout.builtin_copy_dir().join(rel)).ok();
+                (
+                    rel.clone(),
+                    copy == Some(std::fs::read(shipped_dir.join(rel)).unwrap()),
+                )
+            })
+            .collect();
+        let record: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                layout
+                    .daemon_state_dir()
+                    .join(engram_dashboard_asset_library::defaults::DIGEST_RECORD_FILE),
+            )
+            .expect("the digest record is written"),
+        )
+        .unwrap();
 
         let profile = AgentProfile::new(
             "wired".into(),
@@ -1853,6 +2186,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
 
         assert!(leftover_gone, "the boot sweep did not run");
+        assert!(!shipped.is_empty());
+        assert!(copied.iter().all(|(_, same)| *same), "{copied:?}");
+        assert_eq!(
+            record["files"].as_object().map(|files| files.len()),
+            Some(shipped.len()),
+            "{record}"
+        );
         assert!(kit.plan.real && kit.plan.include_priming, "{:?}", kit.plan);
         assert_eq!(
             volatile,
@@ -1860,7 +2200,7 @@ mod tests {
         );
         let priming = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../builtin/instructions/priming.md"),
+                .join("../../defaults/instructions/priming.md"),
         )
         .unwrap();
         assert_eq!(
@@ -1934,6 +2274,7 @@ mod tests {
                 default: true,
                 builtin: false,
                 state: MountState::Ok,
+                deleted_defaults: None,
             })
         );
         assert_eq!(
@@ -1941,7 +2282,7 @@ mod tests {
                 .mounts
                 .last()
                 .map(|row| (row.name.as_str(), row.builtin)),
-            Some(("engram", true))
+            Some(("built-in", true))
         );
         assert_eq!(
             identity["daemon_id"].as_str(),
@@ -1991,8 +2332,12 @@ mod tests {
             .manager
             .agent_snapshot(created.id)
             .map(|p| p.default_preset);
-        let detached =
-            library.detach_preset(created.id, &["engram/default".to_owned()], true, None);
+        let detached = library.detach_preset(
+            created.id,
+            &["built-in/presets/default.yaml".to_owned()],
+            true,
+            None,
+        );
         let after = wiring
             .manager
             .agent_snapshot(created.id)
@@ -2075,6 +2420,7 @@ mod tests {
                 AcpPorts::storeless(Arc::new(control::registry::ControlRegistry::new())),
                 flush_tx,
                 Arc::new(messaging_host::IdleCoalescer::new()),
+                link::peer::directory::DirectoryBell::new(),
             )
         });
         wiring
@@ -2091,7 +2437,7 @@ mod tests {
     #[test]
     fn the_production_manager_launches_through_the_kept_library_service() {
         use engram_dashboard_agent::launch::BlockReason;
-        use engram_dashboard_agent::manager::NoticeDelivery;
+        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
         use engram_dashboard_agent::profile::{
             AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset,
         };
@@ -2127,7 +2473,12 @@ mod tests {
 
         let without_mounts = wiring
             .manager
-            .create_and_activate(&profile(), NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile(),
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("the spawn fails on the working folder");
         let added = wiring.library.as_ref().map(|l| {
             l.add_mount("team", &team_root, false)
@@ -2136,7 +2487,12 @@ mod tests {
         });
         let refused = wiring
             .manager
-            .create_and_activate(&profile(), NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile(),
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("the launch is refused");
         let listed = wiring.manager.list_agents().len();
         wiring.manager.shutdown_all();

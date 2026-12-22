@@ -556,6 +556,67 @@ mod tests {
         assert_eq!(v["transcript_path"], "/x/abc.jsonl");
     }
 
+    // ── InjectionRecord — the JSONL line a pilot run file keeps ──
+    #[test]
+    fn an_injection_record_serializes_to_the_pinned_jsonl_shape() {
+        let delivered = Record::Injection(InjectionRecord {
+            k: 1,
+            at_fraction: 0.5,
+            msg_id: "m-1".to_string(),
+            codeword: "AMBER".to_string(),
+            sender_name: "sender".to_string(),
+            delivered: true,
+            bytes_requested: 120,
+            bytes_written: Some(120),
+            to_epoch: Some(3),
+            error: None,
+        });
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&delivered.to_jsonl_line()).unwrap(),
+            serde_json::json!({
+                "type": "injection",
+                "k": 1,
+                "at_fraction": 0.5,
+                "msg_id": "m-1",
+                "codeword": "AMBER",
+                "sender_name": "sender",
+                "delivered": true,
+                "bytes_requested": 120,
+                "bytes_written": 120,
+                "to_epoch": 3,
+                "error": null,
+            })
+        );
+        let failed = Record::Injection(InjectionRecord {
+            k: 0,
+            at_fraction: 0.25,
+            msg_id: "m-0".to_string(),
+            codeword: "TEAL".to_string(),
+            sender_name: "sender".to_string(),
+            delivered: false,
+            bytes_requested: 80,
+            bytes_written: None,
+            to_epoch: None,
+            error: Some("no such agent".to_string()),
+        });
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&failed.to_jsonl_line()).unwrap(),
+            serde_json::json!({
+                "type": "injection",
+                "k": 0,
+                "at_fraction": 0.25,
+                "msg_id": "m-0",
+                "codeword": "TEAL",
+                "sender_name": "sender",
+                "delivered": false,
+                "bytes_requested": 80,
+                "bytes_written": null,
+                "to_epoch": null,
+                "error": "no such agent",
+            })
+        );
+    }
+
     #[test]
     fn probe_record_carries_turn_idx_and_usage() {
         let rec = Record::Probe(ProbeRecord {

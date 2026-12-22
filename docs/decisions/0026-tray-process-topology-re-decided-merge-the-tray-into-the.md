@@ -1,7 +1,7 @@
 # ADR-0026: Tray/process topology re-decided — merge the tray into the Tauri app (2 processes), daemon separate (discards ADR-0023)
 
-- Status: Accepted (2026-06-19, dashboard9 session — user decision + `/consult` three-way cross-check job `20260619-215927-consult-tray-app-merge`) · partly replaced by ADR-0229 (only the target-window scope that X and show/hide cover)
-- Related: ADR-0023 (discarded, replaced by this ADR — Supersedes ADR-0023) · ADR-0024 (daemon ownership and exit — this ADR reaffirms the invariants) · ADR-0022 (unified command registry) · ADR-0025 (boot daemon ensure) · ADR-0013 (tmux reference) · CLAUDE.md §5 (LLM control) · `docs/process/step-log.md` dashboard9 · Amended by ADR-0229 (only the target-window scope that X and show/hide cover)
+- Status: Accepted (2026-06-19, dashboard9 session — user decision + `/consult` three-way cross-check job `20260619-215927-consult-tray-app-merge`) · partly replaced by ADR-0229 (only the target-window scope that X and show/hide cover) · partly replaced by ADR-0442 (the Consequences line on the boot ensure actor)
+- Related: ADR-0023 (discarded, replaced by this ADR — Supersedes ADR-0023) · ADR-0024 (daemon ownership and exit — this ADR reaffirms the invariants) · ADR-0022 (unified command registry) · ADR-0025 (boot daemon ensure) · ADR-0013 (tmux reference) · CLAUDE.md §5 (LLM control) · `docs/process/step-log.md` dashboard9 · Amended by ADR-0229 (only the target-window scope that X and show/hide cover) · Amended by ADR-0442 (the Consequences line on the boot ensure actor)
 - Scope: in daemon mode, how to split the tray, UI, and daemon into processes. It reverses ADR-0023's "3 processes (a separate pure-Rust tray)" decision.
 
 ## Context

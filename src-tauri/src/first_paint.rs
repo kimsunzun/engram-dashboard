@@ -3,14 +3,14 @@
 //!
 //! - The webview itself is not hidden (`Webview::hide`): WebView2 once showed a not-yet-drawn surface after a hidden webview was shown again.
 //! - Building hidden is also needed because tao 0.35.3 shows a visible window at the end of creation, before the `WM_ERASEBKGND` background subclass is attached, so the first frame was unpainted. A show after building erases with the background color.
-//! - A window is shown once per hold: whichever comes first of the notification and [`FALLBACK_REVEAL`]. A notification for a window with no hold (main of a `--hidden` boot, a prewarmed window before entrusting, a reload of a shown window) does nothing.
-//! - Whether to show is decided on the main thread right before showing: notification, deadline and restore carry only the hold's ticket, and the handed-over job shows only if that ticket's hold still remains ([`FirstPaintGate::release`]). Otherwise a hide between hand-over and run (end of `--hidden` boot setup, tray hide) would be followed by a show of a hidden window.
-//! - Three ways of showing: held-and-built and restore windows use [`crate::state::placement::show_placed`] (activated; maximized without a normal-size frame if the wish is true); a window newly built without focus (I30) and an entrusted prewarmed window are shown after raising only z while hidden (only the entrusted one activates — [`new_window_show`]). After every show the recorded maximize wish is applied (`state::placement::apply_deferred_maximize`); a missing path leaves the wish and stops place recording for that window.
+//! - A window is shown once per hold: whichever comes first of the notification and [`FALLBACK_REVEAL`]. A notification for a window with no hold (a prewarmed window before entrusting, a reload of a shown window) does nothing.
+//! - Whether to show is decided on the main thread right before showing: notification, deadline and restore carry only the hold's ticket, and the handed-over job shows only if that ticket's hold still remains ([`FirstPaintGate::release`]). Otherwise a hide between hand-over and run (tray hide, main X) would be followed by a show of a hidden window.
+//! - Three ways of showing: held-and-built and restore windows use [`crate::state::placement::show_placed`] (activated; maximized without a normal-size frame if the wish is true); a window newly built without focus (I30) and an entrusted prewarmed window are shown after raising only z while hidden (only the entrusted one activates — [`new_window_show`] — and a raise-only one a person asked for before its first paint — [`activate_on_reveal`]). After every show the recorded maximize wish is applied (`state::placement::apply_deferred_maximize`); a missing path leaves the wish and stops place recording for that window.
 //! - [`is_held`]: a window-state command checks it; a held window is not revealed by the command (this gate shows it).
 //! - Two-stage holds: a runtime-restore pop-out ([`hold_window_unarmed`] then [`reveal_held`]) and an entrusted prewarmed window ([`SparePaintGate`] then [`reveal_if_held`]) first only keep the notification. The deadline starts when decided to show, so a window that may still be reverted is not revealed early.
 //! - The entrusted window accepts only a notification carrying its claim's adoption number (I26): an unnumbered or different number comes from the pre-adoption frame (waiting page, `bootFailed`) and would show it at once. Other paths accept notifications with or without a number. When an entrusted window is shown, the pool's rebuild completion is called (`SpareState::on_shown`).
 //! - The registry lock is a leaf: no logging, window call or other lock under it. Lock order: layout → pool → first-paint gate (`crate::spare::SpareState`).
-//! - Hiding withdraws the hold ([`cancel_hold`]): tray hide (`tray::actions::hide_main_ui`, ADR-0229), restore keep-hidden, tray show and `Destroyed` all call it. Otherwise a later notification or deadline re-shows the window (a `--hidden` boot would show a pop-out while main stays in the tray).
+//! - Hiding withdraws the hold ([`cancel_hold`]): tray hide (`tray::actions::hide_main_ui`, ADR-0229), restore keep-hidden, tray show and `Destroyed` all call it. Otherwise a later notification or deadline re-shows the window (a hide during the UI build would show a pop-out while main stays hidden).
 //! - [unverified — GUI] Whether WebView2 stops drawing a page while its parent window is hidden; if so the background color shows briefly after the show.
 // ADR-0299 (TRD S26-window-chrome §5-2; TRD S21-slot-docking §3-9)
 
@@ -53,6 +53,9 @@ enum Reveal {
     Placed,
     /// A window the window port newly built without focus (I30) — does not look at the number. Raises only z while hidden and is shown without activation.
     Raised,
+    /// A [`Reveal::Raised`] window a person asked for before its first paint ([`activate_on_reveal`]) — raised the same way, then
+    /// activated with an explicit focus: a plain show of a window built without focus does not activate it (`show_placed` head).
+    RaisedActivated,
     /// An entrusted prewarmed window (commit ③) — accepts only a notification that carries adoption number `generation` (I26). `activate` = that claim
     /// was opened as active (I5).
     Adopted { generation: u32, activate: bool },
@@ -198,7 +201,7 @@ impl FirstPaintGate {
         match hold {
             Hold::Armed {
                 ticket,
-                reveal: Reveal::Placed | Reveal::Raised,
+                reveal: Reveal::Placed | Reveal::Raised | Reveal::RaisedActivated,
                 ..
             } => Signal::Release(*ticket),
             Hold::Armed {
@@ -267,6 +270,17 @@ impl FirstPaintGate {
 
     fn is_held(&self, label: &str) -> bool {
         sync::lock(&self.held).contains_key(label)
+    }
+
+    // `true` = an armed raise-only reveal (`Reveal::Raised`) of `label` now activates.
+    fn activate_on_reveal(&self, label: &str) -> bool {
+        match sync::lock(&self.held).get_mut(label) {
+            Some(Hold::Armed { reveal, .. }) if *reveal == Reveal::Raised => {
+                *reveal = Reveal::RaisedActivated;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -423,6 +437,18 @@ pub(crate) fn cancel_hold(app: &AppHandle, label: &str) {
     }
 }
 
+/// A person asked for a window an LLM's request built without focus and that still waits for its first paint: its reveal
+/// activates it (`Reveal::Raised` → `RaisedActivated`). Any other hold, or none, is left as is. The launch-block window's raise calls it.
+pub(crate) fn activate_on_reveal(app: &AppHandle, label: &str) {
+    if gate(app).is_some_and(|gate| gate.activate_on_reveal(label)) {
+        tracing::debug!(
+            module = "first_paint",
+            label,
+            "a held raise-only reveal now activates"
+        );
+    }
+}
+
 /// Whether that window is held at this gate (decided to show, or only keeping the notification); false if the registry is not registered. A momentary value: read off the main thread, this gate's show can pass between read and write (a window-state command reads inside a single main-thread job). (TRD S26-window-chrome §5-2)
 pub(crate) fn is_held(app: &AppHandle, label: &str) -> bool {
     gate(app).is_some_and(|gate| gate.is_held(label))
@@ -464,7 +490,7 @@ impl Cause {
         let reveal_ms = released.opened.map(crate::spare::elapsed_ms);
         let via = match released.reveal {
             Reveal::Adopted { .. } => "spare",
-            Reveal::Placed | Reveal::Raised => "fresh",
+            Reveal::Placed | Reveal::Raised | Reveal::RaisedActivated => "fresh",
         };
         match self {
             Self::Painted => tracing::info!(
@@ -579,13 +605,48 @@ fn reveal_on_main_thread(
     }
 }
 
+/// How a reveal shows its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShowPath {
+    Placed,
+    /// [`raise_and_show`] — `activate` = it asks for focus after the show.
+    Raised {
+        activate: bool,
+    },
+    Adopted {
+        activate: bool,
+    },
+}
+
+fn show_path(reveal: Reveal) -> ShowPath {
+    match reveal {
+        Reveal::Placed => ShowPath::Placed,
+        Reveal::Raised => ShowPath::Raised { activate: false },
+        Reveal::RaisedActivated => ShowPath::Raised { activate: true },
+        Reveal::Adopted { activate, .. } => ShowPath::Adopted { activate },
+    }
+}
+
 // Called on the main thread (module head).
 fn show_as(window: &WebviewWindow, reveal: Reveal) {
-    match reveal {
-        Reveal::Placed => crate::state::placement::show_placed(&window.as_ref().window()),
-        Reveal::Raised => raise_and_show(window, false),
-        Reveal::Adopted { activate, .. } => show_adopted(window, activate),
-    }
+    crate::tray::actions::with_usage_visibility(window.app_handle(), |usage| {
+        mark_then_show(usage, window.label(), || match show_path(reveal) {
+            ShowPath::Placed => crate::state::placement::show_placed(&window.as_ref().window()),
+            ShowPath::Raised { activate } => raise_and_show(window, activate),
+            ShowPath::Adopted { activate } => show_adopted(window, activate),
+        })
+    });
+}
+
+/// Every reveal marks its window visible in usage interest — interest first, OS after, like the tray show (`tray::actions::for_each_ui_window`).
+// ADR-0443: the reveal is the truth — a hide that reached a window during the UI build before its hold was armed marked it hidden, and this show overtakes that hide.
+fn mark_then_show(
+    usage: &dyn crate::tray::actions::UsageVisibility,
+    label: &str,
+    show: impl FnOnce(),
+) {
+    usage.set_visible(label, true);
+    show();
 }
 
 // Show of an entrusted window: the foreground decision is right before showing, and rebuild completion is called after it (even if it could not be shown); notification and deadline both come here.
@@ -609,6 +670,7 @@ fn raise_and_show(window: &WebviewWindow, activate: bool) {
         tracing::warn!(module = "first_paint", label, error = %e, "could not show the hidden window");
         return;
     }
+    crate::tray::actions::note_shown(window.app_handle(), label, true);
     // TRD S26-window-chrome §5-2
     crate::state::placement::apply_deferred_maximize(&os);
     if activate {
@@ -665,6 +727,52 @@ mod tests {
     use super::*;
 
     use crate::spare::PaintGate;
+
+    /// Records usage marks and the show into one log.
+    struct OrderLog(std::cell::RefCell<Vec<String>>);
+
+    impl crate::tray::actions::UsageVisibility for OrderLog {
+        fn set_visible(&self, label: &str, visible: bool) {
+            self.0.borrow_mut().push(format!("usage:{label}:{visible}"));
+        }
+    }
+
+    // A person's request on a window an LLM's request holds raise-only: its reveal raises it and then asks for focus (a plain show
+    //   of a window built without focus does not activate it); an activating or unarmed hold is untouched.
+    #[test]
+    fn a_held_raise_only_reveal_can_be_made_to_activate() {
+        let gate = FirstPaintGate::default();
+        let raised = gate.hold_as("raised", Reveal::Raised, None);
+        let untouched = gate.hold_as("untouched", Reveal::Raised, None);
+        gate.hold_as("placed", Reveal::Placed, None);
+        gate.hold_unarmed("unarmed");
+        assert!(gate.activate_on_reveal("raised"));
+        assert_eq!(gate.painted("raised", None), Signal::Release(raised));
+        assert_eq!(
+            reveal_of(&gate, "raised", raised).map(show_path),
+            Some(ShowPath::Raised { activate: true }),
+            "the upgraded reveal asks for focus"
+        );
+        assert_eq!(
+            reveal_of(&gate, "untouched", untouched).map(show_path),
+            Some(ShowPath::Raised { activate: false })
+        );
+        assert!(!gate.activate_on_reveal("placed"));
+        assert!(!gate.activate_on_reveal("unarmed"));
+        assert!(!gate.activate_on_reveal("absent"));
+    }
+
+    // ADR-0443: a window a hide marked hidden before its hold was armed is marked visible again by its reveal, before the OS show.
+    #[test]
+    fn a_reveal_marks_the_window_visible_in_usage_before_showing_it() {
+        let log = OrderLog(std::cell::RefCell::new(Vec::new()));
+
+        mark_then_show(&log, "slot-popup-1", || {
+            log.0.borrow_mut().push("show".into())
+        });
+
+        assert_eq!(log.0.into_inner(), ["usage:slot-popup-1:true", "show"]);
+    }
 
     fn released(signal: Signal) -> u64 {
         match signal {

@@ -54,7 +54,7 @@ use crate::validate::{check_settings, SettingsVerdict};
 /// racy rule).
 pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 
-const SKILL_FILE: &str = "SKILL.md";
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
 /// The marker and definition file of a hook folder.
 // ADR-0420
@@ -76,6 +76,10 @@ pub struct Item {
     pub tag: ContentTag,
     /// The sequence number noted before the read this item was made from.
     pub read_seq: u64,
+    /// The lowercase-hex SHA-256 of the bytes it was made from (a skill or a hook: its marker file's) — kept so a built-in
+    /// item can be compared with its shipped original with no read under the lock.
+    // ADR-0515
+    pub digest: String,
     pub content: ItemContent,
 }
 
@@ -146,8 +150,7 @@ pub enum ItemContent {
     HookFile,
     Preset {
         doc: PresetDoc,
-        /// The lowercase-hex SHA-256 of the exact bytes the item was made from, BOM included — the preset's `rev`
-        /// (a built-in stand-in: of no bytes).
+        /// The lowercase-hex SHA-256 of the exact bytes the item was made from, BOM included — the preset's `rev`.
         // ADR-0378
         rev: String,
     },
@@ -326,11 +329,13 @@ impl ScanResult {
                     continue;
                 }
             };
+            let digest = sha256_hex(&bytes);
             let item = |path: LibPath, kind: ItemKind, content: ItemContent| Item {
                 path,
                 kind,
                 tag: file.tag,
                 read_seq: file.seq,
+                digest: digest.clone(),
                 content,
             };
             // Instruction and skill text has no encoding rule and no reason code for bytes that are not UTF-8 (TRD
@@ -1037,8 +1042,7 @@ impl Catalog {
     }
 }
 
-/// The library references a preset item lists directly — built-ins and folder entries are not library references
-/// (ADR-0341).
+/// The library references a preset item lists directly — folder entries are not asset references (ADR-0341).
 pub(crate) fn preset_refs(doc: &PresetDoc) -> impl Iterator<Item = &LibPath> {
     [
         &doc.presets,
@@ -1049,9 +1053,9 @@ pub(crate) fn preset_refs(doc: &PresetDoc) -> impl Iterator<Item = &LibPath> {
     ]
     .into_iter()
     .flatten()
-    .filter_map(|item| match &item.target {
-        AssetRef::Library(path) => Some(path),
-        AssetRef::BuiltIn(_) => None,
+    .map(|item| {
+        let AssetRef::Library(path) = &item.target;
+        path
     })
 }
 
@@ -1226,6 +1230,28 @@ pub(crate) mod harness {
             self.apply(result)
         }
 
+        /// Scans the folder of `mount` — a store of its own holding `files` (path inside it, text) — into the catalog, as a
+        /// second mount beside the library's (the built-in mount, say).
+        pub(crate) fn scan_other(&mut self, mount: &crate::mounts::Mount, files: &[(&str, &str)]) {
+            let store = MemStore::new(&mount.folder);
+            for (rel, text) in files {
+                store.file(rel, text);
+            }
+            let mut listing = store.scan(&mount.folder, None, &|| self.seq()).unwrap();
+            list_marker_folders(&mut listing, &|path| store.list(path));
+            let result = ScanResult::build(
+                listing,
+                &mount.name,
+                None,
+                &HashMap::new(),
+                &store.reader(),
+                &self.backends,
+                None,
+                now(),
+            );
+            self.apply(result);
+        }
+
         /// What a launch check's overlay read of `rel` would merge: an instruction read now.
         pub(crate) fn check_reads(&mut self, rel: &str) -> Vec<PathKey> {
             let item = self.overlay_read(rel);
@@ -1240,12 +1266,15 @@ pub(crate) mod harness {
             let disk = mp(rel).to_path(&self.root);
             let read_seq = self.seq();
             let tag = self.store.tag(&disk).unwrap();
-            let text = String::from_utf8(self.store.read(&disk, u64::MAX).unwrap()).unwrap();
+            let bytes = self.store.read(&disk, u64::MAX).unwrap();
+            let digest = sha256_hex(&bytes);
+            let text = String::from_utf8(bytes).unwrap();
             Item {
                 path,
                 kind: ItemKind::Instruction,
                 tag,
                 read_seq,
+                digest,
                 content: ItemContent::Instruction {
                     excerpt: excerpt(&text),
                 },
@@ -2320,7 +2349,7 @@ mod tests {
         lib.store.file("x.md", "x");
         lib.store.file(
             "p.yaml",
-            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n  - engram/priming\n",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n  - built-in/instructions/priming.md\n",
         );
         lib.scan(None);
         let refs = |lib: &Lib, rel: &str| {
@@ -2335,8 +2364,8 @@ mod tests {
         );
         assert_eq!(
             lib.catalog.refs_to.len(),
-            1,
-            "a built-in is not a library reference"
+            2,
+            "a built-in path is a library reference (ADR-0520 decision 2)"
         );
         // An edit that lists another target moves the edge.
         lib.store.file_version(

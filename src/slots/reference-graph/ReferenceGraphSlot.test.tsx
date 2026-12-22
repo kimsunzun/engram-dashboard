@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LibraryReferenceGraphOk } from '../../api/busTypes'
+import { setLanguage, t } from '../../i18n'
 import { node, sampleReply } from './testing/graphFixtures'
 
 // ── Fake agentClient: the slot's only way to the daemon ──
@@ -63,6 +64,18 @@ vi.mock('./showChannel', async importOriginal => ({
   graphShowChannel: channel,
 }))
 
+// ── Fake shell screen commands: "Go to location" (libraryView.reveal) and the agent link (slot.focusLast) ──
+const screenCmd = vi.hoisted(() => ({
+  run: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
+  focusLast: vi.fn(async (_agentId: string): Promise<boolean> => false),
+}))
+vi.mock('../../api/libraryScreenCommand', () => ({
+  runLibraryScreenCommand: (name: string, args: unknown) => screenCmd.run(name, args),
+  focusLast: (agentId: string) => screenCmd.focusLast(agentId),
+}))
+
+import { isMenuKey } from '../../lib/contextMenuKey'
+import { MINIMAP_SIZE } from './anchor'
 import ReferenceGraphSlot from './ReferenceGraphSlot'
 
 class FakeObserver {
@@ -89,6 +102,10 @@ beforeEach(() => {
   channel.state.queued.length = 0
   channel.state.listening = Promise.resolve()
   for (const fn of [channel.register, channel.unregister, channel.touch, channel.onRequest, channel.take]) fn.mockClear()
+  screenCmd.run.mockReset()
+  screenCmd.run.mockResolvedValue({})
+  screenCmd.focusLast.mockReset()
+  screenCmd.focusLast.mockResolvedValue(false)
 })
 
 afterEach(() => {
@@ -109,6 +126,16 @@ const nodeEl = (id: string) =>
   [...document.querySelectorAll<HTMLElement>('[data-graph-node]')].find(el => el.dataset.graphNode === id) ?? null
 
 describe('ReferenceGraphSlot (render smoke, fake client)', () => {
+  it('the loading and empty-graph status lines carry the shared status-text class', async () => {
+    graphOnce({ ...sampleReply(), nodes: [], edges: [] })
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    const loading = document.querySelector<HTMLElement>('.rg-status')
+    expect(loading?.textContent).toBe('Loading…')
+    expect(loading!.classList.contains('engram-status-text')).toBe(true)
+    await waitFor(() => expect(document.querySelector('.rg-status')?.textContent).toBe('The graph is empty.'))
+    expect(document.querySelector('.rg-status')!.classList.contains('engram-status-text')).toBe(true)
+  })
+
   it('fetches the graph and draws every node with the toolbar', async () => {
     graphOnce(sampleReply())
     render(<ReferenceGraphSlot slotId="slot-1" />)
@@ -120,6 +147,16 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
       expect(screen.getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true')
     }
     expect(screen.getByRole('searchbox', { name: 'Search by name' })).toBeTruthy()
+  })
+
+  // A9: the fits keep exactly MINIMAP_SIZE clear (anchor.ts) — React Flow's own default box is 200×150.
+  it('draws the minimap at the size the fits reserve', async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(document.querySelector('.react-flow__minimap')).not.toBeNull())
+    const minimap = document.querySelector<HTMLElement>('.react-flow__minimap')!
+    expect(minimap.style.width).toBe(`${MINIMAP_SIZE.width}px`)
+    expect(minimap.style.height).toBe(`${MINIMAP_SIZE.height}px`)
   })
 
   it('marks a node holding a problem and a node in an unusable mount', async () => {
@@ -365,5 +402,181 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
     fireEvent.pointerDown(screen.getByRole('searchbox'))
     expect(channel.touch).toHaveBeenCalledTimes(2)
     expect(channel.touch).toHaveBeenCalledWith('slot-1', instanceOf(), expect.any(Number))
+  })
+})
+
+describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => {
+  const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
+  const menuItems = () =>
+    [...document.querySelectorAll('[data-graph-node-menu-item]')].map(el => el.getAttribute('data-graph-node-menu-item'))
+  const goTo = () => document.querySelector<HTMLElement>('[data-graph-node-menu-item="go-to-location"]')
+
+  function inSlot() {
+    const slotMenu = vi.fn()
+    render(
+      // Inside a slot which, like `LayoutLeaf`, has its own context menu.
+      <div onContextMenu={slotMenu}>
+        <ReferenceGraphSlot slotId="slot-1" />
+      </div>,
+    )
+    return slotMenu
+  }
+
+  it("a library node's menu holds only Go to location, which reveals its path in the library (no number)", async () => {
+    const reply = sampleReply()
+    graphOnce(reply)
+    const slotMenu = inSlot()
+    await waitFor(() => expect(nodeEl('lib/skills/s1')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('lib/skills/s1'))
+    expect(menuItems()).toEqual(['go-to-location'])
+    expect(goTo()!.textContent).toBe('Go to location')
+    expect(slotMenu).not.toHaveBeenCalled()
+    // The real path: the menu takes the focus, a row holds it, and choosing the row closes the menu from inside it.
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(goTo())
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+    await waitFor(() => expect(screenCmd.run).toHaveBeenCalledWith('libraryView.reveal', { path: 'lib/skills/s1' }))
+    expect(menuItems()).toEqual([])
+    // The menu's cleanup put the focus back on the node it came from — not <body>.
+    expect(document.activeElement).toBe(wrapper('lib/skills/s1'))
+  })
+
+  it('a graph update that removed the node while its menu was open: closing hands the focus to the canvas, not <body>', async () => {
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/settings.json')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('lib/settings.json'))
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    const next = sampleReply()
+    next.nodes = next.nodes.filter(n => n.id !== 'lib/settings.json')
+    next.edges = next.edges.filter(e => e.to !== 'lib/settings.json')
+    graphOnce(next)
+    await act(async () => fake.emitLibraryChanged())
+    await waitFor(() => expect(nodeEl('lib/settings.json')).toBeNull())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(menuItems()).toEqual([])
+    expect(document.activeElement).toBe(document.querySelector('.rg-canvas'))
+  })
+
+  it("an agent node shows its open preset slot; with none (and no tree-row command) the note line says so", async () => {
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('agent:alpha'))
+    fireEvent.click(goTo()!)
+    await waitFor(() => expect(screenCmd.focusLast).toHaveBeenCalledWith('alpha'))
+    expect((await screen.findByRole('status')).textContent).toContain('No preset slot is open for this agent.')
+    expect(screenCmd.run).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('status')).toBeNull()
+
+    screenCmd.focusLast.mockResolvedValue(true)
+    fireEvent.contextMenu(wrapper('agent:beta'))
+    fireEvent.click(goTo()!)
+    await waitFor(() => expect(screenCmd.focusLast).toHaveBeenCalledWith('beta'))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('a refused reveal is worded in the note line', async () => {
+    graphOnce(sampleReply())
+    screenCmd.run.mockRejectedValue(new Error('no UI is open'))
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('lib/CLAUDE.md'))
+    fireEvent.click(goTo()!)
+    expect((await screen.findByRole('status')).textContent).toContain('CLAUDE.md could not be shown in the library: no UI is open')
+  })
+
+  it("a Missing or Unknown node has no menu — the right-click goes on to the slot's own", async () => {
+    const reply = sampleReply()
+    reply.nodes.push(node('lib/gone.md', 'Missing'))
+    reply.nodes.push(node('lib/p2.preset.yaml#skill:0:x', 'Unknown', { name: 'x' }))
+    reply.edges.push({ from: 'lib/p2.preset.yaml', to: 'lib/gone.md', via: 'item' })
+    reply.edges.push({ from: 'lib/p2.preset.yaml', to: 'lib/p2.preset.yaml#skill:0:x', via: 'item' })
+    graphOnce(reply)
+    const slotMenu = inSlot()
+    await waitFor(() => expect(nodeEl('lib/gone.md')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('lib/gone.md'))
+    fireEvent.contextMenu(wrapper('lib/p2.preset.yaml#skill:0:x'))
+    expect(menuItems()).toEqual([])
+    expect(slotMenu).toHaveBeenCalledTimes(2)
+  })
+
+  it('the Menu key or Shift+F10 on a focused node opens the same menu; Esc closes it and the focus goes back to the node', async () => {
+    expect(isMenuKey('ContextMenu', false)).toBe(true)
+    expect(isMenuKey('F10', true)).toBe(true)
+    expect(isMenuKey('F10', false)).toBe(false)
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
+    const el = wrapper('lib/CLAUDE.md')
+    el.focus()
+    fireEvent.keyDown(el, { key: 'F10', shiftKey: true })
+    expect(menuItems()).toEqual(['go-to-location'])
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(menuItems()).toEqual([])
+    expect(document.activeElement).toBe(el)
+    fireEvent.keyDown(el, { key: 'ContextMenu' })
+    expect(menuItems()).toEqual(['go-to-location'])
+  })
+
+  it('the Menu key on a node with no room below opens its menu above the node, clear of it, at its left edge', async () => {
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
+    const el = wrapper('lib/CLAUDE.md')
+    el.focus()
+    const bottom = window.innerHeight
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 150, 100)
+      return this === el ? new DOMRect(60, bottom - 40, 120, 30) : new DOMRect(0, 0, 800, bottom)
+    })
+    fireEvent.keyDown(el, { key: 'ContextMenu' })
+    const box = document.querySelector<HTMLElement>('[role="menu"]')!
+    expect(parseFloat(box.style.top) + 100).toBeLessThanOrEqual(bottom - 40)
+    expect(box.style.left).toBe('60px')
+  })
+})
+
+// Reads the stylesheet source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts` (a CSS
+//   `?raw` import is stubbed to '' outside index.css by vitest.config.ts). jsdom lays nothing out, so wrapping is checked in the source.
+declare function require(id: string): { readFileSync(p: string, enc: string): string }
+declare const process: { cwd(): string }
+
+describe('ReferenceGraphSlot — toolbar stylesheet', () => {
+  it('the toolbar is set to wrap, not to scroll sideways', () => {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/slots/reference-graph/referenceGraph.css`, 'utf8')
+    const block = css.match(/\.rg-toolbar\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(block).toMatch(/flex-wrap:\s*wrap/)
+    expect(block).not.toMatch(/overflow(-x)?:/)
+  })
+})
+
+describe('ReferenceGraphSlot — React Flow screen-reader texts', () => {
+  const desc = (kind: 'node' | 'edge') => document.querySelector(`[id^="react-flow__${kind}-desc-"]`)?.textContent
+
+  it("keep React Flow's English wording, then follow a switch to Korean", async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+    // React Flow 13.0.3's defaults (@xyflow/system defaultAriaLabelConfig), so English output is unchanged.
+    expect(desc('node')).toBe(
+      'Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.',
+    )
+    expect(desc('edge')).toBe('Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.')
+    try {
+      act(() => {
+        setLanguage('ko')
+      })
+      expect(desc('node')).toBe(t('referenceGraph.nodeDescription'))
+      expect(desc('edge')).toBe(t('referenceGraph.edgeDescription'))
+      expect(desc('node')).toMatch(/[\u{AC00}-\u{D7A3}]/u)
+    } finally {
+      act(() => {
+        setLanguage('en')
+      })
+    }
   })
 })

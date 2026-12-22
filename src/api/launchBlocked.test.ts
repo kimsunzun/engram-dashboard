@@ -1,0 +1,41 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const invokeMock = vi.fn(async (_cmd: string, ..._rest: unknown[]) => null as unknown)
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (cmd: string, ...rest: unknown[]) => invokeMock(cmd, ...rest),
+}))
+
+import { BusCommandError } from './agentClient'
+import { showLaunchBlocked } from './launchBlocked'
+
+beforeEach(() => {
+  invokeMock.mockReset()
+})
+
+describe('showLaunchBlocked (ADR-0497)', () => {
+  it('asks show_launch_blocked with the agent id and the anchor, and answers the shell\'s outcome', async () => {
+    invokeMock.mockResolvedValueOnce({ shown: 'Opened', reasons: [] })
+    const anchor = { x: 10, y: 20, w: 200, h: 28 }
+    await expect(showLaunchBlocked('5f0c0d3e-0000-4000-8000-000000000001', anchor)).resolves.toEqual({ shown: 'Opened', reasons: [] })
+    expect(invokeMock).toHaveBeenCalledWith('show_launch_blocked', { agentId: '5f0c0d3e-0000-4000-8000-000000000001', anchor })
+  })
+
+  it('sends a null anchor as is (not anchored)', async () => {
+    invokeMock.mockResolvedValueOnce({ shown: 'NoWindow', reasons: [] })
+    await showLaunchBlocked('a1', null)
+    expect(invokeMock).toHaveBeenCalledWith('show_launch_blocked', { agentId: 'a1', anchor: null })
+  })
+
+  it('a shell refusal rejects as a BusCommandError with its code and args', async () => {
+    invokeMock.mockRejectedValueOnce({ code: 'NOT_FOUND', message: 'no agent a1', args: { target: 'a1' } })
+    const error = await showLaunchBlocked('a1', null).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(BusCommandError)
+    expect((error as BusCommandError).code).toBe('NOT_FOUND')
+    expect((error as BusCommandError).args).toEqual({ target: 'a1' })
+  })
+
+  it('an invoke that never reached the command rejects as an Error naming it', async () => {
+    invokeMock.mockRejectedValueOnce('command show_launch_blocked not found')
+    await expect(showLaunchBlocked('a1', null)).rejects.toThrow('show_launch_blocked: command show_launch_blocked not found')
+  })
+})

@@ -15,7 +15,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
 import { fireAndForget } from '../../commands/dispatch'
-import { selectView, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
+import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
 import {
@@ -40,7 +40,11 @@ import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { reportFirstPaint } from '../../theme/firstPaint'
+import { confirmLeave } from '../../slots/settings/leaveCheck'
+import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { t } from '../../i18n'
+import { closeAsking, tabCanvas } from '../preset/draftClose'
+import { useUnsavedTabs } from '../preset/draftViews'
 
 interface WindowLayoutProps {
   /** This window's label (main·slot-popup-N). */
@@ -64,6 +68,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   const switchTab = useViewStore(s => s.switchTab)
   const createTab = useViewStore(s => s.createTab)
   const closeTab = useViewStore(s => s.closeTab)
+  const unsavedTabs = useUnsavedTabs()
   const renameTab = useViewStore(s => s.renameTab)
 
   const closingRef = useRef(false)
@@ -236,6 +241,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       return
     }
     closingRef.current = true
+    // The human path labels this hide origin `user` (ADR-0456); `if_empty` never hides main (it closes this pop-out or keeps it), so the label has no effect here.
     fireAndForget('window.close', { window: windowId, if_empty: true })
   }, [win, normal, label])
 
@@ -245,7 +251,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   let content: ReactNode
   if (!tabs) {
     content = bootFailed ? (
-      <div style={{ ...centerStyle, ...FILL }} data-testid="window-boot-error">
+      <div className="engram-status-text" style={{ ...centerStyle, ...FILL }} data-testid="window-boot-error">
         <span>{t('window.loadFailed', { label })}</span>
       </div>
     ) : (
@@ -289,11 +295,18 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             active={active}
             onSwitch={viewId => void switchTab(label, viewId).catch(e => console.error('[switchTab]', e))}
             onCreate={() => void createTab(label).catch(e => console.error('[createTab]', e))}
-            onClose={viewId => void closeTab(label, viewId).catch(e => console.error('[closeTab]', e))}
+            // ADR-0512 · ADR-0338 decision 10: the tab ✕ asks twice when both apply — first the unsaved settings edits, through the same seam
+            //   as the registry's leave commands, then the dirty preset drafts that tab shows. Cancel in either keeps the tab.
+            onClose={viewId =>
+              void confirmLeave(tabSlotIds(viewId))
+                .then(leave => (leave ? closeAsking(tabCanvas(viewId), () => closeTab(label, viewId)) : undefined))
+                .catch(e => console.error('[closeTab]', e))
+            }
             onRename={(viewId, name) =>
               void renameTab(viewId, name).catch(e => console.error('[renameTab]', e))
             }
             canvas={canvasOf}
+            unsaved={unsavedTabs}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
             pullFrame={normal}
           />
@@ -313,6 +326,8 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
           key={openId}: the key changes on every open() for a fresh remount → query/activeIndex are
           reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067). */}
       {tabs && <AgentMonitoringPicker key={openId} />}
+      {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
+      <LeavePrompt label={label} />
     </div>
   )
 }
@@ -408,7 +423,7 @@ function TabCanvas({ viewId }: { viewId: string }) {
   const cached = useViewStore(s => selectView(s, viewId))
   if (!cached) {
     return (
-      <div style={centerStyle}>
+      <div className="engram-status-text" style={centerStyle}>
         <span>{t('common.viewLoading')}</span>
       </div>
     )

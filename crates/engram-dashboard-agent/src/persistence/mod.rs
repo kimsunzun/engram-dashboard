@@ -13,12 +13,19 @@
 //! - ★A load-time refusal (newer edition · unreadable) means nothing is saved for the whole run★ — the in-memory registry did not come
 //!   from that file, so even if the file later becomes readable, writing an empty registry over it would lose the whole registry.
 //!
+//! - ★The list is read entry by entry★: an entry whose `command.kind` is a string this build does not read is kept as read — the
+//!   registry never sees it, and every save writes it back unchanged after the registry's entries. Any other unreadable entry still
+//!   makes the whole file damaged. Kept entries come only from the first load the registry came from; a refused load keeps none.
+//!   The registry gets their stored links through `ProfileStore::kept_agents` (ADR-0485).
+//!
 //! ★Serializing saves is the caller's job★ — the registry saves while holding its own map lock (ADR-0071) and is the only production caller.
 //! This module holds one leaf lock (the store-state field) and does no IO, logging or outside calls under it — lock order =
 //! `latch → expected field → profiles → store-state field`.
 // ADR-0291
 // ADR-0314
+// ADR-0485
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -31,10 +38,15 @@ use engram_dashboard_base::sync;
 use engram_dashboard_platform::fs::{retry_busy, sync_dir, Retry};
 use engram_dashboard_platform::process::pid_alive;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::profile::{AgentProfile, ProfileStore, Refusal, StoreError, StoreStatus};
+use crate::profile::{
+    AgentLaunch, AgentProfile, KeptAgent, NewAgentPreset, ProfileStore, Refusal, StoreError,
+    StoreStatus, StoredProfiles,
+};
+use crate::types::AgentId;
 
 /// File name of the profile store — the text that tells the caller of a save refusal or failure names this file.
 /// ★Change the same-named line in `.gitignore` with it★ — profiles carry plaintext `env` (ADR-0264 decision 7).
@@ -43,6 +55,7 @@ pub const PROFILES_FILE: &str = "agent-profiles.json";
 const PROFILES: FileKind = FileKind {
     name: PROFILES_FILE,
     list_key: "profiles",
+    unknown_entry: unknown_profile_kind,
     spec: file::Spec {
         version_key: "schema_version",
         current: 1,
@@ -53,10 +66,36 @@ const PROFILES: FileKind = FileKind {
     },
 };
 
+/// The registry-level field of "Preset attached to new agents" (ADR-0490).
+const NEW_AGENT_PRESET_KEY: &str = "new_agent_preset";
+
 #[derive(Serialize)]
 struct ProfilesFile<'a> {
     schema_version: u64,
-    profiles: &'a [AgentProfile],
+    profiles: ProfileList<'a>,
+    // ADR-0490 decision 3: unset = no field · none = `null` · a path = a string — only a missing field reads as the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_agent_preset: Option<Option<&'a str>>,
+}
+
+/// The registry's entries, then the kept ones as read.
+// ADR-0485
+struct ProfileList<'a> {
+    known: &'a [AgentProfile],
+    kept: &'a [Value],
+}
+
+impl Serialize for ProfileList<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.known.len() + self.kept.len()))?;
+        for profile in self.known {
+            seq.serialize_element(profile)?;
+        }
+        for entry in self.kept {
+            seq.serialize_element(entry)?;
+        }
+        seq.end()
+    }
 }
 
 pub struct FileProfileStore {
@@ -72,19 +111,48 @@ impl FileProfileStore {
 }
 
 impl ProfileStore for FileProfileStore {
-    fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
+    fn save(&self, stored: &StoredProfiles) -> Result<(), StoreError> {
+        let profiles = stored.profiles.as_slice();
         warn_if_secret(profiles);
+        let new_agent_preset = match &stored.new_agent_preset {
+            NewAgentPreset::Unset => None,
+            NewAgentPreset::None => Some(None),
+            NewAgentPreset::Path(path) => Some(Some(path.as_str())),
+        };
+        let kept = self.inner.kept();
         self.inner.save(
-            profiles.len(),
+            profiles.len() + kept.len(),
             &ProfilesFile {
                 schema_version: PROFILES.spec.current,
-                profiles,
+                profiles: ProfileList {
+                    known: profiles,
+                    kept: &kept,
+                },
+                new_agent_preset,
             },
         )
     }
 
-    fn load(&self) -> Vec<AgentProfile> {
-        self.inner.load()
+    fn load(&self) -> StoredProfiles {
+        self.inner.load(read_stored).unwrap_or_default()
+    }
+
+    /// An entry whose `id` does not read takes part in no hierarchy rule (nothing can name it); it is still written back. An unreadable
+    ///   `parent_id` reads as none.
+    // ADR-0485
+    fn kept_agents(&self) -> Vec<KeptAgent> {
+        self.inner
+            .kept()
+            .iter()
+            .filter_map(|entry| {
+                let id = AgentId::deserialize(entry.get("id")?).ok()?;
+                let parent_id = entry
+                    .get("parent_id")
+                    .and_then(|v| Option::<AgentId>::deserialize(v).ok())
+                    .flatten();
+                Some(KeptAgent { id, parent_id })
+            })
+            .collect()
     }
 
     fn status(&self) -> StoreStatus {
@@ -93,7 +161,39 @@ impl ProfileStore for FileProfileStore {
 }
 
 fn profiles_shape(version: u64, doc: &Map<String, Value>) -> Result<(), String> {
-    list_shape::<AgentProfile>(&PROFILES, version, doc)
+    list_shape::<AgentProfile>(&PROFILES, version, doc)?;
+    read_new_agent_preset(doc).map(drop)
+}
+
+/// The profiles and the setting of a usable file, and the entries kept as read — through the same functions as the shape check.
+fn read_stored(doc: &Map<String, Value>) -> Result<(StoredProfiles, Vec<Value>), String> {
+    let ListRead { items, kept } = read_list(doc, &PROFILES)?;
+    let stored = StoredProfiles {
+        profiles: items,
+        new_agent_preset: read_new_agent_preset(doc)?,
+    };
+    Ok((stored, kept))
+}
+
+/// The setting field: missing = unset, `null` = none, a string = a path; anything else damages the file.
+// ADR-0490 decision 3
+fn read_new_agent_preset(doc: &Map<String, Value>) -> Result<NewAgentPreset, String> {
+    match doc.get(NEW_AGENT_PRESET_KEY) {
+        None => Ok(NewAgentPreset::Unset),
+        Some(Value::Null) => Ok(NewAgentPreset::None),
+        Some(Value::String(path)) => Ok(NewAgentPreset::Path(path.clone())),
+        Some(_) => Err(format!(
+            "the `{NEW_AGENT_PRESET_KEY}` field is neither a string nor null"
+        )),
+    }
+}
+
+/// `Some(kind)` when a profile entry's `command.kind` is a string this build does not read — that entry is kept as read. No
+///   `command`, or a kind that is not a string, is `None`: the entry is read as usual and fails as damage.
+// ADR-0485
+fn unknown_profile_kind(entry: &Value) -> Option<String> {
+    let kind = entry.get("command")?.get("kind")?.as_str()?;
+    (!AgentLaunch::KINDS.contains(&kind)).then(|| kind.to_string())
 }
 
 /// Warns if env has keys that look like credentials (security). Does not block persisting; the log tells about the plaintext storage risk.
@@ -161,6 +261,9 @@ struct FileKind {
     name: &'static str,
     /// The top-level field carrying the list.
     list_key: &'static str,
+    /// `Some(tag)` for an entry this build keeps as read instead of reading it ([`read_list`]).
+    // ADR-0485
+    unknown_entry: fn(&Value) -> Option<String>,
     spec: file::Spec,
 }
 
@@ -181,6 +284,9 @@ struct StoreState {
     last_refusal: Option<Refusal>,
     /// `NotYet` before the first load, or if the load found nothing or damage and nothing has been written yet (D14).
     claim: Claim,
+    /// The entries the first load kept as read, in file order — set only when the registry came from that file (with `claim`).
+    // ADR-0485
+    kept: Vec<Value>,
 }
 
 /// What the first load leaves in the state field.
@@ -202,6 +308,7 @@ impl FileStore {
                 load_refusal: None,
                 last_refusal: None,
                 claim: Claim::NotYet,
+                kept: Vec::new(),
             }),
         }
     }
@@ -210,12 +317,16 @@ impl FileStore {
         self.dir.join(self.kind.name)
     }
 
-    /// Reads the file and returns the list — an empty list if missing, damaged or refused. Does not change the file.
+    /// Reads the file and returns what `read` reads of it — `None` if missing, damaged or refused. Does not change the file. `read` also
+    ///   gives the entries to keep as read ([`Self::kept`]).
     ///
     /// ★The load refusal and `Claim` are set only on the first call★ — later calls only read, and do not lower a `Claim` raised by an
     /// earlier successful write. The first call also sweeps leftover temp files (this process's too), so call it when no save of the same
     ///   file is in progress (registry creation).
-    fn load<T: DeserializeOwned>(&self) -> Vec<T> {
+    fn load<R>(
+        &self,
+        read: impl Fn(&Map<String, Value>) -> Result<(R, Vec<Value>), String>,
+    ) -> Option<R> {
         let first = !std::mem::replace(&mut sync::lock(&self.state).loaded, true);
         if first {
             // Assumes one store per path in a process (production: the daemon assembly creates one per path). A second store on the same
@@ -223,17 +334,20 @@ impl FileStore {
             self.sweep_temps();
         }
         let name = self.kind.name;
+        let mut kept = Vec::new();
         let (items, verdict) = match file::load(&self.path(), &self.kind.spec, LOAD_HOOKS) {
             Loaded::Missing => {
                 tracing::debug!(
                     file = name,
                     "the file does not exist — starting with an empty list"
                 );
-                (Vec::new(), LoadVerdict::NotAdopted)
+                (None, LoadVerdict::NotAdopted)
             }
-            Loaded::Parsed(Parsed::Usable { doc, .. }) => match read_list(&doc, self.kind.list_key)
-            {
-                Ok(items) => (items, LoadVerdict::Adopted),
+            Loaded::Parsed(Parsed::Usable { doc, .. }) => match read(&doc) {
+                Ok((items, unknown)) => {
+                    kept = unknown;
+                    (Some(items), LoadVerdict::Adopted)
+                }
                 // The shape check already passed the same function — getting here means the two disagree, so the file is not claimed as ours
                 //   (copied aside before the first save overwrites it).
                 Err(reason) => {
@@ -242,7 +356,7 @@ impl FileStore {
                         %reason,
                         "could not read the list of a file that passed the shape check — starting with an empty list"
                     );
-                    (Vec::new(), LoadVerdict::NotAdopted)
+                    (None, LoadVerdict::NotAdopted)
                 }
             },
             Loaded::Parsed(Parsed::Unusable(reason)) => {
@@ -251,7 +365,7 @@ impl FileStore {
                     %reason,
                     "the file is damaged — starting with an empty list; it is copied aside to .corrupt before the first save overwrites it"
                 );
-                (Vec::new(), LoadVerdict::NotAdopted)
+                (None, LoadVerdict::NotAdopted)
             }
             // Only the first load sets read-only — later loads are just reads, so they do not emit that text.
             Loaded::Parsed(Parsed::Newer { found }) => {
@@ -272,7 +386,7 @@ impl FileStore {
                         "not read because the file was written by a newer edition"
                     );
                 }
-                (Vec::new(), LoadVerdict::Refused(Refusal::Newer { found }))
+                (None, LoadVerdict::Refused(Refusal::Newer { found }))
             }
             Loaded::Failed(error) => {
                 if first {
@@ -285,13 +399,34 @@ impl FileStore {
                 } else {
                     tracing::debug!(file = name, %error, "could not read the file");
                 }
-                (Vec::new(), LoadVerdict::Refused(Refusal::Unreadable))
+                (None, LoadVerdict::Refused(Refusal::Unreadable))
             }
         };
         if first {
+            if !kept.is_empty() {
+                let kinds: BTreeSet<String> =
+                    kept.iter().filter_map(self.kind.unknown_entry).collect();
+                // The tags come from the file: at most WARN_KINDS of them, each cut to WARN_KIND_CHARS; Debug formatting escapes
+                //   control characters.
+                let shown: Vec<String> = kinds
+                    .iter()
+                    .take(WARN_KINDS)
+                    .map(|kind| kind.chars().take(WARN_KIND_CHARS).collect())
+                    .collect();
+                tracing::warn!(
+                    file = name,
+                    count = kept.len(),
+                    distinct_kinds = kinds.len(),
+                    kinds = ?shown,
+                    "entries of kinds this build does not know are kept as read and written back unchanged — they are not shown"
+                );
+            }
             let mut state = sync::lock(&self.state);
             match verdict {
-                LoadVerdict::Adopted => state.claim = Claim::Adopted,
+                LoadVerdict::Adopted => {
+                    state.claim = Claim::Adopted;
+                    state.kept = kept;
+                }
                 LoadVerdict::NotAdopted => {}
                 LoadVerdict::Refused(refusal) => state.load_refusal = Some(refusal),
             }
@@ -362,6 +497,12 @@ impl FileStore {
         sync::lock(&self.state).claim = Claim::Adopted;
         tracing::debug!(file = name, count, "saved");
         Ok(())
+    }
+
+    /// The entries the first load kept as read (empty when the registry did not come from the file).
+    // ADR-0485
+    fn kept(&self) -> Vec<Value> {
+        sync::lock(&self.state).kept.clone()
     }
 
     /// The re-decision accepted — erases the earlier re-decision refusal, and if there was one, records once that it cleared (R15).
@@ -455,31 +596,55 @@ fn list_shape<T: DeserializeOwned>(
             kind.spec.version_key, kind.spec.current
         ));
     }
-    read_list::<T>(doc, kind.list_key).map(drop)
+    read_list::<T>(doc, kind).map(drop)
 }
 
-/// Reads the list field (`key`). The version key is not required — `file::parse` has already looked at the edition (no key = edition 1).
-fn read_list<T: DeserializeOwned>(doc: &Map<String, Value>, key: &str) -> Result<Vec<T>, String> {
+/// How many distinct unknown kind tags the load WARN names, and how many characters of each.
+// ADR-0485
+const WARN_KINDS: usize = 8;
+const WARN_KIND_CHARS: usize = 64;
+
+/// What [`read_list`] read: the entries this build reads, and the ones it keeps as read (in file order).
+struct ListRead<T> {
+    items: Vec<T>,
+    kept: Vec<Value>,
+}
+
+/// Reads the list field (`kind.list_key`) entry by entry — an entry `kind.unknown_entry` names is kept as read; any other entry that
+///   does not read fails the whole list. The version key is not required — `file::parse` has already looked at the edition (no key =
+///   edition 1).
+// ADR-0485
+fn read_list<T: DeserializeOwned>(
+    doc: &Map<String, Value>,
+    kind: &FileKind,
+) -> Result<ListRead<T>, String> {
+    let key = kind.list_key;
     let Some(list) = doc.get(key) else {
         return Err(format!("the `{key}` field is missing"));
     };
-    let Some(items) = list.as_array() else {
+    let Some(entries) = list.as_array() else {
         return Err(format!("the `{key}` field is not an array"));
     };
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            T::deserialize(item).map_err(|e| {
-                // The serde_json error text is not carried — it copies field values (「invalid type: string "…"」), so logging it would leak
-                //   values like the profile env. Line and column are always 0 (read from the value tree), so the item number is carried instead.
-                format!(
-                    "could not read item {index} of `{key}` (category {:?})",
-                    e.classify()
-                )
-            })
-        })
-        .collect()
+    let mut read = ListRead {
+        items: Vec::with_capacity(entries.len()),
+        kept: Vec::new(),
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        if (kind.unknown_entry)(entry).is_some() {
+            read.kept.push(entry.clone());
+            continue;
+        }
+        let item = T::deserialize(entry).map_err(|e| {
+            // The serde_json error text is not carried — it copies field values (「invalid type: string "…"」), so logging it would leak
+            //   values like the profile env. Line and column are always 0 (read from the value tree), so the item number is carried instead.
+            format!(
+                "could not read item {index} of `{key}` (category {:?})",
+                e.classify()
+            )
+        })?;
+        read.items.push(item);
+    }
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -490,7 +655,9 @@ mod tests {
     use crate::profile::{AgentLaunch, AttachedPreset};
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("engram-persist-test-{name}"));
+        // The pid keeps runs from other worktrees on this PC out of each other's folder (one run's setup wiped another's).
+        let dir =
+            std::env::temp_dir().join(format!("engram-persist-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -514,9 +681,9 @@ mod tests {
         let store = FileProfileStore::new(dir.clone());
         let p = sample();
         let id = p.id;
-        store.save(&[p]).unwrap();
+        store.save(&vec![p].into()).unwrap();
 
-        let loaded = store.load();
+        let loaded = store.load().profiles;
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, id);
         let _ = fs::remove_dir_all(&dir);
@@ -530,7 +697,7 @@ mod tests {
         let store = FileProfileStore::new(dir.clone());
         let mut p = sample();
         p.epoch = 0xDEAD_BEEF;
-        store.save(&[p]).unwrap();
+        store.save(&vec![p].into()).unwrap();
 
         let raw = fs::read(dir.join(PROFILES.name)).expect("read the profile file");
         let v: serde_json::Value = serde_json::from_slice(&raw).expect("JSON parse");
@@ -541,10 +708,60 @@ mod tests {
         );
 
         assert_eq!(
-            store.load()[0].epoch,
+            store.load().profiles[0].epoch,
             0,
             "even on re-reading, the marker does not come from the file (the next spawn issues a new one)"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-0490 decision 3: "Preset attached to new agents" is written in the same file write as the profiles — unset as
+    /// no field, none as `null`, a path as a string — and each reads back as itself.
+    #[test]
+    fn the_new_agent_preset_round_trips_in_three_distinct_encodings() {
+        let cases = [
+            ("unset", NewAgentPreset::Unset, None),
+            ("none", NewAgentPreset::None, Some(serde_json::Value::Null)),
+            (
+                "path",
+                NewAgentPreset::Path("team/P.yaml".into()),
+                Some(serde_json::json!("team/P.yaml")),
+            ),
+        ];
+        for (name, setting, field) in cases {
+            let dir = temp_dir(&format!("new-agent-preset-{name}"));
+            let store = FileProfileStore::new(dir.clone());
+            let stored = StoredProfiles {
+                profiles: vec![sample()],
+                new_agent_preset: setting.clone(),
+            };
+            store.save(&stored).unwrap();
+
+            let raw = fs::read(dir.join(PROFILES.name)).expect("read the profile file");
+            let v: serde_json::Value = serde_json::from_slice(&raw).expect("JSON parse");
+            assert_eq!(v.get(NEW_AGENT_PRESET_KEY).cloned(), field, "{name}: {v}");
+            let back = FileProfileStore::new(dir.clone()).load();
+            assert_eq!(back.new_agent_preset, setting, "{name}");
+            assert_eq!(back.profiles.len(), 1, "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A setting field that is neither a string nor `null` makes the file damaged — the same rule for the shape check
+    /// and the load, so nothing is half-read.
+    #[test]
+    fn a_new_agent_preset_field_of_another_type_damages_the_file() {
+        let dir = temp_dir("new-agent-preset-number");
+        let store = FileProfileStore::new(dir.clone());
+        store.save(&vec![sample()].into()).unwrap();
+        let raw = fs::read(dir.join(PROFILES.name)).unwrap();
+        let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        v[NEW_AGENT_PRESET_KEY] = serde_json::json!(7);
+        fs::write(dir.join(PROFILES.name), serde_json::to_vec(&v).unwrap()).unwrap();
+
+        let back = FileProfileStore::new(dir.clone()).load();
+        assert!(back.profiles.is_empty());
+        assert_eq!(back.new_agent_preset, NewAgentPreset::Unset);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -552,7 +769,7 @@ mod tests {
     fn load_missing_is_empty() {
         let dir = temp_dir("missing");
         let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         assert_eq!(store.status(), StoreStatus::Writable);
     }
 
@@ -603,12 +820,12 @@ mod tests {
 
         let store = FileProfileStore::new(dir.clone());
         assert!(
-            store.load().is_empty(),
+            store.load().profiles.is_empty(),
             "an old-version agent mixed into the new roster"
         );
         assert_eq!(store.status(), StoreStatus::Writable);
         let p = sample();
-        store.save(std::slice::from_ref(&p)).unwrap();
+        store.save(&vec![p.clone()].into()).unwrap();
 
         assert_eq!(
             fs::read(dir.join("agents.json")).unwrap(),
@@ -616,7 +833,7 @@ mod tests {
             "the old-version file is neither read nor changed"
         );
         assert!(!dir.join("agents.json.corrupt").exists());
-        let ours = FileProfileStore::new(dir.clone()).load();
+        let ours = FileProfileStore::new(dir.clone()).load().profiles;
         assert_eq!(ours.len(), 1);
         assert_eq!(ours[0].id, p.id);
 
@@ -626,7 +843,7 @@ mod tests {
             "agents.json",
             &OLD_AGENTS_JSON.replace(r#""auto_restore": true"#, r#""auto_restore": false"#),
         );
-        let reloaded = FileProfileStore::new(dir.clone()).load();
+        let reloaded = FileProfileStore::new(dir.clone()).load().profiles;
         assert_eq!(reloaded.len(), 1);
         assert_eq!(reloaded[0].id, p.id);
         let _ = fs::remove_dir_all(&dir);
@@ -647,14 +864,14 @@ mod tests {
         ];
         p.last_applied_instructions_hash = Some("ab12".into());
         FileProfileStore::new(dir.clone())
-            .save(std::slice::from_ref(&p))
+            .save(&vec![p.clone()].into())
             .unwrap();
 
         let raw: Value =
             serde_json::from_slice(&fs::read(dir.join(PROFILES.name)).unwrap()).unwrap();
         assert!(raw["profiles"][0].get("cwd").is_some(), "{raw}");
 
-        let back = &FileProfileStore::new(dir.clone()).load()[0];
+        let back = &FileProfileStore::new(dir.clone()).load().profiles[0];
         assert!(!back.default_preset);
         assert_eq!(back.presets, p.presets, "attach order kept too");
         assert_eq!(back.last_applied_instructions_hash.as_deref(), Some("ab12"));
@@ -674,10 +891,10 @@ mod tests {
         empty.notice_fingerprint = Some(String::new());
         let never = sample();
         FileProfileStore::new(dir.clone())
-            .save(&[shown.clone(), empty.clone(), never.clone()])
+            .save(&vec![shown.clone(), empty.clone(), never.clone()].into())
             .unwrap();
 
-        let back = FileProfileStore::new(dir.clone()).load();
+        let back = FileProfileStore::new(dir.clone()).load().profiles;
         let of = |id| {
             back.iter()
                 .find(|p| p.id == id)
@@ -694,7 +911,7 @@ mod tests {
         let without_key = temp_dir("notice-fingerprint-missing");
         put(&without_key, PROFILES.name, OLD_AGENTS_JSON);
         assert_eq!(
-            FileProfileStore::new(without_key.clone()).load()[0].notice_fingerprint,
+            FileProfileStore::new(without_key.clone()).load().profiles[0].notice_fingerprint,
             None
         );
         let _ = fs::remove_dir_all(&without_key);
@@ -707,12 +924,12 @@ mod tests {
         put(&dir, PROFILES.name, OLD_AGENTS_JSON);
 
         let store = FileProfileStore::new(dir.clone());
-        let loaded = store.load();
+        let loaded = store.load().profiles;
         assert_eq!(loaded.len(), 1);
         assert!(loaded[0].default_preset);
         assert!(loaded[0].presets.is_empty());
         assert_eq!(loaded[0].last_applied_instructions_hash, None);
-        store.save(&loaded).unwrap();
+        store.save(&loaded.into()).unwrap();
         assert!(
             !dir.join(aside_name()).exists(),
             "a loaded file is ours, so no side copy is made"
@@ -725,7 +942,11 @@ mod tests {
     fn file_text(profiles: &[AgentProfile]) -> String {
         serde_json::to_string_pretty(&ProfilesFile {
             schema_version: 1,
-            profiles,
+            profiles: ProfileList {
+                known: profiles,
+                kept: &[],
+            },
+            new_agent_preset: None,
         })
         .unwrap()
     }
@@ -749,7 +970,7 @@ mod tests {
         put(&dir, PROFILES.name, "{ not valid json");
 
         let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         assert_eq!(
             read(&dir, PROFILES.name),
             "{ not valid json",
@@ -759,9 +980,12 @@ mod tests {
         assert_eq!(store.status(), StoreStatus::Writable);
 
         let p = sample();
-        store.save(std::slice::from_ref(&p)).unwrap();
+        store.save(&vec![p.clone()].into()).unwrap();
         assert_eq!(read(&dir, &aside_name()), "{ not valid json");
-        assert_eq!(FileProfileStore::new(dir.clone()).load()[0].id, p.id);
+        assert_eq!(
+            FileProfileStore::new(dir.clone()).load().profiles[0].id,
+            p.id
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -773,10 +997,10 @@ mod tests {
         put(&dir, PROFILES.name, "{ not valid json");
         let store = FileProfileStore::new(dir.clone());
         store.load();
-        store.save(&[sample()]).unwrap();
+        store.save(&vec![sample()].into()).unwrap();
         assert_eq!(read(&dir, &aside_name()), "{ not valid json");
 
-        store.save(&[sample(), sample()]).unwrap();
+        store.save(&vec![sample(), sample()].into()).unwrap();
         assert_eq!(
             read(&dir, &aside_name()),
             "{ not valid json",
@@ -785,21 +1009,229 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A known kind with a field that does not read — not a kind this build skips, so the whole file is damaged (ADR-0485 decision 1).
     #[test]
     fn a_file_with_one_unreadable_item_is_corrupt_and_copied_aside_before_the_first_save() {
-        let dir = temp_dir("bad-kind");
+        let dir = temp_dir("bad-field");
         let mut doc: Value = serde_json::from_str(&file_text(&[sample(), sample()])).unwrap();
-        doc["profiles"][1]["command"]["kind"] = Value::from("NoSuchBackend");
+        doc["profiles"][1]["command"]["program"] = Value::from(5);
         let text = doc.to_string();
         put(&dir, PROFILES.name, &text);
 
         let store = FileProfileStore::new(dir.clone());
         assert!(
-            store.load().is_empty(),
+            store.load().profiles.is_empty(),
             "if one item cannot be read, the whole file is damaged"
         );
-        store.save(&[sample()]).unwrap();
+        store.save(&vec![sample()].into()).unwrap();
         assert_eq!(read(&dir, &aside_name()), text);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── Entries of kinds this build does not read (ADR-0485) ──
+
+    const FUTURE_ID: &str = "00000000-0000-0000-0000-0000000000c1";
+
+    /// An entry of a kind this build does not read, carrying fields no build here knows.
+    fn future_entry(parent: Option<AgentId>) -> Value {
+        serde_json::json!({
+            "id": FUTURE_ID,
+            "name": "future",
+            "parent_id": parent,
+            "command": { "kind": "NoSuchBackend", "model": "m1", "flags": [1, 2] },
+            "cwd": "C:\\future",
+            "env": [["K", "V"]],
+            "a_field_from_the_future": { "nested": true }
+        })
+    }
+
+    /// A profile file holding `known`, then `extra` raw entries.
+    fn file_with(known: &[AgentProfile], extra: &[Value]) -> String {
+        let mut doc: Value = serde_json::from_str(&file_text(known)).unwrap();
+        let list = doc["profiles"].as_array_mut().unwrap();
+        list.extend(extra.iter().cloned());
+        doc.to_string()
+    }
+
+    fn file_entry(dir: &std::path::Path, id: &str) -> Value {
+        let doc: Value = serde_json::from_str(&read(dir, PROFILES.name)).unwrap();
+        doc["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is not in the file: {doc}"))
+    }
+
+    /// AC1: the known entry loads, the unknown one is kept — after a profile change the file still holds it, equal as a JSON value, and
+    ///   no `.corrupt` copy is made.
+    // ADR-0485
+    #[test]
+    fn an_entry_of_an_unknown_kind_is_kept_and_written_back_without_a_corrupt_copy() {
+        let dir = temp_dir("unknown-kind");
+        let known = sample();
+        put(
+            &dir,
+            PROFILES.name,
+            &file_with(std::slice::from_ref(&known), &[future_entry(None)]),
+        );
+
+        let store = FileProfileStore::new(dir.clone());
+        let loaded = store.load().profiles;
+        assert_eq!(
+            loaded.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![known.id]
+        );
+        assert_eq!(store.status(), StoreStatus::Writable);
+        assert_eq!(
+            store.kept_agents(),
+            vec![KeptAgent {
+                id: FUTURE_ID.parse().unwrap(),
+                parent_id: None
+            }]
+        );
+
+        store.save(&vec![known.clone(), sample()].into()).unwrap();
+        assert_eq!(file_entry(&dir, FUTURE_ID), future_entry(None));
+        assert!(
+            !dir.join(aside_name()).exists(),
+            "an unknown kind is not damage"
+        );
+        let doc: Value = serde_json::from_str(&read(&dir, PROFILES.name)).unwrap();
+        assert_eq!(
+            doc["profiles"].as_array().unwrap().last(),
+            Some(&future_entry(None)),
+            "kept entries follow the registry's"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A kept entry and each of the three setting states live in one file: both survive a load, a save and a reload, and a setting of
+    ///   another type still damages a file that also holds a kept entry.
+    // ADR-0485
+    // ADR-0490
+    #[test]
+    fn a_kept_entry_and_the_new_agent_preset_survive_a_save_and_a_reload_together() {
+        let encodings = [
+            (NewAgentPreset::Unset, None),
+            (NewAgentPreset::None, Some(Value::Null)),
+            (
+                NewAgentPreset::Path("team/P.yaml".into()),
+                Some(Value::from("team/P.yaml")),
+            ),
+        ];
+        let with_setting = |known: &AgentProfile, field: Option<Value>| {
+            let text = file_with(std::slice::from_ref(known), &[future_entry(None)]);
+            let mut doc: Value = serde_json::from_str(&text).unwrap();
+            if let Some(field) = field {
+                doc[NEW_AGENT_PRESET_KEY] = field;
+            }
+            doc.to_string()
+        };
+        for (setting, field) in encodings {
+            let dir = temp_dir("kept-and-setting");
+            let known = sample();
+            put(&dir, PROFILES.name, &with_setting(&known, field.clone()));
+
+            let store = FileProfileStore::new(dir.clone());
+            let mut stored = store.load();
+            assert_eq!(stored.new_agent_preset, setting);
+            stored.profiles.push(sample());
+            store.save(&stored).unwrap();
+
+            let doc: Value = serde_json::from_str(&read(&dir, PROFILES.name)).unwrap();
+            assert_eq!(doc.get(NEW_AGENT_PRESET_KEY), field.as_ref(), "{setting:?}");
+            assert_eq!(file_entry(&dir, FUTURE_ID), future_entry(None));
+            let reopened = FileProfileStore::new(dir.clone());
+            let back = reopened.load();
+            assert_eq!(back.new_agent_preset, setting);
+            assert_eq!(back.profiles.len(), 2);
+            assert_eq!(reopened.kept_agents().len(), 1, "{setting:?}");
+            assert!(!dir.join(aside_name()).exists());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        let dir = temp_dir("kept-and-bad-setting");
+        put(
+            &dir,
+            PROFILES.name,
+            &with_setting(&sample(), Some(Value::from(5))),
+        );
+        let store = FileProfileStore::new(dir.clone());
+        assert!(store.load().profiles.is_empty());
+        assert!(store.kept_agents().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An entry with no string kind is not skipped — it is damage, as before (ADR-0485 decision 1).
+    #[test]
+    fn an_entry_whose_kind_is_not_a_string_still_makes_the_file_damaged() {
+        let dir = temp_dir("kind-not-string");
+        let mut entry = future_entry(None);
+        entry["command"]["kind"] = Value::from(5);
+        let text = file_with(&[sample()], &[entry]);
+        put(&dir, PROFILES.name, &text);
+
+        let store = FileProfileStore::new(dir.clone());
+        assert!(store.load().profiles.is_empty());
+        assert!(store.kept_agents().is_empty());
+        store.save(&vec![sample()].into()).unwrap();
+        assert_eq!(read(&dir, &aside_name()), text);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// AC2 at the file: a known child of a kept root keeps its `parent_id` across a save through the registry; a kept agent keeps its
+    ///   own link when its known parent is deleted.
+    // ADR-0485
+    #[test]
+    fn the_registry_keeps_links_to_and_of_kept_agents_in_the_file() {
+        let dir = temp_dir("kept-links");
+        let future: AgentId = FUTURE_ID.parse().unwrap();
+        let mut child = sample();
+        child.parent_id = Some(future);
+        let lead = sample();
+        let mut text: Value =
+            serde_json::from_str(&file_with(&[child.clone(), lead.clone()], &[])).unwrap();
+        text["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(future_entry(Some(lead.id)));
+        // child → kept → lead is two levels as stored: child's link is cleared, the kept agent's stays.
+        put(&dir, PROFILES.name, &text.to_string());
+        let reg = crate::profile::ProfileRegistry::new(std::sync::Arc::new(FileProfileStore::new(
+            dir.clone(),
+        )));
+        reg.try_upsert(sample()).unwrap();
+        assert_eq!(
+            file_entry(&dir, &child.id.to_string())["parent_id"],
+            Value::Null
+        );
+        assert_eq!(file_entry(&dir, FUTURE_ID), future_entry(Some(lead.id)));
+
+        reg.try_remove(lead.id).unwrap();
+        assert_eq!(
+            file_entry(&dir, FUTURE_ID),
+            future_entry(Some(lead.id)),
+            "a kept agent's own link is left alone when its known parent is deleted"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("kept-root");
+        put(
+            &dir,
+            PROFILES.name,
+            &file_with(std::slice::from_ref(&child), &[future_entry(None)]),
+        );
+        let reg = crate::profile::ProfileRegistry::new(std::sync::Arc::new(FileProfileStore::new(
+            dir.clone(),
+        )));
+        reg.try_upsert(sample()).unwrap();
+        assert_eq!(
+            file_entry(&dir, &child.id.to_string())["parent_id"],
+            Value::from(FUTURE_ID),
+            "a valid one-level link to a kept root is kept"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -810,11 +1242,11 @@ mod tests {
         put(&dir, PROFILES.name, newer);
 
         let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         let refusal = Refusal::Newer { found: 999 };
         assert_eq!(store.status(), StoreStatus::ReadOnly(refusal));
         assert!(matches!(
-            store.save(&[sample()]),
+            store.save(&vec![sample()].into()),
             Err(StoreError::ReadOnly(r)) if r == refusal
         ));
         assert_eq!(read(&dir, PROFILES.name), newer);
@@ -826,12 +1258,12 @@ mod tests {
         // The in-memory registry did not come from that file — even if the file becomes usable, this run does not write over it.
         let ours = file_text(&[sample()]);
         put(&dir, PROFILES.name, &ours);
-        assert!(store.save(&[]).is_err());
+        assert!(store.save(&vec![].into()).is_err());
         assert_eq!(read(&dir, PROFILES.name), ours);
         assert_eq!(store.status(), StoreStatus::ReadOnly(refusal));
 
         assert_eq!(
-            FileProfileStore::new(dir.clone()).load().len(),
+            FileProfileStore::new(dir.clone()).load().profiles.len(),
             1,
             "cleared by restarting"
         );
@@ -844,13 +1276,13 @@ mod tests {
         fs::create_dir_all(dir.join(PROFILES.name)).unwrap();
 
         let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         let refusal = Refusal::Unreadable;
         assert_eq!(store.status(), StoreStatus::ReadOnly(refusal));
 
         fs::remove_dir(dir.join(PROFILES.name)).unwrap();
         assert!(matches!(
-            store.save(&[sample()]),
+            store.save(&vec![sample()].into()),
             Err(StoreError::ReadOnly(r)) if r == refusal
         ));
         assert!(
@@ -865,13 +1297,13 @@ mod tests {
         let dir = temp_dir("refusing");
         let store = FileProfileStore::new(dir.clone());
         store.load();
-        store.save(&[sample()]).unwrap();
+        store.save(&vec![sample()].into()).unwrap();
 
         let newer = r#"{"schema_version":2,"profiles":[]}"#;
         put(&dir, PROFILES.name, newer);
         let refusal = Refusal::Newer { found: 2 };
         assert!(matches!(
-            store.save(&[sample()]),
+            store.save(&vec![sample()].into()),
             Err(StoreError::Refused(r)) if r == refusal
         ));
         assert_eq!(store.status(), StoreStatus::Refusing(refusal));
@@ -879,9 +1311,12 @@ mod tests {
 
         put(&dir, PROFILES.name, &file_text(&[]));
         let p = sample();
-        store.save(std::slice::from_ref(&p)).unwrap();
+        store.save(&vec![p.clone()].into()).unwrap();
         assert_eq!(store.status(), StoreStatus::Writable);
-        assert_eq!(FileProfileStore::new(dir.clone()).load()[0].id, p.id);
+        assert_eq!(
+            FileProfileStore::new(dir.clone()).load().profiles[0].id,
+            p.id
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -893,18 +1328,21 @@ mod tests {
         let dir = temp_dir("refusing-then-io");
         let store = FileProfileStore::new(dir.clone());
         store.load();
-        store.save(&[sample()]).unwrap();
+        store.save(&vec![sample()].into()).unwrap();
 
         put(&dir, PROFILES.name, r#"{"schema_version":2,"profiles":[]}"#);
         assert!(matches!(
-            store.save(&[sample()]),
+            store.save(&vec![sample()].into()),
             Err(StoreError::Refused(_))
         ));
         assert!(matches!(store.status(), StoreStatus::Refusing(_)));
 
         put(&dir, PROFILES.name, "{broken");
         fs::create_dir_all(dir.join(aside_name())).unwrap();
-        assert!(matches!(store.save(&[sample()]), Err(StoreError::Io(_))));
+        assert!(matches!(
+            store.save(&vec![sample()].into()),
+            Err(StoreError::Io(_))
+        ));
         assert_eq!(store.status(), StoreStatus::Writable);
         assert_eq!(
             read(&dir, PROFILES.name),
@@ -913,7 +1351,7 @@ mod tests {
         );
 
         fs::remove_dir(dir.join(aside_name())).unwrap();
-        store.save(&[sample()]).unwrap();
+        store.save(&vec![sample()].into()).unwrap();
         assert_eq!(store.status(), StoreStatus::Writable);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -924,15 +1362,15 @@ mod tests {
     fn a_usable_file_placed_after_a_missing_load_is_copied_aside_once() {
         let dir = temp_dir("not-yet");
         let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
 
         let restored = file_text(&[sample()]);
         put(&dir, PROFILES.name, &restored);
-        store.save(&[sample(), sample()]).unwrap();
+        store.save(&vec![sample(), sample()].into()).unwrap();
         assert_eq!(read(&dir, &aside_name()), restored);
 
         fs::remove_file(dir.join(aside_name())).unwrap();
-        store.save(&[sample()]).unwrap();
+        store.save(&vec![sample()].into()).unwrap();
         assert!(
             !dir.join(aside_name()).exists(),
             "the file after one write is ours"
@@ -951,7 +1389,10 @@ mod tests {
             PROFILES.name,
             &format!("\u{feff}{}", file_text(std::slice::from_ref(&p))),
         );
-        assert_eq!(FileProfileStore::new(dir.clone()).load()[0].id, p.id);
+        assert_eq!(
+            FileProfileStore::new(dir.clone()).load().profiles[0].id,
+            p.id
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -964,8 +1405,8 @@ mod tests {
         put(&dir, PROFILES.name, &doc.to_string());
 
         let store = FileProfileStore::new(dir.clone());
-        assert_eq!(store.load()[0].id, p.id);
-        store.save(&[p]).unwrap();
+        assert_eq!(store.load().profiles[0].id, p.id);
+        store.save(&vec![p].into()).unwrap();
         assert!(
             !dir.join(aside_name()).exists(),
             "a loaded file is ours, so it is not copied aside"
@@ -978,9 +1419,9 @@ mod tests {
         let dir = temp_dir("version-zero");
         put(&dir, PROFILES.name, r#"{"schema_version":0,"profiles":[]}"#);
         let store = FileProfileStore::new(dir.clone());
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         assert_eq!(store.status(), StoreStatus::Writable);
-        store.save(&[]).unwrap();
+        store.save(&vec![].into()).unwrap();
         assert!(dir.join(aside_name()).exists());
         let _ = fs::remove_dir_all(&dir);
     }

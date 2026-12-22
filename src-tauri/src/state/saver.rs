@@ -19,7 +19,7 @@ use engram_dashboard_base::file::{self, Claim, Refused, WriteOutcome, WritePolic
 use engram_dashboard_base::time::{now_epoch_ms, Clock, SystemClock};
 
 use super::codec::{self, EncodeError, STATE_READ_CAP};
-use super::schema::{StateFile, WindowEntry, STATE_VERSION};
+use super::schema::{Screen, StateFile, STATE_VERSION};
 use crate::file_hooks::OS_HOOKS;
 
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -39,8 +39,8 @@ pub trait SnapshotSource: Send + 'static {
     /// Called every 0.5 s — must finish quickly. The number must rise in the same critical section in which the change becomes visible to [`Self::snapshot`], or after it: the recorder reads the number first, takes the snapshot, then treats that number as written; a number raised before the change would leave a snapshot that missed it as the last disk state until the next change.
     fn revision(&self) -> Self::Revision;
 
-    /// All windows — copied inside its own lock and returned owned. The file header (`version` · `saved_at_ms` · `clean_exit` · `resolved_crash_copy`) is filled in by the recorder. `Err` = cannot be taken this time (one reason line): the recorder treats it as a failed write like a disk error and retries after the debounce (a clean-exit write just ends).
-    fn snapshot(&self) -> Result<Vec<WindowEntry>, String>;
+    /// All windows and the library screens' view state — copied inside its own lock and returned owned. The file header (`version` · `saved_at_ms` · `clean_exit` · `resolved_crash_copy`) is filled in by the recorder. `Err` = cannot be taken this time (one reason line): the recorder treats it as a failed write like a disk error and retries after the debounce (a clean-exit write just ends).
+    fn snapshot(&self) -> Result<Screen, String>;
 }
 
 pub trait StateFiles: Send + 'static {
@@ -481,8 +481,8 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
         }
         // Read the number before the snapshot: a change in between is in the snapshot but stays "not written" by number (written once more); the other way round, a change not in the snapshot would count as written.
         let revision = self.source.revision();
-        let windows = match self.source.snapshot() {
-            Ok(windows) => windows,
+        let Screen { windows, panels } = match self.source.snapshot() {
+            Ok(screen) => screen,
             Err(reason) => {
                 self.failed(cause, Failure::Snapshot(reason), revision);
                 return SaveOutcome::Failed;
@@ -494,6 +494,7 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
             clean_exit: matches!(cause, Cause::Final),
             resolved_crash_copy: self.resolved.clone(),
             windows,
+            panels,
         };
         let text = match codec::encode(&state) {
             Ok(text) => text,
@@ -753,7 +754,7 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::schema::{Bounds, TabStrip, WindowKind};
+    use crate::state::schema::{Bounds, TabStrip, WindowEntry, WindowKind};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -781,7 +782,7 @@ mod tests {
             self.revision.load(Ordering::SeqCst)
         }
 
-        fn snapshot(&self) -> Result<Vec<WindowEntry>, String> {
+        fn snapshot(&self) -> Result<Screen, String> {
             self.snapshots.fetch_add(1, Ordering::SeqCst);
             if self.fail_snapshot.load(Ordering::SeqCst) {
                 return Err("poisoned lock".into());
@@ -791,7 +792,7 @@ mod tests {
             } else {
                 format!("rev-{}", self.revision())
             };
-            Ok(vec![WindowEntry {
+            Ok(Screen::from(vec![WindowEntry {
                 id,
                 number: Some(2),
                 kind: WindowKind::Popout(TabStrip {
@@ -806,7 +807,7 @@ mod tests {
                     h: 600.0,
                 }),
                 maximized: false,
-            }])
+            }]))
         }
     }
 
@@ -1191,6 +1192,7 @@ mod tests {
 
     fn a_usable_file() -> String {
         codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 3,
             clean_exit: true,

@@ -36,7 +36,7 @@ use crate::connection_core::{
     agent_list_event, broadcast_lease_changed, command_request_id, dispatch_order, event_json,
     hello_event, inbound_lane, output_event_to_wire, ConnectionCore, ConnectionSession,
     DispatchFlow, DispatchOrder, InboundLane, MultiViewState, Outbound,
-    OutboundSink as CoreOutboundSink, SinkError as CoreSinkError, SATURATED_REFUSAL,
+    OutboundSink as CoreOutboundSink, SinkError as CoreSinkError, StopLatch, SATURATED_REFUSAL,
 };
 use crate::usage_service::book::wire_vendor;
 use crate::usage_service::watch::{UsageEncoder, UsageFrame, UsageOutlet};
@@ -288,6 +288,8 @@ impl ConnectionHandler for AgentConnection {
             self.core
                 .usage()
                 .attach(conn_id, ConnUsageOutlet::new(frames.clone()));
+            // The peer-state entry likewise: nothing goes out before the connection subscribes (ADR-0394).
+            self.core.peer_state().attach(conn_id, frames.clone());
         })
     }
 
@@ -440,6 +442,8 @@ impl ConnectionHandler for AgentConnection {
         //   briefly while the outlet sends one frame may outlive this call — harmless (a single `try_send`). Nothing revives a cell, so a late
         //   subscription swap overlapping this cleanup is dropped (`UsageWatch::replace`).
         self.core.usage().detach(conn_id);
+        // The peer-state entry with its frame outlet; questions this connection showed go to the dialog (ADR-0394).
+        self.core.peer_state().detach(conn_id);
 
         // ── reap the command round trips this connection issued (ADR-0154) ───────────────────────
         // After the roster cleanup: reversed, a released round trip replying while this connection is still in the roster writes a frame to a dead outlet (harmless, causality blurs).
@@ -516,7 +520,9 @@ pub struct AgentConnections {
     // ADR-0155
     locals: Arc<dyn LocalCommands>,
     usage: Arc<UsageService>,
+    peer_state: Arc<crate::peer_state::PeerStateHub>,
     shutdown_tx: watch::Sender<bool>,
+    stop: Arc<StopLatch>,
 }
 
 impl AgentConnections {
@@ -531,6 +537,7 @@ impl AgentConnections {
         deliveries: CommandDeliveries,
         locals: Arc<dyn LocalCommands>,
         usage: Arc<UsageService>,
+        peer_state: Arc<crate::peer_state::PeerStateHub>,
         shutdown_tx: watch::Sender<bool>,
     ) -> Self {
         Self {
@@ -543,7 +550,9 @@ impl AgentConnections {
             deliveries,
             locals,
             usage,
+            peer_state,
             shutdown_tx,
+            stop: Arc::default(),
         }
     }
 }
@@ -562,7 +571,9 @@ impl AgentConnections {
             self.deliveries.clone(),
             Arc::clone(&self.locals),
             Arc::clone(&self.usage),
+            Arc::clone(&self.peer_state),
             self.shutdown_tx.clone(),
+            Arc::clone(&self.stop),
         ));
         Arc::new(AgentConnection {
             core,
@@ -861,18 +872,34 @@ mod tests {
         deliveries: CommandDeliveries,
         usage: Arc<UsageService>,
     ) -> AgentConnections {
+        test_factory_with_peers(
+            fanout,
+            commands,
+            deliveries,
+            usage,
+            crate::peer_state::PeerStateHub::new(),
+        )
+    }
+
+    fn test_factory_with_peers(
+        fanout: Arc<dyn FrameFanout>,
+        commands: CommandRoster,
+        deliveries: CommandDeliveries,
+        usage: Arc<UsageService>,
+        peer_state: Arc<crate::peer_state::PeerStateHub>,
+    ) -> AgentConnections {
         use engram_dashboard_agent::profile::{
-            AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+            ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
         };
         use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 
         struct NoStore;
         impl ProfileStore for NoStore {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                Vec::new()
+            fn load(&self) -> StoredProfiles {
+                Vec::new().into()
             }
         }
 
@@ -896,8 +923,295 @@ mod tests {
             // An assembly with no commands of its own — what this harness looks at is the roster and cleanup order.
             Arc::new(crate::command_delivery::NoLocalCommands),
             usage,
+            peer_state,
             shutdown_tx,
         )
+    }
+
+    // ── StopDaemon: one latch per daemon, over two connections of one factory (ADR-0350 decision 4) ──
+
+    fn stop_daemon(force: bool) -> AgentCommand {
+        AgentCommand::StopDaemon {
+            force,
+            kill_agents: true,
+            request_id: engram_dashboard_protocol::RequestId(uuid::Uuid::new_v4()),
+        }
+    }
+
+    /// One connection's command outlet — the production sink over a test frame queue.
+    fn outlet() -> (FrameOutboundSink, mpsc::Receiver<Frame>) {
+        let (tx, rx) = mpsc::channel::<Frame>(16);
+        (FrameOutboundSink::new(frame_sink(tx)), rx)
+    }
+
+    /// The events already queued on `rx`, without waiting.
+    fn queued_events(rx: &mut mpsc::Receiver<Frame>) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                Frame::Text(text) => {
+                    events.push(serde_json::from_str(&text).expect("event decode"))
+                }
+                other => panic!("expected Text: {other:?}"),
+            }
+        }
+        events
+    }
+
+    /// TRD S21 trd-3-2-u5 §3-4: the second `StopDaemon`, on another connection, arrives before the first has signalled and starts
+    /// no second shutdown. The current-thread runtime of `#[tokio::test]` does not poll the spawned shutdown until this test yields
+    /// (the `StopDaemon` arm never returns Pending), so the two overlap.
+    #[tokio::test]
+    async fn a_stop_daemon_before_the_first_shutdown_signals_joins_it() {
+        let factory = test_factory();
+        let mut signal = factory.shutdown_tx.subscribe();
+        let (one, two) = (factory.build(1), factory.build(2));
+        let ((sink_one, mut rx_one), (sink_two, mut rx_two)) = (outlet(), outlet());
+
+        let first = one
+            .core
+            .dispatch(stop_daemon(true), &one.session, &sink_one)
+            .await;
+        let second = two
+            .core
+            .dispatch(stop_daemon(true), &two.session, &sink_two)
+            .await;
+        assert_eq!((first, second), (DispatchFlow::Close, DispatchFlow::Close));
+        assert!(!*signal.borrow(), "the first shutdown had not signalled");
+        assert_eq!(
+            factory.stop.shutdowns_spawned.load(Ordering::SeqCst),
+            1,
+            "one shutdown_all"
+        );
+        for rx in [&mut rx_one, &mut rx_two] {
+            assert!(
+                matches!(queued_events(rx).as_slice(), [AgentEvent::Ack { .. }]),
+                "each connection gets its Ack"
+            );
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), signal.changed())
+            .await
+            .expect("the shutdown signals")
+            .expect("the sender is alive");
+        assert!(*signal.borrow_and_update());
+    }
+
+    /// A `StopDaemon` on another connection after the first stop signalled only answers and closes — it spawns no second
+    /// `shutdown_all`. It comes after the signal, so this checks the latch, not an overlap with a running `shutdown_all`.
+    #[tokio::test]
+    async fn a_stop_daemon_after_the_shutdown_signalled_only_answers_and_closes() {
+        let factory = test_factory();
+        let mut signal = factory.shutdown_tx.subscribe();
+        let (one, two) = (factory.build(1), factory.build(2));
+        let ((sink_one, mut rx_one), (sink_two, mut rx_two)) = (outlet(), outlet());
+
+        let first = one
+            .core
+            .dispatch(stop_daemon(true), &one.session, &sink_one)
+            .await;
+        assert_eq!(first, DispatchFlow::Close);
+        tokio::time::timeout(std::time::Duration::from_secs(10), signal.changed())
+            .await
+            .expect("the first shutdown signals")
+            .expect("the sender is alive");
+        signal.borrow_and_update();
+
+        let second = two
+            .core
+            .dispatch(stop_daemon(true), &two.session, &sink_two)
+            .await;
+        assert_eq!(
+            second,
+            DispatchFlow::Close,
+            "the joiner's connection still ends"
+        );
+        assert_eq!(
+            factory.stop.shutdowns_spawned.load(Ordering::SeqCst),
+            1,
+            "a joiner must not run the shutdown again"
+        );
+        for rx in [&mut rx_one, &mut rx_two] {
+            assert!(
+                matches!(queued_events(rx).as_slice(), [AgentEvent::Ack { .. }]),
+                "both get their Ack"
+            );
+        }
+    }
+
+    /// While a stop is in progress, a `force=false` `StopDaemon` on another connection joins although an agent runs: the latch is
+    /// read before the force policy. The first stop's shutdown is spawned but not yet polled (current-thread runtime), so the agent
+    /// still runs when the second request arrives.
+    #[tokio::test]
+    async fn a_force_false_stop_daemon_during_a_stop_joins_although_an_agent_runs() {
+        use engram_dashboard_agent::profile::{
+            AgentLaunch as ProfileCommand, AgentProfile, SpawnMode,
+        };
+        use engram_dashboard_agent::types::AgentStatus;
+
+        let factory = test_factory();
+        let mut signal = factory.shutdown_tx.subscribe();
+        let profile = AgentProfile::new(
+            "running".into(),
+            ProfileCommand::Program {
+                program: engram_dashboard_platform::shell::default_shell().to_string(),
+                args: vec![],
+            },
+            std::env::temp_dir(),
+            vec![],
+            false,
+        );
+        factory
+            .manager
+            .spawn_agent(&profile, SpawnMode::Fresh)
+            .expect("spawn")
+            .into_started()
+            .expect("this call really launches (not a duplicate request)");
+        let (one, two) = (factory.build(1), factory.build(2));
+        let ((sink_one, _rx_one), (sink_two, mut rx_two)) = (outlet(), outlet());
+
+        let first = one
+            .core
+            .dispatch(stop_daemon(true), &one.session, &sink_one)
+            .await;
+        assert_eq!(first, DispatchFlow::Close);
+        assert!(
+            factory
+                .manager
+                .list_agents()
+                .iter()
+                .any(|a| matches!(a.status, AgentStatus::Running)),
+            "the agent still runs when the second request arrives"
+        );
+        let second = two
+            .core
+            .dispatch(stop_daemon(false), &two.session, &sink_two)
+            .await;
+        assert_eq!(second, DispatchFlow::Close, "it joins instead of refusing");
+        let events = queued_events(&mut rx_two);
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::Ack { .. }]),
+            "an Ack, not the active-agents refusal: {events:?}"
+        );
+        assert_eq!(
+            factory.stop.shutdowns_spawned.load(Ordering::SeqCst),
+            1,
+            "one shutdown_all"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), signal.changed())
+            .await
+            .expect("the shutdown signals")
+            .expect("the sender is alive");
+    }
+
+    // ── peer state (ADR-0394): the subscription arrives over the connection and the state comes back on it ──
+
+    struct OneState;
+
+    impl crate::peer_state::PeerStateSource for OneState {
+        fn state(&self) -> engram_dashboard_protocol::PeerState {
+            engram_dashboard_protocol::PeerState {
+                state: "ready".into(),
+                reason: None,
+                id: Some("me".into()),
+                addresses: vec![],
+                network: None,
+                name: None,
+                endpoint: "off".into(),
+                endpoint_error: None,
+                pcs: vec![],
+                knocks: vec![],
+                nearby: vec![],
+                requests: vec![],
+                actions: vec![],
+            }
+        }
+        fn route_changed(&self) {}
+    }
+
+    /// The `PeerSubscribe` arm passes its flag, the connection is attached on connect and detached on disconnect, and
+    ///   the state comes back on the same connection.
+    #[tokio::test]
+    async fn a_peer_subscription_over_the_connection_gets_the_state_and_routes_the_questions() {
+        use crate::ask_user::AppRoute;
+
+        let hub = crate::peer_state::PeerStateHub::new();
+        hub.bind(Arc::new(OneState));
+        let task = tokio::spawn(hub.clone().run());
+        let factory = test_factory_with_peers(
+            Arc::new(crate::test_doubles::RecordingFanout::new()),
+            CommandRoster::new(),
+            CommandDeliveries::new(),
+            crate::usage_service::fakes::idle_service(),
+            hub.clone(),
+        );
+        let conn = factory.handler_for(1);
+        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let frames = frame_sink(tx);
+        conn.on_connect(1, &frames).await;
+        for _ in 0..2 {
+            let _ = next_event(&mut rx).await;
+        }
+
+        // Subscribed: the state comes, and the questions go to the app (ADR-0410).
+        assert!(!hub.takes_questions());
+        let subscribe = command_json(&AgentCommand::PeerSubscribe { subscribed: true });
+        conn.on_text(1, &subscribe, &frames).await;
+        match next_event(&mut rx).await {
+            AgentEvent::PeerStateUpdated { state } => assert_eq!(state.id.as_deref(), Some("me")),
+            other => panic!("expected the peer state: {other:?}"),
+        }
+        assert!(
+            hub.takes_questions(),
+            "the app's UI is built — questions go to the app"
+        );
+
+        conn.on_disconnect(1);
+        assert!(
+            !hub.takes_questions(),
+            "a dropped connection takes its subscription with it"
+        );
+        task.abort();
+    }
+
+    /// A language switch rebuilds the app's peer state — its request cards carry the question in the UI language (ADR-0394, ADR-0406).
+    #[tokio::test]
+    async fn a_language_switch_re_sends_the_peer_state() {
+        let hub = crate::peer_state::PeerStateHub::new();
+        hub.bind(Arc::new(OneState));
+        let task = tokio::spawn(hub.clone().run());
+        let factory = test_factory_with_peers(
+            Arc::new(crate::test_doubles::RecordingFanout::new()),
+            CommandRoster::new(),
+            CommandDeliveries::new(),
+            crate::usage_service::fakes::idle_service(),
+            hub.clone(),
+        );
+        let conn = factory.handler_for(1);
+        let (tx, mut rx) = mpsc::channel::<Frame>(8);
+        let frames = frame_sink(tx);
+        conn.on_connect(1, &frames).await;
+        for _ in 0..2 {
+            let _ = next_event(&mut rx).await;
+        }
+        let subscribe = command_json(&AgentCommand::PeerSubscribe { subscribed: true });
+        conn.on_text(1, &subscribe, &frames).await;
+        assert!(matches!(
+            next_event(&mut rx).await,
+            AgentEvent::PeerStateUpdated { .. }
+        ));
+
+        let language = command_json(&AgentCommand::SetUiLanguage {
+            language: "ko".to_string(),
+        });
+        conn.on_text(1, &language, &frames).await;
+        assert!(
+            matches!(
+                next_event(&mut rx).await,
+                AgentEvent::PeerStateUpdated { .. }
+            ),
+            "the switch re-sends the state"
+        );
+        task.abort();
     }
 
     fn command_json(cmd: &AgentCommand) -> String {

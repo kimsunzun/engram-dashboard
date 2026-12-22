@@ -26,7 +26,8 @@ use engram_dashboard_protocol::CommandListEntry;
 
 use super::agent::{preview, preview_within, CommandArgs};
 use super::ingress::ControlQueryResult;
-use crate::command_delivery::LocalCommands;
+use super::registry::BoundIdentity;
+use crate::command_delivery::{Caller, LocalCommands};
 
 /// The merge rule of the discovery list — this rule lives here only.
 ///
@@ -264,6 +265,7 @@ pub fn handle_call(
     locals: &dyn LocalCommands,
     registered: &dyn OwnerLookupSource,
     req: CallRequest,
+    caller: BoundIdentity,
 ) -> CallOutcome {
     let CallRequest {
         name,
@@ -288,27 +290,29 @@ pub fn handle_call(
             OwnerLookup::Unknown => CallOutcome::Answered(unknown_name(&name)),
         };
     }
-    // No connection, so the caller is `None` = not an input lease holder (ADR-0231).
-    CallOutcome::Answered(match locals.run(&name, &mut args, "cli", None) {
-        Some(Ok(payload)) => ControlQueryResult::Ok(payload),
-        Some(Err(e)) => refused(e),
-        // A contract violation does not flow to the next stage: `claim` said mine, so relaying would be refused again by the bus (a meaningless round
-        //   trip). Delivery exposes the same mismatch with the same code (`fold_local` in `command_delivery`).
-        None => {
-            tracing::error!(
-                entrance = "cli",
-                command = %crate::connection_core::sanitize_for_log(&name),
-                "the stage-1 table claimed the name as its own and came up empty-handed — the routing authority (`claim`) and execution diverged"
-            );
-            refused(CommandError::of(
-                ErrorCode::Internal,
-                format!(
-                    "this daemon claims '{}' but its own table produced no answer for it",
-                    preview(&name)
-                ),
-            ))
-        }
-    })
+    // An agent's token, no connection — not an input lease holder (ADR-0231), never the human path (ADR-0394).
+    CallOutcome::Answered(
+        match locals.run(&name, &mut args, "cli", Caller::Agent(caller)) {
+            Some(Ok(payload)) => ControlQueryResult::Ok(payload),
+            Some(Err(e)) => refused(e),
+            // A contract violation does not flow to the next stage: `claim` said mine, so relaying would be refused again by the bus (a meaningless round
+            //   trip). Delivery exposes the same mismatch with the same code (`fold_local` in `command_delivery`).
+            None => {
+                tracing::error!(
+                    entrance = "cli",
+                    command = %crate::connection_core::sanitize_for_log(&name),
+                    "the stage-1 table claimed the name as its own and came up empty-handed — the routing authority (`claim`) and execution diverged"
+                );
+                refused(CommandError::of(
+                    ErrorCode::Internal,
+                    format!(
+                        "this daemon claims '{}' but its own table produced no answer for it",
+                        preview(&name)
+                    ),
+                ))
+            }
+        },
+    )
 }
 
 /// The outcome delivery returned → wire envelope.
@@ -332,8 +336,9 @@ pub fn relayed(reply: CommandReply) -> ControlQueryResult {
 fn refused(e: CommandError) -> ControlQueryResult {
     let message = preview_within(e.message(), MESSAGE_PREVIEW_CHARS);
     let hint = match e.code() {
-        ErrorCode::InvalidArgument | ErrorCode::UnknownCommand => {
-            format!("{message} — {CATALOG_RECOVERY}.")
+        ErrorCode::InvalidArgument => format!("{message} — {CATALOG_RECOVERY}."),
+        ErrorCode::UnknownCommand => {
+            format!("{message} — {CATALOG_RECOVERY}; {UI_NOT_OPEN_CLAUSE}.")
         }
         _ => message,
     };
@@ -365,6 +370,11 @@ const MESSAGE_PREVIEW_CHARS: usize = 2048;
 const CATALOG_RECOVERY: &str =
     "list the command catalog (POST /control/commands) for every callable name and its fields";
 
+/// The clause both `UNKNOWN_COMMAND` wordings carry: a dashboard UI command is unknown here while no webview has reported it, and this entrance cannot tell that apart from a typo (the shell registers webview names under its own token, with opaque `help`). `window.showAll` is a shell command, declared whether or not the UI is open.
+// ADR-0447 decision 4
+const UI_NOT_OPEN_CLAUSE: &str =
+    "if this is a dashboard UI command, the UI may not be open: window.showAll opens it, then call again";
+
 /// Nobody declared that name — not in the daemon table and no attached owner.
 ///
 /// Do not revive "someone else's name, unreachable" (`UNSUPPORTED`): that branch goes to delivery ([`CallOutcome::Relay`] · ADR-0160); reviving
@@ -374,7 +384,7 @@ fn unknown_name(name: &str) -> ControlQueryResult {
     ControlQueryResult::Error {
         code: ErrorCode::UnknownCommand.as_str(),
         hint: format!(
-            "unknown command '{}' — neither this daemon nor any connected client declares that name; {CATALOG_RECOVERY}.",
+            "unknown command '{}' — neither this daemon nor any connected client declares that name; {CATALOG_RECOVERY}; {UI_NOT_OPEN_CLAUSE}.",
             preview(name)
         ),
         args: None,
@@ -399,11 +409,18 @@ pub fn malformed_body(reason: &str, raw: &str) -> ControlQueryResult {
 
 #[cfg(test)]
 mod tests {
-    use crate::conn_port::ConnId;
     use engram_dashboard_command::{DeadlineClass, Effect, OwnerToken, RequestId};
 
     use super::*;
     use crate::command_delivery::NoLocalCommands;
+
+    /// The caller of the full-name route — an agent's token identity.
+    fn test_agent() -> BoundIdentity {
+        BoundIdentity {
+            agent_id: uuid::Uuid::nil(),
+            epoch: 0,
+        }
+    }
 
     /// A stage-1 table answering one name as its own — imitates only the real one's property (`commands::DaemonLocalCommands`): `claim` and `run` look at the same list.
     ///
@@ -421,7 +438,7 @@ mod tests {
             name: &str,
             _args: &mut serde_json::Value,
             _entrance: &'static str,
-            _caller: Option<ConnId>,
+            _caller: Caller,
         ) -> Option<Result<serde_json::Value, CommandError>> {
             (name == self.0).then(|| Ok(serde_json::json!({ "ran": name })))
         }
@@ -545,7 +562,7 @@ mod tests {
             assert_eq!(row["callable"], true, "{json}");
             // `agent.list` is not in this empty table so it falls to the roster: this loop measures the roster-side half; the table-side half is the integration test with a real table.
             let known = !matches!(
-                handle_call(&table, &registered, call_of(name)),
+                handle_call(&table, &registered, call_of(name), test_agent()),
                 CallOutcome::Answered(ControlQueryResult::Error { code, .. }) if code == "UNKNOWN_COMMAND"
             );
             assert!(
@@ -556,7 +573,7 @@ mod tests {
 
         assert!(
             matches!(
-                handle_call(&table, &registered, call_of("nobody.declares.this")),
+                handle_call(&table, &registered, call_of("nobody.declares.this"), test_agent()),
                 CallOutcome::Answered(ControlQueryResult::Error { ref code, .. }) if code == &"UNKNOWN_COMMAND"
             ),
             "negative control — a name not in the list must be an unknown command"
@@ -584,7 +601,7 @@ mod tests {
             request_id: Some(mine.to_string()),
             ..CallRequest::default()
         };
-        match handle_call(&table, &registered, req) {
+        match handle_call(&table, &registered, req, test_agent()) {
             CallOutcome::Relay { request_id, .. } => {
                 assert_eq!(
                     request_id, mine,
@@ -595,7 +612,7 @@ mod tests {
         }
 
         // If not sent, the daemon issues one — backward compatible (on that path no duplicate prevention triggers).
-        match handle_call(&table, &registered, call_of("tab.create")) {
+        match handle_call(&table, &registered, call_of("tab.create"), test_agent()) {
             CallOutcome::Relay { .. } => {}
             other => panic!("a request without a number must be accepted too: {other:?}"),
         }
@@ -607,7 +624,7 @@ mod tests {
                 request_id: Some(bad.to_string()),
                 ..CallRequest::default()
             };
-            match handle_call(&table, &registered, req) {
+            match handle_call(&table, &registered, req, test_agent()) {
                 CallOutcome::Answered(ControlQueryResult::Error { code, hint, .. }) => {
                     assert_eq!(code, "INVALID_ARGUMENT", "{hint}");
                     assert!(
@@ -636,7 +653,12 @@ mod tests {
             request_id: Some("nope".to_string()),
             ..CallRequest::default()
         };
-        match handle_call(&Holds("agent.list"), &Registered("tab.create"), req) {
+        match handle_call(
+            &Holds("agent.list"),
+            &Registered("tab.create"),
+            req,
+            test_agent(),
+        ) {
             CallOutcome::Answered(ControlQueryResult::Error { code, .. }) => {
                 assert_eq!(code, "INVALID_ARGUMENT")
             }
@@ -660,7 +682,7 @@ mod tests {
                 _name: &str,
                 _args: &mut serde_json::Value,
                 _entrance: &'static str,
-                _caller: Option<ConnId>,
+                _caller: Caller,
             ) -> Option<Result<serde_json::Value, CommandError>> {
                 None
             }
@@ -677,6 +699,7 @@ mod tests {
             &ClaimsButAnswersNothing,
             &Registered("tab.create"),
             call_of("tab.create"),
+            test_agent(),
         ) {
             CallOutcome::Answered(ControlQueryResult::Error { code, hint, .. }) => {
                 assert_eq!(code, "INTERNAL", "{hint}");
@@ -773,7 +796,7 @@ mod tests {
         let table = NoLocalCommands;
         let registered = Registered("tab.create");
 
-        match handle_call(&table, &registered, call_of("tab.create")) {
+        match handle_call(&table, &registered, call_of("tab.create"), test_agent()) {
             CallOutcome::Relay { name, args, .. } => {
                 assert_eq!(name, "tab.create");
                 assert!(args.is_object(), "arguments are passed on as is: {args}");
@@ -783,11 +806,12 @@ mod tests {
             }
         }
 
-        match handle_call(&table, &registered, call_of("nope.nope")) {
+        match handle_call(&table, &registered, call_of("nope.nope"), test_agent()) {
             CallOutcome::Answered(ControlQueryResult::Error { code, hint, .. }) => {
                 assert_eq!(code, "UNKNOWN_COMMAND");
                 assert!(hint.contains("nope.nope"), "{hint}");
                 assert!(hint.contains(CATALOG_RECOVERY), "{hint}");
+                assert!(hint.contains("window.showAll"), "{hint}");
             }
             other => panic!("an unknown name must be bounced: {other:?}"),
         }
@@ -839,6 +863,7 @@ mod tests {
             &Refuses("agent.spawn", error.clone()),
             &Registered("tab.create"),
             call_of("agent.spawn"),
+            test_agent(),
         ) {
             CallOutcome::Answered(result) => assert_eq!(result.into_json(), want),
             other => panic!("the table's own name is answered here: {other:?}"),
@@ -859,6 +884,7 @@ mod tests {
             &Refuses("agent.spawn", empty),
             &Registered("tab.create"),
             call_of("agent.spawn"),
+            test_agent(),
         ) {
             CallOutcome::Answered(result) => assert_eq!(
                 result.into_json(),
@@ -890,7 +916,7 @@ mod tests {
             name: &str,
             _args: &mut serde_json::Value,
             _entrance: &'static str,
-            _caller: Option<ConnId>,
+            _caller: Caller,
         ) -> Option<Result<serde_json::Value, CommandError>> {
             (name == self.0).then(|| Err(self.1.clone()))
         }
@@ -901,6 +927,33 @@ mod tests {
 
         fn agent_roster(&self) -> Vec<engram_dashboard_agent::commands::AgentRosterRow> {
             Vec::new()
+        }
+    }
+
+    /// A dashboard UI command whose owner left between lookup and delivery comes back relayed as `UNKNOWN_COMMAND` and is worded here — the same `window.showAll` clause as `unknown_name`. An argument fault is not a missing UI and gets no such clause.
+    // ADR-0447 decision 4
+    #[test]
+    fn a_relayed_unknown_command_names_window_show_all_and_an_argument_fault_does_not() {
+        let unknown = relayed(CommandReply::err(
+            RequestId::new(),
+            CommandError::of(
+                ErrorCode::UnknownCommand,
+                "no owner for 'tab.rename' any more",
+            ),
+        ));
+        let argument = refused(CommandError::invalid_argument("bad field"));
+
+        match (unknown, argument) {
+            (
+                ControlQueryResult::Error { code, hint, .. },
+                ControlQueryResult::Error { hint: argument, .. },
+            ) => {
+                assert_eq!(code, "UNKNOWN_COMMAND");
+                assert!(hint.contains("window.showAll"), "{hint}");
+                assert!(hint.contains(CATALOG_RECOVERY), "{hint}");
+                assert!(!argument.contains("window.showAll"), "{argument}");
+            }
+            other => panic!("both must be bounces: {other:?}"),
         }
     }
 

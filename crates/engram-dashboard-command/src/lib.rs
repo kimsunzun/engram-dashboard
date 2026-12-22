@@ -2,8 +2,8 @@
 //!
 //! Holds only the envelope · error vocabulary · declaration macro · table · routing. Commands themselves are declared **next to the
 //!   producer module**
-//! (`agent` = `agent.*` · `usage.*` · `library.*` · `preset.*`, `src-tauri` = `window/tab/slot`; the daemon declares none — it plugs real
-//!   handlers into agent's declarations).
+//! (`agent` = `agent.*` · `usage.*` · `library.*` · `preset.*`, `daemon` = `peer.*`, `src-tauri` = `window/tab/slot`; the daemon also
+//!   plugs real handlers into agent's declarations).
 //!
 //! ## Three invariants (break them and this crate loses its reason to exist)
 //!

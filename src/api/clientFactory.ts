@@ -8,6 +8,7 @@ import { TauriTransport } from './tauriTransport'
 import { retryAsync } from '../util/retryInvoke'
 
 let instance: AgentClient | null = null
+let transportInstance: TauriTransport | null = null
 let daemonControlInstance: DaemonControl | null = null
 
 // ★TauriTransport needs an async init (listener registration) — the singleton initialization is guarded with async.
@@ -17,13 +18,14 @@ let initPromise: Promise<void> | null = null
 export function getAgentClient(): AgentClient {
   if (!instance) {
     const transport = new TauriTransport()
+    transportInstance = transport
     instance = new ProtocolClient(transport)
     daemonControlInstance = new DaemonDaemonControl(instance)
     ;(window as unknown as { __ENGRAM_AGENT__?: AgentClient }).__ENGRAM_AGENT__ = instance
     // Expose daemon control (start/status) the same way — the LLM and cdp drive the same handle as boot.
     ;(window as unknown as { __ENGRAM_DAEMON__?: DaemonControl }).__ENGRAM_DAEMON__ =
       daemonControlInstance
-    // ★Register the TauriTransport Tauri event listeners (async)★: events arriving before registration may be lost, but bootstrapDaemonIfNeeded guarantees connect right after boot. Until registration completes the connection state is 'down', so ProtocolClient sends nothing (ensureReady rejects).
+    // ★Register the TauriTransport Tauri event listeners (async)★: events arriving before registration may be lost, but registration ends with a pull of the shell's status (`TauriTransport.init`) and the boot attach follows (`attachDaemonAtBoot`). Until registration completes the connection state is 'down', so ProtocolClient sends nothing (ensureReady rejects).
     // ★Retry safety★: on partial failure registerListeners() inside init() cleans up what it registered and throws (unlisten emptied), so the next attempt re-registers from scratch — no double-listener risk (the ADR-0102 pattern on the init path).
     initPromise = retryAsync(() => transport.init(), {
       onRetry: (err, attempt) => {
@@ -36,7 +38,7 @@ export function getAgentClient(): AgentClient {
   return instance
 }
 
-/** Wait for TauriTransport initialization (listener registration) to finish. Recommended to call before bootstrapDaemonIfNeeded at boot. */
+/** Wait for TauriTransport initialization (listener registration and the status pull) to finish. `attachDaemonAtBoot` waits for it. */
 export async function waitForTransportInit(): Promise<void> {
   getAgentClient() // Guarantees singleton creation.
   if (initPromise) await initPromise
@@ -48,19 +50,16 @@ export function getDaemonControl(): DaemonControl {
 }
 
 /**
- * **Explicit ensure once** at boot (ADR-0021 §1: spawn only at an explicit point). daemonControl.start() brings the daemon up; the command path (ensureReady) is attach-only and cannot wake it, so without this boot start the daemon would not come up. Idempotent. Failure (spawn impossible) is swallowed so it does not block boot.
+ * A window's boot: attach to the daemon the shell's link follows, and pull its status — never a start (ADR-0442: the app process starts the
+ * daemon at launch; a window never starts it on its own). One attempt (`daemon_ensure`): with no daemon the shell's link keeps retrying and
+ * its status reaches this window by event; a failure is logged and swallowed so it does not block boot.
  */
-export async function bootstrapDaemonIfNeeded(): Promise<void> {
-  // ADR-0102: self-heals a transient boot-race failure with retries. The final failure is logged with console.error and swallowed — a throw would block every later getAgents/subscription — escalating warn (transient) → error (manual recovery needed).
+export async function attachDaemonAtBoot(): Promise<void> {
+  await waitForTransportInit()
   try {
-    await retryAsync(() => getDaemonControl().start(), {
-      onRetry: (err, attempt) => {
-        console.warn(`[clientFactory] retrying daemon start #${attempt}:`, err)
-      },
-    })
+    await transportInstance?.ensureReady()
   } catch (err) {
-    // ★The reason is recorded inside DaemonControl.start, not here★: every explicit start path goes through there; recording it here too would make the two diverge.
-    console.error('[clientFactory] boot daemon start finally failed — manual daemon_start required:', err)
+    console.warn('[clientFactory] boot attach found no daemon — the shell keeps trying:', err)
   }
 }
 

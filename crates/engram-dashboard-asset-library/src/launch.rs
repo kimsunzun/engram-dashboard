@@ -81,7 +81,7 @@ use crate::format::YamlFrontMatter;
 use crate::gate::Tags;
 use crate::gate::NOT_FOUND;
 use crate::mounts::{admits_inside, Mount, MountName, Mounts};
-use crate::path::{AssetRef, BuiltinId, LibPath};
+use crate::path::{AssetRef, LibPath, WellKnown};
 use crate::resolve::{
     self, folder_item, CatalogLookup, ItemView, Looked, Lookup, MountStates, Resolution, RootState,
     TagRule, Target,
@@ -292,6 +292,12 @@ struct Launch {
     io: Arc<LaunchIo>,
     /// The working folder the last check of this launch decided: (`profile.cwd` as it was given, the folder decided).
     cwd: Mutex<Option<(PathBuf, PathBuf)>>,
+    /// A dry check (`agent.launchBlocks`): its library store calls are bounded by `io`'s budget too, and it hands off
+    /// no catalog merge — a fresh observation touches its items, and the `library-changed` that rings would refetch the
+    /// check that caused it.
+    // ADR-0360 decision 4
+    // ADR-0426
+    dry: bool,
 }
 
 /// The library files one check read fresh (step 3), by catalog key of the path asked.
@@ -351,7 +357,7 @@ struct FileRead {
     text: String,
 }
 
-/// The overlay first, then the catalog (and the built-ins through it) for anything the overlay did not ask.
+/// The overlay first, then the catalog for anything the overlay did not ask.
 struct OverlayLookup<'a> {
     overlay: &'a Overlay,
     catalog: CatalogLookup<'a>,
@@ -359,9 +365,7 @@ struct OverlayLookup<'a> {
 
 impl Lookup for OverlayLookup<'_> {
     fn item(&self, r: &AssetRef) -> Looked<'_> {
-        let AssetRef::Library(path) = r else {
-            return self.catalog.item(r);
-        };
+        let AssetRef::Library(path) = r;
         match self.overlay.seen.get(&key(path)) {
             Some(Seen::Item(i)) => {
                 let item = &self.overlay.items[*i];
@@ -369,7 +373,6 @@ impl Lookup for OverlayLookup<'_> {
                     kind: &item.kind,
                     content: &item.content,
                     file: self.overlay.mounts.disk_path(&item.path),
-                    stand_in: None,
                 })
             }
             Some(Seen::Absent) => Looked::Missing,
@@ -482,6 +485,10 @@ struct Stamp {
     /// text without one fits) — `prepare` logs it once.
     #[serde(default)]
     dropped_note: Option<String>,
+    /// The priming's file, one of `files` — `prepare` merges its re-read text first; `None` = no priming.
+    // ADR-0520 decision 2
+    #[serde(default)]
+    priming: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -520,6 +527,11 @@ impl LaunchKitSource for LibraryService {
 
     fn release(&self, id: AgentId, epoch: u32) {
         release_dir(&self.values.launch_root, id, epoch);
+    }
+
+    // ADR-0520 decision 6
+    fn default_preset_present(&self) -> bool {
+        LibraryService::default_preset_present(self)
     }
 
     fn begin_launch(&self) -> LaunchScope {
@@ -587,7 +599,17 @@ impl LaunchKitSource for LibraryService {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let priming = plan.include_priming.then(|| self.builtins.priming_text());
+        let priming = match &stamp.priming {
+            Some(file) => Some(
+                texts
+                    .get(&path_key(Path::new(file)))
+                    .map(String::as_str)
+                    .ok_or_else(|| {
+                        PrepareError::Failed(format!("the check did not read the priming {file:?}"))
+                    })?,
+            ),
+            None => None,
+        };
         let parts = priming.is_some() || !sources.is_empty() || stamp.note.is_some();
         let (instructions_file, instructions_hash) = if parts {
             let merged = merge_instructions(priming, &sources);
@@ -669,10 +691,24 @@ fn harness_unavailable_row(word: &str, why: &str) -> BlockReason {
 }
 
 impl LibraryService {
+    /// The launch check of `profile` outside any launch (`agent.launchBlocks`): the same check on a read computation's
+    /// budget, prepares nothing.
+    // ADR-0360 decision 4: a folder read outside a launch gets the read budget, not the launch's 60 s.
+    pub(crate) fn dry_check(&self, profile: &AgentProfile) -> Result<LaunchPlan, LaunchBlocked> {
+        let launch = Launch {
+            io: self.io.begin_read(),
+            cwd: Mutex::new(None),
+            dry: true,
+        };
+        // ADR-0441: outside any activation — each harness question answers within the call cap.
+        self.launch_check(&launch, profile, &CallCtx::capped())
+    }
+
     fn new_launch(&self) -> Launch {
         Launch {
             io: self.io.begin_launch(),
             cwd: Mutex::new(None),
+            dry: false,
         }
     }
 
@@ -709,6 +745,7 @@ impl LibraryService {
             SettingsAnswer::Unavailable(why) => {
                 return Err(LaunchBlocked {
                     reasons: vec![harness_unavailable_row(&word, &why)],
+                    launch_only: Vec::new(),
                 })
             }
         };
@@ -731,7 +768,8 @@ impl LibraryService {
             .gate
             .with_read(|state| (self.gate.numbers(), state.mounts.clone()));
         let mut stats = MountStats::default();
-        let overlay = self.read_overlay(io, &mounts, &want, &mut stats, ctx);
+        let bound = launch.dry.then_some(io);
+        let overlay = self.read_overlay(io, &mounts, &want, &mut stats, bound, ctx);
         let target = Target {
             backend: want.backend,
             mode: want.mode,
@@ -747,7 +785,6 @@ impl LibraryService {
                 catalog: CatalogLookup {
                     catalog: &state.catalog,
                     mounts: &state.mounts,
-                    builtins: &self.builtins,
                 },
             };
             resolve::Prepared::take(target, &lookup)
@@ -767,10 +804,10 @@ impl LibraryService {
                 return Err(blocked);
             }
         }
-        self.mark_links(&mounts, &mut resolution);
+        self.mark_links(&mounts, &mut resolution, bound);
         // ADR-0366
         // B26: the merge needs nothing the later steps find, so it is handed off as soon as the overlay is complete.
-        if !overlay.items.is_empty() {
+        if !overlay.items.is_empty() && !launch.dry {
             self.hand_off_merge(noted, overlay.items.clone());
         }
 
@@ -835,7 +872,9 @@ impl LibraryService {
                 resolution
                     .instructions
                     .iter()
-                    .filter_map(|(_, file)| overlay.read_of(file)),
+                    .map(|(_, file)| file)
+                    .chain(&resolution.priming)
+                    .filter_map(|file| overlay.read_of(file)),
             )
             .chain(
                 resolution
@@ -915,9 +954,11 @@ impl LibraryService {
             config_origins.extend(std::iter::repeat_n(origin, args.len()));
             config_args.extend(args);
         }
+        // ADR-0520 decision 2: the priming is the overlay's read of this launch, so an edit applies at the next launch.
         let priming = resolution
-            .include_priming
-            .then(|| self.builtins.priming_text());
+            .priming
+            .as_deref()
+            .map(|file| overlay.read_of(file).map_or("", |read| read.text.as_str()));
         let pairs: Vec<(&str, &str)> = sources
             .iter()
             .map(|(source, text)| (source.path.as_str(), text.as_str()))
@@ -983,13 +1024,12 @@ impl LibraryService {
             }
         }
         let mut dropped_note = None;
+        // The rows only this check finds — a resolution of the presets does not judge them.
+        let mut launch_only = Vec::new();
         if note.is_none() {
             // ADR-0361
             match fits(&merged) {
-                Some(Err(reason)) => {
-                    let refused = refusal_row(&resolution, &word, reason);
-                    resolution.problems.push(refused);
-                }
+                Some(Err(reason)) => launch_only.push(refusal_row(&resolution, &word, reason)),
                 Some(Ok(found)) => {
                     dropped_note = refused;
                     line_notices = found;
@@ -1002,7 +1042,7 @@ impl LibraryService {
         if let Some(Some(reason)) =
             check.answer(|view, ctx| view.working_folder_blocks(&cwd, mode, ctx))
         {
-            resolution.problems.push(BlockReason::Broken {
+            launch_only.push(BlockReason::Broken {
                 item: format!("working-folder:{}", cwd.to_string_lossy()),
                 via: Vec::new(),
                 reason,
@@ -1022,7 +1062,9 @@ impl LibraryService {
             }
         }
 
-        if let Some(blocked) = resolution.blocked() {
+        resolution.problems.extend(launch_only.iter().cloned());
+        if let Some(mut blocked) = resolution.blocked() {
+            blocked.launch_only = launch_only;
             return Err(blocked);
         }
         // ADR-0387: skip notices first, then the resolution's, then the folder and same-name notices.
@@ -1040,6 +1082,10 @@ impl LibraryService {
             files: stamp,
             note,
             dropped_note,
+            priming: resolution
+                .priming
+                .as_ref()
+                .map(|file| file.to_string_lossy().into_owned()),
         })
         .expect("a stamp of strings serializes");
         Ok(LaunchPlan {
@@ -1065,7 +1111,7 @@ impl LibraryService {
                 })
                 .collect(),
             hooks,
-            include_priming: resolution.include_priming,
+            include_priming: resolution.priming.is_some(),
             notices,
             real: true,
             folders: resolution
@@ -1089,12 +1135,14 @@ impl LibraryService {
     /// ([`MountStats::states`]).
     // ADR-0365
     // ADR-0400 decision 19
+    /// `bound` = each library read on that budget ([`LibraryService::overlay_read`]).
     fn read_overlay(
         &self,
         io: &LaunchIo,
         mounts: &Mounts,
         want: &Want,
         stats: &mut MountStats,
+        bound: Option<&LaunchIo>,
         ctx: &CallCtx,
     ) -> Overlay {
         let mut overlay = Overlay {
@@ -1105,17 +1153,13 @@ impl LibraryService {
         let mut todo: Vec<LibPath> = want
             .presets
             .iter()
-            .filter_map(|preset| match preset {
-                AssetRef::Library(path) => Some(path.clone()),
-                AssetRef::BuiltIn(_) => None,
+            .map(|preset| {
+                let AssetRef::Library(path) = preset;
+                path.clone()
             })
             .collect();
         if want.default_preset {
-            if let ItemContent::Preset { doc, .. } =
-                self.builtins.view(BuiltinId::DefaultPreset).content
-            {
-                todo.extend(rule.refs(doc).into_iter().cloned());
-            }
+            todo.push(WellKnown::DefaultPreset.path());
         }
         loop {
             let mut waiting: Vec<LibPath> = Vec::new();
@@ -1132,7 +1176,7 @@ impl LibraryService {
                     }
                     Some(Some(true)) => {}
                 }
-                let seen = self.overlay_read(&path, &mut overlay, ctx);
+                let seen = self.overlay_read(&path, &mut overlay, bound, ctx);
                 if let Seen::Item(i) = &seen {
                     if let ItemContent::Preset { doc, .. } = &overlay.items[*i].content {
                         todo.extend(rule.refs(doc).into_iter().cloned());
@@ -1170,9 +1214,16 @@ impl LibraryService {
     }
 
     /// One library path read for the overlay in its mount's folder; the items it makes and their bytes go into
-    /// `overlay`. A path in no registered mount, or a mount's top, is absent (a mount's top is no item). A settings
-    /// item's harness questions answer within `ctx`, the launch's budget (ADR-0441).
-    fn overlay_read(&self, path: &LibPath, overlay: &mut Overlay, ctx: &CallCtx) -> Seen {
+    /// `overlay`. A path in no registered mount, or a mount's top, is absent (a mount's top is no item). With `bound`
+    /// the walk and its reads run on that budget ([`LibraryService::scan_reading_bounded`]) — one that gives no answer in
+    /// time fails the path. A settings item's harness questions answer within `ctx`, the launch's budget (ADR-0441).
+    fn overlay_read(
+        &self,
+        path: &LibPath,
+        overlay: &mut Overlay,
+        bound: Option<&LaunchIo>,
+        ctx: &CallCtx,
+    ) -> Seen {
         // The scan never admits such a name, so the catalog never holds it either.
         if !admits_inside(path) {
             return Seen::Absent;
@@ -1181,18 +1232,24 @@ impl LibraryService {
             return Seen::Absent;
         };
         let mount = mount.clone();
-        let bytes = RefCell::new(HashMap::new());
-        let read = |file: &Path| {
-            let read = self.store.read(file, LIBRARY_READ_CAP)?;
-            bytes.borrow_mut().insert(path_key(file), read.clone());
-            Ok(read)
+        let scanned = match bound {
+            Some(io) => self.scan_reading_bounded(io, &mount, Some(&under), Some(ctx)),
+            None => {
+                let bytes = RefCell::new(HashMap::new());
+                let read = |file: &Path| {
+                    let read = self.store.read(file, LIBRARY_READ_CAP)?;
+                    bytes.borrow_mut().insert(path_key(file), read.clone());
+                    Ok(read)
+                };
+                self.build_scan_reading(&mount, Some(&under), &Tags::new(), &read, Some(ctx))
+                    .map(|result| (result, bytes.into_inner()))
+                    .map_err(|e| e.to_string())
+            }
         };
-        let result =
-            match self.build_scan_reading(&mount, Some(&under), &Tags::new(), &read, Some(ctx)) {
-                Ok(result) => result,
-                Err(e) => return Seen::Failed(e.to_string()),
-            };
-        let bytes = bytes.into_inner();
+        let (result, bytes) = match scanned {
+            Ok(scanned) => scanned,
+            Err(why) => return Seen::Failed(why),
+        };
         let mut found = None;
         for entry in result.entries {
             let ScanItem::Fresh(item) = entry else {
@@ -1779,13 +1836,13 @@ mod tests {
     /// CRLF and LF into the same `\n`).
     fn shipped_priming_launch_texts() -> Value {
         let priming = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin/instructions/priming.md"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/instructions/priming.md"),
         )
         .expect("the shipped priming")
         .replace("\r\n", "\n");
         let merged = merge_instructions(Some(&priming), &[]);
         json!({
-            "about": "asset-library launch.rs merge_instructions / with_note / count_note on the shipped builtin/instructions/priming.md (LF line ends): what a priming-only launch hands the command-line check. Pinned by asset-library test shipped_priming_launch_texts_match_the_fixture (regenerate: ENGRAM_REGENERATE_GOLDEN=1 cargo test -p engram-dashboard-asset-library regenerate_shipped_priming_launch_texts -- --ignored); read by plugin-host tests/builtin.rs.",
+            "about": "asset-library launch.rs merge_instructions / with_note / count_note on the shipped defaults/instructions/priming.md (LF line ends): what a priming-only launch hands the command-line check. Pinned by asset-library test shipped_priming_launch_texts_match_the_fixture (regenerate: ENGRAM_REGENERATE_GOLDEN=1 cargo test -p engram-dashboard-asset-library regenerate_shipped_priming_launch_texts -- --ignored); read by plugin-host tests/builtin.rs.",
             "texts": [
                 { "id": "merged", "text": merged },
                 { "id": "count-note-1", "text": with_note(&merged, &count_note(1)) },
@@ -1945,7 +2002,7 @@ mod tests {
         BUILTIN_UNAVAILABLE, CODEX_SAME_NAME_SKILLS, CODEX_TERMINAL_OMITTED,
     };
     use engram_dashboard_agent::profile::{
-        AgentLaunch, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        AgentLaunch, AttachedPreset, ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
     };
     use engram_dashboard_base::sync::write;
 
@@ -2121,6 +2178,8 @@ mod tests {
         /// Bounded IO workers are settled ([`SettledSpawn`]); else threads.
         settled: bool,
         running: Mutex<Vec<JoinHandle<()>>>,
+        /// The bounded IO worker threads.
+        workers: Mutex<Vec<JoinHandle<()>>>,
         deferred: Mutex<Vec<Job>>,
     }
 
@@ -2142,6 +2201,8 @@ mod tests {
             let handle = thread::Builder::new().name(name.to_owned()).spawn(job)?;
             if merge {
                 lock(&self.running).push(handle);
+            } else {
+                lock(&self.workers).push(handle);
             }
             Ok(())
         }
@@ -2151,6 +2212,13 @@ mod tests {
         fn merges_done(&self) {
             for handle in std::mem::take(&mut *lock(&self.running)) {
                 handle.join().expect("a merge job panicked");
+            }
+        }
+
+        /// Joins every bounded IO worker started so far.
+        fn workers_done(&self) {
+            for handle in std::mem::take(&mut *lock(&self.workers)) {
+                handle.join().expect("a bounded IO worker panicked");
             }
         }
 
@@ -2168,6 +2236,8 @@ mod tests {
         first_links: AtomicUsize,
         /// Runs as every scan, link probe and read starts, with its path.
         probe: Mutex<Option<StoreProbe>>,
+        /// Runs as a link probe starts, with its mount folder — after `probe`.
+        link_probe: Mutex<Option<StoreProbe>>,
         /// (hold whole scans, a whole scan is parked).
         park: Mutex<(bool, bool)>,
         moved: Condvar,
@@ -2228,6 +2298,9 @@ mod tests {
         fn first_link(&self, root: &Path, rel: &MountPath) -> io::Result<Option<MountPath>> {
             self.probe(root);
             self.first_links.fetch_add(1, Ordering::SeqCst);
+            if let Some(probe) = lock(&self.link_probe).as_ref() {
+                probe(root);
+            }
             FsStore.first_link(root, rel)
         }
 
@@ -2290,11 +2363,11 @@ mod tests {
     struct NoProfiles;
 
     impl ProfileStore for NoProfiles {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            Vec::new()
+        fn load(&self) -> StoredProfiles {
+            Vec::new().into()
         }
     }
 
@@ -2314,6 +2387,8 @@ mod tests {
         /// Whether the bounded IO workers are settled ([`SettledSpawn`]) — for a test that counts folder ops across two
         /// asks of one folder.
         settled_io: bool,
+        /// A read computation's budget ([`IO_LIMIT`] in production).
+        read_limit: Duration,
     }
 
     impl Default for Setup {
@@ -2328,6 +2403,7 @@ mod tests {
                 mount: "library",
                 team: false,
                 settled_io: false,
+                read_limit: IO_LIMIT,
             }
         }
     }
@@ -2366,7 +2442,7 @@ mod tests {
                 put(
                     &base,
                     "builtin/presets/default.yaml",
-                    "kind: preset\nversion: 1\ninstructions:\n  - engram/priming\n",
+                    "kind: preset\nversion: 1\ninstructions:\n  - built-in/instructions/priming.md\n",
                 );
             }
             let ops = Arc::new(Gated::default());
@@ -2375,6 +2451,7 @@ mod tests {
                 merges: setup.merges,
                 settled: setup.settled_io,
                 running: Mutex::default(),
+                workers: Mutex::default(),
                 deferred: Mutex::default(),
             });
             let values = LibraryValues {
@@ -2398,12 +2475,14 @@ mod tests {
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
                 builtin_dir: setup.priming.map(|_| base.join("builtin")),
+                shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: Some(base.join("home")),
                 env: Arc::new(|_| None),
             };
             let io = BoundedIo::new(
-                IO_LIMIT,
+                setup.read_limit,
                 setup.waits,
                 setup.list_cap,
                 Arc::clone(&ops) as Arc<dyn FolderOps>,
@@ -2789,16 +2868,16 @@ mod tests {
     }
 
     /// The overlay follows references by the resolution's tag rule: a mount only another backend's entry reaches is
-    /// never stat'ed — its dead share neither spends the launch's required budget nor leaves the folder entries
-    /// unchecked — and nothing in it is read (ADR-0400 decision 19).
+    /// never stat'ed — its share, here one that denies access, does not block the launch — and nothing in it is read
+    /// (ADR-0400 decision 19).
     #[test]
     fn a_mount_only_another_backends_entry_reaches_is_not_stat_ed_by_a_launch() {
         let w = World::with(Setup {
             team: true,
-            waits: waits(500, 300),
+            settled_io: true,
             ..Setup::default()
         });
-        w.ops.hold_op("stat", &w.at("team"));
+        lock(&w.ops.state).denied.insert(w.at("team"));
         let folder = w.folder("rules", &[]);
         w.put("lib/rules/a.md", "A");
         w.put(
@@ -2809,17 +2888,18 @@ mod tests {
                 folder.display()
             ),
         );
-        let plan = w
+        let checked = w
             .svc
-            .check(&agent(codex(JSON), &["library/P.yaml"], &w.at("work")))
-            .unwrap();
+            .check(&agent(codex(JSON), &["library/P.yaml"], &w.at("work")));
+        // Before the unwrap: a stat of the denied share would otherwise show first as a blocked launch.
+        assert_eq!(w.ops.count("stat", &w.at("team")), 0, "team was stat'ed");
+        let plan = checked.unwrap();
         assert_eq!(
             sources(&plan),
             [("library/rules/a.md", w.at("lib/rules/a.md"))]
         );
         assert_eq!(plan.folders.len(), 1, "the folder entry was checked");
         assert!(plan.notices.is_empty(), "{:?}", plan.notices);
-        assert_eq!(w.ops.count("stat", &w.at("team")), 0);
         assert!(!w.store.read_any(&w.at("team/a.md")));
     }
 
@@ -3002,6 +3082,8 @@ mod tests {
         );
         assert!(plan.notices.is_empty(), "{:?}", plan.notices);
         let mut stamped = vec![
+            lossy(&w.at("builtin/presets/default.yaml")),
+            lossy(&w.at("builtin/instructions/priming.md")),
             lossy(&w.at("lib/P.yaml")),
             lossy(&w.at("lib/settings/s.yaml")),
             lossy(&a_md),
@@ -3019,6 +3101,85 @@ mod tests {
         assert!(
             w.has("library/P.yaml") && w.has("library/rules/a.md") && w.has("library/skills/alpha")
         );
+    }
+
+    // T-107: a folder entry of a nested preset carries its instruction file right after that nested preset's own
+    //   instruction lines — before the lines of the preset that lists it —, and the outer preset's own folder after
+    //   the outer preset's lines.
+    #[test]
+    fn a_nested_presets_folder_instructions_go_right_after_its_own_lines() {
+        let w = World::new();
+        let inner = w.folder("inner", &[("AGENTS.md", "inner rules")]);
+        let outer = w.folder("outer", &[("AGENTS.md", "outer rules")]);
+        w.put("lib/rules/n.md", "N");
+        w.put("lib/rules/p.md", "P");
+        w.put(
+            "lib/N.yaml",
+            &preset(&["library/rules/n.md"], &[], &[], &[&inner]),
+        );
+        w.put(
+            "lib/P.yaml",
+            &format!(
+                "{}presets:\n  - library/N.yaml\n",
+                preset(&["library/rules/p.md"], &[], &[], &[&outer])
+            ),
+        );
+
+        let plan = w
+            .svc
+            .check(&agent(codex(JSON), &["library/P.yaml"], &w.at("work")))
+            .unwrap();
+
+        let (inner_item, outer_item) = (folder_item(&inner), folder_item(&outer));
+        let sources: Vec<&str> = plan.instructions.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            sources,
+            [
+                "library/rules/n.md",
+                inner_item.as_str(),
+                "library/rules/p.md",
+                outer_item.as_str()
+            ]
+        );
+    }
+
+    // T-107: a folder listed by two attached presets carries its instruction file once, at its first place — right
+    //   after the first preset's own lines, not after the second's.
+    #[test]
+    fn a_folder_listed_by_two_presets_carries_its_instructions_once_at_its_first_place() {
+        let w = World::new();
+        let shared = w.folder("shared", &[("AGENTS.md", "shared rules")]);
+        w.put("lib/rules/p.md", "P");
+        w.put("lib/rules/q.md", "Q");
+        w.put(
+            "lib/P.yaml",
+            &preset(&["library/rules/p.md"], &[], &[], &[&shared]),
+        );
+        w.put(
+            "lib/Q.yaml",
+            &preset(&["library/rules/q.md"], &[], &[], &[&shared]),
+        );
+
+        let plan = w
+            .svc
+            .check(&agent(
+                codex(JSON),
+                &["library/P.yaml", "library/Q.yaml"],
+                &w.at("work"),
+            ))
+            .unwrap();
+
+        let shared_item = folder_item(&shared);
+        let sources: Vec<&str> = plan.instructions.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            sources,
+            [
+                "library/rules/p.md",
+                shared_item.as_str(),
+                "library/rules/q.md"
+            ]
+        );
+        assert_eq!(plan.folders, [shared.clone()]);
     }
 
     /// A missing item beside broken and conflicting ones: the refusal holds only the blocking rows, in kind order
@@ -3164,8 +3325,17 @@ mod tests {
             );
             assert_eq!(w.ops.count("stat", &w.at("lib")), 1);
             assert_eq!(w.ops.count("stat", &folder), 0, "no folder IO");
-            assert_eq!(w.ops.ops("canonical"), 0, "no advisory phase");
-            assert!(lock(&w.store.reads).is_empty(), "no library file read");
+            assert_eq!(
+                w.ops.count("canonical", &unsafe_cwd),
+                0,
+                "no advisory phase"
+            );
+            assert!(
+                lock(&w.store.reads)
+                    .iter()
+                    .all(|read| !read.starts_with(w.at("lib"))),
+                "no file of the mount that cannot be read is read"
+            );
         }
     }
 
@@ -3209,7 +3379,12 @@ mod tests {
                 )],
                 "{message}"
             );
-            assert!(lock(&w.store.reads).is_empty(), "no library file read");
+            assert!(
+                lock(&w.store.reads)
+                    .iter()
+                    .all(|read| !read.starts_with(w.at("lib"))),
+                "no file of the skipped mount read — the built-in mount's are"
+            );
             assert_eq!(
                 w.store.first_links.load(Ordering::SeqCst),
                 0,
@@ -4194,7 +4369,7 @@ mod tests {
             .filter(|notice| notice.code == BUILTIN_UNAVAILABLE)
             .collect();
         assert_eq!(told.len(), 1, "{:?}", plan.notices);
-        assert_eq!(told[0].args["path"], "engram/default");
+        assert_eq!(told[0].args["path"], "built-in/presets/default.yaml");
     }
 
     #[test]
@@ -4243,7 +4418,11 @@ mod tests {
             plan.notices,
             [Reason {
                 code: CODEX_TERMINAL_OMITTED.to_owned(),
-                args: json!({ "instructions": ["library/rules/a.md"], "skills": ["alpha"] }),
+                args: json!({
+                    "instructions": ["library/rules/a.md"],
+                    "skills": ["alpha"],
+                    "skill_paths": ["library/skills/alpha"]
+                }),
                 line: None,
             }]
         );
@@ -4414,7 +4593,7 @@ mod tests {
             [
                 (
                     "gemini-omitted",
-                    &json!({ "instructions": ["library/rules/a.md"], "skills": [] })
+                    &json!({ "instructions": ["library/rules/a.md"], "skills": [], "skill_paths": [] })
                 ),
                 (
                     "gemini-folder-omitted",
@@ -4582,6 +4761,186 @@ mod tests {
         );
     }
 
+    // ADR-0426: the dry check (`agent.launchBlocks`) hands off no catalog merge — its fresh observation of an attached
+    //   library preset would ring `library-changed`, which refetches the check; a launch's check hands one off.
+    #[test]
+    fn a_dry_check_hands_off_no_catalog_merge_and_rings_no_change() {
+        let w = World::with(Setup {
+            merges: Merges::Defer,
+            ..Setup::default()
+        });
+        w.put("lib/P.yaml", &preset(&["library/a.md"], &[], &[], &[]));
+        w.put("lib/a.md", "a");
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+        let changes = w.svc.count_changes();
+
+        w.svc.dry_check(&profile).expect("no block");
+        assert!(w.spawn.take_deferred().is_empty(), "no merge handed off");
+        assert_eq!(changes.load(Ordering::SeqCst), 0, "no change rang");
+
+        w.svc.check(&profile).expect("no block");
+        let merges = w.spawn.take_deferred();
+        assert_eq!(
+            merges.len(),
+            1,
+            "premise: a launch's check hands its merge off"
+        );
+        for merge in merges {
+            merge();
+        }
+        assert!(
+            changes.load(Ordering::SeqCst) >= 1,
+            "premise: that merge rings"
+        );
+    }
+
+    // ADR-0360 decision 4: a dry check's library reads run on its read budget — a held store read answers a
+    //   `library-read-failed` row once the budget is spent instead of holding the call.
+    #[test]
+    fn a_dry_check_answers_within_its_read_budget_while_a_store_read_is_held() {
+        // No built-in mount: the load-time overlap check of two mounts would spend the short budget first.
+        let w = World::with(Setup {
+            merges: Merges::Defer,
+            read_limit: ms(100),
+            priming: None,
+            ..Setup::default()
+        });
+        let p_yaml = w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        *lock(&w.store.probe) = Some(Box::new(move |path: &Path| {
+            if path == p_yaml {
+                let _ = lock(&held).recv();
+            }
+        }));
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+        let (svc, checked) = (Arc::clone(&w.svc), profile.clone());
+        let (answered, answer) = mpsc::channel();
+        thread::spawn(move || answered.send(svc.dry_check(&checked)));
+
+        let blocked = answer
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the dry check answered while the read is held")
+            .expect_err("an unread preset blocks");
+        drop(release);
+        let [BlockReason::Broken { item, reason, .. }] = blocked.reasons.as_slice() else {
+            panic!("{blocked:?}")
+        };
+        assert_eq!(
+            (item.as_str(), reason.code.as_str()),
+            ("library/P.yaml", LIBRARY_READ_FAILED)
+        );
+        assert_eq!(reason.args["why"], TIMEOUT);
+    }
+
+    // ADR-0360 decision 4: a dry check's link probe of a not-found row runs on its read budget too — a held probe
+    //   answers a `library-read-failed` row instead of holding the call.
+    #[test]
+    fn a_dry_checks_link_probe_answers_within_its_read_budget_while_held() {
+        // No built-in mount: the load-time overlap check of two mounts would spend the short budget first.
+        let w = World::with(Setup {
+            merges: Merges::Defer,
+            read_limit: ms(100),
+            priming: None,
+            ..Setup::default()
+        });
+        w.put("lib/P.yaml", &preset(&["library/gone.md"], &[], &[], &[]));
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        *lock(&w.store.link_probe) = Some(Box::new(move |_: &Path| {
+            let _ = lock(&held).recv();
+        }));
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+        let (svc, checked) = (Arc::clone(&w.svc), profile.clone());
+        let (answered, answer) = mpsc::channel();
+        thread::spawn(move || answered.send(svc.dry_check(&checked)));
+
+        let blocked = answer
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the dry check answered while the probe is held")
+            .expect_err("an unprobed row blocks");
+        drop(release);
+        let [BlockReason::Broken { item, reason, .. }] = blocked.reasons.as_slice() else {
+            panic!("{blocked:?}")
+        };
+        assert_eq!(
+            (item.as_str(), reason.code.as_str()),
+            ("library/gone.md", LIBRARY_READ_FAILED)
+        );
+        assert!(
+            w.store.first_links.load(Ordering::SeqCst) >= 1,
+            "the probe started"
+        );
+    }
+
+    // ADR-0360 decision 4: a dry check asked again while the worker of its scan is still held joins that worker — the
+    //   timed-out worker runs on, and no second one starts for the same range.
+    #[test]
+    fn a_repeated_dry_check_joins_its_held_scan_instead_of_starting_another() {
+        let w = World::with(Setup {
+            merges: Merges::Defer,
+            read_limit: ms(100),
+            ..Setup::default()
+        });
+        let p_yaml = w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let scans = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&scans);
+        *lock(&w.store.probe) = Some(Box::new(move |path: &Path| {
+            if path == p_yaml {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = lock(&held).recv();
+            }
+        }));
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+
+        for _ in 0..2 {
+            w.svc
+                .dry_check(&profile)
+                .expect_err("an unread preset blocks");
+        }
+        drop(release);
+        w.spawn.workers_done();
+        assert_eq!(
+            scans.load(Ordering::SeqCst),
+            1,
+            "one worker read the held range"
+        );
+    }
+
+    // ADR-0360 decision 4: a dry check asked again while its link probe is still held joins that probe's worker.
+    #[test]
+    fn a_repeated_dry_check_joins_its_held_link_probe_instead_of_starting_another() {
+        // No built-in mount: the load-time overlap check of two mounts would spend the short budget first.
+        let w = World::with(Setup {
+            merges: Merges::Defer,
+            read_limit: ms(100),
+            priming: None,
+            ..Setup::default()
+        });
+        w.put("lib/P.yaml", &preset(&["library/gone.md"], &[], &[], &[]));
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        *lock(&w.store.link_probe) = Some(Box::new(move |_: &Path| {
+            let _ = lock(&held).recv();
+        }));
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+
+        for _ in 0..2 {
+            w.svc
+                .dry_check(&profile)
+                .expect_err("an unprobed row blocks");
+        }
+        drop(release);
+        w.spawn.workers_done();
+        assert_eq!(
+            w.store.first_links.load(Ordering::SeqCst),
+            1,
+            "one worker probed the held path"
+        );
+    }
+
     #[test]
     fn folder_io_runs_with_the_library_lock_released() {
         let w = World::with(Setup {
@@ -4709,7 +5068,11 @@ mod tests {
     /// does not block, so with only that the advisory phase runs (ADR-0387).
     #[test]
     fn a_blocked_check_runs_no_advisory_io_and_judges_the_working_folder_as_spelled() {
-        let w = World::new();
+        // No built-in mount: the load-time overlap check of two mounts would canonicalize them.
+        let w = World::with(Setup {
+            priming: None,
+            ..Setup::default()
+        });
         let target = w.folder("plain", &[]);
         let cwd = w.at("x&y");
         link_dir(&target, &cwd).unwrap();
@@ -4901,7 +5264,11 @@ mod tests {
         if path_key(Path::new("A")) != path_key(Path::new("a")) {
             return;
         }
-        let w = World::new();
+        // No built-in mount: the load-time overlap check of two mounts would canonicalize the library place too.
+        let w = World::with(Setup {
+            priming: None,
+            ..Setup::default()
+        });
         w.put("lib/skills/alpha/SKILL.md", &skill("alpha"));
         w.put(
             "lib/P.yaml",
@@ -4971,8 +5338,10 @@ mod tests {
 
     #[test]
     fn a_hung_native_root_waits_for_the_required_phase_and_spends_only_advisory_time() {
+        // No built-in mount: the load-time overlap check of two mounts would canonicalize them.
         let w = World::with(Setup {
             waits: waits(10_000, 3_000),
+            priming: None,
             ..Setup::default()
         });
         let native = w.at("home/.agents/skills");
@@ -5289,6 +5658,41 @@ mod tests {
         assert_eq!(kit.volatile_dir, Some(volatile_dir(&w.at("launch"), id, 1)));
     }
 
+    // ADR-0520 decision 2: the priming and the default preset are read from the built-in mount at each launch — an edit of
+    //   either applies at the next launch with no restart; an edit between a check and its prepare is `Stale`.
+    #[test]
+    fn a_launch_reads_an_edited_priming_and_default_preset() {
+        let w = World::new();
+        w.put("lib/rules/a.md", "A");
+        let profile = with_default(agent(codex(JSON), &[], &w.at("work")));
+        let id = profile.id;
+        let plan = w.svc.check(&profile).unwrap();
+        let kit = w.svc.prepare(plan, id, 1).unwrap();
+        let first = fs::read_to_string(kit.instructions_file.unwrap()).unwrap();
+        assert_eq!(first, merge_instructions(Some("PRIMING"), &[]));
+
+        w.put("builtin/instructions/priming.md", "EDITED PRIMING");
+        w.put(
+            "builtin/presets/default.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - built-in/instructions/priming.md\n  - library/rules/a.md\n",
+        );
+        let plan = w.svc.check(&profile).unwrap();
+        assert!(plan.include_priming);
+        let kit = w.svc.prepare(plan, id, 2).unwrap();
+        let second = fs::read_to_string(kit.instructions_file.unwrap()).unwrap();
+        assert_eq!(
+            second,
+            merge_instructions(Some("EDITED PRIMING"), &[("library/rules/a.md", "A")])
+        );
+
+        let plan = w.svc.check(&profile).unwrap();
+        w.put("builtin/instructions/priming.md", "EDITED AGAIN");
+        assert!(
+            matches!(w.svc.prepare(plan, id, 3), Err(PrepareError::Stale(_))),
+            "the priming changed since the check"
+        );
+    }
+
     #[test]
     fn the_merged_text_the_command_line_is_judged_on_is_the_file_prepare_writes() {
         let fake = Scripted::new("codex");
@@ -5489,7 +5893,7 @@ mod tests {
         fn agent_list_updated(&self, _agents: Vec<engram_dashboard_agent::types::AgentInfo>) {}
     }
 
-    /// An agent manager whose launch kits are this world's service, over its own empty roster.
+    /// An agent manager whose launch kits are this world's service, over the service's roster.
     fn manager_over(
         w: &World,
     ) -> (
@@ -5499,7 +5903,7 @@ mod tests {
         use engram_dashboard_agent::launch::LaunchPorts;
         use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 
-        let profiles = Arc::new(ProfileRegistry::new(Arc::new(NoProfiles)));
+        let profiles = Arc::clone(&w.svc.values.registry);
         let tracker = Arc::new(SessionTracker::new(
             TrackerConfig {
                 enabled: false,
@@ -5540,7 +5944,7 @@ mod tests {
     // ADR-0348
     #[test]
     fn a_create_with_an_unreadable_folder_entry_is_blocked_before_the_add() {
-        use engram_dashboard_agent::manager::NoticeDelivery;
+        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
 
         let w = World::with(Setup {
             waits: waits(500, 300),
@@ -5553,7 +5957,12 @@ mod tests {
         let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
 
         let not_started = manager
-            .create_and_activate(&profile, NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile,
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("blocked");
 
         assert_eq!(
@@ -5576,7 +5985,7 @@ mod tests {
     // ADR-0360
     #[test]
     fn a_folder_entry_added_between_the_checks_blocks_after_the_add() {
-        use engram_dashboard_agent::manager::NoticeDelivery;
+        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
 
         let w = World::with(Setup {
             waits: waits(500, 300),
@@ -5598,7 +6007,12 @@ mod tests {
         let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
 
         let not_started = manager
-            .create_and_activate(&profile, NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile,
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("blocked after the add");
 
         assert_eq!(
@@ -5613,5 +6027,98 @@ mod tests {
         assert!(manager.list_agents().is_empty(), "nothing started");
         assert_eq!(w.ops.count("stat", &a), 1, "one launch, one answer per key");
         assert_eq!(w.ops.count("stat", &b), 1);
+    }
+
+    /// TRD 11a (7): the roster summary takes library rows from its own resolution, never from what a refused launch
+    /// kept — after a person's launch refused by a broken preset, fixing the preset unblocks the row at the next fetch.
+    #[test]
+    fn a_fixed_preset_no_longer_blocks_the_roster_after_a_refused_screen_launch() {
+        use engram_dashboard_agent::library_commands::LibraryCommandHost;
+        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
+        use engram_dashboard_agent::profile::SpawnMode;
+
+        let w = World::new();
+        w.put("lib/P.yaml", "kind: preset\nversion: 1\ninstructions: [\n");
+        let (manager, profiles) = manager_over(&w);
+        let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
+        profiles.try_upsert(profile.clone()).unwrap();
+        let row = || {
+            LibraryCommandHost::roster_summary(&*w.svc, &[profile.id])
+                .unwrap()
+                .remove(0)
+        };
+
+        let refused = manager.activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::Withheld,
+            LaunchOrigin::Screen,
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(engram_dashboard_agent::types::PtyError::LaunchBlocked(_))
+            ),
+            "premise: the broken preset blocks — {refused:?}"
+        );
+        w.spawn.merges_done();
+        assert_eq!(row().severity, "blocked", "premise: the row is blocked");
+
+        w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        w.svc.check(&profile).expect("the fixed preset reads");
+        w.spawn.merges_done();
+        let fixed = row();
+        assert_ne!(fixed.severity, "blocked", "{fixed:?}");
+        assert!(
+            fixed.reasons.is_empty() && fixed.last_refusal.is_empty(),
+            "{fixed:?}"
+        );
+    }
+
+    /// TRD 11a (7): a block's launch-only rows are the working-folder and command-line rows the launch check adds —
+    /// not a library row, which a resolution of the presets finds again.
+    #[test]
+    fn a_blocks_launch_only_rows_are_its_working_folder_and_command_line_rows() {
+        let w = World::with(Setup {
+            priming: Some("say \"hi\""),
+            ..Setup::default()
+        });
+        let line = w
+            .svc
+            .check(&with_default(agent(codex(TERMINAL), &[], &w.at("work"))))
+            .unwrap_err();
+        assert_eq!(
+            codes(&line),
+            [("broken", "codex-priming-unsafe-char")],
+            "premise"
+        );
+        assert_eq!(line.launch_only, line.reasons, "the command-line row");
+
+        let w = World::new();
+        let target = w.at("a&b");
+        fs::create_dir_all(&target).unwrap();
+        let cwd = w.at("cwd-link");
+        link_dir(&target, &cwd).unwrap();
+        let folder = w.svc.check(&agent(codex(TERMINAL), &[], &cwd)).unwrap_err();
+        assert_eq!(
+            codes(&folder),
+            [("broken", "codex-working-folder-unsafe")],
+            "premise"
+        );
+        assert_eq!(folder.launch_only, folder.reasons, "the working-folder row");
+
+        w.put(
+            "lib/Bad.yaml",
+            "kind: preset\nversion: 1\ninstructions: [\n",
+        );
+        let library = w
+            .svc
+            .check(&agent(claude(JSON), &["library/Bad.yaml"], &w.at("work")))
+            .unwrap_err();
+        assert!(
+            !library.reasons.is_empty(),
+            "premise: the broken preset blocks"
+        );
+        assert!(library.launch_only.is_empty(), "{library:?}");
     }
 }

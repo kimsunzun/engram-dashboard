@@ -12,6 +12,8 @@ const h = vi.hoisted(() => {
     subscribeOutputCalls: 0,
     forwardReply: null as unknown,
     forwardShouldReject: false,
+    // The shell's rejection value for forward_daemon_command (a Rust `Err(String)` arrives as the bare string); `undefined` = none.
+    forwardRejection: undefined as unknown,
     // ★Imitate a Rust emit★: Rust emitting connected right before the daemon_connect/daemon_ensure invoke resolves. Default true; false = only the invoke resolves with no emit (state stays down = single source of truth).
     emitConnectedOnConnect: true,
     // Makes the daemon_connect invoke wait forever (close generation guard test); holds the resolve function.
@@ -30,6 +32,7 @@ const h = vi.hoisted(() => {
     // This window's Tauri label (`getCurrentWindow().label`) — what the `labels` filter of the usage broadcast looks at.
     windowLabel: 'main',
     usageSnapshotReply: { socket_epoch: 0, snapshots: [] } as unknown,
+    peerCacheReply: null as unknown,
   }
   class FakeChannel {
     onmessage: ((m: ArrayBuffer) => void) | null = null
@@ -42,8 +45,8 @@ function emit(name: string, payload: unknown): void {
 }
 
 /** The shell's `ConnectionStatus` payload (src-tauri binding) — what the event carries and the pull returns. */
-function status(state: string, band: unknown = null): unknown {
-  return { state, band }
+function status(state: string, band: unknown = null, cause: unknown = null): unknown {
+  return { state, band, cause }
 }
 
 // ★Yield many microtasks★: doConnect chains registerListeners (7× await listen) → daemon_connect invoke → connected emit → applyConnectionState → registerOutputChannel (async); blocking the middle with a gate needs several microtask ticks to reach the gate point.
@@ -96,9 +99,11 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
   }
   if (cmd === 'forward_daemon_command') {
     if (h.state.forwardShouldReject) throw new Error('connection lost')
+    if (h.state.forwardRejection !== undefined) throw h.state.forwardRejection
     return h.state.forwardReply
   }
   if (cmd === 'get_usage_snapshot') return h.state.usageSnapshotReply
+  if (cmd === 'peer_state_cached') return h.state.peerCacheReply
   if (cmd === 'request_replay') {
     // ADR-0046: the src-tauri single-flight assigns and returns gen (u64). The mock imitates it with a monotonic counter.
     h.state.requestReplayCalls += 1
@@ -117,8 +122,11 @@ vi.mock('@tauri-apps/api/window', () => ({
 }))
 
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import linkErrorsSource from '../../src-tauri/src/daemon_client/link/errors.rs?raw'
+import daemonClientSource from '../../src-tauri/src/daemon_client/mod.rs?raw'
+import { OutcomeUnknownError } from './agentClient'
 import { ProtocolClient } from './protocolClient'
-import { TauriTransport } from './tauriTransport'
+import { SHELL_SENT_OUTCOME_UNKNOWN, TauriTransport } from './tauriTransport'
 import type { InboundMessage } from './transport'
 
 const AGENT = '12345678-9abc-def0-1234-56789abcdef0'
@@ -177,6 +185,7 @@ beforeEach(() => {
   h.state.subscribeOutputCalls = 0
   h.state.forwardReply = null
   h.state.forwardShouldReject = false
+  h.state.forwardRejection = undefined
   h.state.emitConnectedOnConnect = true
   h.state.connectGate = null
   h.state.connectionStateReply = status('down')
@@ -187,6 +196,7 @@ beforeEach(() => {
   h.state.requestReplayReply = null
   h.state.windowLabel = 'main'
   h.state.usageSnapshotReply = { socket_epoch: 0, snapshots: [] }
+  h.state.peerCacheReply = null
   invokeMock.mockClear()
 })
 afterEach(() => {
@@ -398,6 +408,14 @@ describe('TauriTransport connection status DTO', () => {
     expect(t.connectionBand).toEqual({ kind: 'not_connected', refused: false })
     emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: true }))
     expect(t.connectionBand).toEqual({ kind: 'not_connected', refused: true })
+    emit('daemon-connection-state', status('down', { kind: 'account', unverified: false }))
+    expect(t.connectionBand).toEqual({ kind: 'account', unverified: false })
+    emit('daemon-connection-state', status('down', { kind: 'account', unverified: true }))
+    expect(t.connectionBand).toEqual({ kind: 'account', unverified: true })
+    emit('daemon-connection-state', status('down', { kind: 'volume', unreadable: false }))
+    expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: false })
+    emit('daemon-connection-state', status('down', { kind: 'volume', unreadable: true }))
+    expect(t.connectionBand).toEqual({ kind: 'volume', unreadable: true })
     emit('daemon-connection-state', status('connected'))
     expect(t.connectionState).toBe('connected')
     expect(t.connectionBand).toBeNull()
@@ -439,6 +457,24 @@ describe('TauriTransport connection status DTO', () => {
     expect(t.connectionState).toBe('down')
     expect(t.connectionBand).toBeNull()
     warnSpy.mockRestore()
+  })
+
+  // ADR-0442: the shell's start failure cause rides on the status; a cause change alone notifies like a band change.
+  it('reads the cause from the event and the pull and notifies a cause change alone', async () => {
+    const t = new TauriTransport()
+    h.state.connectionStateReply = status('down', { kind: 'not_connected', refused: false }, 'folder problem')
+    await t.init()
+    expect(t.connectionCause).toBe('folder problem')
+    const seen: string[] = []
+    t.onConnectionStateChange((s) => seen.push(s))
+    emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: false }, 'another problem'))
+    expect(t.connectionCause).toBe('another problem')
+    expect(seen).toEqual(['down', 'down'])
+    emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: false }, 'another problem'))
+    // Nothing changed — no notification.
+    expect(seen).toEqual(['down', 'down'])
+    emit('daemon-connection-state', status('down', { kind: 'not_connected', refused: false }, 42))
+    expect(t.connectionCause).toBeNull()
   })
 
   it('an explicit close shows no band', async () => {
@@ -523,7 +559,40 @@ describe('TauriTransport reply plane (③-a, HIGH-2)', () => {
     const r = t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } })
     await expect(r as Promise<void>).rejects.toThrow('connection lost')
   })
+
+  it('send → the shell\'s sent-without-reply rejection becomes OutcomeUnknownError with the same text', async () => {
+    const t = new TauriTransport()
+    await t.start()
+    h.state.forwardRejection = SHELL_SENT_OUTCOME_UNKNOWN
+    const r = t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } }) as Promise<void>
+    await expect(r).rejects.toBeInstanceOf(OutcomeUnknownError)
+    await expect(r).rejects.toThrow(SHELL_SENT_OUTCOME_UNKNOWN)
+    // Screens show String(e) — it stays the bare text the shell sent.
+    expect(String(await r.catch((e: unknown) => e))).toBe(SHELL_SENT_OUTCOME_UNKNOWN)
+  })
+
+  it.each([
+    ['not sent on disconnect', 'UNSENT_ON_DISCONNECT'],
+    ['not connected', 'NOT_CONNECTED'],
+  ])('send → the shell\'s %s rejection stays as it came (nothing was sent)', async (_label, constName) => {
+    const text = rustStr(constName)
+    const t = new TauriTransport()
+    await t.start()
+    h.state.forwardRejection = text
+    await expect(t.send({ Kill: { agent_id: AGENT, request_id: 'req-2' } }) as Promise<void>).rejects.toBe(text)
+  })
+
+  it('SHELL_SENT_OUTCOME_UNKNOWN is byte-identical to the shell\'s SENT_OUTCOME_UNKNOWN', () => {
+    expect(rustStr('SENT_OUTCOME_UNKNOWN')).toBe(SHELL_SENT_OUTCOME_UNKNOWN)
+  })
 })
+
+/** A `&str` constant's text as declared in the shell's link error texts or the daemon client module (one-line string, no escapes). */
+function rustStr(name: string): string {
+  const m = new RegExp(`const ${name}: &str =\\s*"([^"]*)";`).exec(linkErrorsSource + daemonClientSource)
+  if (!m) throw new Error(`${name} not found in the shell source`)
+  return m[1]
+}
 
 describe('TauriTransport output plane (③-b, HIGH-1)', () => {
   it('output Channel.onmessage (raw frame) → decodeOutputFrame → output InboundMessage', async () => {
@@ -966,5 +1035,26 @@ describe('TauriTransport usage', () => {
       ],
       ['get_usage_snapshot', undefined],
     ])
+  })
+})
+
+// ADR-0468: the shell's copy of the last peer state — read only once this window's listener is registered (a copy read before could
+//   predate a push this window then never receives), straight through the invoke, never as a daemon command.
+describe('TauriTransport getCachedPeerState', () => {
+  it('reads nothing before the listeners are registered, then the shell copy through invoke(peer_state_cached)', async () => {
+    h.state.peerCacheReply = { state: 'ready' }
+    const t = new TauriTransport()
+    await expect(t.getCachedPeerState()).resolves.toBeNull()
+    expect(invokeMock).not.toHaveBeenCalledWith('peer_state_cached', undefined)
+    await t.init()
+    await expect(t.getCachedPeerState()).resolves.toEqual({ state: 'ready' })
+    expect(invokeMock).toHaveBeenCalledWith('peer_state_cached', undefined)
+    expect(invokeMock).not.toHaveBeenCalledWith('forward_daemon_command', expect.anything())
+  })
+
+  it('an empty shell copy reads as null', async () => {
+    const t = new TauriTransport()
+    await t.init()
+    await expect(t.getCachedPeerState()).resolves.toBeNull()
   })
 })

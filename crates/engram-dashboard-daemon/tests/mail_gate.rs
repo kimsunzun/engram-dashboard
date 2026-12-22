@@ -10,6 +10,7 @@ use engram_dashboard_agent::backend::{accepts_mcp_config, uses_mail, writes_mcp_
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+    StoredProfiles,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -42,12 +43,12 @@ struct MemProfileStore {
     saved: Mutex<Vec<AgentProfile>>,
 }
 impl ProfileStore for MemProfileStore {
-    fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
-        *self.saved.lock().expect("poisoned") = profiles.to_vec();
+    fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
+        *self.saved.lock().expect("poisoned") = profiles.profiles.clone();
         Ok(())
     }
-    fn load(&self) -> Vec<AgentProfile> {
-        self.saved.lock().expect("poisoned").clone()
+    fn load(&self) -> StoredProfiles {
+        self.saved.lock().expect("poisoned").clone().into()
     }
 }
 
@@ -72,7 +73,7 @@ impl Drop for Fixture {
     }
 }
 
-/// The help body the fixture injects — all six sections, so the source accepts it (the header before the first section is discarded).
+/// The help body the fixture injects — every required section, so the source accepts it (the header before the first section is discarded).
 ///
 /// ★The repository body file is not used★: expected values would change with every screen-text edit. With a known body, 「whichever credential, it gets this screen verbatim」 can be asserted directly.
 const KNOWN_HELP: &str = "# test header — discarded\n\
@@ -81,7 +82,8 @@ const KNOWN_HELP: &str = "# test header — discarded\n\
 ## agent\n{tool} agent screen\n\
 ## window\n{tool} window screen\n\
 ## settings\n{tool} settings screen\n\
-## library\n{tool} library screen\n";
+## library\n{tool} library screen\n\
+## peer\n{tool} peer screen\n";
 
 /// A folder with [`KNOWN_HELP`] in the release shape (`<folder>\prompts\engram-help.md`).
 fn known_help_dir(tag: &str) -> std::path::PathBuf {

@@ -1,7 +1,8 @@
 //! Shared rules for data files — read decisions ([`parse`] · [`classify`] · [`load`]) · write decisions ([`Loaded::write_policy`] ·
 //! [`judge`] · [`check_cap`]) · capped reads ([`read_capped`] · [`read_capped_bytes`] · [`read_file_capped`]) · atomic writes ([`write_atomic`] ·
-//! [`write_atomic_unless`]) · atomic copies ([`copy_atomic`] · [`copy_aside`]) · sweeping leftover temp files ([`sweep_temps`]) · the
-//! temp-name maker ([`temp_path`]) and readers ([`is_temp_name`] · [`temp_target`]).
+//! [`write_atomic_unless`] · [`write_atomic_new`]) · atomic copies ([`copy_atomic`] · [`copy_atomic_new`] · [`copy_aside`]) · sweeping leftover
+//! temp files ([`sweep_temps`]) · the temp-name maker ([`temp_path`]) and readers ([`is_temp_name`] · [`temp_target`]) · the
+//! containment check of a path below a root ([`resolve_within`] — ADR-0492).
 //!
 //! It knows no file names · locations · schemas · version key names — each owner (store) owns those and hands the read-rule part over as a
 //!   [`Spec`]. The only names decided here sit next to the target: the temp file `<name>.tmp<pid>.<n>`
@@ -356,8 +357,10 @@ pub enum WriteOutcome {
     Skipped,
 }
 
-/// Writes to a temp file in the same folder and **swaps it in by rename** — dying mid-write leaves no half file. On failure the temp
-/// file is removed and the target is unchanged. If rename hits a lock, it retries via [`OsHooks::retry`].
+/// Writes to a temp file in the same folder and **swaps it in by rename** — dying mid-write leaves no half file. The temp is created
+/// new; a temp name that is already taken is left alone and another is drawn, and when every draw is taken the write fails with
+/// [`io::ErrorKind::Other`] naming the folder. On failure the temp this call created is removed and the target is unchanged. If
+/// rename hits a lock, it retries via [`OsHooks::retry`].
 ///
 /// If the target folder is missing, it creates the missing folders above it too — created folders stay even if the write fails. After the
 ///   swap it
@@ -402,6 +405,7 @@ fn write_atomic_with(
 
     replace_with(
         path,
+        temp_path,
         |file| file.write_all(bytes),
         skip,
         |from, to| std::fs::rename(from, to),
@@ -436,11 +440,74 @@ fn copy_atomic_with(
     let mut source = retrying(&mut *retry, || std::fs::File::open(from))?;
     replace_with(
         to,
+        temp_path,
         |file| io::copy(&mut source, file).map(drop),
         || false,
         |from, to| std::fs::rename(from, to),
         retry,
         sync_dir,
+    )
+    .map(drop)
+}
+
+/// The shape of a rename that never replaces — `AlreadyExists` when anything is at the target, the source left in place. The caller passes
+///   the OS layer's (`engram-dashboard-platform`'s `fs::rename_no_replace`); this crate cannot call it (tenancy condition ②).
+pub type RenameNew = fn(&Path, &Path) -> io::Result<()>;
+
+/// [`write_atomic`] that ★never replaces★: the filled temp file is moved into place with `rename_new`, so a file already at `path` (or one
+///   that appears before the rename) fails the write with `AlreadyExists` and stays as it is. The temp file follows every atomic write
+///   here: created new, a taken name redrawn and left alone, removed on any failure; folders are created and synced as for
+///   [`write_atomic`]; a rename that hits a lock is retried via [`OsHooks::retry`].
+// ADR-0291 R10 · R11 · R12: same temp name, folder creation and folder sync as every atomic write here.
+// ADR-0486
+pub fn write_atomic_new(
+    path: &Path,
+    bytes: &[u8],
+    os: OsHooks,
+    rename_new: RenameNew,
+) -> io::Result<()> {
+    write_atomic_new_with(path, bytes, os, rename_new, temp_path)
+}
+
+fn write_atomic_new_with(
+    path: &Path,
+    bytes: &[u8],
+    os: OsHooks,
+    rename_new: RenameNew,
+    next_temp: impl FnMut(&Path) -> io::Result<PathBuf>,
+) -> io::Result<()> {
+    use std::io::Write;
+
+    replace_with(
+        path,
+        next_temp,
+        |file| file.write_all(bytes),
+        || false,
+        rename_new,
+        &mut |attempt| (os.retry)(attempt),
+        &mut |dir| (os.sync_dir)(dir),
+    )
+    .map(drop)
+}
+
+/// [`copy_atomic`] that ★never replaces★ — `to` must not exist ([`write_atomic_new`]'s rule); `from` is opened (lock-retried) before
+///   anything is created.
+pub fn copy_atomic_new(
+    from: &Path,
+    to: &Path,
+    os: OsHooks,
+    rename_new: RenameNew,
+) -> io::Result<()> {
+    let mut retry = |attempt: &mut dyn FnMut() -> io::Result<()>| (os.retry)(attempt);
+    let mut source = retrying(&mut retry, || std::fs::File::open(from))?;
+    replace_with(
+        to,
+        temp_path,
+        |file| io::copy(&mut source, file).map(drop),
+        || false,
+        rename_new,
+        &mut retry,
+        &mut |dir| (os.sync_dir)(dir),
     )
     .map(drop)
 }
@@ -458,42 +525,48 @@ pub fn copy_aside(path: &Path, os: OsHooks) -> io::Result<PathBuf> {
     Ok(to)
 }
 
-/// Fills a temp file in the same folder with `stage`, `sync_all`s it, then **swaps `path` in by rename**. `skip` is asked before every
+/// Fills a fresh temp file in the same folder with `stage`, `sync_all`s it, then **swaps `path` in by rename**. `skip` is asked before every
 ///   rename ([`write_atomic_unless`]).
 ///
-/// ★The temp file is made in the same folder★ — rename is a swap only within one volume. The name is `temp_path`: two calls sharing a temp
-///   name would let the later create empty the earlier temp file and the earlier rename swap that half file in as `Ok`.
+/// ★The temp file is made in the same folder★ — rename is a swap only within one volume. Its name comes from `next_temp` (production
+///   [`temp_path`]) and it is created new: a name already taken (a file, or a link planted there) is never opened, emptied or removed —
+///   another name is drawn, up to [`TEMP_DRAWS`] names. When every draw is taken the write fails before anything is made, with an error
+///   of kind `Other` naming the folder — not `AlreadyExists`, which callers read as 「the target is taken」 (`rename_new`'s answer).
 ///
-/// If not `Written` (failure · skipped) the temp file is removed and `path` is left as is (else garbage piles up in the data folder). If
-///   `Written`, `sync_dir` that folder — rename changes a folder entry, and the file's `sync_all` alone does not guarantee that lands on
-///   disk (POSIX).
+/// If not `Written` (failure · skipped) the temp file this call made is removed and `path` is left as is (else garbage piles up in the data
+///   folder). If `Written`, `sync_dir` that folder — rename changes a folder entry, and the file's `sync_all` alone does not guarantee
+///   that lands on disk (POSIX).
 ///
 /// ★If rename fails on a lock, retry with `retry`★ — an antivirus · indexer briefly holding the target makes Windows rename fail that way.
 ///
-/// `rename` · `retry` · `sync_dir` are test seams — production is `std::fs::rename` · the caller's [`OsHooks`].
+/// `next_temp` · `rename` · `retry` · `sync_dir` are test seams — production is [`temp_path`] · `std::fs::rename` (or the caller's
+///   [`RenameNew`]) · the caller's [`OsHooks`].
 // ADR-0265 decision 4: if rename hits a lock, retry briefly.
 // ADR-0291 R10 · R11
+// ADR-0486: temp created new, a taken name redrawn, exhaustion is its own error kind.
 fn replace_with(
     path: &Path,
+    next_temp: impl FnMut(&Path) -> io::Result<PathBuf>,
     stage: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
     skip: impl Fn() -> bool,
     mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
     retry: RetryHook,
     sync_dir: SyncDirHook,
 ) -> io::Result<WriteOutcome> {
-    let tmp = temp_path(path)?;
     let dir = folder_of(path);
 
+    // The temp file this call created — the only one it may remove.
+    let mut made = None;
     let staged = (|| {
-        // Loading does not create the folder, so the first write creates it — a folder deleted during the run is set up again here too.
-        std::fs::create_dir_all(dir)?;
-        let mut file = std::fs::File::create(&tmp)?;
+        let (tmp, mut file) = create_temp(path, dir, next_temp)?;
+        made = Some(tmp.clone());
         stage(&mut file)?;
         // ★flush is not enough★ — it only empties the process buffer. The content that rename will point to must actually be
         //   on disk for 「no half file is left」 to hold.
-        file.sync_all()
+        file.sync_all()?;
+        Ok(tmp)
     })();
-    let outcome = staged.and_then(|()| {
+    let outcome = staged.and_then(|tmp| {
         retrying(retry, || {
             if skip() {
                 return Ok(WriteOutcome::Skipped);
@@ -503,10 +576,44 @@ fn replace_with(
     });
     if matches!(outcome, Ok(WriteOutcome::Written)) {
         let _ = sync_dir(dir);
-    } else {
-        let _ = std::fs::remove_file(&tmp);
+    } else if let Some(tmp) = &made {
+        let _ = std::fs::remove_file(tmp);
     }
     outcome
+}
+
+/// How many temp names [`replace_with`] draws before it gives up.
+// ADR-0486
+const TEMP_DRAWS: usize = 16;
+
+/// Creates `path`'s temp file new in `dir`, drawing names from `next_temp` until one is free (see [`replace_with`]). The first name is
+///   drawn before `dir` is created, so a path with no file name fails before any folder is made.
+fn create_temp(
+    path: &Path,
+    dir: &Path,
+    mut next_temp: impl FnMut(&Path) -> io::Result<PathBuf>,
+) -> io::Result<(PathBuf, std::fs::File)> {
+    let mut tmp = next_temp(path)?;
+    // Loading does not create the folder, so the first write creates it — a folder deleted during the run is set up again here too.
+    std::fs::create_dir_all(dir)?;
+    for draw in 1..=TEMP_DRAWS {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && draw < TEMP_DRAWS => {
+                tmp = next_temp(path)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!(
+        "every temp name drawn in {} was taken ({TEMP_DRAWS} draws)",
+        dir.display()
+    )))
 }
 
 /// The folder that holds `path` — a path given as a bare name without a folder (`a.json`) is the current folder (`.`). If an empty path is
@@ -641,6 +748,83 @@ fn sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// What the end of a path inside a root is, seen without following a link ([`resolve_within`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryShape {
+    /// A regular file.
+    File,
+    /// A real folder.
+    Folder,
+    /// Neither — a FIFO, a socket or a device.
+    Special,
+}
+
+/// Where a path inside a root leads by the containment rule [`resolve_within`] applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Containment {
+    /// The entry's canonical path: below the canonical root and named there name by name as asked.
+    Inside { target: PathBuf, shape: EntryShape },
+    /// A name below the root is a link — nothing below the root is followed (the root itself may be one).
+    Link,
+    /// The canonical path (carried) does not lie below the canonical root.
+    Outside(PathBuf),
+    /// The canonical path (carried) lies below the canonical root under other names than the ones asked — another
+    /// spelling of them, such as a Windows short name (`GIT~1` for `.git`).
+    Alias(PathBuf),
+}
+
+/// Where `names` lead from `root` — the one containment check a reader of a file below a root and the app's re-check
+/// before an OS open share. Each name, from the root down, is looked at with `symlink_metadata` and a link answers
+/// [`Containment::Link`]; then the path is canonicalized with `std::fs::canonicalize` and must lie below
+/// `canonical_root`, its canonical names there being `names`, each compared by `same_name` (the OS's name rule — the
+/// caller passes the OS layer's). A name that is not there is that `io::Error`. No retry: a briefly held entry fails
+/// as it is.
+///
+/// `canonical_root` must be `std::fs::canonicalize(root)`'s answer — one form for both sides, so a path past the OS's
+/// short-path limit still compares with a short root. The caller makes it, so it can bound that call: a root on a
+/// share that stops answering is the slow part.
+// ADR-0492 decisions 2 and 3
+pub fn resolve_within(
+    root: &Path,
+    canonical_root: &Path,
+    names: &[&str],
+    same_name: fn(&Path, &Path) -> bool,
+) -> io::Result<Containment> {
+    let mut path = root.to_path_buf();
+    let mut last = None;
+    for name in names {
+        path.push(name);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Ok(Containment::Link);
+        }
+        last = Some(meta);
+    }
+    let shape = match last {
+        Some(meta) => meta,
+        None => std::fs::metadata(root)?,
+    };
+    let shape = match (shape.is_file(), shape.is_dir()) {
+        (true, _) => EntryShape::File,
+        (_, true) => EntryShape::Folder,
+        _ => EntryShape::Special,
+    };
+    let target = std::fs::canonicalize(&path)?;
+    let Ok(below) = target.strip_prefix(canonical_root) else {
+        return Ok(Containment::Outside(target));
+    };
+    let mut below = below.components();
+    let named = names.iter().all(|name| {
+        below
+            .next()
+            .is_some_and(|part| same_name(Path::new(part.as_os_str()), Path::new(name)))
+    }) && below.next().is_none();
+    match named {
+        true => Ok(Containment::Inside { target, shape }),
+        false => Ok(Containment::Alias(target)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -680,6 +864,216 @@ mod tests {
 
     fn denied() -> io::Error {
         io::Error::from(io::ErrorKind::PermissionDenied)
+    }
+
+    /// A no-replace rename for the tests — portable stand-in for the OS layer's (check, then rename; the tests do not race it).
+    fn rename_new_fake(from: &Path, to: &Path) -> io::Result<()> {
+        if to.exists() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        std::fs::rename(from, to)
+    }
+
+    #[test]
+    fn write_atomic_new_creates_and_never_replaces_and_leaves_no_temp() {
+        let dir = temp_dir("write-new");
+        let path = dir.join("sub").join("key");
+        write_atomic_new(&path, b"first", ONCE, rename_new_fake).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        let e = write_atomic_new(&path, b"second", ONCE, rename_new_fake).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(names_in(&dir.join("sub")), ["key"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A temp-name source for the seam: hands out `names` in order and panics past the end, so a test sees every draw.
+    fn scripted(names: Vec<PathBuf>) -> impl FnMut(&Path) -> io::Result<PathBuf> {
+        let mut names = names.into_iter();
+        move |_| {
+            Ok(names
+                .next()
+                .expect("drew more temp names than the test planned"))
+        }
+    }
+
+    /// `count` temp names next to `path` in `temp_path`'s shape, numbered from the top of the range the process-wide counter never
+    /// reaches in a test run — so a test plans its names without reading that counter.
+    fn planned_temps(path: &Path, count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|k| {
+                sibling(
+                    path,
+                    &format!("{TEMP_MARK}{}.{}", std::process::id(), u64::MAX - k as u64),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// A file pre-placed at the next temp name is neither reused nor removed — the write draws another name and succeeds.
+    #[test]
+    fn write_atomic_new_does_not_reuse_a_pre_placed_temp_file() {
+        let dir = temp_dir("write-new-temp");
+        let path = dir.join("key");
+        let temps = planned_temps(&path, 2);
+        std::fs::write(&temps[0], b"planted").unwrap();
+
+        write_atomic_new_with(
+            &path,
+            b"real",
+            ONCE,
+            rename_new_fake,
+            scripted(temps.clone()),
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"real");
+        assert_eq!(std::fs::read(&temps[0]).unwrap(), b"planted");
+        assert!(!temps[1].exists(), "the drawn temp was renamed away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The replacing writers draw the same way — a planted file at the temp name is skipped and left as it was.
+    #[test]
+    fn a_replacing_write_draws_past_a_planted_temp_file_and_leaves_it() {
+        let dir = temp_dir("write-planted");
+        let path = dir.join("state.json");
+        std::fs::write(&path, "old").unwrap();
+        // Every name but the last is taken, so the write lands on the last draw allowed — a loop that stops one draw early fails here.
+        let temps = planned_temps(&path, TEMP_DRAWS);
+        for planted in &temps[..TEMP_DRAWS - 1] {
+            std::fs::write(planted, b"planted").unwrap();
+        }
+
+        let outcome = replace_with(
+            &path,
+            scripted(temps.clone()),
+            |file| file.write_all(b"new"),
+            || false,
+            |from, to| std::fs::rename(from, to),
+            &mut |attempt| attempt(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        for planted in &temps[..TEMP_DRAWS - 1] {
+            assert_eq!(std::fs::read(planted).unwrap(), b"planted");
+        }
+        assert!(!temps[TEMP_DRAWS - 1].exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A link planted at the temp name is not followed — its target keeps its content, and the link stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_at_the_temp_name_is_never_followed() {
+        let dir = temp_dir("write-planted-link");
+        let path = dir.join("state.json");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        let temps = planned_temps(&path, 2);
+        std::os::unix::fs::symlink(&victim, &temps[0]).unwrap();
+
+        let outcome = replace_with(
+            &path,
+            scripted(temps.clone()),
+            |file| file.write_all(b"new"),
+            || false,
+            |from, to| std::fs::rename(from, to),
+            &mut |attempt| attempt(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(std::fs::symlink_metadata(&temps[0])
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every draw taken: the write fails with `Other` naming the folder — never `AlreadyExists`, which callers read as a taken
+    /// target — draws exactly [`TEMP_DRAWS`] names, and leaves the target and every planted file as they were. Both kinds of writer.
+    #[test]
+    fn running_out_of_temp_draws_is_its_own_error_and_touches_nothing() {
+        let dir = temp_dir("write-exhausted");
+        let path = dir.join("state.json");
+        std::fs::write(&path, "old").unwrap();
+        let temps = planned_temps(&path, TEMP_DRAWS);
+        for planted in &temps {
+            std::fs::write(planted, b"planted").unwrap();
+        }
+        let check = |e: io::Error| {
+            assert_eq!(e.kind(), io::ErrorKind::Other);
+            assert!(e.to_string().contains(&dir.display().to_string()), "{e}");
+        };
+
+        // `scripted` panics past its last name, so more than TEMP_DRAWS draws fail; the count catches fewer.
+        let drawn = Cell::new(0);
+        let mut source = scripted(temps.clone());
+        let replacing = replace_with(
+            &path,
+            |p: &Path| {
+                drawn.set(drawn.get() + 1);
+                source(p)
+            },
+            |_| panic!("no temp was made, so nothing is filled"),
+            || panic!("no temp was made, so it does not ask"),
+            |_, _| panic!("no temp was made, so it does not rename"),
+            &mut |_| panic!("no temp was made, so it does not retry"),
+            &mut |_| panic!("no temp was made, so it does not sync"),
+        );
+        check(replacing.unwrap_err());
+        assert_eq!(drawn.get(), TEMP_DRAWS);
+        let key = dir.join("key");
+        let key_temps = planned_temps(&key, TEMP_DRAWS);
+        for planted in &key_temps {
+            std::fs::write(planted, b"planted").unwrap();
+        }
+        let no_replace = write_atomic_new_with(
+            &key,
+            b"real",
+            ONCE,
+            rename_new_fake,
+            scripted(key_temps.clone()),
+        );
+        check(no_replace.unwrap_err());
+        assert!(!key.exists());
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        for planted in temps.iter().chain(&key_temps) {
+            assert_eq!(std::fs::read(planted).unwrap(), b"planted");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn copy_atomic_new_copies_and_never_replaces() {
+        let dir = temp_dir("copy-new");
+        let from = dir.join("from");
+        let to = dir.join("to");
+        std::fs::write(&from, b"source").unwrap();
+        copy_atomic_new(&from, &to, ONCE, rename_new_fake).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"source");
+        std::fs::write(&from, b"changed").unwrap();
+        let e = copy_atomic_new(&from, &to, ONCE, rename_new_fake).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"source");
+        assert_eq!(names_in(&dir), ["from", "to"]);
+        let missing = copy_atomic_new(&dir.join("absent"), &dir.join("x"), ONCE, rename_new_fake);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            names_in(&dir),
+            ["from", "to"],
+            "nothing made before the source opened"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -924,6 +1318,7 @@ mod tests {
 
         let outcome = replace_with(
             &path,
+            temp_path,
             |file| file.write_all(b"new"),
             || {
                 asked.set(asked.get() + 1);
@@ -954,6 +1349,7 @@ mod tests {
 
         let outcome = replace_with(
             &path,
+            temp_path,
             |file| file.write_all(b"new"),
             || false,
             |_, _| Err(io::Error::other("fake rename failure")),
@@ -976,6 +1372,7 @@ mod tests {
 
         let outcome = replace_with(
             &path,
+            temp_path,
             |_| Err(io::Error::other("fake write failure")),
             || panic!("if filling fails, it does not ask"),
             |_, _| panic!("if filling fails, it does not rename"),
@@ -1705,5 +2102,153 @@ mod tests {
             check_cap(65, &SPEC).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    // ── resolve_within ──
+
+    fn same_spelling(a: &Path, b: &Path) -> bool {
+        a == b
+    }
+
+    #[test]
+    fn resolve_within_answers_the_canonical_path_and_shape_of_a_file_or_folder_inside_the_root() {
+        let dir = temp_dir("contain");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a").join("f.txt"), "f").unwrap();
+        let canonical = std::fs::canonicalize(root.join("a").join("f.txt")).unwrap();
+        assert_eq!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["a", "f.txt"],
+                same_spelling
+            )
+            .unwrap(),
+            Containment::Inside {
+                target: canonical,
+                shape: EntryShape::File
+            }
+        );
+        assert!(matches!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["a"],
+                same_spelling
+            )
+            .unwrap(),
+            Containment::Inside {
+                shape: EntryShape::Folder,
+                ..
+            }
+        ));
+        assert_eq!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["a", "none.txt"],
+                same_spelling
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_within_refuses_names_the_canonical_path_does_not_spell() {
+        let dir = temp_dir("contain-alias");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("f.txt"), "f").unwrap();
+        let never = |_: &Path, _: &Path| false;
+        assert_eq!(
+            resolve_within(
+                &root,
+                &std::fs::canonicalize(&root).unwrap(),
+                &["f.txt"],
+                never
+            )
+            .unwrap(),
+            Containment::Alias(std::fs::canonicalize(root.join("f.txt")).unwrap())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_within_answers_outside_for_a_path_not_below_the_canonical_root() {
+        let dir = temp_dir("contain-outside");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(root.join("f.txt"), "f").unwrap();
+        let elsewhere = std::fs::canonicalize(dir.join("other")).unwrap();
+        assert_eq!(
+            resolve_within(&root, &elsewhere, &["f.txt"], same_spelling).unwrap(),
+            Containment::Outside(std::fs::canonicalize(root.join("f.txt")).unwrap())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A `..` name never passes: one that climbs out of the root lands outside it, and one that comes back inside is
+    /// named there by other names than the ones asked.
+    #[test]
+    fn resolve_within_refuses_a_parent_name_whether_it_leaves_the_root_or_comes_back() {
+        let dir = temp_dir("contain-parent");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("f.txt"), "f").unwrap();
+        std::fs::write(dir.join("outside.txt"), "o").unwrap();
+        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(
+            resolve_within(
+                &root,
+                &canonical_root,
+                &["..", "outside.txt"],
+                same_spelling
+            )
+            .unwrap(),
+            Containment::Outside(std::fs::canonicalize(dir.join("outside.txt")).unwrap())
+        );
+        assert_eq!(
+            resolve_within(&root, &canonical_root, &["a", "..", "f.txt"], same_spelling).unwrap(),
+            Containment::Alias(std::fs::canonicalize(root.join("f.txt")).unwrap())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A path longer than Windows' 260-character limit compares with its short root: both sides are canonicalized in
+    /// one form.
+    #[test]
+    fn resolve_within_takes_a_path_past_the_short_path_limit_inside_a_short_root() {
+        let dir = temp_dir("contain-long");
+        let root = dir.join("root");
+        let names: Vec<String> = (0..8).map(|i| format!("{i}{}", "n".repeat(40))).collect();
+        let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let folder = names
+            .iter()
+            .fold(root.clone(), |path, name| path.join(name));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("f.txt"), "f").unwrap();
+        names.push("f.txt");
+        let file = folder.join("f.txt");
+        assert!(file.as_os_str().len() > 300, "{}", file.display());
+        match resolve_within(
+            &root,
+            &std::fs::canonicalize(&root).unwrap(),
+            &names,
+            same_spelling,
+        )
+        .unwrap()
+        {
+            Containment::Inside { target, shape } => {
+                assert_eq!(shape, EntryShape::File);
+                assert_eq!(target, std::fs::canonicalize(&file).unwrap());
+            }
+            other => panic!("expected inside: {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

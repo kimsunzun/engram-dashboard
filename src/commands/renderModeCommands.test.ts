@@ -8,11 +8,9 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'main', close: vi.fn(async () => undefined) }),
 }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 vi.mock('../api/clientFactory', () => ({
   agentClient: new Proxy({}, { get: () => vi.fn(async () => undefined) }),
   getAgentClient: vi.fn(),
-  bootstrapDaemonIfNeeded: vi.fn(async () => undefined),
 }))
 
 import './contributions' // side-effect register — ★no direct import (header above)★

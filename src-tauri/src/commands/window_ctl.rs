@@ -1,5 +1,5 @@
 //! The Tauri adapter of the window state port (`layout::window_ctl::WindowControl`) and invoke `window_control` — the human path (web buttons · registry) and the bus verbs land on the same service (`layout::window_ctl`) (ADR-0081 · TRD S26-window-chrome §6-2 · §6-4). The web's minimum window size report invoke `report_window_min_width` is placed here too (ledger = `crate::chrome` · §7-7).
-//! - One action = one main-thread job (§5-2): `apply` · `show_all` · `hide_all` of [`TauriWindowControl`] read · decide · apply inside one `run_on_main_thread` job and wait for its answer; the first-paint show is also on the main thread, so it cannot interleave. The one-window operation inside the job is [`TauriOps`].
+//! - One action = one main-thread job (§5-2): `apply` · `hide_all` · `unload_all` (and `show_all` once the UI is built) of [`TauriWindowControl`] read · decide · apply inside one `run_on_main_thread` job and wait for its answer; the first-paint show is also on the main thread, so it cannot interleave. The one-window operation inside the job is [`TauriOps`].
 //! - The caller must not hold the layout lock — the job takes the same lock briefly (`layout::window_ctl` head).
 //! - No OS `cfg` here — per-OS differences live in platform `window` (ADR-0266 · TRD §8-3).
 
@@ -16,15 +16,17 @@ use crate::commands::popout::TauriWindowHost;
 use crate::daemon_client::DaemonClient;
 use crate::layout::window_arg;
 use crate::layout::window_ctl::{
-    self, Activation, Applied, CloseOutcome, OsWindowState, WindowAction, WindowControl, WindowOps,
+    self, Activation, Applied, CloseOutcome, HideOrigin, NoAnswer, OsWindowState, ShowAll,
+    UnloadAll, WindowAction, WindowControl, WindowOps,
 };
 use crate::layout::{LayoutState, SubscriptionSync, ViewManager, MAIN_WINDOW_LABEL};
 use crate::output_router::OutputRouter;
+use crate::ui_host::{RequestFound, UiPhase};
 
 /// The deadline for one main-thread job's answer. A window-state job is a few window getter · setter calls, so short, but if the main thread is meanwhile building a window (WebView2 build — about 1 s in a debug build, measured in U4d′ of `docs/process/step-log.md`) it is delayed that much; several times that is allowed. Even after the deadline the handed-over job is not cancelled — only the answer is discarded, and the job runs when the main thread is freed.
 const MAIN_THREAD_WAIT: Duration = Duration::from_secs(5);
 
-/// The Tauri real implementation of [`WindowControl`] — answers after the deadline: `apply` = `Err` · `show_all` = false · `hide_all` = no-op (one log line). May be called from the main thread — the handed-over job runs on the spot (`layout::window_ctl::WindowControl` docs).
+/// The Tauri real implementation of [`WindowControl`] — answers after the deadline: `apply` = `Err` · `show_all` = [`ShowAll::NoAnswer`] · `hide_all` = no-op (one log line). May be called from the main thread — the handed-over job runs on the spot (`layout::window_ctl::WindowControl` docs).
 // ADR-0302
 pub(crate) struct TauriWindowControl {
     app: AppHandle,
@@ -37,7 +39,9 @@ impl TauriWindowControl {
 }
 
 impl WindowControl for TauriWindowControl {
+    // ADR-0447: `apply` and `apply_unmodeled` ask `ui_host::require_ui` first — with no UI they refuse with its text instead of "no OS window is open".
     fn apply(&self, label: &str, action: WindowAction) -> Result<Applied, String> {
+        crate::ui_host::require_ui(&self.app)?;
         let label = label.to_owned();
         on_main_thread(&self.app, "window state action", move |app| {
             let layout = app
@@ -47,23 +51,58 @@ impl WindowControl for TauriWindowControl {
         })?
     }
 
-    fn show_all(&self, how: Activation) -> bool {
-        on_main_thread(&self.app, "show all windows", move |app| {
-            crate::tray::actions::show_main_ui(app, how);
-            app.get_webview_window(MAIN_WINDOW_LABEL)
-                .is_some_and(|main| is_foreground(&main.as_ref().window()))
-        })
-        .unwrap_or_else(|e| {
-            tracing::warn!(module = "window_ctl", "{e}");
-            false
-        })
+    // Only `Built` waits — for today's show job on the main thread, so `Shown` is answered only after the show ran (`show_ran`); the other phases answer at once (`show_step`).
+    fn show_all(&self, how: Activation) -> ShowAll {
+        match show_step(crate::ui_host::request_llm_show(&self.app, how)) {
+            ShowStep::Answer(answer) => answer,
+            ShowStep::PostShow => {
+                let app = self.app.clone();
+                if let Err(e) = self.app.run_on_main_thread(move || {
+                    crate::tray::actions::show_main_ui(&app, how);
+                }) {
+                    tracing::warn!(
+                        module = "window_ctl",
+                        "show all windows — could not hand to the main thread: {e}"
+                    );
+                }
+                ShowAll::Building
+            }
+            ShowStep::RunShow => {
+                show_ran(on_main_thread(&self.app, "show all windows", move |app| {
+                    let found = crate::tray::actions::show_main_ui(app, how);
+                    ShowJob {
+                        found,
+                        focused: found == RequestFound::Phase(UiPhase::Built)
+                            && app
+                                .get_webview_window(MAIN_WINDOW_LABEL)
+                                .is_some_and(|main| is_foreground(&main.as_ref().window())),
+                    }
+                }))
+            }
+        }
     }
 
-    fn hide_all(&self) {
-        if let Err(e) = on_main_thread(&self.app, "hide all windows", |app| {
-            crate::tray::actions::hide_main_ui(app)
+    // ADR-0460 decision 6: the decision is taken on the main thread (where the tray's Close windows runs too) and answered at once; `Absent` is not waited for.
+    fn unload_all(&self) -> UnloadAll {
+        match on_main_thread(&self.app, "close windows", crate::ui_host::unload_ui) {
+            Ok(answer) => answer,
+            Err(no_answer) => {
+                tracing::warn!(
+                    module = "window_ctl",
+                    timed_out = no_answer.timed_out,
+                    "{}",
+                    no_answer.text
+                );
+                UnloadAll::NoAnswer(no_answer)
+            }
+        }
+    }
+
+    fn hide_all(&self, origin: HideOrigin) {
+        if let Err(e) = on_main_thread(&self.app, "hide all windows", move |app| {
+            crate::tray::actions::hide_main_ui(app, origin)
         }) {
-            tracing::warn!(module = "window_ctl", "{e}");
+            tracing::warn!(module = "window_ctl", "{}", e.text);
         }
     }
 
@@ -80,6 +119,7 @@ impl WindowControl for TauriWindowControl {
     }
 
     fn apply_unmodeled(&self, label: &str, action: WindowAction) -> Result<Applied, String> {
+        crate::ui_host::require_ui(&self.app)?;
         let label = label.to_owned();
         on_main_thread(&self.app, "out-of-model window state action", move |app| {
             window_ctl::run_unmodeled_action(&TauriOps::new(app), &label, action)
@@ -87,12 +127,82 @@ impl WindowControl for TauriWindowControl {
     }
 }
 
+/// How the real show-all goes on from what its request found ([`crate::ui_host::request_llm_show`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShowStep {
+    /// Answer at once with nothing to show: `Absent` (the request started the build, whose windows show at first paint) · `Unloading` (the show is remembered and starts the build when the windows are gone) · `Failed` · quitting.
+    Answer(ShowAll),
+    /// `Building`: post today's show on the windows that exist and answer `Building` without waiting for it.
+    PostShow,
+    /// `Built`: run today's show as one main-thread job and answer from the phase that job found (`show_ran`).
+    RunShow,
+}
+
+// ADR-0443: no pre-UI show waits for the build. While quitting the request built nothing, so nothing is claimed.
+fn show_step(found: RequestFound) -> ShowStep {
+    match found {
+        RequestFound::Phase(UiPhase::Absent | UiPhase::Unloading) => {
+            ShowStep::Answer(ShowAll::Building)
+        }
+        RequestFound::Phase(UiPhase::Building) => ShowStep::PostShow,
+        RequestFound::Phase(UiPhase::Built) => ShowStep::RunShow,
+        RequestFound::Phase(UiPhase::Failed) => ShowStep::Answer(ShowAll::Failed),
+        RequestFound::Exiting => ShowStep::Answer(ShowAll::Quitting),
+    }
+}
+
+/// What today's show job saw on the main thread: `found` = what the job's own `ui_host::gate_seen` found; `focused` = main is the foreground window after a show that found `Built` (false otherwise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShowJob {
+    found: RequestFound,
+    focused: bool,
+}
+
+/// The answer of a show whose request found `Built`, from the phase its job found — the phase can move between the request and the job; no answer (deadline, or the job never ran) is [`ShowAll::NoAnswer`], logged.
+// ADR-0460: Close windows can begin before the job (the show is remembered), or finish and an open start the rebuild (the show runs on the windows that exist, main maybe not yet) — both answer "building", never "shown".
+fn show_ran(ran: Result<ShowJob, NoAnswer>) -> ShowAll {
+    match ran {
+        Ok(ShowJob {
+            found: RequestFound::Phase(UiPhase::Built),
+            focused,
+        }) => ShowAll::Shown { focused },
+        Ok(ShowJob {
+            found: RequestFound::Phase(UiPhase::Absent | UiPhase::Building | UiPhase::Unloading),
+            ..
+        }) => ShowAll::Building,
+        Ok(ShowJob {
+            found: RequestFound::Phase(UiPhase::Failed),
+            ..
+        }) => ShowAll::Failed,
+        Ok(ShowJob {
+            found: RequestFound::Exiting,
+            ..
+        }) => ShowAll::Quitting,
+        Err(no_answer) => {
+            tracing::warn!(
+                module = "window_ctl",
+                timed_out = no_answer.timed_out,
+                "{}",
+                no_answer.text
+            );
+            ShowAll::NoAnswer(no_answer)
+        }
+    }
+}
+
+/// The invoke face of [`ShowAll`] (invoke `show_main_ui` · invoke `window_control` `show_all`): bus `window.showAll`'s answer as `(focused, ui)`, and its error's text as `Err`.
+pub(crate) fn show_all_invoke(shown: ShowAll) -> Result<(bool, String), String> {
+    crate::layout::commands::show_all_reply(shown)
+        .map(|ok| (ok.focused, ok.ui))
+        .map_err(|error| error.message().to_owned())
+}
+
 // Run `job` as one main-thread job and wait for its answer. Who owns the answer is decided by [`handoff`]; an answer discarded after the deadline is logged by the job side with one line.
 fn on_main_thread<T: Send + std::fmt::Debug + 'static>(
     app: &AppHandle,
     what: &str,
     job: impl FnOnce(&AppHandle) -> T + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, NoAnswer> {
     let (slot, waiter) = handoff();
     let handle = app.clone();
     let job_what = what.to_owned();
@@ -109,14 +219,27 @@ fn on_main_thread<T: Send + std::fmt::Debug + 'static>(
             );
         }
     })
-    .map_err(|e| format!("{what} — could not hand to the main thread: {e}"))?;
-    match waiter.wait(MAIN_THREAD_WAIT) {
+    .map_err(|e| NoAnswer {
+        timed_out: false,
+        text: format!("{what} — could not hand to the main thread: {e}"),
+    })?;
+    answer_of(what, waiter.wait(MAIN_THREAD_WAIT))
+}
+
+fn answer_of<T>(what: &str, waited: Waited<T>) -> Result<T, NoAnswer> {
+    match waited {
         Waited::Answered(result) => Ok(result),
-        Waited::Abandoned => Err(format!(
-            "{what} — the main thread did not answer within {} s (the handed-over job may run later)",
-            MAIN_THREAD_WAIT.as_secs()
-        )),
-        Waited::NotRun => Err(format!("{what} — the main thread did not run that job")),
+        Waited::Abandoned => Err(NoAnswer {
+            timed_out: true,
+            text: format!(
+                "{what} — the main thread did not answer within {} s (the handed-over job may run later)",
+                MAIN_THREAD_WAIT.as_secs()
+            ),
+        }),
+        Waited::NotRun => Err(NoAnswer {
+            timed_out: false,
+            text: format!("{what} — the main thread did not run that job"),
+        }),
     }
 }
 
@@ -280,7 +403,9 @@ impl WindowOps for TauriOps<'_> {
     }
 
     fn show(&self, label: &str) -> Result<(), String> {
-        self.call(label, "show", |w| w.show())
+        self.call(label, "show", |w| w.show())?;
+        crate::tray::actions::note_shown(self.app, label, true);
+        Ok(())
     }
 
     fn unminimize(&self, label: &str) -> Result<(), String> {
@@ -352,7 +477,8 @@ pub enum WindowCloseResult {
 /// - `focused` = after finishing, that window (main for `show_all`) is the OS foreground window — the fact as it is (if another app is foreground, it is only
 ///   raised to the top and false) — `raise` · `show_all`.
 /// - `close` = the outcome of `close` — `null` for other actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, TS)]
+/// - `ui` = `show_all` only — `shown` · `building` (the UI is being built and its windows show when they paint; call again); absent for other actions. A refusal of bus `window.showAll` (the UI cannot open in this session · quitting · the show job gave no answer) is `Err` with its text instead.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct WindowControlOutcome {
     pub deferred: bool,
@@ -360,6 +486,9 @@ pub struct WindowControlOutcome {
     pub shown_all: bool,
     pub focused: bool,
     pub close: Option<WindowCloseResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ui: Option<String>,
 }
 
 impl From<Applied> for WindowControlOutcome {
@@ -370,6 +499,7 @@ impl From<Applied> for WindowControlOutcome {
             shown_all: applied.shown_all,
             focused: applied.focused,
             close: None,
+            ui: None,
         }
     }
 }
@@ -384,9 +514,10 @@ impl From<CloseOutcome> for WindowCloseResult {
     }
 }
 
-/// One window-state action (async — it waits for a main-thread job, so it runs on the blocking pool) — `invoke('window_control', { window, action, ifEmpty? })` (Tauri accepts camelCase JS argument names); the same service as the bus verbs (ADR-0081).
+/// One window-state action (async — it waits for a main-thread job, so it runs on the blocking pool) — `invoke('window_control', { window, action, ifEmpty?, origin? })` (Tauri accepts camelCase JS argument names); the same service as the bus verbs (ADR-0081).
 /// - `window` = the window argument (window_id or a same-run label — TRD §4-5). `hide_all` · `show_all` do not distinguish the window (all windows) — the value is only checked for numeric rejection.
 /// - `if_empty` = only for `close` (`true` → `window` is that window's window_id and bypasses the resolver · TRD §5-5); `true` on another action is `Err`.
+/// - `origin` = who started a hide (`hide_all` · `close` of main); omitted = [`HideOrigin::Command`]. Only the registry's human path names `user` (ADR-0456).
 /// - Order (TRD §5-4): ① a digits-only argument is `Err` for any action (even with `if_empty`) ② `if_empty` ③ argument resolution.
 /// - `Err` = that message (same as the bus `INVALID_ARGUMENT` · `CONFLICT` messages).
 #[tauri::command]
@@ -395,9 +526,18 @@ pub async fn window_control(
     window: String,
     action: WindowControlAction,
     if_empty: Option<bool>,
+    origin: Option<HideOrigin>,
 ) -> Result<WindowControlOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        control(&app, &window, action, if_empty.unwrap_or(false))
+        control(
+            &app,
+            &window,
+            action,
+            if_empty.unwrap_or(false),
+            // A page can send `user` itself (cdp eval reaches this invoke) — accepted: the only effect is the first-hide notice showing
+            //   once. The registry's `run` drops a forged human mark, so `__engramCmd` and the bus cannot (ADR-0456).
+            origin.unwrap_or(HideOrigin::Command),
+        )
     })
     .await
     .map_err(|e| format!("window state action did not finish: {e}"))?
@@ -408,6 +548,7 @@ fn control(
     window: &str,
     action: WindowControlAction,
     if_empty: bool,
+    origin: HideOrigin,
 ) -> Result<WindowControlOutcome, String> {
     window_arg::reject_number(window).map_err(|e| e.to_string())?;
     if if_empty && action != WindowControlAction::Close {
@@ -428,13 +569,17 @@ fn control(
         WindowControlAction::Unmaximize => act(WindowAction::Unmaximize),
         WindowControlAction::Raise => act(WindowAction::Raise),
         WindowControlAction::HideAll => {
-            control.hide_all();
+            control.hide_all(origin);
             Ok(WindowControlOutcome::default())
         }
-        WindowControlAction::ShowAll => Ok(WindowControlOutcome {
-            focused: control.show_all(Activation::NoSteal),
-            ..WindowControlOutcome::default()
-        }),
+        WindowControlAction::ShowAll => {
+            let (focused, ui) = show_all_invoke(control.show_all(Activation::NoSteal))?;
+            Ok(WindowControlOutcome {
+                focused,
+                ui: Some(ui),
+                ..WindowControlOutcome::default()
+            })
+        }
         WindowControlAction::Close => {
             let host = TauriWindowHost { app };
             // main close (= hide all windows) and `if_empty` close (`close_if_empty` takes no subscription port) do not recount subscriptions — they run even without a daemon client.
@@ -442,7 +587,7 @@ fn control(
                 || window_ctl::resolve(&state, window)
                     .is_ok_and(|label| label == MAIN_WINDOW_LABEL);
             let outcome = if no_subs {
-                window_ctl::close(&state, &NoSubs, &host, &control, window, if_empty)
+                window_ctl::close(&state, &NoSubs, &host, &control, window, if_empty, origin)
             } else {
                 let router = app
                     .try_state::<Arc<OutputRouter>>()
@@ -460,6 +605,7 @@ fn control(
                     &control,
                     window,
                     if_empty,
+                    origin,
                 )
             }
             .map_err(|e| e.to_string())?;
@@ -512,6 +658,157 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    // ── show all — the immediate answer ──
+
+    // ADR-0443: the step per found phase — only `Built` runs today's show as a main-thread job; `Absent` (the request started the build), `Failed` and quitting answer at once, `Building` posts. That the real port waits for the job in `RunShow` is GUI-only (it needs an `AppHandle`).
+    #[test]
+    fn the_show_step_runs_the_show_only_in_built_and_answers_quitting_while_exiting() {
+        assert_eq!(
+            show_step(RequestFound::Phase(UiPhase::Absent)),
+            ShowStep::Answer(ShowAll::Building)
+        );
+        assert_eq!(
+            show_step(RequestFound::Phase(UiPhase::Building)),
+            ShowStep::PostShow
+        );
+        assert_eq!(
+            show_step(RequestFound::Phase(UiPhase::Built)),
+            ShowStep::RunShow
+        );
+        assert_eq!(
+            show_step(RequestFound::Phase(UiPhase::Unloading)),
+            ShowStep::Answer(ShowAll::Building),
+            "unloading: remembered, built when the windows are gone"
+        );
+        assert_eq!(
+            show_step(RequestFound::Phase(UiPhase::Failed)),
+            ShowStep::Answer(ShowAll::Failed)
+        );
+        assert_eq!(
+            show_step(RequestFound::Exiting),
+            ShowStep::Answer(ShowAll::Quitting),
+            "quitting: no build, no show — not \"building\""
+        );
+    }
+
+    fn job_found(found: RequestFound) -> ShowJob {
+        ShowJob {
+            found,
+            focused: false,
+        }
+    }
+
+    // T-160: `Shown` only when the show job ran — a deadline or a job that never ran is no answer, not `Shown` with `focused` false.
+    #[test]
+    fn a_built_show_answers_shown_only_when_its_job_ran() {
+        for focused in [true, false] {
+            assert_eq!(
+                show_ran(Ok(ShowJob {
+                    found: RequestFound::Phase(UiPhase::Built),
+                    focused,
+                })),
+                ShowAll::Shown { focused }
+            );
+        }
+        for timed_out in [true, false] {
+            let no_answer = NoAnswer {
+                timed_out,
+                text: "show all windows — x".to_owned(),
+            };
+            assert_eq!(
+                show_ran(Err(no_answer.clone())),
+                ShowAll::NoAnswer(no_answer)
+            );
+        }
+    }
+
+    // A show that found `Built` and queued its job, then Quit set the exiting flag before the job ran: the job's gate skips the show (`ui_host` test `a_show_queued_in_built_is_skipped_by_its_job_once_quit_set_the_flag`), and the answer is the quitting refusal, not "shown".
+    #[test]
+    fn a_built_show_whose_job_was_skipped_after_quit_answers_quitting() {
+        assert_eq!(
+            show_ran(Ok(job_found(RequestFound::Exiting))),
+            ShowAll::Quitting
+        );
+        assert_eq!(
+            show_all_invoke(show_ran(Ok(job_found(RequestFound::Exiting)))),
+            Err("Engram is quitting; nothing was shown".to_owned())
+        );
+    }
+
+    // ADR-0460: Close windows began between the request and its job — the job's gate remembered the show, which builds once the windows are gone.
+    #[test]
+    fn a_built_show_whose_job_was_skipped_by_an_unload_answers_building() {
+        assert_eq!(
+            show_ran(Ok(job_found(RequestFound::Phase(UiPhase::Unloading)))),
+            ShowAll::Building
+        );
+    }
+
+    // ADR-0460: Close windows finished and an open started the rebuild before the job ran (`ui_host` test `a_show_queued_in_built_finds_building_once_close_windows_and_an_open_started_a_rebuild`) — the job's show ran on the windows that exist, main maybe not yet, so the answer is "building", not "shown"; a job that found `Absent` started that build itself.
+    #[test]
+    fn a_built_show_whose_job_found_a_rebuild_answers_building_not_shown() {
+        for phase in [UiPhase::Building, UiPhase::Absent] {
+            assert_eq!(
+                show_ran(Ok(ShowJob {
+                    found: RequestFound::Phase(phase),
+                    focused: true,
+                })),
+                ShowAll::Building,
+                "{phase:?}"
+            );
+        }
+    }
+
+    // ADR-0460: the rebuild after Close windows failed before the job ran — the job answers that failure.
+    #[test]
+    fn a_built_show_whose_job_found_a_failed_rebuild_answers_failed() {
+        assert_eq!(
+            show_ran(Ok(job_found(RequestFound::Phase(UiPhase::Failed)))),
+            ShowAll::Failed
+        );
+    }
+
+    #[test]
+    fn a_job_past_the_deadline_is_a_timeout_and_one_that_never_ran_is_not() {
+        assert_eq!(answer_of("job", Waited::Answered(7)), Ok(7));
+        let late = answer_of::<i32>("job", Waited::Abandoned).unwrap_err();
+        assert!(late.timed_out);
+        assert!(late.text.starts_with("job — "), "{}", late.text);
+        let never = answer_of::<i32>("job", Waited::NotRun).unwrap_err();
+        assert!(!never.timed_out);
+        assert!(never.text.starts_with("job — "), "{}", never.text);
+    }
+
+    #[test]
+    fn the_invoke_show_answers_focused_and_ui_or_the_restart_sentence() {
+        assert_eq!(
+            show_all_invoke(ShowAll::Shown { focused: true }),
+            Ok((true, "shown".to_owned()))
+        );
+        assert_eq!(
+            show_all_invoke(ShowAll::Building),
+            Ok((false, "building".to_owned()))
+        );
+        assert_eq!(
+            show_all_invoke(ShowAll::Failed),
+            Err(
+                "The Engram window could not be opened in this session. Restart Engram.".to_owned()
+            )
+        );
+        assert_eq!(
+            show_all_invoke(ShowAll::Quitting),
+            Err("Engram is quitting; nothing was shown".to_owned())
+        );
+        assert_eq!(
+            show_all_invoke(ShowAll::NoAnswer(NoAnswer {
+                timed_out: true,
+                text: "show all windows — late".to_owned(),
+            })),
+            Err("show all windows — late".to_owned()),
+            "no answer from the show job is an error, not \"shown\""
+        );
+    }
 
     // ── handing over the answer ──
 
@@ -589,11 +886,28 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(WindowControlOutcome {
+                ui: Some("building".to_owned()),
+                ..WindowControlOutcome::default()
+            })
+            .unwrap()["ui"],
+            json!("building"),
+            "only show_all carries ui — absent for the other actions (above)"
+        );
+        assert_eq!(
+            serde_json::to_value(WindowControlOutcome {
                 close: Some(CloseOutcome::HiddenAll.into()),
                 ..WindowControlOutcome::default()
             })
             .unwrap()["close"],
             json!("hidden_all")
         );
+    }
+
+    // ADR-0456: the registry's human path sends `user`; an omitted origin is a command's (`window_control`).
+    #[test]
+    fn the_hide_origin_spells_the_wire_names() {
+        let origins: Vec<HideOrigin> = serde_json::from_value(json!(["user", "command"])).unwrap();
+        assert_eq!(origins, [HideOrigin::User, HideOrigin::Command]);
+        assert!(serde_json::from_value::<HideOrigin>(json!("User")).is_err());
     }
 }

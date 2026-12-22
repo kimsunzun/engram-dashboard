@@ -23,6 +23,8 @@ use crate::theme::UiTheme;
 pub struct StateRevision {
     pub layout: u64,
     pub attrs: u64,
+    /// The library screens' view state (`ViewManager::panels_rev`).
+    pub panels: u64,
 }
 
 impl StateRevision {
@@ -30,6 +32,7 @@ impl StateRevision {
         StateRevision {
             layout: layout.version,
             attrs: layout.attrs_rev(),
+            panels: layout.panels_rev(),
         }
     }
 }
@@ -172,6 +175,11 @@ fn persisted_content(
             show_codex: *show_codex,
         },
         SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
+        SlotContent::Settings { tab } => SlotContent::Settings { tab: tab.clone() },
+        SlotContent::Library { number } => SlotContent::Library { number: *number },
+        SlotContent::AgentPresets { agent_id } => SlotContent::AgentPresets {
+            agent_id: agent_id.clone(),
+        },
     })
 }
 
@@ -237,6 +245,15 @@ pub enum RestoreWarning {
         view: Uuid,
         slot: Uuid,
         kind: Option<String>,
+    },
+    /// A library slot whose number is outside 1–4 (`number` = the saved number as written, one too large for a library number
+    /// included) or already shown by a slot earlier in window order → tab row → tree preorder — stands as an empty slot.
+    // ADR-0428
+    LibraryFolded {
+        window_id: String,
+        view: Uuid,
+        slot: Uuid,
+        number: String,
     },
     /// A popout did not get a saved number — absent or unusable value (`saved` = `None`) · main's 1 · overlap with an earlier window. Gives the smallest free number `given` (TRD S26-window-chrome §3-4 · D3).
     NumberReassigned {
@@ -304,6 +321,15 @@ impl fmt::Display for RestoreWarning {
                 f,
                 "window {window_id} tab {view} slot {slot} — holding content this version does not know ({}) as is",
                 kind.as_deref().unwrap_or("no kind")
+            ),
+            RestoreWarning::LibraryFolded {
+                window_id,
+                view,
+                slot,
+                number,
+            } => write!(
+                f,
+                "window {window_id} tab {view} slot {slot} — Library {number} is not a free library number 1–4 there; it starts as an empty slot"
             ),
             RestoreWarning::NumberReassigned {
                 window_id,
@@ -511,6 +537,14 @@ impl Restorer {
                 ratio,
             });
         }
+        for (slot, number) in found.bad_libraries {
+            staged.warnings.push(RestoreWarning::LibraryFolded {
+                window_id: window_id.to_string(),
+                view: id,
+                slot,
+                number,
+            });
+        }
         for (slot, raw) in found.unknown {
             staged.warnings.push(RestoreWarning::UnknownContent {
                 window_id: window_id.to_string(),
@@ -616,6 +650,15 @@ impl Restorer {
                 warnings.push(RestoreWarning::Internal(e.to_string()));
             }
         }
+        // ADR-0428: a saved file can show a number twice (hand-edited, or written by another build) — the first keeps it.
+        for (window_id, view, slot, number) in layout.fold_repeated_libraries() {
+            warnings.push(RestoreWarning::LibraryFolded {
+                window_id,
+                view,
+                slot,
+                number: number.to_string(),
+            });
+        }
         layout.seed_agent_names(names);
         Restored { layout, warnings }
     }
@@ -643,7 +686,22 @@ fn agent_name_seed(
 struct Found {
     nodes: Vec<Uuid>,
     unknown: Vec<(Uuid, Map<String, Value>)>,
+    /// Library slots whose saved number is a JSON number no library number type holds (`256`, `-1`) — with that number's text.
+    bad_libraries: Vec<(Uuid, String)>,
     ratios: Vec<(Uuid, f64)>,
+}
+
+/// The number of a saved library slot that does not read as `SlotContent::Library` only because its number does not fit — such a
+/// slot is a library this version knows, so it folds to an empty slot like a number outside 1–4, never kept as unknown content.
+// ADR-0428
+fn unfit_library_number(raw: &Map<String, Value>) -> Option<String> {
+    if raw.get("type").and_then(Value::as_str) != Some("library") {
+        return None;
+    }
+    match raw.get("number") {
+        Some(Value::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 fn restore_node(node: PersistedNode, found: &mut Found) -> LayoutNode {
@@ -653,7 +711,10 @@ fn restore_node(node: PersistedNode, found: &mut Found) -> LayoutNode {
             let content = match content {
                 PersistedContent::Known(content) => known_content(content),
                 PersistedContent::Unknown(raw) => {
-                    found.unknown.push((id, raw));
+                    match unfit_library_number(&raw) {
+                        Some(number) => found.bad_libraries.push((id, number)),
+                        None => found.unknown.push((id, raw)),
+                    }
                     SlotContent::Empty
                 }
             };
@@ -701,6 +762,11 @@ fn known_content(content: SlotContent) -> SlotContent {
             show_codex,
         },
         SlotContent::ReferenceGraph => SlotContent::ReferenceGraph,
+        // ADR-0462: a tab id this version does not know loads as written — the frontend shows its first openable tab.
+        SlotContent::Settings { tab } => SlotContent::Settings { tab },
+        // ADR-0428: a number outside 1–4 or shown twice folds later, once the whole window set is in (`fold_repeated_libraries`).
+        SlotContent::Library { number } => SlotContent::Library { number },
+        SlotContent::AgentPresets { agent_id } => SlotContent::AgentPresets { agent_id },
     }
 }
 
@@ -855,6 +921,7 @@ mod tests {
         let mgr = rich();
         let written = to_persisted(&mgr);
         let text = codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1215,6 +1282,7 @@ mod tests {
         assert!(written[0].maximized, "main that only saw maximized");
 
         let text = codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: false,
@@ -1250,6 +1318,7 @@ mod tests {
         );
 
         let text = codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1266,6 +1335,349 @@ mod tests {
             Some(&SlotContent::ReferenceGraph)
         );
         assert_eq!(back.layout.unknown_content(v, s), None);
+    }
+
+    // ADR-0462: a settings slot is a known kind and keeps its tab through the file — an id this version does not know included
+    //   (it loads as written; the frontend shows its first openable tab).
+    #[test]
+    fn a_settings_slot_round_trips_through_the_state_file_with_its_tab_as_written() {
+        let mut mgr = ViewManager::new();
+        let v = main_active(&mgr);
+        let s = first_slot(&mgr, v);
+        let other = mgr.split_slot(v, s, SplitDir::LeftRight).unwrap();
+        let openable = SlotContent::Settings {
+            tab: "pc_connection".to_string(),
+        };
+        let unknown_tab = SlotContent::Settings {
+            tab: "from_the_future".to_string(),
+        };
+        mgr.set_slot_content(v, s, openable.clone()).unwrap();
+        mgr.set_slot_content(v, other, unknown_tab.clone()).unwrap();
+        let written = to_persisted(&mgr);
+        assert_eq!(
+            content_of(&main_strip(&written).tabs[0].layout, other),
+            Some(&PersistedContent::Known(unknown_tab.clone()))
+        );
+
+        let text = codec::encode(&StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: written,
+        })
+        .unwrap();
+        let (decoded, decode_warnings) = codec::decode(&text).unwrap();
+        assert_eq!(decode_warnings, vec![]);
+        let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+        assert_eq!(back.warnings, vec![]);
+        for (slot, content) in [(s, &openable), (other, &unknown_tab)] {
+            assert_eq!(
+                tree::find_slot(&back.layout.views[&v].layout, slot),
+                Some(content)
+            );
+            assert_eq!(back.layout.unknown_content(v, slot), None);
+        }
+    }
+
+    // ADR-0428
+    #[test]
+    fn library_and_agent_preset_slots_and_the_view_state_round_trip_through_the_state_file() {
+        let mut mgr = ViewManager::new();
+        let v = main_active(&mgr);
+        let s = first_slot(&mgr, v);
+        let other = mgr.split_slot(v, s, SplitDir::LeftRight).unwrap();
+        let library = SlotContent::Library { number: 3 };
+        let presets = SlotContent::AgentPresets {
+            agent_id: "a-9".to_string(),
+        };
+        mgr.set_slot_content(v, s, library.clone()).unwrap();
+        mgr.set_slot_content(v, other, presets.clone()).unwrap();
+        mgr.library_navigate(3, Some("team/skills")).unwrap();
+        mgr.library_set_collapse("detail.presets", true).unwrap();
+        mgr.set_agent_presets_collapse(true, true).unwrap();
+
+        let text = codec::encode(&StateFile {
+            panels: mgr.saved_panels(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        let (decoded, decode_warnings) = codec::decode(&text).unwrap();
+        assert_eq!(decode_warnings, vec![]);
+        assert_eq!(decoded.panels, mgr.saved_panels());
+        let mut back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+        assert_eq!(back.warnings, vec![]);
+        back.layout.restore_panels(decoded.panels);
+        for (slot, content) in [(s, &library), (other, &presets)] {
+            assert_eq!(
+                tree::find_slot(&back.layout.views[&v].layout, slot),
+                Some(content)
+            );
+        }
+        assert_eq!(
+            back.layout.library_view(3).folder.as_deref(),
+            Some("team/skills")
+        );
+        assert!(
+            !back.layout.library_history(3).can_back(),
+            "back/forward is not saved"
+        );
+        assert_eq!(
+            back.layout.library_collapse().get("detail.presets"),
+            Some(&true)
+        );
+        assert!(back.layout.agent_presets_collapse().working_folder);
+    }
+
+    // ADR-0428: a file is outside input — a number shown twice keeps the first in window order, a number outside 1–4 folds.
+    #[test]
+    fn restore_folds_a_repeated_or_out_of_range_library_number_into_an_empty_slot() {
+        let (first, a) = slot_tab(PersistedContent::Known(SlotContent::Library { number: 1 }));
+        let (second, b) = slot_tab(PersistedContent::Known(SlotContent::Library { number: 1 }));
+        let (third, c) = slot_tab(PersistedContent::Known(SlotContent::Library { number: 7 }));
+        let restored = restore(vec![
+            main_entry(vec![first]),
+            popout_entry(&Uuid::new_v4().to_string(), vec![second, third]),
+        ]);
+        let folded: Vec<(Uuid, &str)> = restored
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                RestoreWarning::LibraryFolded { slot, number, .. } => {
+                    Some((*slot, number.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(folded, vec![(b, "1"), (c, "7")]);
+        let layout = &restored.layout;
+        let content = |slot: Uuid| {
+            layout
+                .views
+                .values()
+                .find_map(|v| tree::find_slot(&v.layout, slot).cloned())
+        };
+        assert_eq!(content(a), Some(SlotContent::Library { number: 1 }));
+        assert_eq!(content(b), Some(SlotContent::Empty));
+        assert_eq!(content(c), Some(SlotContent::Empty));
+    }
+
+    // ADR-0428: a saved number no library number type holds is still a library slot — it folds and warns, never kept as unknown content.
+    #[test]
+    fn a_library_number_too_large_for_the_type_folds_to_an_empty_slot_with_a_warning() {
+        for raw_number in [json!(256), json!(-1), json!(1.5)] {
+            let content: PersistedContent =
+                serde_json::from_value(json!({ "type": "library", "number": raw_number.clone() }))
+                    .unwrap();
+            let (tab, slot) = slot_tab(content);
+            let restored = restore(vec![main_entry(vec![tab])]);
+            assert_eq!(
+                restored.warnings,
+                vec![RestoreWarning::LibraryFolded {
+                    window_id: "main".to_string(),
+                    view: restored.layout.list_tabs(MAIN_WINDOW_LABEL).unwrap().active,
+                    slot,
+                    number: raw_number.to_string(),
+                }],
+                "{raw_number}"
+            );
+            let layout = &restored.layout;
+            let view = layout.list_tabs(MAIN_WINDOW_LABEL).unwrap().active;
+            assert_eq!(
+                tree::find_slot(&layout.views[&view].layout, slot),
+                Some(&SlotContent::Empty)
+            );
+            assert_eq!(
+                layout.unknown_content(view, slot),
+                None,
+                "{raw_number}: not kept as unknown content"
+            );
+        }
+    }
+
+    // ADR-0428: a read file's view state goes through the checks a write runs, and is admitted only while it fits the size cap.
+    #[test]
+    fn a_read_files_view_state_is_checked_as_a_write_and_kept_under_the_size_cap() {
+        let mgr = ViewManager::new();
+        let mut file = serde_json::to_value(StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        let big = |prefix: &str| -> Vec<String> {
+            (0..300)
+                .map(|i| format!("{prefix}/{i:04}-{}", "x".repeat(990)))
+                .collect()
+        };
+        file["library_views"] = json!({
+            "1": { "filter": ["folder"] },
+            "2": { "selection": big("m") },
+            "3": { "selection": big("n") },
+            "4": { "sort_column": "Name", "folder": "m/a/" },
+        });
+        file["library_collapse"] = json!({ "Detail Presets": true });
+        let (decoded, warnings) = codec::decode(&file.to_string()).unwrap();
+        assert_eq!(
+            decoded
+                .panels
+                .library_views
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![2, 4],
+            "1 fails a write check, 3 would pass the size cap"
+        );
+        assert_eq!(
+            decoded.panels.library_views[&4].sort_column.as_deref(),
+            Some("name")
+        );
+        assert_eq!(
+            decoded.panels.library_views[&4].folder.as_deref(),
+            Some("m/a")
+        );
+        assert!(decoded.panels.library_collapse.is_empty());
+        let dropped: Vec<(&str, Option<&str>)> = warnings
+            .iter()
+            .filter_map(|w| match w {
+                codec::DecodeWarning::PanelDropped { field, entry, .. } => {
+                    Some((*field, entry.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            dropped,
+            vec![
+                ("library_collapse", None),
+                ("library_views", Some("\"1\"")),
+                ("library_views", Some("\"3\"")),
+            ]
+        );
+        assert!(
+            serde_json::to_vec(&decoded.panels).unwrap().len()
+                <= crate::layout::library_view::MAX_SAVED_BYTES
+        );
+    }
+
+    // ADR-0428: the preset headers are read first, so a library number that fits only without them is the one dropped.
+    #[test]
+    fn a_read_files_preset_headers_count_before_its_library_numbers() {
+        use crate::layout::library_view::{state_filling, MAX_SAVED_BYTES};
+        let mgr = ViewManager::new();
+        let mut file = serde_json::to_value(StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        let alone = state_filling(&Default::default(), 1, MAX_SAVED_BYTES - 10);
+        file["library_views"] = json!({ "1": alone });
+        file["agent_presets_collapse"] = json!({ "working_folder": true });
+        let (decoded, warnings) = codec::decode(&file.to_string()).unwrap();
+        assert!(decoded.panels.agent_presets_collapse.working_folder);
+        assert!(decoded.panels.library_views.is_empty());
+        assert!(warnings.iter().any(|w| matches!(
+            w,
+            codec::DecodeWarning::PanelDropped {
+                field: "library_views",
+                ..
+            }
+        )));
+        assert!(serde_json::to_vec(&decoded.panels).unwrap().len() <= MAX_SAVED_BYTES);
+    }
+
+    #[test]
+    fn an_unreadable_view_state_part_reads_as_the_default_and_keeps_the_windows() {
+        let mgr = ViewManager::new();
+        let mut file = serde_json::to_value(StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        file["library_views"] =
+            serde_json::json!({ "2": { "show_builtin": false }, "9": {}, "3": { "folder": 5 } });
+        file["library_collapse"] = serde_json::json!(["not", "a", "map"]);
+        let (decoded, warnings) = codec::decode(&file.to_string()).unwrap();
+        assert_eq!(decoded.windows.len(), 1);
+        assert_eq!(
+            decoded
+                .panels
+                .library_views
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert!(!decoded.panels.library_views[&2].show_builtin);
+        assert!(decoded.panels.library_collapse.is_empty());
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| matches!(w, codec::DecodeWarning::PanelDropped { .. }))
+                .count(),
+            3
+        );
+    }
+
+    // ADR-0060: the removed PC list kind is not a retired kind — a saved `peers` slot loads as unknown content, raw object kept, and
+    //   is written back as it was read.
+    #[test]
+    fn a_saved_peers_slot_loads_as_unknown_content_and_is_written_back() {
+        let mgr = ViewManager::new();
+        let v = main_active(&mgr);
+        let s = first_slot(&mgr, v);
+        let text = codec::encode(&StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        let peers = json!({ "type": "peers" });
+        file["windows"][0]["tabs"][0]["layout"]["content"] = peers.clone();
+
+        let (decoded, decode_warnings) = codec::decode(&file.to_string()).unwrap();
+        assert_eq!(decode_warnings, vec![]);
+        let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+        assert_eq!(
+            back.warnings,
+            vec![RestoreWarning::UnknownContent {
+                window_id: "main".into(),
+                view: v,
+                slot: s,
+                kind: Some("peers".into()),
+            }]
+        );
+        assert_eq!(back.layout.slot_content(v, s), Ok(SlotContent::Empty));
+        assert_eq!(
+            back.layout.unknown_content(v, s),
+            Some(peers.as_object().unwrap())
+        );
+        assert_eq!(
+            content_of(&main_strip(&to_persisted(&back.layout)).tabs[0].layout, s),
+            Some(&PersistedContent::Unknown(
+                peers.as_object().unwrap().clone()
+            ))
+        );
     }
 
     // ── persisted → memory: fixes ──
@@ -1820,6 +2232,7 @@ mod tests {
         let written = to_persisted(&mgr);
         assert_eq!(written[0].number, Some(1), "main writes 1 too");
         let text = codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: false,

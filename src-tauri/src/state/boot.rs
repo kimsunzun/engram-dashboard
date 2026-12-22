@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use engram_dashboard_base::file;
 
 use super::codec::{self, DecodeWarning, Unusable, STATE_READ_CAP};
-use super::schema::{StateFile, WindowEntry, STATE_VERSION};
+use super::schema::{Screen, StateFile, STATE_VERSION};
 use crate::file_hooks::OS_HOOKS;
 
 pub const STATE_FILE: &str = "state.json";
@@ -532,6 +532,18 @@ fn report_decode_warning(file: &str, warning: &DecodeWarning) {
             raw = %raw,
             "the window number in the state file is unusable — discarding it"
         ),
+        DecodeWarning::PanelDropped {
+            field,
+            entry,
+            reason,
+        } => tracing::warn!(
+            module = "state",
+            file,
+            field,
+            entry = ?entry,
+            reason = %reason,
+            "a part of the library view state in the state file is unusable — using the default"
+        ),
     }
 }
 
@@ -705,18 +717,20 @@ pub enum MarkerOutcome {
 pub fn write_run_marker(
     files: &impl BootFiles,
     plan: &mut BootPlan,
-    windows: Vec<WindowEntry>,
+    screen: impl Into<Screen>,
     saved_at_ms: u64,
 ) -> MarkerOutcome {
     if plan.guard.is_some() {
         return MarkerOutcome::Guarded;
     }
+    let Screen { windows, panels } = screen.into();
     let marker = StateFile {
         version: STATE_VERSION,
         saved_at_ms,
         clean_exit: false,
         resolved_crash_copy: plan.carry_resolved.clone(),
         windows,
+        panels,
     };
     let text = match codec::encode(&marker) {
         Ok(text) => text,
@@ -809,10 +823,11 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
-    use crate::state::schema::{Bounds, TabStrip, WindowKind};
+    use crate::state::schema::{Bounds, TabStrip, WindowEntry, WindowKind};
 
     fn state_file(clean_exit: bool) -> StateFile {
         StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 42,
             clean_exit,
@@ -823,6 +838,7 @@ mod tests {
 
     fn answered_state_file(clean_exit: bool, resolved: &str) -> StateFile {
         StateFile {
+            panels: Default::default(),
             resolved_crash_copy: Some(resolved.to_string()),
             ..state_file(clean_exit)
         }
@@ -874,6 +890,7 @@ mod tests {
 
     fn crash_file() -> StateFile {
         StateFile {
+            panels: Default::default(),
             saved_at_ms: 7,
             ..state_file(false)
         }
@@ -1986,6 +2003,7 @@ mod tests {
         assert_eq!(
             file,
             StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 7,
                 clean_exit: false,

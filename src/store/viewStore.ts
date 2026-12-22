@@ -28,9 +28,11 @@ import type {
   SplitRect,
   ViewMeta,
   ViewSnapshot,
+  HideOrigin,
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
+import { slotIds } from '../components/layout/dock/dockedTree'
 import { isRenderMode, type RenderMode } from '../components/slot/renderMode'
 import { retryAsync } from '../util/retryInvoke'
 
@@ -93,6 +95,9 @@ interface ViewState {
    */
   renderModeOverride: Record<string, RenderMode>
 
+  /** Slot id → its content generation from the latest adopted snapshot (`ViewSnapshot.slot_generations`; absent = 0). A focus report carries it so the shell drops a report sent for content it has replaced since (ADR-0493). A slot leaves when no cached view holds it any more. */
+  slotGenerations: Record<string, number>
+
   // ── tab/window commands ──────────────────────────
   /** Adds a new empty-slot tab to window `window` and activates it → returns the new view_id. */
   createTab: (window: string, name?: string) => Promise<string>
@@ -115,11 +120,13 @@ interface ViewState {
    * One window state action — invoke `window_control` (TRD S26-window-chrome §6-4; same service as the bus `window.*`). `window` is the argument the shell resolves (window_id or a label within the same run — numbers are refused);
    * `hide_all` · `show_all` pick no window. `ifEmpty` is only for `close` — then `window` is that window's window_id (§5-5). Refusal = rejects with the shell text (a string, not an Error); the registry `window.*` adds the command name.
    * ★Closing a window also goes this way★ — main's `close` hides all windows (answer `close: 'hidden_all'`).
+   * `origin` = who started a hide; omitted, the shell reads it as `command` (ADR-0456 — only a person's hide may show the first-hide notice).
    */
   controlWindow: (
     window: string,
     action: WindowControlAction,
     ifEmpty?: boolean,
+    origin?: HideOrigin,
   ) => Promise<WindowControlOutcome>
 
   // ── operations inside a View (view_id is globally unique, so the signature stays — the owning window is derived from the backend view_owner) ──
@@ -182,18 +189,43 @@ interface ViewState {
   applyWindowTabsUpdated: (payload: WindowTabsPayload) => void
 }
 
+// ADR-0493: the generations after adopting `snap` — its slots take theirs, and a slot its view held before leaves unless another cached view holds it (a slot moved between tabs keeps its entry whichever snapshot comes first).
+function adoptGenerations(state: Pick<ViewState, 'layouts' | 'slotGenerations'>, snap: ViewSnapshot): Record<string, number> {
+  const next = { ...state.slotGenerations }
+  const prev = state.layouts[snap.view_id]
+  if (prev) {
+    const now = new Set(snap.slot_generations.map(g => g.slot_id))
+    const elsewhere = new Set(
+      Object.entries(state.layouts)
+        .filter(([viewId]) => viewId !== snap.view_id)
+        .flatMap(([, view]) => slotIds(view.layout)),
+    )
+    for (const slotId of slotIds(prev.layout)) {
+      if (!now.has(slotId) && !elsewhere.has(slotId)) delete next[slotId]
+    }
+  }
+  for (const g of snap.slot_generations) next[g.slot_id] = g.generation
+  return next
+}
+
 export const useViewStore = create<ViewState>((set, get) => ({
   layouts: {},
   windows: {},
   renderModeOverride: {}, // the only update paths = set/clearRenderMode (+DOM aliases) (the contract is the field JSDoc).
+  slotGenerations: {},
 
   createTab: (window, name) => invoke<string>('create_tab', { window, name: name ?? null }),
   closeTab: (window, viewId) => invoke<void>('close_tab', { window, view: viewId }),
   switchTab: (window, viewId) => invoke<void>('switch_tab', { window, view: viewId }),
   switchTabIf: (window, viewId, expect) => invoke<boolean>('switch_tab_if', { window, view: viewId, expect }),
   createWindow: () => invoke<NewWindow>('create_window'),
-  controlWindow: (window, action, ifEmpty) =>
-    invoke<WindowControlOutcome>('window_control', { window, action, ifEmpty: ifEmpty ?? null }),
+  controlWindow: (window, action, ifEmpty, origin) =>
+    invoke<WindowControlOutcome>('window_control', {
+      window,
+      action,
+      ifEmpty: ifEmpty ?? null,
+      ...(origin === undefined ? {} : { origin }),
+    }),
 
   split: (viewId, slotId, dir) => invoke<string>('split_slot', { viewId, slotId, dir }),
   setSplitRatio: (viewId, splitId, ratio) =>
@@ -269,6 +301,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
     const prev = get().layouts[snap.view_id]
     if (prev && snap.version <= prev.version) return
     set(state => ({
+      slotGenerations: adoptGenerations(state, snap),
       layouts: {
         ...state.layouts,
         [snap.view_id]: {
@@ -306,6 +339,12 @@ export const useViewStore = create<ViewState>((set, get) => ({
 
 export function selectView(state: ViewState, viewId: string | null): CachedView | null {
   return viewId ? (state.layouts[viewId] ?? null) : null
+}
+
+/** The slot ids of tab `viewId` as this webview holds its layout — none before the layout arrives (then none of its slots is drawn here). */
+export function tabSlotIds(viewId: string): string[] {
+  const cached = useViewStore.getState().layouts[viewId]
+  return cached === undefined ? [] : slotIds(cached.layout)
 }
 
 // ── deciding which window this webview is (§3-3/§3-4, G7) ────────────────────────────────────────────────

@@ -4,10 +4,11 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
+import { closeAsking, slotFrame } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { useViewStore, readWindowLabelFromHash } from '../store/viewStore'
 import type { SplitDir } from '../api/layoutTypes'
-import { register } from './registry'
+import { register, type CommandArgs, type LeaveTarget } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
 /** The execution context argument of the common slot-op commands (a single bag, ADR-0055). */
@@ -23,6 +24,11 @@ function requireCoords(args: SlotCtx | undefined, cmd: string): { viewId: string
   if (typeof viewId !== 'string' || viewId.length === 0) throw new Error(`[${cmd}] viewId required`)
   if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${cmd}] slotId required`)
   return { viewId, slotId }
+}
+
+/** ADR-0512: a person's call removes the slot's panel from the page — asked about with the coordinates as given. */
+function leavesSlot(args?: CommandArgs): LeaveTarget | null {
+  return args !== undefined && typeof args.slotId === 'string' ? { slots: [args.slotId], args } : null
 }
 
 function registerSplit(id: string, title: () => string, dir: SplitDir): void {
@@ -57,6 +63,7 @@ register({
   id: 'slot.popout',
   title: () => t('slot.popout'),
   category: 'slot',
+  leaves: leavesSlot,
   // ADR-0057/0064: MOVE (detach) a slot to a new tab of a new runtime popup window — viewStore.moveSlotToWindow → invoke(move_slot_to_window, toWindow=null); independent of content kind.
   // ★Known transitional split — the same id receives and gives different things on two surfaces★: the shell bus also has `slot.popout` (`src-tauri/src/layout/commands.rs`). Receives: here no destination argument, so always a new window (toWindow is not passed), while the bus can pick an existing window with to_window. Gives: here `{window, tab, window_id, number}`, there `{window, new_view_id, window_id, number}`. Do not fix only one side — joining is the follow-up step that retires this registry (same memo on the other side).
   run: args => {
@@ -69,6 +76,7 @@ register({
   id: 'slot.empty',
   title: () => t('slot.empty'),
   category: 'slot',
+  leaves: leavesSlot,
   help: {
     summary: 'Returns that slot to an empty area (the slot itself stays — to remove it, slot.close).',
     effect: 'write',
@@ -89,10 +97,13 @@ register({
   id: 'slot.close',
   title: () => t('slot.close'),
   category: 'slot',
+  leaves: leavesSlot,
   // ADR-0035: viewStore.closeSlot → invoke(close_slot) (sibling promotion).
-  run: args => {
+  // ADR-0338 decision 10: a person's close of a slot showing a dirty preset draft asks first; the bus and the LLM close without asking.
+  run: (args, context) => {
     const { viewId, slotId } = requireCoords(args, 'slot.close')
-    return useViewStore.getState().closeSlot(viewId, slotId)
+    const close = () => useViewStore.getState().closeSlot(viewId, slotId)
+    return context?.human ? closeAsking(slotFrame(slotId), close) : close()
   },
 })
 

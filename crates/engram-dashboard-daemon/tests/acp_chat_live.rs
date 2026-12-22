@@ -339,7 +339,10 @@ async fn live_over(root: &Path, library: Option<&Path>) -> Live {
             default_root: root.join("default-library"),
             daemon_id: Uuid::new_v4().to_string(),
             root_generation_base: 1,
-            builtin_dir: Some(repo_root().join("builtin")),
+            // The built-in mount reads the repo's shipped folder itself — no copy, so no shipped originals beside it.
+            builtin_dir: Some(repo_root().join("defaults")),
+            shipped_dir: None,
+            shipped_digests: None,
             launch_root: root.join("launch"),
             home: Some(root.join("home")),
             env: Arc::new(|name| std::env::var(name).ok()),

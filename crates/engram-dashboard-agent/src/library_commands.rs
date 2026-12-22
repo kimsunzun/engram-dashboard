@@ -33,32 +33,45 @@ use engram_dashboard_command::{
 };
 use serde_json::{Map, Value};
 
+use crate::commands::{new_agent_preset_row, NewAgentPresetRow, RosterChanged};
 use crate::commands::{
     reject_blanks, resolve, resolve_in, store_command_error, store_error, store_error_reason,
     AgentAttachPresetArgs, AgentAttachPresetOk, AgentCommandHost, AgentDetachPresetArgs,
     AgentDetachPresetOk, AgentFolderRow, AgentOutputFormat, AgentPresetsArgs, AgentPresetsOk,
     AgentPresetsView, AgentRefRow, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentRosterRow,
-    Blank, DeleteItemRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LaunchNoticeRow,
-    LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs,
-    LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs,
-    LibraryFoldersOk, LibraryKind, LibraryListArgs, LibraryListOk, LibraryListTrashArgs,
-    LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileKind,
-    LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk, LibraryOnConflict, LibraryReadArgs,
-    LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk, LibraryRefreshArgs,
-    LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk, LibraryRelocateMountArgs,
-    LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk, LibraryRenameArgs,
-    LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs,
-    LibraryRestoreOk, LibraryStatusArgs, LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow,
-    MovePairRow, PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs,
-    PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk, PresetPreviewFolderArgs,
-    PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk, PresetReorderArgs, PresetReorderOk,
-    PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs, PresetSetHarnessOk, PresetView,
-    ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow, SkippedRow, TrashAddressRow,
-    UnavailableMountRow,
+    Blank, DeleteItemRow, FileTextRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow,
+    LaunchNoticeRow, LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk,
+    LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk,
+    LibraryFoldersArgs, LibraryFoldersOk, LibraryKind, LibraryListArgs, LibraryListOk,
+    LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs,
+    LibraryNewFileKind, LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk,
+    LibraryOnConflict, LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs,
+    LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs,
+    LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs,
+    LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk,
+    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
+    LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
+    LibraryStatusArgs, LibraryStatusOk, ListRow, ListedBundleArg, MoveItemRow, MovePairRow,
+    OpenTargetRow, PathReasonRow, PointingRow, PresetAddArgs, PresetAddOk, PresetCheckArgs,
+    PresetCheckCandidates, PresetCheckOk, PresetEntryArg, PresetGetArgs, PresetGetOk,
+    PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
+    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
+    PresetSetHarnessOk, PresetView, ProblemItemRow, ProblemRow, RelinkPairRow, RelinkStopRow,
+    SkippedRow, TrashAddressRow, UnavailableMountRow,
 };
+use crate::commands::{
+    AgentLaunchBlocksArgs, AgentLaunchBlocksOk, AgentNewAgentPresetArgs, AgentNewAgentPresetOk,
+    AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
+    AgentSetNewAgentPresetOk, PresetBackendTagsArgs, PresetBackendTagsOk, RosterSummaryRow,
+};
+use crate::harness_lookup::{door_ids, HarnessLookup};
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
 use crate::persistence::PROFILES_FILE;
-use crate::profile::{AgentProfile, StoreError};
+use crate::profile::{
+    is_default_preset_path, AgentLaunch as CoreAgentLaunch, AgentProfile, NewAgentPreset,
+    StoreError, DEFAULT_PRESET_PATH,
+};
 use crate::profile_edit::Attachments;
 use crate::types::AgentId;
 
@@ -83,6 +96,9 @@ pub const RETRY_AFTER_CONDITION: &[&str] = &[
     "library-root-unusable",
     "library-config-write-failed",
 ];
+
+/// The skip code of a preset that is not in the library (asset-library `gate::NOT_FOUND`).
+const SKIP_NOT_FOUND: &str = "not-found";
 
 /// The tail of a [`RETRY_AFTER_CONDITION`] refusal's message — the CLI prints the message and not the error's `retry`,
 /// so the directive reaches the LLM as these words.
@@ -123,30 +139,33 @@ pub struct LibraryReadView {
     pub presets_indirect: Vec<String>,
     pub agents_direct: Vec<AgentId>,
     pub agents_indirect: Vec<AgentId>,
+    pub new_agent_preset: bool,
     pub excerpt: Option<String>,
     pub settings_fields: Vec<String>,
+    pub text: Option<FileTextRow>,
+    pub open: Option<OpenTargetRow>,
 }
 
 /// What `preset.add` / `preset.remove` name — items or folders, never both in one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresetEntries {
-    /// Reference spellings (a library path or `engram/…`), as typed.
+    /// Reference spellings (library paths), as typed.
     Items(Vec<String>),
     /// Folder spellings, as typed.
     Folders(Vec<String>),
 }
 
-/// A draft of a preset's lists (`preset.save` · `preset.check`), spellings as typed.
+/// A draft of a preset's lists (`preset.save` · `preset.check`), spellings as typed. Each `None` = the file's list
+/// stays as it is.
+// ADR-0420
+// ADR-0523
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetDraftInput {
-    pub presets: Vec<PresetEntryArg>,
-    pub instructions: Vec<PresetEntryArg>,
-    pub skills: Vec<PresetEntryArg>,
-    /// `None` = the file's hook list stays as it is.
-    // ADR-0420
+    pub presets: Option<Vec<PresetEntryArg>>,
+    pub instructions: Option<Vec<PresetEntryArg>>,
+    pub skills: Option<Vec<PresetEntryArg>>,
     pub hooks: Option<Vec<PresetEntryArg>>,
-    pub settings: Vec<PresetEntryArg>,
-    /// `None` = the file's folder list stays as it is.
+    pub settings: Option<Vec<PresetEntryArg>>,
     pub folders: Option<Vec<String>>,
 }
 
@@ -169,6 +188,27 @@ pub struct AgentPresetsPortView {
     pub problems: Vec<ProblemRow>,
     pub notices: Vec<LaunchNoticeRow>,
 }
+
+/// One `agent.rosterSummary` row as the port answers it — [`RosterSummaryRow`] without the agent's name.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+pub struct RosterSummaryPortRow {
+    pub agent_id: AgentId,
+    pub backend: String,
+    pub mode: AgentOutputFormat,
+    pub takes_presets: bool,
+    pub severity: String,
+    pub reasons: Vec<ProblemRow>,
+    pub skipped: Vec<ProblemRow>,
+    pub omissions: Vec<LaunchNoticeRow>,
+    #[cfg_attr(test, serde(default))]
+    pub last_refusal: Vec<ProblemRow>,
+}
+
+/// `agent.rosterSummary`'s `severity` words.
+pub const SEVERITY_BLOCKED: &str = "blocked";
+pub const SEVERITY_WARNING: &str = "warning";
+pub const SEVERITY_NONE: &str = "none";
 
 /// `agent.attachPreset`'s answer as the port answers it — the view without the agent's name.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +244,7 @@ pub struct MovePortAnswer {
     /// The agents re-pointed, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
 /// A delete's answer as the port answers it — [`LibraryDeleteOk`] with the agents by id.
@@ -218,6 +259,7 @@ pub struct DeletePortAnswer {
     /// The agents whose attachments lost a deleted preset, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
 /// The one node `library.referenceGraph` narrows its answer to — the chain through it.
@@ -293,6 +335,15 @@ impl PresetSection {
     }
 }
 
+/// What `preset.check` also judges (its `candidates`, checked): every library item of a section (`Presets` or `Skills`) or
+/// the given paths.
+// ADR-0524 d5
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresetCandidates {
+    Section(PresetSection),
+    Paths(Vec<String>),
+}
+
 /// `library.removeMount`'s `outcome` when the mount was removed now.
 // ADR-0400 decision 14
 pub const REMOVE_OUTCOME_REMOVED: &str = "removed";
@@ -357,7 +408,16 @@ pub trait LibraryCommandHost: Send + Sync {
         query: Option<&str>,
         kinds: &[LibraryKind],
     ) -> Result<LibraryListOk, PortRefusal>;
-    fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal>;
+    /// `text` = also read the item's file: its text and open resolution (ADR-0492).
+    fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal>;
+    /// One page of a skill folder's files from `cursor` (`None` = the first page) — ADR-0492 decision 6.
+    fn skill_members(
+        &self,
+        folder: &str,
+        cursor: Option<&str>,
+    ) -> Result<LibrarySkillMembersOk, PortRefusal>;
+    /// The bounded preview of the file `path` of the skill folder `folder`.
+    fn skill_member(&self, folder: &str, path: &str) -> Result<LibrarySkillMemberOk, PortRefusal>;
     /// The reference graph from memory, after the first-scan entrance; `focus` narrows it to the chain through one
     /// node. `agents` = the ids of the roster read the handler names the agent nodes from: an agent the profiles hold
     /// and `agents` does not is left out with its edges. Refusals: no first scan applied `Unavailable` ·
@@ -391,12 +451,14 @@ pub trait LibraryCommandHost: Send + Sync {
         to: &str,
         root_generation: Option<u64>,
     ) -> Result<LibraryRelinkOk, PortRefusal>;
-    /// `path` = a library path or a built-in (`engram/…`).
+    /// `path` = a library path.
     fn preset_get(&self, path: &str) -> Result<PresetView, PortRefusal>;
+    /// `candidates` = also a verdict per candidate (`PresetCheckOk::candidates`).
     fn preset_check(
         &self,
         path: &str,
         draft: &PresetDraftInput,
+        candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal>;
     /// `harness` is for every item — the handler never passes one with folders.
     fn preset_add(
@@ -444,6 +506,13 @@ pub trait LibraryCommandHost: Send + Sync {
         mode: Option<AgentOutputFormat>,
     ) -> Result<PresetPreviewFolderOk, PortRefusal>;
     fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal>;
+    /// `agent.rosterSummary`'s row of each of `agents` the registry still holds, by id — one batched resolution, as a
+    /// launch resolves (its disk work outside the library lock, on one read budget).
+    fn roster_summary(&self, agents: &[AgentId]) -> Result<Vec<RosterSummaryPortRow>, PortRefusal>;
+    /// `agent.launchBlocks` — the launch check of `agent` (`LaunchKitSource::check`, read only): the rows a start
+    /// would be refused with now; empty = it would start. Prepares and starts nothing.
+    // ADR-0361
+    fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal>;
     /// `presets` spelled as typed; `after` = an attached preset to put them after.
     fn attach_preset(
         &self,
@@ -532,6 +601,19 @@ pub trait LibraryCommandHost: Send + Sync {
         keep_both: bool,
         root_generation: Option<u64>,
     ) -> Result<LibraryRestoreOk, PortRefusal>;
+    /// Copies the shipped original of the built-in file `path` back over it, the file there into the trash first.
+    // ADR-0515 decision 4
+    fn restore_default(
+        &self,
+        path: &str,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal>;
+    /// Copies back every shipped file missing from the built-in copy.
+    // ADR-0515 decision 4
+    fn restore_deleted_defaults(
+        &self,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal>;
     /// Removes for good the rows each of `bundles` lists (empty-all) and the rows `rows` (permanent delete); neither
     /// given refuses `InvalidArgument` `nothing-to-empty`. Who may call is the daemon's gate, not the port's.
     // ADR-0408
@@ -599,6 +681,7 @@ impl LibraryRenameMountOk {
         skipped: Vec<PathReasonRow>,
         stopped: Option<RelinkStopRow>,
         already_pointing: PointingRow,
+        new_agent_preset: Option<NewAgentPresetRow>,
     ) -> Self {
         let LibraryStatusOk {
             daemon_id,
@@ -620,6 +703,7 @@ impl LibraryRenameMountOk {
             skipped,
             stopped,
             already_pointing,
+            new_agent_preset,
         }
     }
 }
@@ -752,6 +836,7 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             trees,
             agents,
             stopped,
+            new_agent_preset,
         } = moved;
         Self {
             items,
@@ -762,6 +847,7 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             trees,
             agents,
             stopped,
+            new_agent_preset,
         }
     }
 }
@@ -842,8 +928,11 @@ pub(crate) fn insert(
     table: &mut CommandTable,
     host: &Arc<dyn AgentCommandHost>,
     library: Arc<dyn LibraryCommandHost>,
+    notify: &Arc<dyn RosterChanged>,
+    harnesses: &Arc<dyn HarnessLookup>,
 ) {
     // The insert rejects are build-decided values (`make_table` doc), so they blow up at assembly.
+    let tag_ids = Arc::clone(harnesses);
     let status = Arc::clone(&library);
     table
         .insert(
@@ -917,6 +1006,24 @@ pub(crate) fn insert(
             }),
         )
         .expect("could not plug library.read into the table");
+    let skill_members = Arc::clone(&library);
+    table
+        .insert(
+            "library.skillMembers",
+            blocking_handler(move |args: LibrarySkillMembersArgs| {
+                verb_skill_members(skill_members.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.skillMembers into the table");
+    let skill_member = Arc::clone(&library);
+    table
+        .insert(
+            "library.skillMember",
+            blocking_handler(move |args: LibrarySkillMemberArgs| {
+                verb_skill_member(skill_member.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.skillMember into the table");
     let reference_graph = (Arc::clone(host), Arc::clone(&library));
     table
         .insert(
@@ -1028,6 +1135,58 @@ pub(crate) fn insert(
             }),
         )
         .expect("could not plug agent.presets into the table");
+    let roster_summary = (Arc::clone(host), Arc::clone(&library));
+    table
+        .insert(
+            "agent.rosterSummary",
+            blocking_handler(move |_: AgentRosterSummaryArgs| {
+                verb_roster_summary(roster_summary.0.as_ref(), roster_summary.1.as_ref())
+            }),
+        )
+        .expect("could not plug agent.rosterSummary into the table");
+    let launch_blocks = (Arc::clone(host), Arc::clone(&library));
+    table
+        .insert(
+            "agent.launchBlocks",
+            blocking_handler(move |args: AgentLaunchBlocksArgs| {
+                verb_launch_blocks(launch_blocks.0.as_ref(), launch_blocks.1.as_ref(), args)
+            }),
+        )
+        .expect("could not plug agent.launchBlocks into the table");
+    let new_agent_preset = Arc::clone(host);
+    table
+        .insert(
+            "agent.newAgentPreset",
+            blocking_handler(move |_: AgentNewAgentPresetArgs| {
+                Ok::<_, CommandError>(setting_answer(&new_agent_preset.new_agent_preset()))
+            }),
+        )
+        .expect("could not plug agent.newAgentPreset into the table");
+    let set_new_agent_preset = (Arc::clone(host), Arc::clone(&library), Arc::clone(notify));
+    table
+        .insert(
+            "agent.setNewAgentPreset",
+            blocking_handler(move |args: AgentSetNewAgentPresetArgs| {
+                verb_set_new_agent_preset(
+                    set_new_agent_preset.0.as_ref(),
+                    set_new_agent_preset.1.as_ref(),
+                    set_new_agent_preset.2.as_ref(),
+                    args,
+                )
+            }),
+        )
+        .expect("could not plug agent.setNewAgentPreset into the table");
+    table
+        .insert(
+            "preset.backendTags",
+            // ADR-0441: the tag words are the harness ids the doors accept now (built-in first) — no closed list here.
+            blocking_handler(move |_: PresetBackendTagsArgs| {
+                Ok(PresetBackendTagsOk {
+                    tags: door_ids(tag_ids.as_ref()),
+                })
+            }),
+        )
+        .expect("could not plug preset.backendTags into the table");
     let attach = (Arc::clone(host), Arc::clone(&library));
     table
         .insert(
@@ -1103,6 +1262,24 @@ pub(crate) fn insert(
             blocking_handler(move |args: LibraryRestoreArgs| verb_restore(restore.as_ref(), args)),
         )
         .expect("could not plug library.restore into the table");
+    let restore_default = Arc::clone(&library);
+    table
+        .insert(
+            "library.restoreDefault",
+            blocking_handler(move |args: LibraryRestoreDefaultArgs| {
+                verb_restore_default(restore_default.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.restoreDefault into the table");
+    let restore_deleted = Arc::clone(&library);
+    table
+        .insert(
+            "library.restoreDeletedDefaults",
+            blocking_handler(move |args: LibraryRestoreDeletedDefaultsArgs| {
+                verb_restore_deleted_defaults(restore_deleted.as_ref(), args)
+            }),
+        )
+        .expect("could not plug library.restoreDeletedDefaults into the table");
     let empty_trash = library;
     table
         .insert(
@@ -1225,7 +1402,7 @@ fn verb_read(
 ) -> Result<LibraryReadOk, CommandError> {
     reject_blanks(&[("path", Some(args.path.as_str()), Blank::NeedsValue)])?;
     let view = library
-        .read(&args.path)
+        .read(&args.path, args.text.unwrap_or(false))
         .map_err(|refusal| refusal_error("library.read", refusal))?;
     // One roster read names both lists, so one agent never shows under two names in one answer.
     let roster = host.roster();
@@ -1236,9 +1413,39 @@ fn verb_read(
         presets_indirect: view.presets_indirect,
         agents_direct: agent_refs(&roster, view.agents_direct),
         agents_indirect: agent_refs(&roster, view.agents_indirect),
+        new_agent_preset: view.new_agent_preset,
         excerpt: view.excerpt,
         settings_fields: view.settings_fields,
+        text: view.text,
+        open: view.open,
     })
+}
+
+// ADR-0492 decision 6
+fn verb_skill_members(
+    library: &dyn LibraryCommandHost,
+    args: LibrarySkillMembersArgs,
+) -> Result<LibrarySkillMembersOk, CommandError> {
+    // No blank check on `cursor`: a cursor the listing answered may be a name of white space only (a no-break space),
+    //   which the body's own cursor parser takes.
+    reject_blanks(&[("folder", Some(args.folder.as_str()), Blank::NeedsValue)])?;
+    library
+        .skill_members(&args.folder, args.cursor.as_deref())
+        .map_err(|refusal| refusal_error("library.skillMembers", refusal))
+}
+
+// ADR-0492 decisions 2 and 6
+fn verb_skill_member(
+    library: &dyn LibraryCommandHost,
+    args: LibrarySkillMemberArgs,
+) -> Result<LibrarySkillMemberOk, CommandError> {
+    reject_blanks(&[
+        ("folder", Some(args.folder.as_str()), Blank::NeedsValue),
+        ("path", Some(args.path.as_str()), Blank::NeedsValue),
+    ])?;
+    library
+        .skill_member(&args.folder, &args.path)
+        .map_err(|refusal| refusal_error("library.skillMember", refusal))
 }
 
 /// `library.referenceGraph`: one roster read resolves `target` (the `agent.spawn` resolver's rule — the daemon owns
@@ -1401,6 +1608,7 @@ fn verb_preset_check(
     args: PresetCheckArgs,
 ) -> Result<PresetCheckOk, CommandError> {
     reject_blanks(&[("path", Some(args.path.as_str()), Blank::NeedsValue)])?;
+    let candidates = args.candidates.map(check_candidates).transpose()?;
     let draft = PresetDraftInput {
         presets: args.presets,
         instructions: args.instructions,
@@ -1410,8 +1618,40 @@ fn verb_preset_check(
         folders: args.folders.map(unquoted),
     };
     library
-        .preset_check(&args.path, &draft)
+        .preset_check(&args.path, &draft, candidates.as_ref())
         .map_err(|refusal| refusal_error("preset.check", refusal))
+}
+
+/// The most `preset.check` `candidates.paths` a call may name — the shell's cap on a library selection (`MAX_PATHS`,
+/// src-tauri/src/layout/library_view.rs), which is what ⇐ sends; each path costs a full resolution under the library read lock.
+// ADR-0524 d5
+const MAX_CANDIDATE_PATHS: usize = 512;
+
+/// `preset.check`'s `candidates`: exactly one of `section` (`presets` · `skills`) and `paths` (at most
+/// [`MAX_CANDIDATE_PATHS`]).
+// ADR-0524 d5
+fn check_candidates(given: PresetCheckCandidates) -> Result<PresetCandidates, CommandError> {
+    match (given.section, given.paths) {
+        (Some(word), None) => match PresetSection::parse(&word) {
+            Some(section @ (PresetSection::Presets | PresetSection::Skills)) => {
+                Ok(PresetCandidates::Section(section))
+            }
+            _ => Err(CommandError::invalid_argument(format!(
+                "preset.check: candidates.section {:?} is not presets or skills",
+                escape_controls(&word)
+            ))),
+        },
+        (None, Some(paths)) if paths.len() > MAX_CANDIDATE_PATHS => {
+            Err(CommandError::invalid_argument(format!(
+                "preset.check: candidates.paths holds {} paths, more than {MAX_CANDIDATE_PATHS}",
+                paths.len()
+            )))
+        }
+        (None, Some(paths)) => Ok(PresetCandidates::Paths(paths)),
+        _ => Err(CommandError::invalid_argument(
+            "preset.check: candidates takes one of section and paths",
+        )),
+    }
 }
 
 fn verb_preset_add(
@@ -1548,6 +1788,190 @@ fn verb_agent_presets(
         .agent_presets(agent.id)
         .map(|view| named(view, agent.name).into())
         .map_err(|refusal| refusal_error("agent.presets", refusal))
+}
+
+/// `agent.rosterSummary` — every agent of one roster read, named from it; an id the library no longer finds is
+/// dropped by the port.
+fn verb_roster_summary(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+) -> Result<AgentRosterSummaryOk, CommandError> {
+    let roster = host.roster();
+    let ids: Vec<AgentId> = roster.iter().map(|row| row.id).collect();
+    let rows = library
+        .roster_summary(&ids)
+        .map_err(|refusal| refusal_error("agent.rosterSummary", refusal))?;
+    let names: HashMap<AgentId, String> = roster
+        .into_iter()
+        .map(|row| (row.id, row.canonical_name))
+        .collect();
+    let agents = rows
+        .into_iter()
+        .filter_map(|row| {
+            let name = names.get(&row.agent_id)?.clone();
+            let RosterSummaryPortRow {
+                agent_id,
+                backend,
+                mode,
+                takes_presets,
+                severity,
+                reasons,
+                skipped,
+                omissions,
+                last_refusal,
+            } = row;
+            Some(RosterSummaryRow {
+                agent_id: agent_id.to_string(),
+                name,
+                backend,
+                mode,
+                takes_presets,
+                severity,
+                reasons,
+                skipped,
+                omissions,
+                last_refusal,
+            })
+        })
+        .collect();
+    Ok(AgentRosterSummaryOk { agents })
+}
+
+fn verb_launch_blocks(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+    args: AgentLaunchBlocksArgs,
+) -> Result<AgentLaunchBlocksOk, CommandError> {
+    reject_blanks(&[("target", Some(args.target.as_str()), Blank::NeedsValue)])?;
+    let agent = resolve(host, &args.target)?;
+    let reasons = library
+        .launch_blocks(agent.id)
+        .map_err(|refusal| refusal_error("agent.launchBlocks", refusal))?;
+    Ok(AgentLaunchBlocksOk {
+        agent_id: agent.id.to_string(),
+        name: agent.name,
+        reasons,
+    })
+}
+
+/// The `agent.newAgentPreset` fields of `setting`: the preset new agents get (`None` = nothing) and whether it was set.
+// ADR-0490
+fn setting_answer(setting: &NewAgentPreset) -> AgentNewAgentPresetOk {
+    let NewAgentPresetRow { preset, set } = new_agent_preset_row(setting);
+    AgentNewAgentPresetOk { preset, set }
+}
+
+impl From<AgentNewAgentPresetOk> for AgentSetNewAgentPresetOk {
+    fn from(AgentNewAgentPresetOk { preset, set }: AgentNewAgentPresetOk) -> Self {
+        Self { preset, set }
+    }
+}
+
+/// `agent.setNewAgentPreset` — the default preset's path is stored as the Default slot unjudged (a preference kept
+/// while its file is missing; whether it is there is judged at each creation); another path is judged as
+/// `agent.attachPreset` judges it, over an agent with nothing attached; one it would skip refuses with the skip's code.
+// ADR-0490
+// ADR-0520 decision 6
+fn verb_set_new_agent_preset(
+    host: &dyn AgentCommandHost,
+    library: &dyn LibraryCommandHost,
+    notify: &dyn RosterChanged,
+    args: AgentSetNewAgentPresetArgs,
+) -> Result<AgentSetNewAgentPresetOk, CommandError> {
+    const COMMAND: &str = "agent.setNewAgentPreset";
+    let Some(preset) = args.preset else {
+        return Err(CommandError::invalid_argument(
+            "preset is required — a preset path (built-in/presets/default.yaml or a library preset), or null for none",
+        ));
+    };
+    // ADR-0400 decision 18: the write lands only while the library's change number is still the one the path was judged
+    //   at — a rename between them rewrites the setting before this write or moves the number, and the path is judged
+    //   again.
+    loop {
+        let (next, change) = match &preset {
+            None => (NewAgentPreset::None, None),
+            Some(path) if is_default_preset_path(path) => {
+                (NewAgentPreset::Path(DEFAULT_PRESET_PATH.to_owned()), None)
+            }
+            Some(path) => {
+                reject_blanks(&[(
+                    "preset",
+                    Some(path.as_str()),
+                    Blank::OrElse("a preset path, or null for none"),
+                )])?;
+                let judged = library
+                    .judge_new_presets(&nothing_attached(), std::slice::from_ref(path), None)
+                    .map_err(|refusal| refusal_error(COMMAND, refusal))?;
+                if let Some(skip) = judged.skipped.into_iter().next() {
+                    let class = match skip.code.as_str() {
+                        SKIP_NOT_FOUND => PortClass::NotFound,
+                        _ => PortClass::InvalidArgument,
+                    };
+                    let reason = Reason {
+                        code: skip.code,
+                        args: skip.args,
+                        line: skip.line,
+                    };
+                    return Err(coded_error(COMMAND, class, &reason, false));
+                }
+                let attachments = judged.attachments;
+                let next = match (
+                    attachments.default_preset,
+                    attachments.presets.into_iter().next(),
+                ) {
+                    (true, _) => NewAgentPreset::Path(DEFAULT_PRESET_PATH.to_owned()),
+                    (false, Some(attached)) => NewAgentPreset::Path(attached.path),
+                    (false, None) => {
+                        return Err(CommandError::internal(
+                            "the preset was neither attached nor skipped by its judgement",
+                        ))
+                    }
+                };
+                (next, judged.change)
+            }
+        };
+        let still = || change.is_none_or(|at| library.change_number() == Some(at));
+        let written = host
+            .set_new_agent_preset(next.clone(), &still)
+            .map_err(|error| {
+                store_error(
+                    "set",
+                    &error,
+                    store_command_error(
+                        &error,
+                        format!(
+                            "could not set the preset attached to new agents: {} — it is unchanged",
+                            store_error_reason(PROFILES_FILE, &error)
+                        ),
+                    ),
+                )
+            })?;
+        if let Some(changed) = written {
+            // The registry-level value lives in the profile file: its change is a roster change for every client
+            //   (the profile-list trigger), as the screen's settings tab refreshes on it — a value it already held is none.
+            if changed {
+                notify.roster_changed();
+            }
+            return Ok(setting_answer(&next).into());
+        }
+        tracing::debug!(
+            judged_at = change,
+            "agent.setNewAgentPreset: the library changed between the judgement and the write; judging again"
+        );
+    }
+}
+
+/// The agent a setting's preset is judged over — no harness (a program launch, whose word no tag names), nothing attached.
+fn nothing_attached() -> AgentProfile {
+    let mut profile = AgentProfile::new(
+        String::new(),
+        CoreAgentLaunch::program(String::new(), Vec::new()),
+        std::path::PathBuf::new(),
+        Vec::new(),
+        false,
+    );
+    profile.default_preset = false;
+    profile
 }
 
 fn verb_attach_preset(
@@ -1690,6 +2114,7 @@ fn verb_delete(
         skipped,
         agents,
         stopped,
+        new_agent_preset,
     } = library
         .delete(
             &args.paths,
@@ -1706,6 +2131,7 @@ fn verb_delete(
         skipped,
         agents: agent_refs(&host.roster(), agents),
         stopped,
+        new_agent_preset,
     })
 }
 
@@ -1726,6 +2152,24 @@ fn verb_restore(
             args.root_generation,
         )
         .map_err(|refusal| refusal_error("library.restore", refusal))
+}
+
+fn verb_restore_default(
+    library: &dyn LibraryCommandHost,
+    args: LibraryRestoreDefaultArgs,
+) -> Result<LibraryRestoreDefaultOk, CommandError> {
+    library
+        .restore_default(&args.path, args.root_generation)
+        .map_err(|refusal| refusal_error("library.restoreDefault", refusal))
+}
+
+fn verb_restore_deleted_defaults(
+    library: &dyn LibraryCommandHost,
+    args: LibraryRestoreDeletedDefaultsArgs,
+) -> Result<LibraryRestoreDeletedDefaultsOk, CommandError> {
+    library
+        .restore_deleted_defaults(args.root_generation)
+        .map_err(|refusal| refusal_error("library.restoreDeletedDefaults", refusal))
 }
 
 fn verb_empty_trash(
@@ -1753,6 +2197,7 @@ fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) -> LibraryMov
         trees,
         agents,
         stopped,
+        new_agent_preset,
     } = answer;
     LibraryMoveOk {
         items,
@@ -1763,6 +2208,7 @@ fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) -> LibraryMov
         trees,
         agents: agent_refs(&host.roster(), agents),
         stopped,
+        new_agent_preset,
     }
 }
 
@@ -2066,8 +2512,14 @@ pub(crate) mod fake {
         presets_indirect: Vec<String>,
         agents_direct: Vec<AgentId>,
         agents_indirect: Vec<AgentId>,
+        #[serde(default)]
+        new_agent_preset: bool,
         excerpt: Option<String>,
         settings_fields: Vec<String>,
+        #[serde(default)]
+        text: Option<FileTextRow>,
+        #[serde(default)]
+        open: Option<OpenTargetRow>,
     }
 
     impl LibraryCommandHost for FakeLibrary {
@@ -2140,8 +2592,9 @@ pub(crate) mod fake {
                 serde_json::json!({ "folder": folder, "query": query, "kinds": kinds }),
             )
         }
-        fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
-            let wire: ReadWire = self.answer("read", serde_json::json!({ "path": path }))?;
+        fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
+            let wire: ReadWire =
+                self.answer("read", serde_json::json!({ "path": path, "text": text }))?;
             Ok(LibraryReadView {
                 row: wire.row,
                 absolute: wire.absolute,
@@ -2149,9 +2602,32 @@ pub(crate) mod fake {
                 presets_indirect: wire.presets_indirect,
                 agents_direct: wire.agents_direct,
                 agents_indirect: wire.agents_indirect,
+                new_agent_preset: wire.new_agent_preset,
                 excerpt: wire.excerpt,
                 settings_fields: wire.settings_fields,
+                text: wire.text,
+                open: wire.open,
             })
+        }
+        fn skill_members(
+            &self,
+            folder: &str,
+            cursor: Option<&str>,
+        ) -> Result<LibrarySkillMembersOk, PortRefusal> {
+            self.answer(
+                "skill_members",
+                serde_json::json!({ "folder": folder, "cursor": cursor }),
+            )
+        }
+        fn skill_member(
+            &self,
+            folder: &str,
+            path: &str,
+        ) -> Result<LibrarySkillMemberOk, PortRefusal> {
+            self.answer(
+                "skill_member",
+                serde_json::json!({ "folder": folder, "path": path }),
+            )
         }
         fn reference_graph(
             &self,
@@ -2214,11 +2690,13 @@ pub(crate) mod fake {
             &self,
             path: &str,
             draft: &PresetDraftInput,
+            candidates: Option<&PresetCandidates>,
         ) -> Result<PresetCheckOk, PortRefusal> {
-            self.answer(
-                "preset_check",
-                serde_json::json!({ "path": path, "draft": draft_json(draft) }),
-            )
+            let mut args = serde_json::json!({ "path": path, "draft": draft_json(draft) });
+            if let Some(candidates) = candidates {
+                args["candidates"] = serde_json::json!(format!("{candidates:?}"));
+            }
+            self.answer("preset_check", args)
         }
         fn preset_add(
             &self,
@@ -2308,6 +2786,15 @@ pub(crate) mod fake {
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             self.answer("agent_presets", serde_json::json!({ "agent": agent }))
+        }
+        fn roster_summary(
+            &self,
+            agents: &[AgentId],
+        ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+            self.answer("roster_summary", serde_json::json!({ "agents": agents }))
+        }
+        fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+            self.answer("launch_blocks", serde_json::json!({ "agent": agent }))
         }
         fn attach_preset(
             &self,
@@ -2467,6 +2954,25 @@ pub(crate) mod fake {
                 }),
             )
         }
+        fn restore_default(
+            &self,
+            path: &str,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+            self.answer(
+                "restore_default",
+                serde_json::json!({ "path": path, "root_generation": root_generation }),
+            )
+        }
+        fn restore_deleted_defaults(
+            &self,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+            self.answer(
+                "restore_deleted_defaults",
+                serde_json::json!({ "root_generation": root_generation }),
+            )
+        }
         fn empty_trash(
             &self,
             bundles: &[ListedBundleArg],
@@ -2506,7 +3012,8 @@ mod tests {
     use super::*;
     use crate::commands::{AgentRosterRow, StartedAgent, COMMAND_SPECS};
     use crate::manager::{
-        Activated, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal, WorkspaceSet,
+        Activated, LaunchOrigin, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal,
+        WorkspaceSet,
     };
     use crate::profile::{AgentProfile, Refusal, SpawnMode, StoreStatus};
     use crate::queued_input::QueuedListing;
@@ -2532,6 +3039,19 @@ mod tests {
         fn store_status(&self) -> StoreStatus {
             unreachable!("not a library call")
         }
+        fn new_agent_preset(&self) -> NewAgentPreset {
+            unreachable!("not a library call")
+        }
+        fn default_preset_present(&self) -> bool {
+            unreachable!("not a library call")
+        }
+        fn set_new_agent_preset(
+            &self,
+            _: NewAgentPreset,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Option<bool>, StoreError> {
+            unreachable!("not a library call")
+        }
         fn agent_snapshot(&self, _: AgentId) -> Option<AgentProfile> {
             unreachable!("not a library call")
         }
@@ -2541,7 +3061,7 @@ mod tests {
         fn create_agent_if(
             &self,
             _: AgentProfile,
-            _: &dyn Fn() -> bool,
+            _: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Option<AgentProfile>, PtyError> {
             unreachable!("not a library call")
         }
@@ -2564,19 +3084,28 @@ mod tests {
             &self,
             _: &AgentProfile,
             _: NoticeDelivery,
+            _: LaunchOrigin,
+            _: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Activated, NotStarted> {
             unreachable!("not a library call")
         }
         fn rename_agent(&self, _: AgentId, _: Option<String>) -> Result<RenameOutcome, PtyError> {
             unreachable!("not a library call")
         }
-        fn reparent_agent(&self, _: AgentId, _: Option<AgentId>) -> Result<bool, PtyError> {
+        fn reparent_agent(
+            &self,
+            _: AgentId,
+            _: Option<AgentId>,
+        ) -> Result<crate::profile::Reparent, PtyError> {
             unreachable!("not a library call")
         }
         fn set_workspace(&self, _: AgentId, _: &str) -> Result<WorkspaceSet, WorkspaceRefusal> {
             unreachable!("not a library call")
         }
         fn duplicate_agent(&self, _: AgentId) -> Result<AgentProfile, PtyError> {
+            unreachable!("not a library call")
+        }
+        fn notices_shown(&self, _: AgentId, _: &str) -> bool {
             unreachable!("not a library call")
         }
         fn list_queued_inputs(&self, _: AgentId) -> Option<QueuedListing> {
@@ -2590,10 +3119,20 @@ mod tests {
         }
     }
 
+    /// No roster client listens in these tables.
+    struct NoNotify;
+
+    impl RosterChanged for NoNotify {
+        fn roster_changed(&self) {}
+    }
+
     fn table(roster: Vec<(AgentId, &'static str)>, library: Arc<FakeLibrary>) -> CommandTable {
         let mut table = CommandTable::new(COMMAND_SPECS);
         let host: Arc<dyn AgentCommandHost> = Arc::new(Roster(roster));
-        insert(&mut table, &host, library);
+        let notify: Arc<dyn RosterChanged> = Arc::new(NoNotify);
+        let harnesses: Arc<dyn HarnessLookup> =
+            Arc::new(crate::backend::stand_in::StandInHarnesses);
+        insert(&mut table, &host, library, &notify, &harnesses);
         table
     }
 
@@ -2618,12 +3157,12 @@ mod tests {
             "daemon_id": "d1",
             "mounts": [
                 {
-                    "name": "library", "path": "C:/lib", "default": true, "builtin": false,
-                    "state": "missing", "state_why": "the stat timed out",
+                    "name": "library", "path": "C:/lib", "default": true, "builtin": false, "writable": true,
+                    "state": "missing", "state_why": "the stat timed out", "deleted_defaults": null,
                 },
                 {
-                    "name": "engram", "path": "C:/dist/builtin", "default": false, "builtin": true,
-                    "state": "ok", "state_why": null,
+                    "name": "built-in", "path": "C:/dist/defaults", "default": false, "builtin": true, "writable": false,
+                    "state": "ok", "state_why": null, "deleted_defaults": 2,
                 },
             ],
             "config": "unsaved", "config_why": "the write failed",
@@ -2648,10 +3187,31 @@ mod tests {
         })
     }
 
+    fn skill_members_page() -> Value {
+        json!({
+            "folder": "team/skills/review",
+            "rows": [{ "name": "a.py", "path": "team/skills/review/a.py", "size": 3, "item": false }],
+            "cursor": "a.py", "partial": true, "unlisted": [],
+        })
+    }
+
+    fn skill_member_preview() -> Value {
+        json!({
+            "path": "team/skills/review/a.py",
+            "text": {
+                "size": 3, "text": "abc", "truncated": false, "checked_to_cap": false, "problem": null, "problem_past_cut": false,
+            },
+            "open": {
+                "mount": "team", "mount_root": "C:/team", "rel": "skills/review/a.py",
+                "target": "C:/team/skills/review/a.py",
+            },
+        })
+    }
+
     fn list_row(path: &str) -> Value {
         json!({
             "path": path, "kind": "Preset", "name": "p.yaml", "state": null, "references": 2,
-            "description": "d",
+            "description": "d", "default_state": "edited",
         })
     }
 
@@ -2747,7 +3307,35 @@ mod tests {
                 json!({ "path": "rules/a.md" }),
                 read_view("rules/a.md"),
                 "read",
-                json!({ "path": "rules/a.md" }),
+                json!({ "path": "rules/a.md", "text": false }),
+            ),
+            (
+                "library.read",
+                json!({ "path": "rules/a.md", "text": true }),
+                read_view("rules/a.md"),
+                "read",
+                json!({ "path": "rules/a.md", "text": true }),
+            ),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review" }),
+                skill_members_page(),
+                "skill_members",
+                json!({ "folder": "team/skills/review", "cursor": null }),
+            ),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review", "cursor": "scripts/a.py" }),
+                skill_members_page(),
+                "skill_members",
+                json!({ "folder": "team/skills/review", "cursor": "scripts/a.py" }),
+            ),
+            (
+                "library.skillMember",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.py" }),
+                skill_member_preview(),
+                "skill_member",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.py" }),
             ),
             (
                 "library.refresh",
@@ -2790,6 +3378,15 @@ mod tests {
                 json!("team/p.yaml"),
                 "new_file",
                 json!({ "folder": "team", "name": "p", "kind": "Preset", "root_generation": null }),
+            ),
+            (
+                "library.newFile",
+                json!({ "folder": "team/notify", "name": "hooks.json", "kind": "Hook" }),
+                json!("team/notify/hooks.json"),
+                "new_file",
+                json!({
+                    "folder": "team/notify", "name": "hooks.json", "kind": "Hook", "root_generation": null,
+                }),
             ),
             (
                 "library.relink",
@@ -2850,6 +3447,7 @@ mod tests {
                 "path": "r.yaml", "code": "library-write-failed",
                 "args": { "path": "r.yaml", "why": "x" }, "message": "m",
             },
+            "new_agent_preset": { "preset": "b/a.md", "set": true },
         });
         let library = FakeLibrary::answering(Ok(relinked.clone()));
         let out = call(
@@ -3091,6 +3689,7 @@ mod tests {
             "presets_indirect": ["r.yaml"],
             "agents_direct": [bob, gone],
             "agents_indirect": [ann],
+            "new_agent_preset": true,
             "excerpt": "e",
             "settings_fields": ["f"],
         });
@@ -3110,9 +3709,60 @@ mod tests {
                 "presets_indirect": ["r.yaml"],
                 "agents_direct": [{ "id": bob.to_string(), "name": "bob" }],
                 "agents_indirect": [{ "id": ann.to_string(), "name": "ann" }],
+                "new_agent_preset": true,
                 "excerpt": "e",
                 "settings_fields": ["f"],
+                "text": null,
+                "open": null,
             })
+        );
+    }
+
+    /// `library.read --text true` carries the port's `text` and `open` as built (ADR-0492).
+    #[test]
+    fn read_with_text_carries_the_text_and_open_answer_unchanged() {
+        let text = json!({
+            "size": 70000, "text": "kind: preset\n", "truncated": true, "checked_to_cap": false,
+            "problem": { "code": "yaml-syntax", "args": { "why": "w" }, "line": null }, "problem_past_cut": true,
+        });
+        let open = json!({
+            "mount": "library", "mount_root": "C:/lib", "rel": "p.yaml", "target": "D:/real/lib/p.yaml",
+        });
+        let mut view = read_view("p.yaml");
+        view["text"] = text.clone();
+        view["open"] = open.clone();
+        let library = FakeLibrary::answering(Ok(view));
+        let out = call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "library.read",
+            json!({ "path": "p.yaml", "text": true }),
+        )
+        .expect("read");
+        assert_eq!(out["text"], text);
+        assert_eq!(out["open"], open);
+        assert_eq!(
+            library.calls(),
+            vec![("read", json!({ "path": "p.yaml", "text": true }))]
+        );
+    }
+
+    /// A cursor goes to the port as the caller gave it, one name of only a no-break space too — the body's cursor parser
+    /// judges it, so every cursor the listing answers replays (ADR-0492).
+    #[test]
+    fn a_skill_members_cursor_of_white_space_only_reaches_the_port() {
+        let library = FakeLibrary::answering(Ok(skill_members_page()));
+        call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "library.skillMembers",
+            json!({ "folder": "team/skills/review", "cursor": "\u{a0}" }),
+        )
+        .expect("listed");
+        assert_eq!(
+            library.calls(),
+            vec![(
+                "skill_members",
+                json!({ "folder": "team/skills/review", "cursor": "\u{a0}" })
+            )]
         );
     }
 
@@ -3126,7 +3776,7 @@ mod tests {
                 { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "builtin": null,
                   "rev": "r1", "problem": { "code": "yaml-syntax", "args": { "why": null }, "line": null },
                   "used": true },
-                { "id": "engram/priming", "kind": "Instruction", "name": "priming", "mount": "engram",
+                { "id": "built-in/instructions/priming.md", "kind": "Instruction", "name": "priming", "mount": "built-in",
                   "builtin": true, "rev": null, "problem": null, "used": true },
                 { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
                   "builtin": null, "rev": null, "problem": null, "used": true },
@@ -3134,7 +3784,7 @@ mod tests {
             "edges": [
                 { "from": agent_node_id(agent), "to": "library/p.yaml", "via": "attach", "harness": null,
                   "problem": null },
-                { "from": "library/p.yaml", "to": "engram/priming", "via": "item", "harness": "codex",
+                { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "harness": "codex",
                   "problem": null },
                 { "from": "library/p.yaml", "to": "library/gone.md", "via": "item", "harness": null,
                   "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
@@ -3198,14 +3848,14 @@ mod tests {
                     { "id": agent_node_id(bob), "kind": "Agent", "name": "bob" },
                     { "id": "library/p.yaml", "kind": "Preset", "name": "p.yaml", "mount": "library", "rev": "r1",
                       "problem": { "code": "yaml-syntax", "args": { "why": null } }, "used": true },
-                    { "id": "engram/priming", "kind": "Instruction", "name": "priming", "mount": "engram",
+                    { "id": "built-in/instructions/priming.md", "kind": "Instruction", "name": "priming", "mount": "built-in",
                       "builtin": true, "used": true },
                     { "id": "library/gone.md", "kind": "Missing", "name": "gone.md", "mount": "library",
                       "used": true },
                 ],
                 "edges": [
                     { "from": agent_node_id(bob), "to": "library/p.yaml", "via": "attach" },
-                    { "from": "library/p.yaml", "to": "engram/priming", "via": "item", "harness": "codex" },
+                    { "from": "library/p.yaml", "to": "built-in/instructions/priming.md", "via": "item", "harness": "codex" },
                     { "from": "library/p.yaml", "to": "library/gone.md", "via": "item",
                       "problem": { "code": "not-found", "args": { "path": "library/gone.md" }, "line": 5 } },
                 ],
@@ -3465,7 +4115,7 @@ mod tests {
 
     /// Every field distinct, so a field carried into another's place fails the comparison.
     fn preset_view() -> Value {
-        let entry = |path: &str, line: u32| json!({ "path": path, "harness": null, "line": line, "state": null });
+        let entry = |path: &str, line: u32| json!({ "path": path, "harness": null, "line": line, "state": null, "fields": null });
         json!({
             "path": "team/p.yaml",
             "rev": "r1",
@@ -3474,10 +4124,11 @@ mod tests {
             "instructions": [{
                 "path": "a.md", "harness": "claude", "line": 5,
                 "state": { "code": "not-found", "args": { "path": "a.md" }, "line": 5 },
+                "fields": null,
             }],
             "skills": [entry("s1", 7)],
             "hooks": [entry("team/hooks/h", 8)],
-            "settings": [entry("s.yaml", 9)],
+            "settings": [{ "path": "s.yaml", "backend": null, "line": 9, "state": null, "fields": ["claude"] }],
             "folders": [{ "path": "C:\\f", "line": 11, "status": "unreadable", "status_why": "timed out" }],
             "conflicts": [{
                 "kind": "conflict", "item": null, "via": null,
@@ -3490,7 +4141,7 @@ mod tests {
             }],
             "notices": [{
                 "code": "builtin-unavailable",
-                "args": { "path": "engram/default", "why": "w" },
+                "args": { "path": "built-in/presets/default.yaml", "why": "w" },
                 "line": null,
                 "text": "t",
             }],
@@ -3516,18 +4167,17 @@ mod tests {
             "folders": null,
         });
         let hook = json!({ "path": "team/hooks/h", "harness": "claude" });
-        let check =
-            json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [] });
+        let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
         let preview = json!({
             "path": null, "refused": null, "loads": [], "truncated": false, "skipped": [], "unlisted": null,
         });
         let cases: Vec<(&str, Value, Value, &str, Value)> = vec![
             (
                 "preset.get",
-                json!({ "path": "engram/default" }),
+                json!({ "path": "built-in/presets/default.yaml" }),
                 preset_view(),
                 "preset_get",
-                json!({ "path": "engram/default" }),
+                json!({ "path": "built-in/presets/default.yaml" }),
             ),
             (
                 "preset.check",
@@ -3545,12 +4195,32 @@ mod tests {
                     "path": "p.yaml", "presets": [], "instructions": [], "skills": [], "hooks": [hook.clone()],
                     "settings": [], "folders": ["C:/f"],
                 }),
-                check,
+                check.clone(),
                 "preset_check",
                 json!({ "path": "p.yaml", "draft": {
                     "presets": [], "instructions": [], "skills": [], "hooks": [hook], "settings": [],
                     "folders": ["C:/f"],
                 } }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "section": "skills" } }),
+                check.clone(),
+                "preset_check",
+                json!({ "path": "p.yaml", "draft": {
+                    "presets": null, "instructions": null, "skills": null, "hooks": null, "settings": null,
+                    "folders": null,
+                }, "candidates": "Section(Skills)" }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "paths": ["a/P.yaml", "b/s"] } }),
+                check,
+                "preset_check",
+                json!({ "path": "p.yaml", "draft": {
+                    "presets": null, "instructions": null, "skills": null, "hooks": null, "settings": null,
+                    "folders": null,
+                }, "candidates": "Paths([\"a/P.yaml\", \"b/s\"])" }),
             ),
             (
                 "preset.add",
@@ -3638,6 +4308,20 @@ mod tests {
                 }),
             ),
             (
+                "preset.save",
+                json!({ "path": "p.yaml", "skills": [{ "path": "s1" }] }),
+                preset_view(),
+                "preset_save",
+                json!({
+                    "path": "p.yaml",
+                    "draft": {
+                        "presets": null, "instructions": null, "skills": [{ "path": "s1", "backend": null }],
+                        "hooks": null, "settings": null, "folders": null,
+                    },
+                    "base_rev": null, "root_generation": null,
+                }),
+            ),
+            (
                 "preset.previewFolder",
                 json!({ "folder": "C:/f" }),
                 preview.clone(),
@@ -3719,8 +4403,7 @@ mod tests {
             "hooks": [{ "path": "\"h\"", "harness": null }], "settings": [],
             "folders": ["C:\\docs", "'D:\\x y'"],
         });
-        let check =
-            json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [] });
+        let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
         let preview = json!({
             "path": null, "refused": null, "loads": [], "truncated": false, "skipped": [], "unlisted": null,
         });
@@ -3849,6 +4532,10 @@ mod tests {
                 "kind": "broken", "item": "x", "via": ["p.yaml"], "items": null,
                 "code": "wrong-kind", "args": { "path": "x", "list": "skills" }, "line": null,
             }],
+            "candidates": [
+                { "path": "a/P.yaml", "kind": "Preset", "code": "preset-cycle", "args": { "path": "p.yaml" } },
+                { "path": "gone", "kind": null, "code": null, "args": null },
+            ],
         });
         let library = FakeLibrary::answering(Ok(check.clone()));
         let out = call(
@@ -3908,6 +4595,19 @@ mod tests {
                 "preset.remove",
                 json!({ "path": "p.yaml", "items": [], "folders": [] }),
             ),
+            // ADR-0524 d5: `candidates` takes one of `section` (presets · skills) and `paths`.
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "section": "skills", "paths": [] } }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": {} }),
+            ),
+            (
+                "preset.check",
+                json!({ "path": "p.yaml", "candidates": { "section": "instructions" } }),
+            ),
             ("preset.remove", json!({ "path": "p.yaml" })),
         ];
         for (name, args) in cases {
@@ -3921,6 +4621,31 @@ mod tests {
                 "{name} {args}: the port was called"
             );
         }
+    }
+
+    /// ADR-0524 d5: `candidates.paths` holds at most a selection's 512 paths — 512 reach the port, 513 are refused before it. The
+    /// counts are the wire contract, written out rather than taken from the constant.
+    #[test]
+    fn preset_check_candidate_paths_stop_at_the_selection_cap() {
+        let paths = |n: usize| (0..n).map(|i| format!("m/s{i}")).collect::<Vec<_>>();
+        let check = json!({ "save_refuses": false, "folders": [], "conflicts": [], "problems": [], "candidates": [] });
+        let library = FakeLibrary::answering(Ok(check));
+        call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "preset.check",
+            json!({ "path": "p.yaml", "candidates": { "paths": paths(512) } }),
+        )
+        .expect("at the cap");
+        assert_eq!(library.calls().len(), 1);
+        let library = Arc::new(FakeLibrary::default());
+        let err = call(
+            &table(Vec::new(), Arc::clone(&library)),
+            "preset.check",
+            json!({ "path": "p.yaml", "candidates": { "paths": paths(513) } }),
+        )
+        .expect_err("over the cap");
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert!(library.calls().is_empty(), "the port was called");
     }
 
     /// A blank value is refused before the port is called.
@@ -4074,6 +4799,7 @@ mod tests {
         ];
         let blocked = crate::launch::LaunchBlocked {
             reasons: reasons.clone(),
+            launch_only: Vec::new(),
         };
         let launch_rows = blocked.to_args()["reasons"].clone();
         let launch_rows = launch_rows.as_array().expect("rows");
@@ -4206,11 +4932,11 @@ mod tests {
             ),
             (
                 "agent.detachPreset",
-                json!({ "target": "bob", "presets": ["engram/default"] }),
+                json!({ "target": "bob", "presets": ["built-in/presets/default.yaml"] }),
                 port_view(bob),
                 "detach_preset",
                 json!({
-                    "agent": bob, "presets": ["engram/default"], "yes": false, "root_generation": null,
+                    "agent": bob, "presets": ["built-in/presets/default.yaml"], "yes": false, "root_generation": null,
                 }),
             ),
             (
@@ -4276,6 +5002,87 @@ mod tests {
             out,
             json!({ "applied": ["R.yaml"], "skipped": skipped, "view": named_view(bob, "bob") })
         );
+    }
+
+    /// TRD 11a (7): `agent.rosterSummary` hands the port the ids of one roster read and names each row from it; a row
+    /// for an id the roster read does not hold is dropped.
+    #[test]
+    fn the_roster_summary_asks_the_port_by_id_and_names_its_rows() {
+        let (bob, ann, gone) = (AgentId::new_v4(), AgentId::new_v4(), AgentId::new_v4());
+        let row = |id: AgentId, severity: &str| {
+            json!({
+                "agent_id": id, "backend": "claude", "mode": "StreamJson", "takes_presets": true,
+                "severity": severity, "reasons": [], "skipped": [], "omissions": [],
+            })
+        };
+        let library = FakeLibrary::answering(Ok(json!([
+            row(bob, "none"),
+            row(ann, "warning"),
+            row(gone, "none")
+        ])));
+        let out = call(
+            &table(vec![(bob, "bob"), (ann, "ann")], Arc::clone(&library)),
+            "agent.rosterSummary",
+            json!({}),
+        )
+        .expect("reads");
+
+        assert_eq!(
+            library.calls(),
+            vec![("roster_summary", json!({ "agents": [bob, ann] }))]
+        );
+        let names: Vec<(&str, &str)> = out["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    row["severity"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(names, [("bob", "none"), ("ann", "warning")]);
+    }
+
+    /// TRD 11a (7): `agent.launchBlocks` resolves `target` and answers the port's rows under the agent's name.
+    #[test]
+    fn launch_blocks_resolve_the_target_and_answer_the_ports_rows() {
+        let bob = AgentId::new_v4();
+        let reason = json!({
+            "kind": "broken", "item": "working-folder:/w", "via": [], "items": null,
+            "code": "codex-working-folder-unsafe", "args": { "cwd": "/w" }, "line": null,
+        });
+        let library = FakeLibrary::answering(Ok(json!([reason])));
+        let out = call(
+            &table(vec![(bob, "bob")], Arc::clone(&library)),
+            "agent.launchBlocks",
+            json!({ "target": "bob" }),
+        )
+        .expect("reads");
+
+        assert_eq!(
+            library.calls(),
+            vec![("launch_blocks", json!({ "agent": bob }))]
+        );
+        assert_eq!(
+            out,
+            json!({ "agent_id": bob.to_string(), "name": "bob", "reasons": [reason] })
+        );
+    }
+
+    /// `preset.backendTags` answers the harness ids the doors accept, in registry order (ADR-0441).
+    #[test]
+    fn backend_tags_answer_the_registry_words() {
+        let out = call(
+            &table(Vec::new(), FakeLibrary::answering(Ok(json!({})))),
+            "preset.backendTags",
+            json!({}),
+        )
+        .expect("reads");
+        let words = door_ids(&crate::backend::stand_in::StandInHarnesses);
+        assert_eq!(out, json!({ "tags": words }));
+        assert!(!words.is_empty());
     }
 
     /// A `target` that points at no agent, or at several, is the resolver's refusal (NOT_FOUND · CONFLICT, the
@@ -4356,7 +5163,7 @@ mod tests {
         let cases = [
             (
                 "agent.detachPreset",
-                json!({ "target": "bob", "presets": ["engram/default"] }),
+                json!({ "target": "bob", "presets": ["built-in/presets/default.yaml"] }),
                 refused(
                     PortClass::Conflict,
                     "default-preset-detach",
@@ -4447,6 +5254,7 @@ mod tests {
             "trees": [{ "mount": "library", "git": true, "top": "C:/lib" }],
             "agents": agents,
             "stopped": null,
+            "new_agent_preset": { "preset": "library/rules/a.md", "set": true },
         })
     }
 
@@ -4464,6 +5272,7 @@ mod tests {
             "stopped": {
                 "path": null, "code": "profile-store-refused", "args": { "why": "w" }, "message": "m",
             },
+            "new_agent_preset": { "preset": "built-in/presets/default.yaml", "set": false },
         })
     }
 
@@ -4522,11 +5331,11 @@ mod tests {
             ),
             (
                 "library.copy",
-                json!({ "paths": ["engram/default"], "to_folder": "library" }),
+                json!({ "paths": ["built-in/presets/default.yaml"], "to_folder": "library" }),
                 json!({ "items": [] }),
                 "copy_items",
                 json!({
-                    "paths": ["engram/default"], "to_folder": "library", "on_conflict": null,
+                    "paths": ["built-in/presets/default.yaml"], "to_folder": "library", "on_conflict": null,
                     "root_generation": null,
                 }),
             ),
@@ -4586,6 +5395,20 @@ mod tests {
                 json!({ "items": [] }),
                 "restore",
                 json!({ "rows": [row.clone()], "keep_both": true, "root_generation": 2 }),
+            ),
+            (
+                "library.restoreDefault",
+                json!({ "path": "built-in/presets/default.yaml", "root_generation": 3 }),
+                json!({ "path": "built-in/presets/default.yaml", "trashed": row.clone(), "restored": true }),
+                "restore_default",
+                json!({ "path": "built-in/presets/default.yaml", "root_generation": 3 }),
+            ),
+            (
+                "library.restoreDeletedDefaults",
+                json!({}),
+                json!({ "restored": ["built-in/presets/default.yaml"], "skipped": [] }),
+                "restore_deleted_defaults",
+                json!({ "root_generation": null }),
             ),
             (
                 "library.emptyTrash",

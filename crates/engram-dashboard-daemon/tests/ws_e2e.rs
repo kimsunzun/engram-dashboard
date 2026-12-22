@@ -92,27 +92,32 @@ impl Client {
     }
 
     async fn next(&mut self) -> Option<Incoming> {
+        self.try_next().await.expect("recv timeout")
+    }
+
+    /// As [`Self::next`], but a receive that outlasts `NET_TIMEOUT` comes back as `Err` so the caller can report what it collected.
+    async fn try_next(&mut self) -> Result<Option<Incoming>, tokio::time::error::Elapsed> {
         loop {
-            let item = tokio::time::timeout(NET_TIMEOUT, self.ws.next())
-                .await
-                .expect("recv timeout")?;
+            let Some(item) = tokio::time::timeout(NET_TIMEOUT, self.ws.next()).await? else {
+                return Ok(None);
+            };
             match item {
                 Ok(Message::Text(t)) => {
                     let ev: AgentEvent =
                         serde_json::from_str(&t).expect("control JSON parse failed");
-                    return Some(Incoming::Event(ev));
+                    return Ok(Some(Incoming::Event(ev)));
                 }
                 Ok(Message::Binary(b)) => {
                     let f = decode_frame(&b).expect("binary frame decode failed");
-                    return Some(Incoming::Frame(
+                    return Ok(Some(Incoming::Frame(
                         f.agent_id,
                         f.epoch,
                         f.seq,
                         f.payload.to_vec(),
-                    ));
+                    )));
                 }
                 Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
-                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(Message::Close(_)) | Err(_) => return Ok(None),
                 Ok(Message::Frame(_)) => continue,
             }
         }
@@ -355,16 +360,22 @@ impl Client {
         panic!("timeout/close before AgentList arrived");
     }
 
-    /// Important: spawn_agent queues the agent_list_updated broadcast before the reply (Ack), so the conn_tx order is [list, Ack]; calling await_ack first would let the list slip by, so both are collected in one loop.
+    /// Important: spawn_agent queues the agent_list_updated broadcast before the reply (`Spawned` — ADR-0491), so the conn_tx order is [list, Spawned]; waiting for the reply first would let the list slip by, so both are collected in one loop.
     async fn await_spawn(&mut self, wanted: Uuid, req: RequestId) {
-        let mut saw_ack = false;
+        let mut saw_spawned = false;
         let mut saw_list = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while (!saw_ack || !saw_list) && std::time::Instant::now() < deadline {
+        while (!saw_spawned || !saw_list) && std::time::Instant::now() < deadline {
             match self.next().await {
-                Some(Incoming::Event(AgentEvent::Ack { request_id })) => {
-                    assert_eq!(request_id, req, "request_id echo of the Spawn Ack");
-                    saw_ack = true;
+                Some(Incoming::Event(AgentEvent::Spawned {
+                    request_id, agent, ..
+                })) => {
+                    assert_eq!(request_id, req, "request_id echo of the Spawn reply");
+                    assert_eq!(agent.id, wanted, "the reply names the spawned agent");
+                    saw_spawned = true;
+                }
+                Some(Incoming::Event(AgentEvent::Ack { request_id })) if request_id == req => {
+                    panic!("Spawn answers Spawned, not Ack (ADR-0491)")
                 }
                 Some(Incoming::Event(AgentEvent::AgentListUpdated { agents })) => {
                     if agents.iter().any(|a| a.id == wanted) {
@@ -381,8 +392,8 @@ impl Client {
             }
         }
         assert!(
-            saw_ack && saw_list,
-            "after Spawn both Ack({saw_ack}) and AgentListUpdated({saw_list}) must arrive"
+            saw_spawned && saw_list,
+            "after Spawn both Spawned({saw_spawned}) and AgentListUpdated({saw_list}) must arrive"
         );
     }
 
@@ -536,7 +547,7 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
 /// A chat agent over ACP whose adapter holds its activation at a gate: the daemon's copy of the fake ACP agent, scripted to
 /// take `initialize`, drop `started` in its folder, and stay silent until `release` appears there. Released, it answers
 /// `initialize` and `session/new` — the handshake the link waits on before it reports ready — and the spawn is answered
-/// with an `Ack`. ★`started` is written only after `initialize` was read★, so the release always lands on a pending
+/// with `Spawned` (ADR-0491). ★`started` is written only after `initialize` was read★, so the release always lands on a pending
 /// `initialize` rather than racing its write. The harness is this test's own ([`HeldChat`]), slotted into the test server.
 struct HeldChatAgent {
     dir: std::path::PathBuf,
@@ -997,25 +1008,47 @@ async fn case07_truncated_replay() {
     let id = spawn_shell_agent(&server);
     let epoch = server.manager.agent_epoch(id).unwrap();
 
-    // (~60–80B per line × 40000 ≈ 2.3–3MB → the 2MB ring's oldest gets pushed above 0.) The loop in the agent shell's own syntax.
+    // The ring evicts past 4096 entries or 2MB; PTY reads coalesce into up to 4KB under load, so then only the byte limit
+    //   evicts (~58B per line before terminal escapes × 80000 ≈ 4.6MB). The loop in the agent shell's own syntax, then an end
+    //   marker spelled so the echoed command line does not contain it.
     #[cfg(windows)]
-    let flood: &[u8] = b"for /L %i in (1,1,40000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\n";
+    let flood: &[u8] = b"for /L %i in (1,1,80000) do @echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX %i\r\necho TRUNC^_DONE\r\n";
     #[cfg(not(windows))]
     let flood: &[u8] =
-        b"i=1; while [ $i -le 40000 ]; do echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done\n";
+        b"i=1; while [ $i -le 80000 ]; do echo TRUNCATE_LINE_PADDING_XXXXXXXXXXXXXXXXXXXXXXXXXXXX $i; i=$((i+1)); done; echo TRUNC_\"\"DONE\n";
     server
         .manager
         .write_stdin(id, flood, InputOrigin::User)
         .unwrap();
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // T-188: waits on output progress, not a fixed deadline — a loaded machine needs most of the flood before the byte limit evicts.
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(300);
+    let mut newest = None;
+    // The stall clock runs from the first output seen; until then only the hang guard covers a slow shell startup.
+    let mut last_progress = std::time::Instant::now();
     loop {
         let snap = server.manager.get_snapshot(id).unwrap();
-        if snap.first().map(|c| c.seq).unwrap_or(0) > 0 && snap.len() >= 10 {
+        let oldest = snap.first().map(|c| c.seq).unwrap_or(0);
+        if oldest > 0 && snap.len() >= 10 {
             break;
         }
-        if std::time::Instant::now() >= deadline {
-            panic!("timeout waiting for ring eviction (oldest>0)");
+        let joined: Vec<u8> = snap.iter().flat_map(|c| c.data.iter().copied()).collect();
+        if joined.windows(10).any(|w| w == b"TRUNC_DONE") {
+            panic!(
+                "the flood finished (TRUNC_DONE) without ring eviction: oldest seq {oldest}, {} entries, {} bytes",
+                snap.len(),
+                joined.len()
+            );
+        }
+        let seen = snap.last().map(|c| c.seq);
+        if seen != newest {
+            newest = seen;
+            last_progress = std::time::Instant::now();
+        } else if newest.is_some() && last_progress.elapsed() >= Duration::from_secs(10) {
+            panic!("output stalled before ring eviction: newest seq {newest:?} unchanged for 10 s (oldest seq {oldest})");
+        }
+        if std::time::Instant::now() >= hang_guard {
+            panic!("hang guard: no ring eviction within 300 s (newest seq {newest:?})");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1168,14 +1201,17 @@ async fn case09_slow_consumer_closed_others_unaffected() {
             .manager
             .write_stdin(id, &flood_block(block, BLOCK_LINES), InputOrigin::User)
             .unwrap();
-        // A closed good consumer ends the drain task, which drops the sender — that is the failure this case guards.
-        let seen =
-            tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
-                .await;
-        assert!(
-            matches!(seen, Ok(Ok(_))),
-            "the normal consumer must not be closed — it stopped confirming at block {block}"
-        );
+        // A closed good consumer ends the drain task, which drops the sender — one failure this case guards. The 30 s limit
+        //   catches the other: a fan-out that waits on the slow consumer's full queue stalls the good consumer (T-83).
+        match tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => panic!(
+                "the normal consumer must not be closed — its stream ended before block {block} was confirmed"
+            ),
+            Err(_) => panic!("the normal consumer did not confirm block {block} within 30 s"),
+        }
     }
     let mut good = drain_task
         .await
@@ -1379,9 +1415,9 @@ async fn case12_multi_subscribe_demux() {
 // Spawn/WriteStdin/Kill/Interrupt/Resize/Unsubscribe/ListAgents/StopDaemon/second Auth/binary rejection/parse failure — with the request_id echo (Ack/Error mapping) asserted too.
 // ══════════════════════════════════════════════════════════════════════════════════
 
-// ── case 13: WS Spawn → Ack(req echo) + AgentListUpdated(new agent_id) ─────────────
+// ── case 13: WS Spawn → Spawned(req echo) + AgentListUpdated(new agent_id) ─────────────
 #[tokio::test]
-async fn case13_ws_spawn_ack_and_list() {
+async fn case13_ws_spawn_answers_spawned_and_list() {
     let server = start_test_server().await.unwrap();
     let profile_id = register_shell_profile(&server);
 
@@ -2454,7 +2490,7 @@ async fn case44_ws_get_snapshot_unknown_error() {
 // What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane.
 // ★The activation is held, not merely slow★ — a chat activation over ACP waits for its link, and the fake ACP agent ([`HeldChatAgent`]) holds that link silent until the
 //   test releases it after the list answer, so the order does not depend on how fast the OS creates a process (on Linux a shell starts in milliseconds and its
-//   answer overtook the list). Released, the fake answers the handshake and the spawn is `Ack`ed.
+//   answer overtook the list). Released, the fake answers the handshake and the spawn is answered `Spawned` (ADR-0491).
 //   A lane regression keeps the list behind the activation until the link's handshake budget runs out: the spawn's `Error` then comes first, and the
 //   order assertion names the regression.
 // An e2e because the flip occurs only when socket → read row → inbound queue → handling row → dispatch all connect; the two unit tests (the pair in `agent_conn`) measure only each piece.
@@ -2499,7 +2535,9 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                 held.wait_started(deadline).await;
                 held.release();
             }
-            Some(Incoming::Event(AgentEvent::Ack { request_id })) if request_id == spawn_req => {
+            Some(Incoming::Event(AgentEvent::Spawned { request_id, .. }))
+                if request_id == spawn_req =>
+            {
                 order.push("spawn")
             }
             Some(Incoming::Event(AgentEvent::Error {
@@ -2511,7 +2549,7 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                 //   handshake, so any failure is not what this case measures.
                 assert!(
                     order.is_empty(),
-                    "Spawn failed after the release — the fake answers the handshake, so the activation must Ack: {message}"
+                    "Spawn failed after the release — the fake answers the handshake, so the activation must answer Spawned: {message}"
                 );
                 order.push("spawn")
             }
@@ -2555,26 +2593,40 @@ async fn wait_replay_complete(c: &mut Client, id: Uuid) {
     }
 }
 
-/// Collects the frame seqs of an id, stopping when the marker appears in the payload (including that frame's seq).
+/// Collects the frame seqs of an id, stopping when the marker appears in its output so far (including that frame's seq).
+// T-188: a deadlock (nothing arrives) is caught by the per-receive NET_TIMEOUT; the 300 s guard only stops a stream that never sends the marker.
 async fn collect_frame_seqs_until_marker(c: &mut Client, id: Uuid, marker: &str) -> Vec<u64> {
+    let hang_guard = std::time::Instant::now() + Duration::from_secs(300);
     let mut seqs = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        match c.next().await {
-            Some(Incoming::Frame(aid, _, seq, payload)) if aid == id => {
+    let mut tail = Vec::new();
+    loop {
+        if std::time::Instant::now() >= hang_guard {
+            panic!(
+                "hang guard: marker '{marker}' not seen within 300 s while messages kept arriving (collected {} frames)",
+                seqs.len()
+            );
+        }
+        match c.try_next().await {
+            Ok(Some(Incoming::Frame(aid, _, seq, payload))) if aid == id => {
                 seqs.push(seq);
-                if String::from_utf8_lossy(&payload).contains(marker) {
+                // Matched across frames — a marker split across two frames still counts; only a marker-length tail is kept.
+                tail.extend_from_slice(&payload);
+                if tail.windows(marker.len()).any(|w| w == marker.as_bytes()) {
                     return seqs;
                 }
+                tail.drain(..tail.len().saturating_sub(marker.len() - 1));
             }
-            Some(_) => continue,
-            None => break,
+            Ok(Some(_)) => continue,
+            Ok(None) => panic!(
+                "connection closed before marker '{marker}' arrived (collected {} frames)",
+                seqs.len()
+            ),
+            Err(_) => panic!(
+                "nothing received for {NET_TIMEOUT:?} before marker '{marker}' arrived (collected {} frames)",
+                seqs.len()
+            ),
         }
     }
-    panic!(
-        "timeout/close before marker '{marker}' arrived (collected {})",
-        seqs.len()
-    );
 }
 
 async fn collect_frames_until_marker(c: &mut Client, id: Uuid, marker: &str) -> Vec<Vec<u8>> {
@@ -2625,6 +2677,12 @@ mod real_process {
     use engram_dashboard_base::testing::wait_until;
     use engram_dashboard_daemon::data_dir::DataLayout;
     use engram_dashboard_protocol::DaemonInfo;
+
+    /// This account's token file in `data_dir` (ADR-0395) — `None` if it cannot be read.
+    fn read_token_file(data_dir: &Path) -> Option<String> {
+        let account = engram_dashboard_platform::account::current_account_id().ok()?;
+        std::fs::read_to_string(DataLayout::new(data_dir).token_file(&account)).ok()
+    }
 
     const DAEMON_EXE: &str = env!("CARGO_BIN_EXE_engram-dashboard-daemon");
 
@@ -2826,6 +2884,7 @@ mod real_process {
             }
         };
 
+        let token_a = read_token_file(&data_dir);
         let mut daemon_b = spawn_daemon_in(&data_dir);
         let exited_fast = wait_until(std::time::Duration::from_secs(3), || {
             matches!(daemon_b.try_wait(), Ok(Some(_)))
@@ -2834,6 +2893,7 @@ mod real_process {
         let b_status = daemon_b.try_wait().ok().flatten();
 
         let info_after = poll_daemon_json(&data_dir, std::time::Duration::from_secs(2));
+        let token_after = read_token_file(&data_dir);
 
         kill_daemon(&mut daemon_a);
         if b_status.is_none() {
@@ -2860,9 +2920,10 @@ mod real_process {
             info_after.pid, info_a.pid,
             "the second daemon must not overwrite daemon.json (pid unchanged)"
         );
+        assert!(token_a.is_some(), "A must write its token file");
         assert_eq!(
-            info_after.token, info_a.token,
-            "the daemon.json token too is unchanged (B must not issue a new token)"
+            token_after, token_a,
+            "the token file too is unchanged (B must not issue a new token)"
         );
     }
 
@@ -2889,25 +2950,38 @@ mod real_process {
             pid: dead_pid,
             host: "127.0.0.1".into(),
             port: 59999,
-            token: Secret::new("d".repeat(64)),
             protocol_version: PROTOCOL_VERSION,
             // After ADR-0134 the stale judgment is for diagnostic logs, so this value does not decide whether to start — the right to overwrite comes from the folder lock. The value stays to keep the realistic "dead pid + mismatched creation time" combination.
             start_time: 0xDEAD_BEEF,
+            owner_account: String::new(),
         };
         let stale_json = serde_json::to_vec_pretty(&stale).expect("stale serialization");
         let record_path = DataLayout::new(&data_dir).daemon_file();
         std::fs::create_dir_all(record_path.parent().expect("run folder"))
             .expect("run folder creation");
         std::fs::write(&record_path, &stale_json).expect("stale daemon.json write");
+        // The stale run's token file, with the folder's inherited ACL (as a pre-S37 folder or a planted file would have).
+        let account = engram_dashboard_platform::account::current_account_id().expect("account");
+        let token_path = DataLayout::new(&data_dir).token_file(&account);
+        std::fs::write(&token_path, "d".repeat(64)).expect("stale token file write");
 
         let mut daemon = spawn_daemon_iso(&ctx);
 
         let mut latest: Option<DaemonInfo> = None;
+        // ADR-0395: the token file is replaced before the record is published — read the token the moment the new record is first seen.
+        //   (Probabilistic pin: with the order reversed, this read could land in the window where the stale token is still in place.)
+        let mut fresh_token = None;
         let overwritten = wait_until(std::time::Duration::from_secs(15), || {
             latest = poll_daemon_json(&data_dir, std::time::Duration::from_millis(100));
-            matches!(&latest, Some(i) if i.pid != dead_pid)
+            let seen = matches!(&latest, Some(i) if i.pid != dead_pid);
+            if seen {
+                fresh_token = read_token_file(&data_dir);
+            }
+            seen
         });
 
+        let token_owner_only =
+            engram_dashboard_platform::owner_only::is_owner_only(&token_path).ok();
         kill_daemon(&mut daemon);
         let err = drain_logs(&mut daemon);
         let _ = std::fs::remove_dir_all(&data_dir);
@@ -2925,10 +2999,18 @@ mod real_process {
             fresh.start_time != 0,
             "the new daemon must record a valid start_time"
         );
+        let fresh_token =
+            fresh_token.expect("the new daemon's token file, there when its record first appears");
         assert_ne!(
-            fresh.token.expose(),
+            fresh_token,
             "d".repeat(64),
-            "the new daemon must issue a new token (keeping the stale token is forbidden)"
+            "the new daemon must issue a new token before it publishes its record (keeping the stale token is forbidden)"
+        );
+        assert_eq!(fresh_token.len(), 64);
+        assert_eq!(
+            token_owner_only,
+            Some(true),
+            "the wider stale file is replaced by an owner-only one"
         );
         assert!(fresh.port != 0, "the new daemon must record a valid port");
     }

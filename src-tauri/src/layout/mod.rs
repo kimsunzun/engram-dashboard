@@ -6,9 +6,15 @@ pub mod bands;
 pub mod commands;
 pub mod dock;
 pub mod drag_size;
+// Find-and-focus: the per-slot recency record and the shared chooser (Reference Graph · Library · Agent Presets · `slot.focusLast`).
+pub mod find_focus;
 pub mod geometry;
+// The library screens' view state (per number · shared toggles · agent preset headers) — in `ViewManager`, saved in `state.json`.
+pub mod library_view;
 pub mod manager;
 pub mod numbering;
+// ADR-0525: the preset edit drafts — one per preset, shared by every library view; the shell saves them and keeps them on disk.
+pub mod preset_drafts;
 // `referenceGraph.show`'s memory: viewer registrations, last touched, pending requests (in `ViewManager`, not saved).
 pub mod reference_graph;
 pub mod rows;
@@ -31,8 +37,8 @@ pub use manager::{
 };
 pub use spatial::{compute_spatial, resolve_spatial, Neighbors, SlotSpatial, SpatialToken};
 pub use types::{
-    LayoutNode, SlotContent, SplitDir, SplitRatioApplied, SplitRatioOutcome, TabName, UiMetrics,
-    View, ViewMeta, ViewSnapshot,
+    LayoutNode, SettingsTabId, SlotContent, SlotGeneration, SplitDir, SplitRatioApplied,
+    SplitRatioOutcome, TabName, UiMetrics, View, ViewMeta, ViewSnapshot,
 };
 
 use std::sync::{Arc, Mutex};
@@ -49,9 +55,10 @@ impl LayoutState {
     }
 }
 
-/// Releasing the number for the `Destroyed` part of a popout OS window `label` — a stand-in for when there is no state to call the destroy cleanup (`commands::popout::cleanup_popup_window`) (TRD S26-window-chrome §4-1). A closing window releases that number; a window still in the model has its whole entry removed and the number released at once. It does not recompute the routing table, clean up subscriptions or leave a tombstone — so when the cleanup can be called, do not call this (the cleanup releases the number in the same lock as those three). For main · an unknown label · a second call it does nothing, and a poisoned lock does nothing at all.
+/// Releasing the number for the `Destroyed` part of a popout OS window `label` — a stand-in for when there is no state to call the destroy cleanup (`commands::popout::cleanup_popup_window`) (TRD S26-window-chrome §4-1). A closing window releases that number; a window still in the model has its whole entry removed and the number released at once — unless `unloading` (the UI phase is `Unloading`, asked only for a window still in the model), which keeps it whole for the rebuild like the cleanup does. It does not recompute the routing table, clean up subscriptions or leave a tombstone — so when the cleanup can be called, do not call this (the cleanup releases the number in the same lock as those three). For main · an unknown label · a second call it does nothing, and a poisoned lock does nothing at all.
 // ADR-0300
-pub fn release_window_number(state: &LayoutState, label: &str) {
+// ADR-0460 decision 3: the keep is decided inside this lock, as in `commands::popout::drop_window_in_model` (order layout → UiHost).
+pub fn release_window_number(state: &LayoutState, label: &str, unloading: impl FnOnce() -> bool) {
     if label == MAIN_WINDOW_LABEL {
         return;
     }
@@ -64,7 +71,15 @@ pub fn release_window_number(state: &LayoutState, label: &str) {
     };
     mgr.release_closing(label);
     if mgr.windows.contains_key(label) {
-        let _ = mgr.drop_window_gone(label);
+        if unloading() {
+            drop(mgr);
+            tracing::info!(
+                label,
+                "close windows: pop-out kept in the model for the rebuild (no cleanup state)"
+            );
+        } else {
+            let _ = mgr.drop_window_gone(label);
+        }
     }
 }
 

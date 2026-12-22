@@ -27,7 +27,7 @@ use crate::pending_launch::Phase;
 use crate::persistence::FileProfileStore;
 use crate::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, ProfileStore, SpawnMode,
-    StoreError,
+    StoreError, StoredProfiles,
 };
 use crate::runtime::port::{AdapterRuntime, RuntimeListener};
 use crate::runtime::snapshot::{EntryState, RuntimeKey, RuntimeSnapshot};
@@ -919,15 +919,19 @@ struct ToggleStore {
 }
 
 impl ProfileStore for ToggleStore {
-    fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
+    fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
         if self.refuse.load(Ordering::SeqCst) {
             return Err(StoreError::Io(std::io::Error::other("refused by the test")));
         }
         self.inner.save(profiles)
     }
 
-    fn load(&self) -> Vec<AgentProfile> {
+    fn load(&self) -> StoredProfiles {
         self.inner.load()
+    }
+
+    fn kept_agents(&self) -> Vec<crate::profile::KeptAgent> {
+        self.inner.kept_agents()
     }
 }
 

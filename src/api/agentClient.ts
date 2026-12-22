@@ -5,16 +5,103 @@
 
 import type { QueuedInputRow } from '../../crates/engram-dashboard-protocol/bindings/QueuedInputRow'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type {
   HarnessListArgs,
   HarnessListOk,
+  LaunchNoticeRow,
+  ProblemRow,
   LibraryReferenceGraphArgs,
   LibraryReferenceGraphOk,
   LibraryRefreshArgs,
   LibraryRefreshOk,
   RuntimeStatusArgs,
   RuntimeStatusOk,
+  LibraryAddMountArgs,
+  LibraryAddMountOk,
+  LibraryCopyArgs,
+  LibraryCopyOk,
+  LibraryDeleteArgs,
+  LibraryDeleteOk,
+  LibraryEmptyTrashArgs,
+  LibraryEmptyTrashOk,
+  LibraryFoldersArgs,
+  LibraryFoldersOk,
+  LibraryListArgs,
+  LibraryListOk,
+  LibraryListTrashArgs,
+  LibraryListTrashOk,
+  LibraryMoveArgs,
+  LibraryMoveOk,
+  LibraryNewFileArgs,
+  LibraryNewFileOk,
+  LibraryNewFolderArgs,
+  LibraryNewFolderOk,
+  LibraryReadArgs,
+  LibraryReadOk,
+  LibraryRelinkArgs,
+  LibraryRelinkOk,
+  LibraryRelocateMountArgs,
+  LibraryRelocateMountOk,
+  LibraryRemoveMountArgs,
+  LibraryRemoveMountOk,
+  LibraryRenameArgs,
+  LibraryRenameOk,
+  LibraryRenameMountArgs,
+  LibraryRenameMountOk,
+  LibraryRestoreArgs,
+  LibraryRestoreDefaultArgs,
+  LibraryRestoreDefaultOk,
+  LibraryRestoreDeletedDefaultsArgs,
+  LibraryRestoreDeletedDefaultsOk,
+  LibraryRestoreOk,
+  LibrarySkillMemberArgs,
+  LibrarySkillMemberOk,
+  LibrarySkillMembersArgs,
+  LibrarySkillMembersOk,
+  LibraryStatusArgs,
+  LibraryStatusOk,
+  PresetAddArgs,
+  PresetAddOk,
+  PresetBackendTagsArgs,
+  PresetBackendTagsOk,
+  PresetCheckArgs,
+  PresetCheckOk,
+  PresetGetArgs,
+  PresetGetOk,
+  PresetPreviewFolderArgs,
+  PresetPreviewFolderOk,
+  PresetRemoveArgs,
+  PresetRemoveOk,
+  PresetReorderArgs,
+  PresetReorderOk,
+  PresetSaveArgs,
+  PresetSaveOk,
+  PresetSetHarnessArgs,
+  PresetSetHarnessOk,
+  AgentAttachPresetArgs,
+  AgentAttachPresetOk,
+  AgentDetachPresetArgs,
+  AgentDetachPresetOk,
+  AgentDuplicateArgs,
+  AgentDuplicateOk,
+  AgentLaunchBlocksArgs,
+  AgentLaunchBlocksOk,
+  AgentNewAgentPresetArgs,
+  AgentNewAgentPresetOk,
+  AgentNoticesShownArgs,
+  AgentNoticesShownOk,
+  AgentPresetsArgs,
+  AgentPresetsOk,
+  AgentReorderPresetsArgs,
+  AgentReorderPresetsOk,
+  AgentRosterSummaryArgs,
+  AgentRosterSummaryOk,
+  AgentSetNewAgentPresetArgs,
+  AgentSetNewAgentPresetOk,
+  AgentSetWorkspaceArgs,
+  AgentSetWorkspaceOk,
 } from './busTypes'
 import type {
   AgentBackendKind,
@@ -48,15 +135,78 @@ export const INPUT_LOCKED_REFUSAL = 'input locked by another viewer; acquire fir
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'down'
 
+/** A daemon `peer.*` command name — the PC link UI's only daemon commands (ADR-0394). */
+export type PeerCommandName = `peer.${string}`
+
+/**
+ * How long [`AgentClient.peerCommand`] waits for one reply before it rejects with [`CommandDeadlineError`] — per call, so an action of
+ * several commands gives each its own wait. ★It must stay above the daemon's own answer★: the daemon seats an ordinary command for 7 s and
+ * its 1 s sweep then answers `TIMEOUT`, so that answer normally comes first (about 8 s); this deadline covers a reply lost on the way, which
+ * would otherwise wait for the shell's shared 30 s. Equal to the CLI's wait for the same seat (`CLI_CONTROL_READ_TIMEOUT_SECS`, agent
+ * `types.rs`, which the daemon's compile-time check keeps above seat + sweep + margin — `docs/reference/settings-ui-conventions.md`
+ * rule 6); `protocolClient.test.ts` pins the two equal.
+ */
+// ADR-0369
+export const PEER_COMMAND_DEADLINE_MS = 10_000
+
 /**
  * The daemon bus commands [`AgentClient.busCommand`] sends, each with its arguments and its answer (the agent crate bindings — `busTypes.ts`).
- * A command joins this map when a screen first calls it.
+ * Every library · preset · agent preset command is here, typed ahead of the screens that call it; any other command joins when a screen first calls it.
  */
 export interface BusCommands {
   // ADR-0427
   'library.referenceGraph': { args: LibraryReferenceGraphArgs; ok: LibraryReferenceGraphOk }
   // ADR-0426: the reference graph's Refresh button — the scan's changed signal then re-fetches the graph.
   'library.refresh': { args: LibraryRefreshArgs; ok: LibraryRefreshOk }
+  // ADR-0419 · ADR-0492: the library screen's commands. `library.move` · `rename` · `copy` · `delete` · `restore` ·
+  //   `emptyTrash` wait the launch deadline on the shell link (`reply_deadline_of`).
+  'library.addMount': { args: LibraryAddMountArgs; ok: LibraryAddMountOk }
+  'library.copy': { args: LibraryCopyArgs; ok: LibraryCopyOk }
+  'library.delete': { args: LibraryDeleteArgs; ok: LibraryDeleteOk }
+  'library.emptyTrash': { args: LibraryEmptyTrashArgs; ok: LibraryEmptyTrashOk }
+  'library.folders': { args: LibraryFoldersArgs; ok: LibraryFoldersOk }
+  'library.list': { args: LibraryListArgs; ok: LibraryListOk }
+  'library.listTrash': { args: LibraryListTrashArgs; ok: LibraryListTrashOk }
+  'library.move': { args: LibraryMoveArgs; ok: LibraryMoveOk }
+  'library.newFile': { args: LibraryNewFileArgs; ok: LibraryNewFileOk }
+  'library.newFolder': { args: LibraryNewFolderArgs; ok: LibraryNewFolderOk }
+  'library.read': { args: LibraryReadArgs; ok: LibraryReadOk }
+  'library.relink': { args: LibraryRelinkArgs; ok: LibraryRelinkOk }
+  'library.relocateMount': { args: LibraryRelocateMountArgs; ok: LibraryRelocateMountOk }
+  'library.removeMount': { args: LibraryRemoveMountArgs; ok: LibraryRemoveMountOk }
+  'library.rename': { args: LibraryRenameArgs; ok: LibraryRenameOk }
+  'library.renameMount': { args: LibraryRenameMountArgs; ok: LibraryRenameMountOk }
+  'library.restore': { args: LibraryRestoreArgs; ok: LibraryRestoreOk }
+  'library.restoreDefault': { args: LibraryRestoreDefaultArgs; ok: LibraryRestoreDefaultOk }
+  'library.restoreDeletedDefaults': { args: LibraryRestoreDeletedDefaultsArgs; ok: LibraryRestoreDeletedDefaultsOk }
+  'library.skillMember': { args: LibrarySkillMemberArgs; ok: LibrarySkillMemberOk }
+  'library.skillMembers': { args: LibrarySkillMembersArgs; ok: LibrarySkillMembersOk }
+  'library.status': { args: LibraryStatusArgs; ok: LibraryStatusOk }
+  // The preset editor's commands.
+  'preset.add': { args: PresetAddArgs; ok: PresetAddOk }
+  'preset.backendTags': { args: PresetBackendTagsArgs; ok: PresetBackendTagsOk }
+  'preset.check': { args: PresetCheckArgs; ok: PresetCheckOk }
+  'preset.get': { args: PresetGetArgs; ok: PresetGetOk }
+  'preset.previewFolder': { args: PresetPreviewFolderArgs; ok: PresetPreviewFolderOk }
+  'preset.remove': { args: PresetRemoveArgs; ok: PresetRemoveOk }
+  'preset.reorder': { args: PresetReorderArgs; ok: PresetReorderOk }
+  'preset.save': { args: PresetSaveArgs; ok: PresetSaveOk }
+  'preset.setHarness': { args: PresetSetHarnessArgs; ok: PresetSetHarnessOk }
+  // ADR-0348 · ADR-0490: the agent preset commands.
+  'agent.attachPreset': { args: AgentAttachPresetArgs; ok: AgentAttachPresetOk }
+  'agent.detachPreset': { args: AgentDetachPresetArgs; ok: AgentDetachPresetOk }
+  'agent.duplicate': { args: AgentDuplicateArgs; ok: AgentDuplicateOk }
+  'agent.launchBlocks': { args: AgentLaunchBlocksArgs; ok: AgentLaunchBlocksOk }
+  'agent.newAgentPreset': { args: AgentNewAgentPresetArgs; ok: AgentNewAgentPresetOk }
+  // ADR-0491: the launch-notice popup's acknowledgement (`src/lib/launchNoticeQueue.ts`).
+  'agent.noticesShown': { args: AgentNoticesShownArgs; ok: AgentNoticesShownOk }
+  'agent.presets': { args: AgentPresetsArgs; ok: AgentPresetsOk }
+  'agent.reorderPresets': { args: AgentReorderPresetsArgs; ok: AgentReorderPresetsOk }
+  'agent.rosterSummary': { args: AgentRosterSummaryArgs; ok: AgentRosterSummaryOk }
+  'agent.setNewAgentPreset': { args: AgentSetNewAgentPresetArgs; ok: AgentSetNewAgentPresetOk }
+  'agent.setWorkspace': { args: AgentSetWorkspaceArgs; ok: AgentSetWorkspaceOk }
+  // ADR-0491: `agent.spawn` is not here — its bus answer records the launch notices as shown, and the shell link gives its
+  //   envelope only the shared wait (`reply_deadline_of`).
   // ADR-0441: the harness rows (`store/harnessStore.ts`).
   'harness.list': { args: HarnessListArgs; ok: HarnessListOk }
   // ADR-0469: the runtime store's progress — read through [`AgentClient.runtimeStatus`], which keeps the reply's socket marker.
@@ -91,6 +241,167 @@ export class BusCommandError extends Error {
     this.code = code
     this.retry = typeof err.retry === 'string' ? err.retry : null
     this.args = typeof err.args === 'object' && err.args !== null && !Array.isArray(err.args) ? (err.args as Record<string, unknown>) : null
+  }
+}
+
+/**
+ * The answer of an activation that started an agent (`Spawned`): the agent, and the launch notices of that start as the daemon sent them —
+ * empty when there were none or this agent was already shown the same set. The webview's activations ask for popup-acknowledged
+ * delivery, so the daemon records a changed set that is not empty only when the screen sends `noticeToken` back in
+ * `agent.noticesShown` (ADR-0491); a changed empty set it records at once and gives no token (ADR-0503 d2). The receiver hands
+ * all of it to the screen's consumer (`src/lib/launchFeedback.ts`).
+ * `noticeToken` = `null` when there is nothing to acknowledge; `noticesChanged` = the set differs from the one recorded as
+ * shown (also when it is empty, which the screen acknowledges nothing for), or this activation dropped the agent's set handed out
+ * for acknowledgement and not acknowledged yet — either way the screen uses the flag to drop a set still waiting for that agent.
+ */
+// ADR-0348
+// ADR-0491
+export interface SpawnAnswer {
+  agent: AgentInfo
+  notices: LaunchNoticeRow[]
+  noticeToken: string | null
+  noticesChanged: boolean
+}
+
+/** Why a launch was refused — `AgentEvent::Error.launch_blocked`, the same object as the bus `agent.spawn` refusal's `args`: one row per reason. */
+export interface LaunchBlocked {
+  reasons: ProblemRow[]
+}
+
+/**
+ * An activation refusal that carries structure (ADR-0348). `blocked` = why the launch was refused (`null` = not a launch block);
+ * `createdAgentId` = the activation created that agent and it did not start — it is asleep: wake it rather than create another
+ * (`null` = none). `message` is the daemon's text as is.
+ * `code` and `args` follow the bus `agent.spawn` refusal (failure-reporting rule e — an LLM that launched through a webview command
+ * reads the same rows): `CONFLICT` with `{reasons}` when nothing was created (a blocked create or wake), `INTERNAL` with
+ * `{agent_id, reasons?}` when the created agent is asleep (`spawn_create_refusal` in `crates/engram-dashboard-agent/src/commands.rs`).
+ * Approximate: the bus answers a created-asleep store failure through `store_error`, whose code this class does not see.
+ */
+export class LaunchRefusedError extends Error {
+  readonly blocked: LaunchBlocked | null
+  readonly createdAgentId: string | null
+  readonly code: string
+  readonly args: Record<string, unknown> | null
+
+  constructor(message: string, blocked: LaunchBlocked | null, createdAgentId: string | null) {
+    super(message)
+    this.name = 'LaunchRefusedError'
+    this.blocked = blocked
+    this.createdAgentId = createdAgentId
+    this.code = createdAgentId === null ? 'CONFLICT' : 'INTERNAL'
+    const args: Record<string, unknown> = {}
+    if (blocked !== null) args.reasons = blocked.reasons
+    if (createdAgentId !== null) args.agent_id = createdAgentId
+    this.args = Object.keys(args).length === 0 ? null : args
+  }
+}
+
+function isRecordValue(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** Absent, or a list of strings. */
+function isTextList(v: unknown): boolean {
+  return v === undefined || v === null || (Array.isArray(v) && v.every((item) => typeof item === 'string'))
+}
+
+/** A block reason row whose every field the wording reads has its documented type (`ProblemRow` · `ProblemItemRow`). */
+function isProblemRow(row: unknown): boolean {
+  if (!isRecordValue(row) || typeof row.kind !== 'string' || typeof row.code !== 'string') return false
+  if (row.item != null && typeof row.item !== 'string') return false
+  if (!isTextList(row.via)) return false
+  if (row.line != null && typeof row.line !== 'number') return false
+  if (row.items == null) return true
+  return (
+    Array.isArray(row.items) &&
+    row.items.every((entry: unknown) => isRecordValue(entry) && typeof entry.item === 'string' && isTextList(entry.via))
+  )
+}
+
+// The warnings below name no row content: a row's args are outside text, and a pass-through override can hold a credential.
+
+/**
+ * The launch notice rows of an activation reply (`Spawned.notices` · the `spawn_into` answer — free JSON on the wire). A row without a
+ * string `code` and `text` is dropped with a warning; absent = `[]`.
+ */
+export function readLaunchNotices(raw: unknown): LaunchNoticeRow[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    console.warn(`[launchReply] notices is not a list; dropped type=${typeof raw}`)
+    return []
+  }
+  const rows: LaunchNoticeRow[] = []
+  for (const row of raw) {
+    if (isRecordValue(row) && typeof row.code === 'string' && typeof row.text === 'string') {
+      rows.push({ code: row.code, args: row.args, line: typeof row.line === 'number' ? row.line : null, text: row.text })
+    }
+  }
+  if (rows.length < raw.length) console.warn(`[launchReply] notice rows that do not read dropped count=${raw.length - rows.length}`)
+  return rows
+}
+
+/**
+ * The acknowledgement token of an activation reply (`Spawned.notice_token` · the `spawn_into` answer's `notice_token`): a string,
+ * else `null` — absent means nothing to acknowledge; any other type is dropped with a warning.
+ */
+// ADR-0491
+export function readNoticeToken(raw: unknown): string | null {
+  if (typeof raw === 'string') return raw
+  if (raw !== undefined && raw !== null) console.warn(`[launchReply] notice_token is not a string; dropped type=${typeof raw}`)
+  return null
+}
+
+/**
+ * The block object of a refused activation (`Error.launch_blocked` · the `spawn_into` refusal — free JSON on the wire), or `null` when
+ * absent or not `{reasons: [...]}`. A reason whose `kind`, `code`, `item`, `via`, `items` or `line` does not have its documented type
+ * is dropped with a warning — the wording reads them.
+ */
+export function readLaunchBlocked(raw: unknown): LaunchBlocked | null {
+  if (raw === undefined || raw === null) return null
+  if (!isRecordValue(raw) || !Array.isArray(raw.reasons)) {
+    console.warn('[launchReply] launch_blocked without a reasons list; dropped')
+    return null
+  }
+  const reasons = raw.reasons.filter(isProblemRow) as ProblemRow[]
+  if (reasons.length < raw.reasons.length) {
+    console.warn(`[launchReply] block reasons that do not read dropped count=${raw.reasons.length - reasons.length}`)
+  }
+  return { reasons }
+}
+
+/**
+ * A command that was handed on for sending and then got no reply — ★the daemon may have applied it★. Raised when the connection drops while
+ * the command waits (`ProtocolClient`), when its reply holds no outcome (`ProtocolClient`), when the shell reports it sent with no reply
+ * (`TauriTransport.send`), and past a caller's deadline ([`CommandDeadlineError`]). `message` keeps the text those paths always gave.
+ */
+export class OutcomeUnknownError extends Error {
+  private readonly bare: boolean
+
+  /**
+   * ★Its `String(e)` stays what the screens showed before it was typed★ (they show `String(e)` — `AgentList.tsx`): the name is left
+   * `Error`, and `bare` gives the text alone, as the shell's rejection was a bare string.
+   */
+  constructor(message: string, opts: { bare?: boolean } = {}) {
+    super(message)
+    this.bare = opts.bare === true
+  }
+
+  override toString(): string {
+    return this.bare ? this.message : super.toString()
+  }
+}
+
+/**
+ * A command that got no reply within its caller's deadline ([`PEER_COMMAND_DEADLINE_MS`]) — an outcome-unknown case; a reply that comes
+ * later is dropped. `message` = `TIMEOUT: text`, the `CODE: text` shape of this client's other refusals.
+ */
+export class CommandDeadlineError extends OutcomeUnknownError {
+  readonly command: string
+
+  constructor(command: string, afterMs: number) {
+    super(`TIMEOUT: no reply to ${command} within ${afterMs / 1000} s — it may or may not have been applied`)
+    this.name = 'CommandDeadlineError'
+    this.command = command
   }
 }
 
@@ -180,29 +491,21 @@ export interface AgentClient {
   /** The shell's connection band (TRD S21 trd-3-2-u5 §4-1) — `null` = none. The shell decides it; the frontend only renders it. A carrier without a shell never has one. */
   readonly connectionBand: Band | null
   /**
-   * Cause text of one failed start attempt (human-readable, e.g. the unwritable data folder of ADR-0134), or null. Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
+   * Cause text of the shell's last failed daemon start (human-readable, e.g. the unwritable data folder of ADR-0134), or null — whichever start failed:
+   * the app's launch start, the tray item or an explicit request (ADR-0442). Only a cause shown under band ① (TRD S21 trd-3-2-u5 R14): it never raises a band.
    * It rides the connection state surface because a daemon that cannot start (data folder not writable) is otherwise indistinguishable from a causeless timeout (ADR-0134; §5 one control surface).
-   * Cleared on `connected`, when band ② (`version`) or band ① `refused` arrives, and when a new start attempt begins.
+   * The shell writes it (`ConnectionStatus.cause`) and clears it when a new start attempt begins or a link connects; read as null while connected, under band ② (`version`),
+   * the account band (ADR-0395), the volume band (ADR-0399) and under band ① `refused`.
    */
   readonly connectionError: string | null
   /**
    * Subscribes to state changes; returns the release function. Also notified when [`connectionBand`] or [`connectionError`] changes with the state word unchanged, so the subscriber can redraw.
    */
   onConnectionStateChange(cb: (state: ConnectionState) => void): () => void
-  /**
-   * Records the cause of a failed start (null = clear). Ignored while connected, under band ② and under band ① `refused` (TRD S21 trd-3-2-u5 R21): those arrivals are the automatic clears, so a cause written
-   * while one holds would never be cleared and would surface later as a stale cause of an unrelated ① (e.g. after a tray stop). Public on `window.__ENGRAM_AGENT__`, so the LLM and cdp reach it too.
-   *
-   * Exactly one writer — `DaemonControl.start()` (boot bootstrap, `window.__ENGRAM_DAEMON__.start()`, the band's 「Reconnect」 and the LLM `connection.reconnect` all go through it).
-   * Known gaps — paths not covered:
-   * - `AgentClient.connect()` — goes as far as a spawn but not through `DaemonControl`; a direct LLM/cdp call does not surface the failure reason.
-   * - The native tray's "start daemon" — Rust calls `discovery::ensure_daemon` directly (the tray shows it with its own icon state).
-   */
-  reportConnectionError(reason: string | null): void
 
   /**
-   * **Explicit connection (spawn allowed)** — ADR-0021 §1. Called once at boot / by the user's daemon_start (DaemonControl.start). The only place the daemon is spawned when absent
-   * (the command path `ensureReady` is attach-only). Resets the state stopped by reconnecting (closedByUser/attempt).
+   * **Explicit connection** — ADR-0021 §1. Called after the user's start (`DaemonControl.start`); attach-only over the shell: only the shell's
+   * one start brings the daemon up (ADR-0442). Resets the state stopped by reconnecting (closedByUser/attempt).
    */
   connect(): Promise<void>
   /**
@@ -253,6 +556,33 @@ export interface AgentClient {
   onHarnessesChanged(cb: (revision: number) => void): () => void
   /** The runtime store changed (the daemon's `RuntimeChanged`, relayed by the shell to every window) — the whole snapshot with the shell's socket marker ([`RuntimeReading`]). */
   onRuntimeChanged(cb: (reading: RuntimeReading) => void): () => void
+  /**
+   * Peer-state broadcast (ADR-0394) — the daemon sends it while the app's UI is built (ADR-0468), on every change; the copies of one
+   * connection come in order, so the last one is the current state. Same shape as the `peer.list` answer.
+   */
+  onPeerStateUpdated(cb: (state: PeerState) => void): () => void
+  /**
+   * The shell's copy of the last peer-state broadcast on the open connection, or `null` (none open, no push yet) — no daemon round
+   * trip and no `peer.*` call, so it never makes this PC's ID (ADR-0389 d3 · ADR-0468). Call it **after** [`onPeerStateUpdated`] is set
+   * up: the shell writes the copy before it emits the same event, so the answer is never older than an event already received.
+   * On a carrier without a shell, always `null`.
+   */
+  getCachedPeerState(): Promise<PeerState | null>
+
+  // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
+  /**
+   * Runs a daemon `peer.*` command on this app's own daemon connection — the daemon types that caller as the human (ADR-0394). resolve = the
+   * command's answer object; reject = [`BusCommandError`] (the daemon refused), [`CommandDeadlineError`] when no reply came within
+   * [`PEER_COMMAND_DEADLINE_MS`] of the call (a later reply is dropped; a command still waiting for the connection then is not sent), or a
+   * connection error.
+   * ★Callers are the PC link UI's human-only commands (`commands/peerCommands.ts`) and its reads★: `peers.read` (open on the LLM
+   * surface) calls only `peer.list`, which answers the same whoever asks; every write goes through a `humanOnly` command, which the
+   * relayable paths (`__engramCmd.run`, the bus bridge) refuse — a relayed agent call must never reach the daemon as the human.
+   * Accepted bypass: this client object is also on `window.__ENGRAM_AGENT__` (the cdp surface — `clientFactory.ts`), so a process of
+   * this OS account driving the WebView debugging port can call it directly; same-account processes are inside the trust boundary
+   * (ADR-0395), and such a process could click the DOM anyway.
+   */
+  peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown>
 
   // ── usage ────────────────────────────────────────────────────────────────
   /**
@@ -267,8 +597,12 @@ export interface AgentClient {
   getUsageSnapshot(): Promise<UsageSnapshotPull>
 
   // ── commands ──────────────────────────────────────────────────────────────────
-  /** ad-hoc spawn — only cwd and harness, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `harness` is **required** (ADR-0448 — no creation door picks one); `mode` omitted = the harness's default. */
-  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<AgentInfo>
+  /**
+   * ad-hoc spawn — only cwd and harness, no profile beforehand (the daemon makes a profile on the spot and puts it on the roster). `harness` is **required**
+   * (ADR-0448 — no creation door picks one); `mode` omitted = the harness's default.
+   * resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons or a created-asleep agent rejects with [`LaunchRefusedError`].
+   */
+  spawnAgent(cwd: string, harness: string, mode?: AgentOutputFormat): Promise<SpawnAnswer>
   killAgent(agentId: string): Promise<void>
   interruptAgent(agentId: string): Promise<void>
   writeStdin(agentId: string, data: Uint8Array): Promise<void>
@@ -308,7 +642,8 @@ export interface AgentClient {
     mode?: AgentOutputFormat,
   ): Promise<AgentProfile>
   deleteProfile(agentId: string): Promise<void>
-  spawnProfile(agentId: string, resume: boolean): Promise<AgentInfo>
+  /** Activates a reserved agent. resolve = the agent and its launch notices ([`SpawnAnswer`]); a refusal with block reasons rejects with [`LaunchRefusedError`]. */
+  spawnProfile(agentId: string, resume: boolean): Promise<SpawnAnswer>
   setProfileAutoRestore(agentId: string, autoRestore: boolean): Promise<void>
   /**
    * Set/clear the profile display-name override (ADR-0061, §5): string → store, null → clear (back to the cwd basename). trim, empty-string refusal and unchanged-value skipping are the caller's (UI)

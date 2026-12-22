@@ -1,4 +1,4 @@
-//! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `builtin\`,
+//! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `defaults\`,
 //! with real claude and codex (scenes L1–L8). Both reach the harnesses through the daemon's registry over the repo
 //! `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`) as in production (ADR-0441): terminal
 //! launches as the plugin builds them, chat launches over ACP on the adapters of the shared runtime folder
@@ -44,7 +44,7 @@ use uuid::Uuid;
 
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
-use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
+use engram_dashboard_agent::manager::{AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
@@ -248,13 +248,13 @@ fn put(path: &Path, text: &str) {
 }
 
 fn repo_builtin() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults")
 }
 
-/// The built-in default preset's (`engram/default`) instructions file as a launch writes it: the shipped priming, merged on its own.
+/// The built-in default preset's (`built-in/presets/default.yaml`) instructions file as a launch writes it: the shipped priming, merged on its own.
 fn merged_priming() -> String {
     let priming = std::fs::read_to_string(repo_builtin().join("instructions/priming.md"))
-        .expect("read builtin/instructions/priming.md");
+        .expect("read defaults/instructions/priming.md");
     merge_instructions(Some(&priming), &[])
 }
 
@@ -329,6 +329,8 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
             daemon_id: Uuid::new_v4().to_string(),
             root_generation_base: 1,
             builtin_dir: Some(repo_builtin()),
+            shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: root.join("launch"),
             home: Some(root.join("home")),
             env: Arc::new(|name| std::env::var(name).ok()),
@@ -438,7 +440,12 @@ impl Live {
         let profile = self.profiles.get(id).expect("the stored profile");
         let activated = self
             .manager
-            .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
+            .activate_profile_reporting(
+                &profile,
+                SpawnMode::Fresh,
+                NoticeDelivery::Delivered,
+                LaunchOrigin::Other,
+            )
             .expect("activation");
         let events = Events::new();
         self.manager
@@ -471,12 +478,63 @@ impl Live {
         );
     }
 
+    /// A [`Reap`] for the started agent `id` — taken right after the start, before the scene's first assert.
+    fn reap_on_drop(&self, id: AgentId) -> Reap<'_> {
+        Reap {
+            live: self,
+            id,
+            done: false,
+        }
+    }
+
     async fn end(self) {
         let manager = self.manager.clone();
         tokio::task::spawn_blocking(move || manager.shutdown_all())
             .await
             .expect("shutdown_all");
         self.mcp.shutdown().await;
+    }
+}
+
+/// Kills and reaps one started agent: through [`Reap::now`] at the scene's own reap, or on drop when the scene (or that reap)
+/// panicked first — otherwise the child would keep running into the next scene and hold the scene root.
+struct Reap<'a> {
+    live: &'a Live,
+    id: AgentId,
+    done: bool,
+}
+
+impl Reap<'_> {
+    /// The scene's own reap, asserted ([`Live::kill_and_reap`]). Marked done only once it succeeded, so a failed reap still
+    /// gets the drop's fallback.
+    fn now(mut self) {
+        self.live.kill_and_reap(self.id);
+        self.done = true;
+    }
+}
+
+impl Drop for Reap<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        // The scene is unwinding: a panic here would abort the test process, so failures are printed instead.
+        if let Err(e) = self.live.manager.kill_agent(self.id) {
+            eprintln!("reap on drop: kill_agent {} failed: {e:?}", self.id);
+        }
+        if !wait_until(Duration::from_secs(20), || {
+            !self
+                .live
+                .manager
+                .list_agents()
+                .iter()
+                .any(|a| a.id == self.id)
+        }) {
+            eprintln!(
+                "reap on drop: the killed session {} was not reaped",
+                self.id
+            );
+        }
     }
 }
 
@@ -586,7 +644,7 @@ fn assert_engram_tools(live: &Live, id: AgentId, events: &Events, scene: &str) {
     );
 }
 
-// ── L1 · L2 — claude: the `engram/default` materials, and the `allowedMcpServers` merge ─────────────────────
+// ── L1 · L2 — claude: the `built-in/presets/default.yaml` materials, and the `allowedMcpServers` merge ─────────────────────
 
 /// L1 — a fresh claude chat launch over ACP with real kits and no library root: the volatile folder holds the merged
 ///   priming as `instructions.md` and the merged built-in settings as `settings.json`; the CLI the adapter starts takes
@@ -1452,6 +1510,7 @@ async fn claude_l4_folder_entries_and_a_library_skill_load() {
     }];
     let id = profile.id;
     let (_info, events) = live.start(&profile);
+    let reap = live.reap_on_drop(id);
     #[cfg(windows)]
     let line = live.claude_cli_line();
     let from = live.one_turn(
@@ -1461,7 +1520,7 @@ async fn claude_l4_folder_entries_and_a_library_skill_load() {
     );
     let answer = events.text_after(from);
     println!("L4 answer: {answer}");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     #[cfg(windows)]
@@ -1563,6 +1622,7 @@ async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
     }];
     let id = profile.id;
     let (info, notices, events) = live.start_reporting(&profile);
+    let reap = live.reap_on_drop(id);
     assert_skip_notices(&notices, &gone, &absent, "L5");
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     let instructions =
@@ -1586,13 +1646,14 @@ async fn claude_l5_missing_items_are_skipped_and_the_agent_is_told() {
     );
     let answer = events.text_after(from);
     println!("L5 answer: {answer}");
-    live.kill_and_reap(id);
+    reap.now();
 
     let (info, notices, _events) = live.restart_reporting(id);
+    let reap = live.reap_on_drop(id);
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     let again =
         std::fs::read_to_string(vol.join("instructions.md")).expect("L5 again: instructions.md");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     #[cfg(windows)]
@@ -1677,6 +1738,7 @@ async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
     }];
     let id = profile.id;
     let (info, notices, events) = live.start_reporting(&profile);
+    let reap = live.reap_on_drop(id);
     let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
     assert_skill_linked_from(&vol, &b, &skill, &notices, "L6");
     #[cfg(windows)]
@@ -1688,7 +1750,7 @@ async fn claude_l6_a_preset_in_one_mount_loads_a_skill_from_another() {
     );
     let answer = events.text_after(from);
     println!("L6 answer: {answer}");
-    live.kill_and_reap(id);
+    reap.now();
     live.end().await;
 
     #[cfg(windows)]
@@ -1904,6 +1966,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
         }];
         let id = profile.id;
         let (info, notices, events) = live.start_reporting(&profile);
+        let reap = live.reap_on_drop(id);
         assert_skip_notices(&notices, &gone, &absent, scene);
         let vol = root.join("launch").join(format!("{id}-{}", info.epoch));
         let instructions = std::fs::read_to_string(vol.join("instructions.md"))
@@ -1921,7 +1984,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
             let line = command_line_holding(
                 &dunce::canonicalize(&work).expect("canonicalize the working folder"),
             );
-            live.kill_and_reap(id);
+            reap.now();
             assert!(ready, "{scene}: the TUI did not come up (no OSC 7501 idle)");
             #[cfg(windows)]
             {
@@ -1957,7 +2020,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
                 "L5 JSON created codex thread {} in ~/.codex — removing it is the user's call",
                 thread.as_str()
             );
-            live.kill_and_reap(id);
+            reap.now();
             let developer = rollout_developer_texts(thread.as_str());
             assert!(
                 developer

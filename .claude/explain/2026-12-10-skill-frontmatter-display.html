@@ -1,0 +1,25 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>SKILL.md 머리말 표시 비교</title>
+<style>
+body{background:#0d1117;color:#c9d1d9;font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif;margin:24px}
+h1{font-size:18px;margin:0 0 4px} p.sub{color:#8b949e;margin:0 0 18px}
+.row{display:flex;gap:18px}
+.col{flex:1} .lab{font-weight:600;margin-bottom:6px} .lab small{color:#8b949e;font-weight:400}
+.pane{background:#161b22;border:1px solid #30363d;border-radius:6px;padding:12px;height:360px;overflow:hidden}
+.hd{display:flex;justify-content:space-between;align-items:center}
+.nm{font-weight:600;font-size:15px} .btn{border:1px solid #30363d;border-radius:4px;padding:1px 8px;font-size:12px}
+.loc{font-family:Consolas,monospace;color:#8b949e;font-size:12px}
+.tg{color:#8b949e;font-size:12px;margin:4px 0 8px} hr{border:0;border-top:1px solid #30363d;margin:6px 0 10px}
+h2{font-size:16px;margin:6px 0} ul{margin:4px 0 0 18px;padding:0}
+.fm{border:1px solid #30363d;border-radius:4px;font-size:12px;margin-bottom:10px;width:100%;border-collapse:collapse}
+.fm td{padding:3px 8px;border-bottom:1px solid #30363d} .fm td:first-child{color:#8b949e;width:90px}
+pre{background:#0d1117;border:1px solid #30363d;border-radius:4px;padding:6px 8px;margin:0 0 10px;font-size:12px;color:#8b949e}
+.note{color:#8b949e;font-size:12px;margin-top:8px}
+</style></head><body>
+<h1>스킬 상세 — SKILL.md 머리말(description)을 어떻게 보여 줄까</h1>
+<p class="sub">같은 파일(review/SKILL.md), 라이브러리 오른쪽 칸 · 카드 공통. 머리말 = name · description</p>
+<div class="row">
+<div class="col"><div class="lab">A. 머리말을 표로 <small>(GitHub 방식)</small></div><div class="pane"><div class="hd"><span class="nm">✦ review</span><span class="btn">Graph</span></div><div class="loc">default_library/스킬/리뷰/review</div><div class="tg">▸ Presets 2 &nbsp; ▸ Agents 1 &nbsp; ▸ Files 3</div><hr><table class="fm"><tr><td>name</td><td>review</td></tr><tr><td>description</td><td>PR 리뷰 절차 — diff를 받아 정확성 · 가독성 순으로 검토</td></tr></table><h2>PR 리뷰 절차</h2><div>PR을 받으면 정확성부터 보고, 그다음 읽기 쉬운지 본다. 찾은 것은 심한 것부터 번호를 붙여 적는다.</div><ul><li>바뀐 파일을 모두 읽는다</li><li>테스트를 돌려 실패를 확인한다</li><li>찾은 것마다 한 줄 — 파일:줄 — 문제</li></ul></div><div class="note">본문 맨 위에 작은 표. 읽기 쉽고 본문과 구분됨</div></div><div class="col"><div class="lab">B. 머리말을 원문 그대로</div><div class="pane"><div class="hd"><span class="nm">✦ review</span><span class="btn">Graph</span></div><div class="loc">default_library/스킬/리뷰/review</div><div class="tg">▸ Presets 2 &nbsp; ▸ Agents 1 &nbsp; ▸ Files 3</div><hr><pre>---
+name: review
+description: PR 리뷰 절차 — diff를 받아 정확성 · 가독성 순으로 검토
+---</pre><h2>PR 리뷰 절차</h2><div>PR을 받으면 정확성부터 보고, 그다음 읽기 쉬운지 본다. 찾은 것은 심한 것부터 번호를 붙여 적는다.</div><ul><li>바뀐 파일을 모두 읽는다</li><li>테스트를 돌려 실패를 확인한다</li><li>찾은 것마다 한 줄 — 파일:줄 — 문제</li></ul></div><div class="note">파일에 적힌 그대로. 꾸밈 없음</div></div><div class="col"><div class="lab">C. 머리말 숨김 <small>(지금 그림)</small></div><div class="pane"><div class="hd"><span class="nm">✦ review</span><span class="btn">Graph</span></div><div class="loc">default_library/스킬/리뷰/review</div><div class="tg">▸ Presets 2 &nbsp; ▸ Agents 1 &nbsp; ▸ Files 3</div><hr><h2>PR 리뷰 절차</h2><div>PR을 받으면 정확성부터 보고, 그다음 읽기 쉬운지 본다. 찾은 것은 심한 것부터 번호를 붙여 적는다.</div><ul><li>바뀐 파일을 모두 읽는다</li><li>테스트를 돌려 실패를 확인한다</li><li>찾은 것마다 한 줄 — 파일:줄 — 문제</li></ul></div><div class="note">description이 화면 어디에도 안 나옴</div></div>
+</div></body></html>

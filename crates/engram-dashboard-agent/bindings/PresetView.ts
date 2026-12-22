@@ -25,11 +25,11 @@ folders: Array<FolderRow>, conflicts: Array<ProblemRow>,
  */
 problems: Array<ProblemRow>, 
 /**
- * What resolving it on its own tells — a built-in it reaches (itself included) that could not be read and
- * stands in empty (`builtin-unavailable`).
+ * What resolving it on its own tells — a well-known built-in path it reaches that cannot be used
+ * (`builtin-unavailable`).
  */
 notices: Array<LaunchNoticeRow>, 
 /**
- * How many agents attach it (`engram/default`: the agents whose default slot is on).
+ * How many agents attach it (the default preset: also the agents whose Default slot is on).
  */
 agents: number, };

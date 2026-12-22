@@ -23,7 +23,7 @@ on:
     # ★It is an exclusion list (denylist)★ — the first line `'**'` puts everything in (the same as the default behavior with no path filter) and the `!` lines
     # take things out, so any unknown path falls to "runs". With an inclusion list, missing one item makes the gate on that path
     # **quietly disappear**; with an exclusion list, missing one only **runs it once more**. The paths that reach CI are scattered and cannot be
-    # seen from their names alone (things like `prompts/` · `builtin/` · `rust-toolchain.toml` · `vitest.config.ts`).
+    # seen from their names alone (things like `prompts/` · `defaults/` · `rust-toolchain.toml` · `vitest.config.ts`).
     # It is `paths` rather than `paths-ignore` because of the reviving line — the docs recommend `paths-ignore` when only excluding, and `paths` with `!` when mixing
     # inclusion and exclusion, and the two cannot sit together on one event (GitHub docs "Workflow
     # syntax" — the `paths`/`paths-ignore` section).
@@ -33,7 +33,7 @@ on:
     # revive that file at the end★. A push that changes only excluded paths is seen by no gate.
     # ★Do not widen this to `**/*.md`★ — the daemon reads `prompts/engram-help.md` at run time as the help screen and
     # a daemon test reads it (`crates/engram-dashboard-daemon/src/control/help.rs`); tests read the priming
-    # `builtin/instructions/priming.md` (daemon `control/priming.rs` · asset-library `builtin.rs`); and both ship in the
+    # `defaults/instructions/priming.md` (daemon `control/priming.rs` · asset-library `builtin.rs`); and both ship in the
     # release (`scripts/build-release.ps1` manifest — `$ExpectedPrompts` · `$ExpectedBuiltins`). Neither is told apart
     # from a doc by its extension.
     # Path filters are not evaluated on tag pushes (same section) — the `v*` release trigger above runs regardless of this list.
@@ -106,7 +106,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -397,10 +397,10 @@ jobs:
 
       # ADR-0177: the reusable transport lib (`transport` — new). Zero workspace crate dependencies is its reason for being, so
       #   it is checked on the same stand-alone axis as the crates above — the canonical expected values are gate ④ of that crate's lib.rs header
-      #   「Isolation gates」, and the three steps below (4a·4b·4d) only call it. 4c calls gate ⑤ of the same header
+      #   「Isolation gates」, and the four steps below (4a·4b·4d·4e) only call it. 4c calls gate ⑤ of the same header
       #   (is the real-socket suite non-empty).
-      # ★Do not replace `--all-features` with a hand-written feature list★ — `--all-features` also compiles the `ws`
-      #   adapter's optional third parties and the real-socket tests. That is the intent.
+      # ★Do not replace `--all-features` with a hand-written feature list★ — `--all-features` also compiles the `ws` and `iroh`
+      #   adapters' optional third parties and the real-socket tests. That is the intent.
       # No `-- --test-threads=4` — CI never uses that flag (qa binding 「전체 회귀 = 로컬」 — the # hangul-ok
       #   security-software condition it targets does not exist on the runner, and lowering it only slows
       #   CI). The local command does not add it for this crate either — it spawns no child process.
@@ -412,10 +412,10 @@ jobs:
         shell: bash
         run: cargo test --locked -p engram-dashboard-transport --all-features
 
-      # ★4a/4b above only check 「did the command succeed」 — even if the suite is completely empty it stays green★. The four
-      #   real-socket files in `tests/` each live behind a file-level `#![cfg(all(feature = "ws", feature = "test-support"))]`,
-      #   so when that condition turns false (feature name typo · rename · folding into another feature), the four binaries
-      #   **compile with 0 tests and pass.** So this step does not trust the exit code; **CI itself states the names and the
+      # ★4a/4b above only check 「did the command succeed」 — even if the suite is completely empty it stays green★. The five
+      #   real-socket files in `tests/` each live behind a file-level cfg (`ws_*`: `all(feature = "ws", feature = "test-support")`;
+      #   `iroh_link`: `all(feature = "iroh", feature = "test-support")`), so when that condition turns false (feature name typo ·
+      #   rename · folding into another feature), the binaries **compile with 0 tests and pass.** So this step does not trust the exit code; **CI itself states the names and the
       #   minimum count of what it expects** (precedent = the incident where the ts-rs binding gate was vacuous,
       #   ADR-0131 「Rationale — what the adversarial review found」 1). The canonical expected values = gate ⑤ of that crate's lib.rs header.
       # With `-- --list` the harness only prints its own list and runs nothing — one line ending in `: test` is
@@ -429,7 +429,7 @@ jobs:
       - name: 'transport gate 4c: socket suites are not hollowed out (named targets + non-empty)'
         shell: bash
         run: |
-          for t in ws_dial ws_reject ws_write_deadline ws_accept; do
+          for t in ws_dial ws_reject ws_write_deadline ws_accept iroh_link; do
             set +e
             out=$(cargo test --locked -p engram-dashboard-transport --all-features --test "$t" -- --list)
             rc=$?
@@ -447,17 +447,22 @@ jobs:
             if [ "$rgrc" -eq 1 ]; then n=0; fi
             echo "$t: $n test(s) listed"
             if [ "$n" -lt 1 ]; then
-              echo "FAIL — $t compiled with 0 tests — the file-level cfg (feature ws + test-support) is false"
+              echo "FAIL — $t compiled with 0 tests — its file-level cfg (adapter feature + test-support) is false"
               printf '%s\n' "$out"
               exit 1
             fi
           done
-          echo "PASS — the four real-socket suites each listed 1 or more tests"
+          echo "PASS — the five real-socket suites each listed 1 or more tests"
 
       # The canonical expected values and rationale = the third line of gate ④ in 「Isolation gates」 of that crate's lib.rs header.
       - name: 'transport gate 4d: cargo check -p engram-dashboard-transport --features ws (consumer combo)'
         shell: bash
         run: cargo check --locked -p engram-dashboard-transport --features ws
+
+      # The canonical expected values and rationale = the fourth line of gate ④ in 「Isolation gates」 of that crate's lib.rs header.
+      - name: 'transport gate 4e: cargo check -p engram-dashboard-transport --features iroh (iroh adapter alone)'
+        shell: bash
+        run: cargo check --locked -p engram-dashboard-transport --features iroh
 
       # TRD S26-window-chrome §8-4 (user decision Q1 2026-10-24): the snap layout overlay is code kept behind the cargo feature `snap-overlay`,
       #   off by default (the shell feature turns on platform's feature of the same name). No production build turns it on, so without this step nobody
@@ -512,7 +517,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -659,7 +664,7 @@ jobs:
       #   ★Every time a new workspace crate appears, add its name here, and remove deleted crates★ (the hand-written
       #   alternation is this regex's biggest hole, and the ceiling gate below covers that hole).
       #   `asset_library` = ADR-0311 decision 6 (asset-library gate 3 of 4). `plugin_host` = ADR-0439.
-      #   But a bin-only member with no lib target (`engram-dashboard-cli`) is not added — it is not a crate that can be called (ADR-0285). The day such a member gets a lib, add its name here.
+      #   But a bin-only member with no lib target (`engram-dashboard-cli` · `engram-dashboard-tray-launch`) is not added — it is not a crate that can be called (ADR-0285). The day such a member gets a lib, add its name here.
       - name: 'Gate: messaging kernel isolation — no workspace crate refs'
         shell: bash
         run: |
@@ -814,7 +819,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          hits=$(rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic)" crates/engram-dashboard-base/src/)
+          hits=$(rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic|ko)" crates/engram-dashboard-base/src/)
           rc=$?
           set -e
           case "$rc" in
@@ -1588,8 +1593,10 @@ jobs:
           crates/engram-dashboard-agent/src/transport/spawn.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
+          crates/engram-dashboard-base/src/file.rs
           crates/engram-dashboard-base/src/logging/mod.rs
           crates/engram-dashboard-daemon/src/connection_core.rs
+          crates/engram-dashboard-daemon/src/control/mcp_config.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-daemon/src/messaging_host.rs
           crates/engram-dashboard-daemon/src/portfile.rs
@@ -1688,6 +1695,7 @@ jobs:
           # test branches only (inside `#[cfg(test)]` modules)
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
+          crates/engram-dashboard-base/src/file.rs
           crates/engram-dashboard-base/src/logging/mod.rs
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-plugin-host/src/settings_view.rs
@@ -1932,7 +1940,7 @@ jobs:
           # GITHUB_PATH is prepended to the existing PATH, so this one wins even if the runner has another cargo-about. The version assertion is done by the generator.
           $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
@@ -1988,11 +1996,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
@@ -2079,12 +2087,12 @@ jobs:
             *..*) echo "FAIL — the tag has '..' (moves up the path)"; exit 1 ;;
             *.)   echo "FAIL — the tag ends with '.' (Windows trims a trailing dot from file names)"; exit 1 ;;
           esac
-          # Headroom for the path length limit. It is a safety limit so that RUNNER_TEMP + the staging folder + builtin/instructions/priming.md do not exceed
+          # Headroom for the path length limit. It is a safety limit so that RUNNER_TEMP + the staging folder + defaults/instructions/priming.md do not exceed
           # MAX_PATH, not a version format rule.
           if [ "${#TAG}" -gt 64 ]; then echo "FAIL — the tag is longer than 64 characters (${#TAG})"; exit 1; fi
           echo "PASS — tag name is usable as a path/file name"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -2106,7 +2114,7 @@ jobs:
       # cannot reproduce what shipped. A person first makes the commit that raises the version, and puts the tag on that commit.
       # It sits before the expensive build — if it trips here, it ends in a few seconds.
       #
-      # ── What it checks (6 items) ──
+      # ── What it checks (7 items) ──
       #   1. src-tauri/tauri.conf.json — the Tauri product version. If present in the config, this value wins.
       #   2. src-tauri/Cargo.toml — ★it is **the fallback when tauri.conf.json has no version**, so it is
       #      load-bearing in itself★. Measured (tauri-utils 2.9.3 `src/config.rs` `Config::version` docs):
@@ -2120,11 +2128,12 @@ jobs:
       #      now, but it has a stand-alone shipped artifact, so it does not fall under the library criterion of 「deliberately left out」 below — it prevents a false version
       #      once something like `engram --version` appears later.
       #      ★If it is missed, it only shows up after the tag is pushed, and that tag is thrown away★ — this step runs only on tags.
-      #   5. package.json — ★it does not reach the artifact★. It is imported nowhere, and Tauri reads it only when
+      #   5. crates/engram-dashboard-tray-launch/Cargo.toml — the package that produces engram-tray.exe (ADR-0443). Same reason as 4.
+      #   6. package.json — ★it does not reach the artifact★. It is imported nowhere, and Tauri reads it only when
       #      tauri.conf.json's version **names a package.json path string explicitly** (the measured quote above).
       #      It is still checked not for the shipping path but for self-description consistency — if the repo root calls itself a different version,
       #      people get the wrong answer. This is not a shipping defect but a documentation defect, so its grade differs.
-      #   6. package-lock.json (only the root `version`) — the mirror value npm copies from package.json.
+      #   7. package-lock.json (only the root `version`) — the mirror value npm copies from package.json.
       #      The consistency check of `npm ci` looks only at dependency specs, not at this field → if only the version is raised and install is
       #      not run, it quietly stays diverged. Only the root key is asserted (2-space indent = root, structurally unique).
       #      There is one more copy, packages[""].version, but it is not checked separately — npm always writes the two together, so
@@ -2168,6 +2177,7 @@ jobs:
           check src-tauri/Cargo.toml                      "$(cargo_version     src-tauri/Cargo.toml)"
           check crates/engram-dashboard-daemon/Cargo.toml "$(cargo_version     crates/engram-dashboard-daemon/Cargo.toml)"
           check crates/engram-dashboard-cli/Cargo.toml    "$(cargo_version     crates/engram-dashboard-cli/Cargo.toml)"
+          check crates/engram-dashboard-tray-launch/Cargo.toml "$(cargo_version crates/engram-dashboard-tray-launch/Cargo.toml)"
           check package.json                              "$(json_root_version package.json)"
           check package-lock.json                         "$(json_root_version package-lock.json)"
           if [ "$fail" -ne 0 ]; then
@@ -2176,7 +2186,7 @@ jobs:
             echo "  version of the files that FAILed above to '$expected', put the tag on that commit and run again."
             exit 1
           fi
-          echo "PASS — all 6 product version declarations are $expected"
+          echo "PASS — all 7 product version declarations are $expected"
 
       - name: Resolve and assert pinned toolchain
         shell: bash
@@ -2230,7 +2240,7 @@ jobs:
       # must exist (@tauri-apps/cli · vite · tsc all come from it). The notice generator of the earlier stage (0) also
       # calls generate-license-file in node_modules and reads the production dependency list.
       # ※From here on is the section where third-party code runs — the gates · commit record above all finished before this.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
@@ -2250,7 +2260,7 @@ jobs:
       # process exit code. $ErrorActionPreference does not catch native exit codes, so there is an explicit check too.
       #
       # Why -OutDir is given: the staging folder name becomes the zip's root folder name. Staging into a folder with the version in its name
-      # means that when users unzip it, the 3 exes + runtime.lock.toml + prompts/ · builtin/ · plugins/ · runtime/ land together in one folder
+      # means that when users unzip it, the 4 exes + runtime.lock.toml + prompts/ · defaults/ · plugins/ · runtime/ land together in one folder
       # (= ADR-0100 co-location does not break in the user's hands).
       - name: Package portable release (scripts/build-release.ps1)
         shell: pwsh

@@ -6,6 +6,13 @@
 :root[data-theme='light'] { --vendor-claude: #d97757; --vendor-codex: var(--text-muted); /* the dark theme's light gray is invisible on a white bg */ }
 :root[data-theme='e-ink']  { --vendor-claude: var(--text); --vendor-codex: var(--text); /* e-ink neutralizes color — company is told apart by icon shape */ }
 
+/* Native scrollbars and form controls follow the theme through `color-scheme`, set once on :root so it also covers portals and the
+   launch-block window — WebView2 draws them light unless told the scheme. e-ink is a light scheme. */
+:root[data-theme='dark']  { --color-scheme: dark; }
+:root[data-theme='light'] { --color-scheme: light; }
+:root[data-theme='e-ink']  { --color-scheme: light; }
+:root { color-scheme: var(--color-scheme); }
+
 /* Tab bar (ADR-0295 decision 1 · ADR-0298 — Chrome style, user decision 2026-10-19) — the bar is one step darker than the content surface (--bg), and the active tab is
    the same surface as the content so it flows into the canvas below. Inactive tabs are not filled, only separators; hover is a rounded faint surface. edge = a 1px line under the bar (broken only
    where the active tab covers it).
@@ -54,6 +61,14 @@
 :root[data-theme='dark']  { --graph-kind-agent: #f0c674; --graph-kind-preset: #7aa2f7; --graph-kind-instruction: #9ece6a; --graph-kind-skill: #bb9af7; --graph-kind-hook: #ff9e64; --graph-kind-settings: #a9b1d6; --graph-kind-folder: #73daca; --graph-kind-missing: var(--status-danger); --graph-kind-unknown: var(--text-muted); --graph-problem: var(--status-danger); --graph-mount-state: var(--status-blocked); --graph-edge: color-mix(in srgb, var(--text-muted) 70%, var(--bg)); --graph-edge-lit: var(--text); --graph-node-bg: var(--surface-elevated); --graph-selection: var(--accent); --graph-ring-width: 2px; --graph-flash: var(--accent); }
 :root[data-theme='light'] { --graph-kind-agent: #9a6700; --graph-kind-preset: #0969da; --graph-kind-instruction: #1a7f37; --graph-kind-skill: #8250df; --graph-kind-hook: #bc4c00; --graph-kind-settings: #57606a; --graph-kind-folder: #1b7c83; --graph-kind-missing: var(--status-danger); --graph-kind-unknown: var(--text-muted); --graph-problem: var(--status-danger); --graph-mount-state: var(--status-blocked); --graph-edge: color-mix(in srgb, var(--text-muted) 70%, var(--bg)); --graph-edge-lit: var(--text); --graph-node-bg: var(--surface-elevated); --graph-selection: var(--accent); --graph-ring-width: 2px; --graph-flash: var(--accent); }
 :root[data-theme='e-ink']  { --graph-kind-agent: var(--text); --graph-kind-preset: var(--text); --graph-kind-instruction: var(--text); --graph-kind-skill: var(--text); --graph-kind-hook: var(--text); --graph-kind-settings: var(--text); --graph-kind-folder: var(--text); --graph-kind-missing: var(--text); --graph-kind-unknown: var(--text-muted); --graph-problem: var(--text); --graph-mount-state: var(--text); --graph-edge: var(--text-muted); --graph-edge-lit: var(--text); --graph-node-bg: var(--bg); --graph-selection: var(--text); --graph-ring-width: 3px; --graph-flash: var(--text); }
+
+/* S25 row states and state cues (PRD R60 · SD11 · SD23) — list and tree rows: selection = a subtle full-row fill (greyer while the list is not focused),
+   keyboard focus = an outline, both = fill + outline, hover = a very faint fill; then the ⚠ and ⛔ glyph colours, the unsaved dot and dimmed rows.
+   Dark values = VS Code `listWidget.ts`. Warning and blocking point at the base status tokens.
+   ★e-ink separates by shape, not color★ — a selected row is also bold, focus is a thicker outline, a dimmed row is also italic, ⚠ and ⛔ differ by glyph. */
+:root[data-theme='dark']  { --row-selected-bg: #04395e; --row-selected-inactive-bg: #37373d; --row-hover-bg: #2a2d2e; --row-focus-outline: 1px solid #007fd4; --row-selected-font-weight: normal; --row-dimmed-opacity: 0.5; --row-dimmed-font-style: normal; --cue-warning: var(--status-blocked); --cue-blocking: var(--status-danger); --cue-unsaved: var(--text); --cue-edited: #4daafc; --cue-edited-decoration: none; }
+:root[data-theme='light'] { --row-selected-bg: #cce4f7; --row-selected-inactive-bg: #dcdfe9; --row-hover-bg: #e8e8e8; --row-focus-outline: 1px solid #0090f1; --row-selected-font-weight: normal; --row-dimmed-opacity: 0.5; --row-dimmed-font-style: normal; --cue-warning: var(--status-blocked); --cue-blocking: var(--status-danger); --cue-unsaved: var(--text); --cue-edited: #005fb8; --cue-edited-decoration: none; }
+:root[data-theme='e-ink']  { --row-selected-bg: color-mix(in srgb, var(--text) 18%, transparent); --row-selected-inactive-bg: color-mix(in srgb, var(--text) 10%, transparent); --row-hover-bg: color-mix(in srgb, var(--text) 6%, transparent); --row-focus-outline: 2px solid var(--text); --row-selected-font-weight: 600; --row-dimmed-opacity: 0.55; --row-dimmed-font-style: italic; --cue-warning: var(--status-blocked); --cue-blocking: var(--status-danger); --cue-unsaved: var(--text); --cue-edited: var(--text); --cue-edited-decoration: underline; }
 
 /* ADR-0051: chat render spacing and font tokens — the authority for the values is the shell setting `chat.style.*` (ADR-0265), and when a value arrives
    chatStyleStore overwrites these :root variables with setProperty. The values here stand only for the first paint before that

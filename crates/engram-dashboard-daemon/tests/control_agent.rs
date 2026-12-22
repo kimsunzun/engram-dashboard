@@ -14,7 +14,7 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::manager::MAX_ROSTER_SIZE;
 use engram_dashboard_agent::profile::{
-    AgentLaunch, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+    AgentLaunch, AgentProfile, ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -137,12 +137,12 @@ struct MemProfileStore {
     saved: Mutex<Vec<AgentProfile>>,
 }
 impl ProfileStore for MemProfileStore {
-    fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
-        *self.saved.lock().expect("poisoned") = profiles.to_vec();
+    fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
+        *self.saved.lock().expect("poisoned") = profiles.profiles.clone();
         Ok(())
     }
-    fn load(&self) -> Vec<AgentProfile> {
-        self.saved.lock().expect("poisoned").clone()
+    fn load(&self) -> StoredProfiles {
+        self.saved.lock().expect("poisoned").clone().into()
     }
 }
 
@@ -1305,15 +1305,20 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.list",
             "agent.listQueuedInputs",
             "agent.move",
             "agent.new",
+            "agent.newAgentPreset",
             "agent.newProgram",
+            "agent.noticesShown",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "agent.spawn",
             "harness.list",
@@ -1335,8 +1340,13 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
+            "preset.backendTags",
             "preset.check",
             "preset.get",
             "preset.previewFolder",
@@ -1976,6 +1986,7 @@ mod resolver_alignment {
                 roster: self.live_agents(),
                 // Empty the dormant layer to align the two resolvers' domains (module comment above).
                 dormant: vec![],
+                pcs: vec![],
             }
         }
         fn is_agent_live(&self, id: PeerId) -> bool {
@@ -2010,6 +2021,7 @@ mod resolver_alignment {
         let from = SenderIdentity {
             peer_id: uuid::Uuid::new_v4(),
             epoch: 0,
+            node: None,
         };
         let rows = service
             .handle_send(
@@ -2190,6 +2202,7 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
                 line: Some(3),
             },
         }],
+        launch_only: Vec::new(),
     };
     let blocking = blocked.clone();
     let cases: [(&str, KitsOf, Option<serde_json::Value>, &str); 2] = [

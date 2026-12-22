@@ -23,7 +23,6 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'main' }),
 }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 
 // ── agentClient = **the real ProtocolClient** (made fresh per test) ──────────────────────
 // Wrapped in a Proxy so every access goes to the instance of that moment — the mock factory is hoisted and runs before the instance.
@@ -99,6 +98,9 @@ class FakeTransport implements Transport {
     const gen = ++this.genCounter
     this.replayCalls.push(gen)
     return Promise.resolve(gen)
+  }
+  getCachedPeerState(): Promise<null> {
+    return Promise.resolve(null)
   }
   getUsageSnapshot(): Promise<{ socketEpoch: number; snapshots: [] }> {
     return Promise.resolve({ socketEpoch: 0, snapshots: [] })

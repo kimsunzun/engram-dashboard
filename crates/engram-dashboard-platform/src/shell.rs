@@ -44,8 +44,9 @@ pub fn console_command(program: &str, args: Vec<String>) -> (String, Vec<String>
 /// Characters that `cmd.exe /c` may interpret in an argument (see [`console_command`]'s known limitation): `%NAME%`
 /// is expanded as an environment variable even inside quotes, and `& ^ | < >` are shell metacharacters outside
 /// quotes — an argument without whitespace is passed unquoted, so a path holding one of them reaches cmd bare.
+/// Public so a caller with its own rule for these characters (codex's `--cd` guard) takes the set from here.
 // ADR-0092
-const CMD_UNSAFE_CHARS: &[char] = &['%', '&', '^', '|', '<', '>'];
+pub const CMD_UNSAFE_CHARS: &[char] = &['%', '&', '^', '|', '<', '>'];
 
 /// Whether a path reaches a CLI wrapped by [`console_command`] unchanged — `false` when it holds one of `% & ^ | < >`
 /// or is not valid UTF-8 (arguments are carried as text, so a lossy conversion would hand the CLI a
@@ -384,7 +385,7 @@ mod tests {
             assert!(!path_is_cli_safe(&path), "{c:?}");
         }
         assert!(path_is_cli_safe(Path::new(
-            "C:/base/builtin/instructions/priming.md"
+            "C:/base/defaults/instructions/priming.md"
         )));
         assert!(path_is_cli_safe(Path::new(
             r"C:\Users\a b\AppData\Local\engram\vol (1)\settings.json"

@@ -12,6 +12,7 @@ use crate::domain::{
     EnvelopeFormat, RestoreReport, RuntimeSnapshot, SnapshotChunk, UsageLimitSnapshot,
 };
 use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId};
+use crate::peer::PeerState;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
@@ -99,7 +100,7 @@ pub enum AgentCommand {
     /// Query the whole agent list (the daemon also auto-pushes right after connecting, but explicit queries are allowed too).
     /// The response is [`AgentEvent::AgentList`] with request_id attached (dedicated reply).
     ListAgents { request_id: RequestId },
-    /// Daemon shutdown (§5 LLM control). force=true shuts down even with active agents, kill_agents=true cleans them up together.
+    /// Daemon shutdown. force=true shuts down even with active agents, kill_agents=true cleans them up together. Only the shell's stop flight sends it (tray Stop · Quit); the shell refuses it from a webview (ADR-0451).
     StopDaemon {
         force: bool,
         kill_agents: bool,
@@ -122,13 +123,11 @@ pub enum AgentCommand {
         #[serde(default)]
         launch: Option<AgentSpawnCommand>,
         request_id: RequestId,
-        /// The sender shows the reply's `notices` to a reader, so the daemon may mark the set as shown for the new
-        /// agent (agent `NoticeDelivery::Delivered`). Absent = `false` = withheld: nothing is recorded, and the next
-        /// delivering activation still gets the set.
-        // ADR-0348 · TRD S25 step 20 (M13)
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        #[ts(as = "Option<bool>", optional)]
-        deliver_notices: bool,
+        /// Who records the reply's `notices` as shown for the new agent ([`SpawnDelivery`]). Absent = withheld.
+        // ADR-0348 · ADR-0491
+        #[serde(default, skip_serializing_if = "SpawnDelivery::is_withheld")]
+        #[ts(as = "Option<SpawnDelivery>", optional)]
+        delivery: SpawnDelivery,
     },
 
     /// The response is [`AgentEvent::ProfileList`] with request_id attached (dedicated reply).
@@ -373,6 +372,24 @@ pub enum AgentCommand {
         vendor: AgentBackendKind,
         request_id: RequestId,
     },
+
+    // ── UI language (ADR-0372 · ADR-0394) ──────────────────────────────────────────────────────
+    /// The user's `ui.language` (a shell setting — `"en"` | `"ko"`), so the daemon's own user-facing text (its native approval
+    /// dialogs) follows it. The shell sends it on every connection it opens and again when the setting changes; the last one wins.
+    /// No answer (no `request_id`). A word the daemon does not know means English — the field is a plain string so a later language
+    /// does not make an older daemon refuse the frame. ★The daemon does not read the shell's settings file★ — this is the only way it learns the language.
+    SetUiLanguage { language: String },
+
+    // ── Peer state (ADR-0394) ───────────────────────────────────────────────────────
+    /// This connection's peer-state subscription, replaced whole — the last one wins; when the connection drops it is
+    /// `{subscribed: false}`. No answer (no `request_id`).
+    /// `subscribed` = the app's UI is built (its windows shown, minimized or hidden to the tray alike): the daemon sends
+    ///   [`AgentEvent::PeerStateUpdated`] to this connection now and whenever the peer state or the waiting requests change, and its
+    ///   "ask the user" seam routes questions to the app (its in-app popup) instead of the OS dialog while any connection holds it
+    ///   (ADR-0468).
+    /// ★The shell sends it, never the webview★ — it is the shell's UI phase (the shell's `forward_daemon_command` drops a webview
+    ///   copy), so one page cannot keep the OS dialog away.
+    PeerSubscribe { subscribed: bool },
 }
 
 /// One row of the daemon registry's **client projection** (an element of [`AgentEvent::CommandList`]).
@@ -586,7 +603,7 @@ pub enum AgentEvent {
         request_id: RequestId,
         profile: AgentProfile,
     },
-    /// SpawnByCwd/SpawnProfile response — the spawned AgentInfo with request_id attached.
+    /// The success of an activation (`Spawn` · `SpawnByCwd` · `SpawnProfile`) — the spawned AgentInfo with request_id attached.
     /// Separate from the existing AgentListUpdated broadcast (StatusSink pushes it to every connection, no request_id).
     Spawned {
         request_id: RequestId,
@@ -601,6 +618,24 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional, type = "Array<unknown>")]
         notices: Option<Vec<serde_json::Value>>,
+        /// Present only for a popup-acknowledged activation — `SpawnByCwd` with [`SpawnDelivery::PopupAcknowledged`], and
+        /// every `Spawn` and `SpawnProfile` — when this launch's notice set differs from the one the agent was last
+        /// recorded as shown and the set is not empty: the screen sends it back in `agent.noticesShown` once the set is
+        /// shown, and only then is it recorded. A changed empty set gets no token — it is recorded at once (ADR-0503 d2).
+        /// Opaque — compare nothing in it.
+        // ADR-0491
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        notice_token: Option<String>,
+        /// This launch's notice set differs from the one the agent was last recorded as shown — also when the set is
+        /// empty (X → none), which lists no notices — or this launch made a set of the agent handed out earlier with a
+        /// `notice_token` and not acknowledged yet out of date: that token no longer records it, and a screen still
+        /// holding the set unshown drops it. `false` when the activation launched nothing.
+        // ADR-0491
+        // ADR-0503 d2
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        notices_changed: bool,
     },
 
     /// [`AgentCommand::ListCommands`] response (dedicated reply, ADR-0155/0156) — request_id echo.
@@ -665,7 +700,8 @@ pub enum AgentEvent {
     /// exists **only in the push direction** — the reply direction passes unfiltered★.
     ///
     /// ★The webview's producer (`ProtocolClient.busCommand`, `src/api/protocolClient.ts`) and the `CommandReply` branch of
-    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down.
+    /// `handleEvent` live and go **as a pair**★ — the same requirement as the shell's two correlation functions, one layer down. The PC link
+    /// UI's `ProtocolClient.peerCommand` (the daemon's `peer.*`, ADR-0394) rides the same pair.
     /// Without the branch the reply passes the last `if` and is dropped silently, and that call's promise **never resolves**: the
     /// frontend `sendCommand` sets no timer, and `invoke` ended in **success**, so `send().catch` is not called either; the shell's
     /// 30-second reply cap guards only against **no reply coming**. Envelopes the daemon delivers to the shell are executed from its own
@@ -716,6 +752,13 @@ pub enum AgentEvent {
         subscribed: Vec<AgentBackendKind>,
     },
 
+    // ADR-0394
+    /// The peer state — goes only to connections subscribed by [`AgentCommand::PeerSubscribe`]. Not an answer to a request. Sent on
+    /// subscribing and on every change; a connection's copies go out in order, so the last one is the current state.
+    PeerStateUpdated {
+        state: PeerState,
+    },
+
     /// With request_id, a specific command failed.
     Error {
         request_id: Option<RequestId>,
@@ -738,6 +781,28 @@ pub enum AgentEvent {
         #[ts(optional)]
         created_agent_id: Option<AgentId>,
     },
+}
+
+/// Who records an activation's launch notices as shown (notices once per agent) — [`AgentCommand::SpawnByCwd`]'s
+/// `delivery`; one string on the wire (`"ReplyRecorded"` etc.).
+// ADR-0341 · ADR-0491
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub enum SpawnDelivery {
+    /// The sender hands the reply's notices to its reader (the bus, the CLI): the daemon records the set with the reply.
+    ReplyRecorded,
+    /// The sender shows them in the screen's popup: the daemon records the set only when the screen acknowledges it
+    /// (`agent.noticesShown` with the reply's `notice_token`).
+    PopupAcknowledged,
+    /// The sender shows nothing: nothing is recorded, so the next showing activation still gets the set.
+    #[default]
+    Withheld,
+}
+
+impl SpawnDelivery {
+    pub fn is_withheld(&self) -> bool {
+        *self == SpawnDelivery::Withheld
+    }
 }
 
 /// Subscribe result branches (design §1-3).
@@ -1586,52 +1651,101 @@ mod tests {
         assert_eq!(serde_json::to_value(&event).unwrap(), json);
     }
 
+    /// The acknowledgement token and the changed flag ride `Spawned` next to the notices; absent = `None` / `false`,
+    /// so a success without them keeps the old bytes (`a_spawned_reply_without_notices_keeps_the_old_bytes`).
+    // ADR-0491
+    #[test]
+    fn a_spawned_reply_carries_the_notice_token_and_the_changed_flag_and_round_trips() {
+        let nil = "00000000-0000-0000-0000-000000000000";
+        let mut json: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"Spawned":{{"request_id":"{nil}","agent":{SPAWNED_AGENT_JSON}}}}}"#
+        ))
+        .unwrap();
+        json["Spawned"]["notice_token"] = serde_json::json!("t-1");
+        json["Spawned"]["notices_changed"] = serde_json::json!(true);
+        let event: AgentEvent = serde_json::from_value(json.clone()).unwrap();
+        let AgentEvent::Spawned {
+            notices,
+            notice_token,
+            notices_changed,
+            ..
+        } = &event
+        else {
+            panic!("Spawned expected: {event:?}");
+        };
+        assert_eq!(notices, &None, "a changed empty set lists no notices");
+        assert_eq!(notice_token.as_deref(), Some("t-1"));
+        assert!(notices_changed);
+        assert_eq!(serde_json::to_value(&event).unwrap(), json);
+
+        let old = format!(r#"{{"Spawned":{{"request_id":"{nil}","agent":{SPAWNED_AGENT_JSON}}}}}"#);
+        let AgentEvent::Spawned {
+            notice_token,
+            notices_changed,
+            ..
+        } = serde_json::from_str::<AgentEvent>(&old).unwrap()
+        else {
+            panic!("Spawned expected");
+        };
+        assert_eq!((notice_token, notices_changed), (None, false));
+    }
+
     // ── Create-and-start: delivery request · created-asleep id (TRD S25 step 20) ──
 
-    /// A sender's create without `deliver_notices` reads as `false`; `false` keeps the bytes.
+    /// A create without `delivery` reads as withheld, and withheld keeps the bytes without the key.
+    // ADR-0491
     #[test]
-    fn a_spawn_by_cwd_without_the_delivery_key_reads_as_false_and_keeps_the_old_bytes() {
+    fn a_spawn_by_cwd_without_the_delivery_key_reads_as_withheld_and_keeps_the_old_bytes() {
         let nil = "00000000-0000-0000-0000-000000000000";
         let old = format!(
             r#"{{"SpawnByCwd":{{"cwd":"C:/proj","launch":{{"kind":"Harness","harness":"claude","extra_args":[]}},"request_id":"{nil}"}}}}"#
         );
         let cmd: AgentCommand = serde_json::from_str(&old).expect("an old create decodes");
-        let AgentCommand::SpawnByCwd {
-            deliver_notices, ..
-        } = &cmd
-        else {
+        let AgentCommand::SpawnByCwd { delivery, .. } = &cmd else {
             panic!("SpawnByCwd expected: {cmd:?}");
         };
-        assert!(!deliver_notices);
+        assert_eq!(*delivery, SpawnDelivery::Withheld);
         assert_eq!(serde_json::to_string(&cmd).unwrap(), old);
     }
 
+    /// Each mode is one word on the wire and comes back as itself.
+    // ADR-0491
     #[test]
-    fn a_spawn_by_cwd_that_asks_for_delivery_round_trips() {
-        let cmd = AgentCommand::SpawnByCwd {
-            cwd: "C:/proj".into(),
-            launch: Some(AgentSpawnCommand::Harness {
-                harness: "codex".into(),
-                mode: None,
-                extra_args: vec![],
-            }),
-            request_id: RequestId(Uuid::nil()),
-            deliver_notices: true,
-        };
-        let json = serde_json::to_value(&cmd).unwrap();
-        assert_eq!(
-            json["SpawnByCwd"]["deliver_notices"],
-            serde_json::json!(true)
-        );
-        let back: AgentCommand = serde_json::from_value(json.clone()).unwrap();
+    fn a_spawn_by_cwd_delivery_mode_is_its_word_and_round_trips() {
+        for (delivery, word) in [
+            (SpawnDelivery::ReplyRecorded, "ReplyRecorded"),
+            (SpawnDelivery::PopupAcknowledged, "PopupAcknowledged"),
+        ] {
+            let cmd = AgentCommand::SpawnByCwd {
+                cwd: "C:/proj".into(),
+                launch: Some(AgentSpawnCommand::Harness {
+                    harness: "codex".into(),
+                    mode: None,
+                    extra_args: vec![],
+                }),
+                request_id: RequestId(Uuid::nil()),
+                delivery,
+            };
+            let json = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(json["SpawnByCwd"]["delivery"], serde_json::json!(word));
+            let back: AgentCommand = serde_json::from_value(json.clone()).unwrap();
+            let AgentCommand::SpawnByCwd { delivery: read, .. } = &back else {
+                panic!("SpawnByCwd expected: {back:?}");
+            };
+            assert_eq!(*read, delivery);
+            assert_eq!(serde_json::to_value(&back).unwrap(), json);
+        }
+        let withheld: AgentCommand = serde_json::from_value(serde_json::json!({
+            "SpawnByCwd": { "cwd": "C:/proj", "request_id": Uuid::nil(), "delivery": "Withheld" }
+        }))
+        .expect("the explicit word reads too");
         assert!(matches!(
-            back,
+            withheld,
             AgentCommand::SpawnByCwd {
-                deliver_notices: true,
+                delivery: SpawnDelivery::Withheld,
                 ..
             }
         ));
-        assert_eq!(serde_json::to_value(&back).unwrap(), json);
     }
 
     /// The launch union carried by the create packets and the profile wire (ADR-0441): a harness launch by id, its `mode`
@@ -1846,7 +1960,7 @@ mod tests {
         assert_eq!(launch_blocked, None);
     }
 
-    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 9). A daemon of this
+    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry). A daemon of this
     ///   version fails to parse an old shell's preset command; the version check cuts that pair before the handshake.
     #[test]
     fn the_retired_preset_wire_does_not_decode() {
@@ -1878,6 +1992,12 @@ mod tests {
         let back: AgentEvent = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, AgentEvent::LibraryChanged {}));
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    }
+
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v15, S52).
+    #[test]
+    fn the_protocol_version_is_the_last_listed_bump() {
+        assert_eq!(crate::PROTOCOL_VERSION, 15);
     }
 
     #[test]
@@ -2727,6 +2847,19 @@ mod tests {
         }
     }
 
+    // ── UI language ──
+
+    #[test]
+    fn set_ui_language_json_golden_and_roundtrip() {
+        let cmd = AgentCommand::SetUiLanguage {
+            language: "ko".to_owned(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, r#"{"SetUiLanguage":{"language":"ko"}}"#);
+        let back: AgentCommand = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, AgentCommand::SetUiLanguage { language } if language == "ko"));
+    }
+
     // ── Usage limits ──
 
     #[test]
@@ -2763,6 +2896,34 @@ mod tests {
             r#"{"RefreshUsageLimits":{"vendor":"claude"}}"#
         )
         .is_err());
+    }
+
+    // ── Peer state (ADR-0394) ──
+
+    #[test]
+    fn peer_subscribe_json_golden_and_roundtrip() {
+        let cmd = AgentCommand::PeerSubscribe { subscribed: true };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, r#"{"PeerSubscribe":{"subscribed":true}}"#);
+        let back: AgentCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(json, serde_json::to_string(&back).unwrap());
+        // The field is required — an empty frame must not fold into a default.
+        assert!(serde_json::from_str::<AgentCommand>(r#"{"PeerSubscribe":{}}"#).is_err());
+    }
+
+    /// The canonical state shape is the golden in `peer` — this measures the event envelope.
+    #[test]
+    fn peer_state_updated_json_golden_and_roundtrip() {
+        let ev = AgentEvent::PeerStateUpdated {
+            state: crate::peer::tests::sample(),
+        };
+        let json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "PeerStateUpdated": { "state": serde_json::to_value(crate::peer::tests::sample()).unwrap() } })
+        );
+        let back: AgentEvent = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), json);
     }
 
     /// The canonical full snapshot shape is the golden in `domain` — this measures the event envelope and `subscribed`.

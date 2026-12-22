@@ -1,0 +1,1914 @@
+//! The `peer.*` commands through the same order `call_daemon_command` drives them (argument check → approval gate → handler, first poll
+//!   only), over fake trust operations, a fake dialog and a manual clock. The typed caller from the real entrances is pinned in
+//!   `control::commands`' tests.
+
+use std::sync::mpsc::Receiver;
+
+use engram_dashboard_command::lint_spec;
+use engram_dashboard_transport::testing::ManualClock;
+use futures_util::FutureExt as _;
+use serde_json::{json, Value};
+
+use super::*;
+use crate::ask_user::fakes::{eventually, FakeApp, FakeDialogs, FakeLanguage, Shown};
+use crate::link::peer::identity::Unreadable;
+use crate::link::peer::testing::{knock, not_started, pc, source, FakeOps};
+
+struct Rig {
+    commands: PeerCommands,
+    ops: Arc<FakeOps>,
+    app: Arc<FakeApp>,
+    _shown: Receiver<Shown>,
+}
+
+fn rig() -> Rig {
+    let ops = Arc::new(FakeOps::default());
+    let (dialogs, shown) = FakeDialogs::new();
+    // The app's UI is built, so no dialog opens — these tests answer by command.
+    let app = Arc::new(FakeApp::default());
+    app.set_present(true);
+    let approvals = Approvals::start(
+        source(ops.clone()),
+        dialogs,
+        app.clone(),
+        Arc::new(FakeLanguage::default()),
+        Arc::new(ManualClock::new()),
+        &crate::ask_user::fakes::runtime(),
+    );
+    Rig {
+        commands: PeerCommands::new(approvals),
+        ops,
+        app,
+        _shown: shown,
+    }
+}
+
+fn human() -> PeerCaller {
+    PeerCaller::Human
+}
+
+fn agent() -> PeerCaller {
+    PeerCaller::Agent(Requester {
+        id: "6f1c2a90-0000-4000-8000-000000000001".to_string(),
+        name: Some("lead".to_string()),
+    })
+}
+
+/// What `call_daemon_command` does for a `peer.*` name: argument check, gate, then the handler — which must finish on its first poll.
+fn run(rig: &Rig, name: &str, args: Value, caller: &PeerCaller) -> Result<Value, CommandError> {
+    let mut args = args;
+    rig.commands.check_args(name, &args, caller)?;
+    match rig.commands.call(name, &mut args, caller)? {
+        PeerCall::Answered(answer) => Ok(answer),
+        PeerCall::Run(future) => future
+            .now_or_never()
+            .expect("a peer.* handler finishes on its first poll"),
+    }
+}
+
+fn id_text(byte: u8) -> String {
+    pc(byte).to_text()
+}
+
+fn office(rig: &Rig) {
+    run(
+        rig,
+        ADD,
+        json!({ "id": id_text(0x11), "name": "office" }),
+        &human(),
+    )
+    .expect("a human's add applies");
+}
+
+#[test]
+fn the_table_declares_every_peer_command_and_each_declaration_lints() {
+    let rig = rig();
+    let mut names: Vec<&str> = rig.commands.specs().map(|spec| spec.name).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "peer.add",
+            "peer.approve",
+            "peer.deny",
+            "peer.edit",
+            "peer.ignore",
+            "peer.list",
+            "peer.redial",
+            "peer.regenerateKey",
+            "peer.remove",
+            "peer.setNetwork"
+        ]
+    );
+    for spec in COMMAND_SPECS {
+        lint_spec(spec).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+    }
+}
+
+/// ADR-0394 d1: a human's gated call applies at once.
+#[test]
+fn a_human_add_applies_at_once() {
+    let rig = rig();
+    let answer = run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x11), "name": "office", "address": "192.168.0.7:47120" }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(answer["outcome"], "applied");
+    assert_eq!(rig.ops.calls(), ["add office"]);
+    let added = rig.ops.state.lock().unwrap().peers[0].clone();
+    assert_eq!(added.address, Some("192.168.0.7:47120".parse().unwrap()));
+}
+
+/// ADR-0394 d1 · d4: an agent's gated call records a request and is answered at once — nothing applied.
+#[test]
+fn an_agents_gated_calls_only_request_and_return_at_once() {
+    let rig = rig();
+    office(&rig);
+    for (name, args) in [
+        (ADD, json!({ "id": id_text(0x22), "name": "laptop" })),
+        (SET_NETWORK, json!({ "relay_on": true })),
+        (REGENERATE_KEY, json!({})),
+        (EDIT, json!({ "name": "office", "new_name": "work" })),
+    ] {
+        let answer = run(&rig, name, args, &agent()).unwrap();
+        assert_eq!(answer["outcome"], "requested", "{name}: {answer}");
+        let request = answer["request"].as_str().expect("a request id");
+        assert!(
+            answer["message"].as_str().unwrap().starts_with(&format!(
+                "requested — waiting for the user's approval (request {request})"
+            )),
+            "{answer}"
+        );
+    }
+    assert_eq!(
+        rig.ops.calls(),
+        ["add office"],
+        "nothing an agent asked for was applied"
+    );
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    let kinds: Vec<&str> = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["add", "setNetwork", "regenerateKey", "rename"]);
+    // Quoted as the dialog quotes it (ADR-0394 d6).
+    assert_eq!(listed["requests"][0]["agent_name"], "\"lead\"");
+}
+
+/// ADR-0468 d2: `peer.list` marks the one request the app shows as its popup — the oldest of two kinds never shown before; the other
+///   waits for the slot.
+#[test]
+fn peer_list_marks_the_request_the_app_shows() {
+    let rig = rig();
+    office(&rig);
+    // Both are open before the app picker's first pick: it reads the route as off until then.
+    rig.app.gone_for_the_app_picker(true);
+    run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "laptop" }),
+        &agent(),
+    )
+    .unwrap();
+    rig.app.gone_for_the_app_picker(false);
+    rig.commands.approvals.route_changed();
+    let popups = || -> Vec<(String, bool)> {
+        run(&rig, LIST, json!({}), &agent()).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["kind"].as_str().unwrap().to_string(),
+                    row["popup"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    eventually("a row became the popup", || {
+        popups().iter().any(|(_, popup)| *popup)
+    });
+    assert_eq!(
+        popups(),
+        [
+            ("regenerateKey".to_string(), true),
+            ("add".to_string(), false)
+        ]
+    );
+}
+
+/// ADR-0394 d1: an address edit and a removal are open to agents.
+#[test]
+fn an_agents_address_edit_and_removal_apply() {
+    let rig = rig();
+    office(&rig);
+    let edited = run(
+        &rig,
+        EDIT,
+        json!({ "name": "OFFICE", "address": "10.0.0.9:5000" }),
+        &agent(),
+    )
+    .unwrap();
+    assert_eq!(edited["outcome"], "applied");
+    let removed = run(&rig, REMOVE, json!({ "id": id_text(0x11) }), &agent()).unwrap();
+    assert_eq!(removed["saved"], true);
+    assert_eq!(removed["name"], "office");
+    assert_eq!(
+        rig.ops.calls(),
+        vec![
+            "add office".to_string(),
+            format!("edit {}", pc(0x11)),
+            format!("remove {}", pc(0x11))
+        ]
+    );
+}
+
+/// ADR-0394 d1 · d7: approving and denying are human-only.
+#[test]
+fn an_agent_cannot_approve_or_deny() {
+    let rig = rig();
+    let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for name in [APPROVE, DENY] {
+        let refused = run(&rig, name, json!({ "request": request }), &agent()).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Conflict, "{name}");
+        assert!(
+            refused
+                .message()
+                .starts_with("only a human answers a request"),
+            "{}",
+            refused.message()
+        );
+    }
+    assert!(rig.ops.calls().is_empty());
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(
+        listed["requests"].as_array().unwrap().len(),
+        1,
+        "still waiting"
+    );
+}
+
+#[test]
+fn a_human_approves_by_request_id_once() {
+    let rig = rig();
+    let request = run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "laptop" }),
+        &agent(),
+    )
+    .unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let approved = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap();
+    assert_eq!(approved["outcome"], "applied");
+    assert_eq!(rig.ops.calls(), ["add laptop"]);
+    let again = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap_err();
+    assert_eq!(again.code(), ErrorCode::NotFound, "{}", again.message());
+}
+
+#[test]
+fn a_human_deny_with_stop_asking_refuses_that_agents_later_requests() {
+    let rig = rig();
+    let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied = run(
+        &rig,
+        DENY,
+        json!({ "request": request, "stop_asking": true }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(denied["outcome"], "denied");
+    let refused = run(&rig, SET_NETWORK, json!({ "lan": false }), &agent()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused.message().contains("until the daemon restarts"),
+        "{}",
+        refused.message()
+    );
+    assert!(rig.ops.calls().is_empty());
+}
+
+#[test]
+fn a_ninth_agent_request_is_refused_with_a_hint_to_ask_the_user() {
+    let rig = rig();
+    for byte in 1..=MAX_PENDING as u8 {
+        run(
+            &rig,
+            ADD,
+            json!({ "id": id_text(byte), "name": format!("pc{byte}") }),
+            &agent(),
+        )
+        .unwrap();
+    }
+    let refused = run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x40), "name": "pc40" }),
+        &agent(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused.message().contains("ask the user"),
+        "{}",
+        refused.message()
+    );
+}
+
+/// ADR-0390 d4: the removal holds for the run even when the save is refused — and the answer says so.
+#[test]
+fn remove_reports_a_refused_save_and_the_removal_holds() {
+    let rig = rig();
+    office(&rig);
+    rig.ops.with(|state| state.save_fails = true);
+    let removed = run(&rig, REMOVE, json!({ "name": "office" }), &agent()).unwrap();
+    assert_eq!(removed["saved"], false);
+    let message = removed["message"].as_str().unwrap();
+    assert!(
+        message.contains("could not be saved (the disk is full)"),
+        "{message}"
+    );
+    assert!(rig.ops.state.lock().unwrap().peers.is_empty(), "revoked");
+}
+
+#[test]
+fn a_pc_is_named_by_exactly_one_of_name_and_id_and_a_miss_names_candidates() {
+    let rig = rig();
+    office(&rig);
+    let both = run(
+        &rig,
+        REMOVE,
+        json!({ "name": "office", "id": id_text(0x11) }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(both.code(), ErrorCode::InvalidArgument);
+    let neither = run(&rig, REMOVE, json!({}), &human()).unwrap_err();
+    assert_eq!(neither.code(), ErrorCode::InvalidArgument);
+    let missing = run(&rig, REMOVE, json!({ "name": "home" }), &human()).unwrap_err();
+    assert_eq!(missing.code(), ErrorCode::NotFound);
+    assert!(
+        missing.message().ends_with("candidates: \"office\""),
+        "{}",
+        missing.message()
+    );
+}
+
+#[test]
+fn add_refuses_what_it_can_tell_is_wrong() {
+    let rig = rig();
+    office(&rig);
+    let cases = [
+        (
+            json!({ "id": "not-an-id", "name": "x" }),
+            ErrorCode::InvalidArgument,
+            "id:",
+        ),
+        (
+            json!({ "id": id_text(0xAA), "name": "me" }),
+            ErrorCode::InvalidArgument,
+            "this PC's own ID",
+        ),
+        (
+            json!({ "id": id_text(0x33), "name": "a@b" }),
+            ErrorCode::InvalidArgument,
+            "name:",
+        ),
+        (
+            json!({ "id": id_text(0x33), "name": "Office" }),
+            ErrorCode::Conflict,
+            "already used",
+        ),
+        (
+            json!({ "id": id_text(0x11), "name": "other" }),
+            ErrorCode::Conflict,
+            "already trusted",
+        ),
+        (
+            json!({ "id": id_text(0x33), "name": "x", "address": "nowhere" }),
+            ErrorCode::InvalidArgument,
+            "address:",
+        ),
+    ];
+    for (args, code, wording) in cases {
+        for caller in [human(), agent()] {
+            let refused = run(&rig, ADD, args.clone(), &caller).unwrap_err();
+            assert_eq!(refused.code(), code, "{args} {caller:?}");
+            assert!(
+                refused.message().contains(wording),
+                "{args}: {}",
+                refused.message()
+            );
+        }
+    }
+    let unknown_field = run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x33), "nmae": "x" }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        unknown_field.code(),
+        ErrorCode::InvalidArgument,
+        "the entrance check runs first"
+    );
+    assert_eq!(rig.ops.calls(), ["add office"]);
+}
+
+#[test]
+fn set_network_replaces_only_the_given_fields() {
+    let rig = rig();
+    run(
+        &rig,
+        SET_NETWORK,
+        json!({ "port": "5000", "lan": true }),
+        &human(),
+    )
+    .unwrap();
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert_eq!(network.port, Some(5000));
+    assert!(network.lan);
+    assert_eq!(network.relay, Helper::Default, "kept");
+    run(
+        &rig,
+        SET_NETWORK,
+        json!({ "port": "default", "relay": "https://relay.example.com" }),
+        &human(),
+    )
+    .unwrap();
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert_eq!(network.port, None);
+    assert_eq!(
+        network.relay,
+        Helper::Url("https://relay.example.com".to_string())
+    );
+    assert!(network.lan, "kept");
+    for args in [
+        json!({}),
+        json!({ "port": "0" }),
+        json!({ "relay": "ftp://x" }),
+        json!({ "relay": "none" }),
+        json!({ "address_lookup": "none" }),
+        json!({ "lan_name": "two words" }),
+        json!({ "lan_name": "" }),
+    ] {
+        let refused = run(&rig, SET_NETWORK, args.clone(), &human()).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
+    }
+}
+
+#[test]
+fn regenerate_answers_the_new_id_and_says_every_pc_must_pair_again() {
+    let rig = rig();
+    let answer = run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap();
+    assert_eq!(answer["outcome"], "applied");
+    assert_eq!(answer["id"], id_text(0xBB));
+    let message = answer["message"].as_str().unwrap();
+    assert!(message.contains(&pc(0xBB).grouped()), "{message}");
+    assert!(
+        message.contains("Every other PC must remove this PC's old ID"),
+        "{message}"
+    );
+}
+
+/// T-221: every answer that carries a new ID names how it was made — `new_key` or `fresh` — whatever was pressed: the direct
+///   [Make a new ID key…] the daemon turns into a fresh start while the adopt question is open, the adopt request's start fresh, and an
+///   approved agent request.
+#[test]
+fn a_new_id_answer_names_the_operation_performed() {
+    let rig = rig();
+    let direct = run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap();
+    assert_eq!(direct["id_change"], "new_key");
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    let turned = run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap();
+    assert_eq!(turned["id"], id_text(0xDD));
+    assert_eq!(turned["id_change"], "fresh");
+
+    let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    assert_eq!(request["outcome"], "requested");
+    assert_eq!(request["id_change"], Value::Null);
+    let request = request["request"].clone();
+    let approved = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap();
+    assert_eq!(approved["id_change"], "new_key");
+
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    rig.commands.approvals.sync_state(&rig.ops.snapshot());
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let adopt = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "adopt")
+        .expect("the adopt request")["request"]
+        .clone();
+    let fresh = run(
+        &rig,
+        APPROVE,
+        json!({ "request": adopt, "start_fresh": true }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(fresh["id_change"], "fresh");
+    let adopted = {
+        rig.ops.with(|state| {
+            state.status = PeerStatus::AdoptOrFresh {
+                machines: vec!["m".to_string()],
+            }
+        });
+        rig.commands.approvals.sync_state(&rig.ops.snapshot());
+        let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+        let adopt = listed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "adopt")
+            .expect("the adopt request")["request"]
+            .clone();
+        run(&rig, APPROVE, json!({ "request": adopt }), &human()).unwrap()
+    };
+    assert_eq!(
+        adopted["id_change"],
+        Value::Null,
+        "an adopt makes no new ID"
+    );
+}
+
+/// T-221: an approval of a new-key request whose operation changed since it was asked is refused (CONFLICT), applies nothing, and the
+///   refusal names the request it is asked again as.
+#[test]
+fn approving_a_new_key_request_whose_operation_changed_asks_it_again() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.ops.with(|state| state.status = PeerStatus::Ready);
+    let refused = run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let rows = listed["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "regenerateKey");
+    let again = rows[0]["request"].as_str().unwrap();
+    assert_ne!(again, request);
+    let message = refused.message();
+    assert!(message.starts_with("nothing was changed"), "{message}");
+    assert!(
+        message.contains(&format!("asked again as request {again}")),
+        "{message}"
+    );
+    assert_eq!(
+        args_of(&refused),
+        json!({ "reason": "reasked", "reask": "asked", "request": again })
+    );
+    assert!(!rig.ops.calls().contains(&"regenerate".to_string()));
+}
+
+/// The refusal's arguments as one value — `null` when it carries none.
+fn args_of(e: &CommandError) -> Value {
+    e.args().cloned().map_or(Value::Null, Value::Object)
+}
+
+/// ADR-0519: each re-ask outcome is a reason a reader can word — the request asked again, the same change already waiting, or not
+///   asked again (no request id then).
+#[test]
+fn a_re_ask_refusal_names_its_outcome_and_the_request() {
+    let asked = |existing| {
+        Ok(Requested {
+            id: "r7".to_string(),
+            existing,
+        })
+    };
+    assert_eq!(
+        args_of(&reasked(KeyChange::NewKey, asked(false))),
+        json!({ "reason": "reasked", "reask": "asked", "request": "r7" })
+    );
+    assert_eq!(
+        args_of(&reasked(KeyChange::Fresh, asked(true))),
+        json!({ "reason": "reasked", "reask": "pending", "request": "r7" })
+    );
+    let not_asked = reasked(KeyChange::NewKey, Err(Refusal::Full));
+    assert_eq!(not_asked.code(), ErrorCode::Conflict);
+    assert_eq!(
+        args_of(&not_asked),
+        json!({ "reason": "reasked", "reask": "not_asked" })
+    );
+}
+
+/// ADR-0519: an apply failure's own reason gives way — a used-up approval is what a reader words, not the link it found down.
+#[test]
+fn applied_failed_replaces_the_failures_own_reason() {
+    for kind in [NotRunning::Off, NotRunning::Down, NotRunning::Stopping] {
+        let e = applied_failed(PeerError::NotRunning(kind));
+        assert_eq!(e.code(), ErrorCode::Conflict, "{kind:?}");
+        assert_eq!(
+            args_of(&e),
+            json!({ "reason": "applied_failed" }),
+            "{kind:?}"
+        );
+    }
+}
+
+/// ADR-0519: an approval used up whose apply failed says so in its reason, on whatever code the failure has — here a PC removed
+///   meanwhile (NOT_FOUND) and a turn-on whose methods moved since it was asked (CONFLICT).
+#[test]
+fn an_approval_whose_apply_failed_carries_that_reason_on_its_own_code() {
+    let rig = rig();
+    office(&rig);
+    let rename = run(
+        &rig,
+        EDIT,
+        json!({ "name": "office", "new_name": "work" }),
+        &agent(),
+    )
+    .unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&rig, REMOVE, json!({ "name": "office" }), &human()).unwrap();
+    let failed = run(&rig, APPROVE, json!({ "request": rename }), &human()).unwrap_err();
+    assert_eq!(failed.code(), ErrorCode::NotFound);
+    assert_eq!(args_of(&failed), json!({ "reason": "applied_failed" }));
+
+    let turn_on = run(&rig, SET_NETWORK, json!({ "enabled": true }), &agent()).unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.ops.with(|state| state.network.lookup_on = true);
+    let failed = run(&rig, APPROVE, json!({ "request": turn_on }), &human()).unwrap_err();
+    assert_eq!(failed.code(), ErrorCode::Conflict);
+    assert!(
+        failed
+            .message()
+            .starts_with("the request was approved and is used up"),
+        "{}",
+        failed.message()
+    );
+    assert_eq!(args_of(&failed), json!({ "reason": "applied_failed" }));
+}
+
+/// T18: one query for the area; the filter narrows it to one PC.
+#[test]
+fn peer_list_answers_the_whole_area_and_narrows_to_one_pc() {
+    let rig = rig();
+    office(&rig);
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    run(&rig, SET_NETWORK, json!({ "relay_on": true }), &agent()).unwrap();
+
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    let keys: Vec<&str> = listed
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut keys = keys;
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "actions",
+            "addresses",
+            "endpoint",
+            "endpoint_error",
+            "id",
+            "knocks",
+            "name",
+            "nearby",
+            "network",
+            "pcs",
+            "reason",
+            "requests",
+            "state"
+        ]
+    );
+    assert_eq!(listed["state"], "ready");
+    assert_eq!(listed["reason"], Value::Null);
+    assert_eq!(listed["id"], id_text(0xAA));
+    assert_eq!(listed["endpoint"], "off");
+    assert_eq!(listed["network"]["relay"], "default");
+    assert_eq!(listed["pcs"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["pcs"][0]["online"], "offline");
+    assert_eq!(listed["knocks"][0]["id"], id_text(0x55));
+    assert_eq!(listed["requests"][0]["kind"], "setNetwork");
+    let actions: Vec<&str> = listed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.contains("owner confirms its ID another way")),
+        "{actions:?}"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.starts_with("1 request(s) from agents wait")),
+        "{actions:?}"
+    );
+
+    let one = run(&rig, LIST, json!({ "name": "Laptop" }), &agent()).unwrap();
+    assert_eq!(one["pcs"].as_array().unwrap().len(), 1);
+    assert_eq!(one["pcs"][0]["name"], "laptop");
+    assert!(one["knocks"].as_array().unwrap().is_empty());
+    let missing = run(&rig, LIST, json!({ "id": id_text(0x77) }), &agent()).unwrap_err();
+    assert_eq!(missing.code(), ErrorCode::NotFound);
+}
+
+/// Every state that needs a human shows in `peer.list` with the command that resolves it.
+#[test]
+fn peer_list_names_each_state_that_needs_a_human() {
+    let rig = rig();
+    let cases: [(PeerStatus, &str, &str); 4] = [
+        (
+            PeerStatus::KeyUnreadable(Unreadable::MissingUnderList),
+            "key_unreadable",
+            "peer.regenerateKey",
+        ),
+        (
+            PeerStatus::ListChangedOutside,
+            "list_changed_outside",
+            "accepts the trusted list",
+        ),
+        (
+            PeerStatus::AdoptOrFresh {
+                machines: vec!["m".to_string()],
+            },
+            "adopt_or_fresh",
+            "found under another machine id",
+        ),
+        (
+            PeerStatus::IdentityInUse,
+            "identity_in_use",
+            "stop that copy",
+        ),
+    ];
+    for (status, word, action) in cases {
+        rig.ops.with(|state| state.status = status.clone());
+        let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+        assert_eq!(listed["state"], word);
+        assert_eq!(listed["reason"], status.to_string());
+        assert!(
+            listed["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a.as_str().unwrap().contains(action)),
+            "{word}: {}",
+            listed["actions"]
+        );
+    }
+    rig.ops.with(|state| {
+        state.status = PeerStatus::Ready;
+        state.endpoint = EndpointView::Error(EndpointError::HelperRefused("bad host".to_string()));
+    });
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(listed["endpoint"], "error");
+    assert!(listed["endpoint_error"]
+        .as_str()
+        .unwrap()
+        .contains("bad host"));
+    assert!(listed["actions"][0]
+        .as_str()
+        .unwrap()
+        .contains("peer.setNetwork"));
+}
+
+#[test]
+fn my_addresses_show_a_bound_address_as_is() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.endpoint = EndpointView::Up {
+            addrs: vec![
+                "127.0.0.1:47121".parse().unwrap(),
+                "127.0.0.1:47121".parse().unwrap(),
+            ],
+        }
+    });
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(listed["addresses"], json!(["127.0.0.1:47121"]));
+    assert_eq!(listed["endpoint"], "up");
+}
+
+#[test]
+fn before_the_peer_link_starts_list_says_so_and_changes_are_refused() {
+    let (dialogs, _shown) = FakeDialogs::new();
+    let app = Arc::new(FakeApp::default());
+    let approvals = Approvals::start(
+        not_started(),
+        dialogs,
+        app.clone(),
+        Arc::new(FakeLanguage::default()),
+        Arc::new(ManualClock::new()),
+        &crate::ask_user::fakes::runtime(),
+    );
+    let rig = Rig {
+        commands: PeerCommands::new(approvals),
+        ops: Arc::new(FakeOps::default()),
+        app,
+        _shown,
+    };
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["state"], "not_started");
+    for (name, args) in [
+        (ADD, json!({ "id": id_text(1), "name": "x" })),
+        (REGENERATE_KEY, json!({})),
+    ] {
+        for caller in [human(), agent()] {
+            let refused = run(&rig, name, args.clone(), &caller).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::Conflict, "{name}");
+            assert!(refused
+                .message()
+                .starts_with("the peer link is not running"));
+            assert_eq!(
+                args_of(&refused),
+                json!({ "reason": "link_down" }),
+                "{name}"
+            );
+        }
+    }
+    // A request recorded before the link landed cannot be approved yet — the same refusal, and it stays.
+    let waiting = rig
+        .commands
+        .approvals
+        .request(
+            Change::RegenerateKey,
+            Requester {
+                id: "a1".to_string(),
+                name: None,
+            },
+        )
+        .unwrap();
+    let refused = run(&rig, APPROVE, json!({ "request": waiting.id }), &human()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(refused
+        .message()
+        .starts_with("the peer link is not running"));
+    assert_eq!(args_of(&refused), json!({ "reason": "link_down" }));
+}
+
+/// ADR-0394 d1 (B1): every declared name has an agent rule — a name without one would be refused for agents, and this pins that none
+///   is missing.
+#[test]
+fn every_declared_name_has_an_agent_rule() {
+    for spec in COMMAND_SPECS {
+        assert!(
+            agent_policy(spec.name).is_some(),
+            "{} has no agent rule",
+            spec.name
+        );
+    }
+    assert_eq!(
+        agent_policy("peer.somethingNew"),
+        None,
+        "an unknown name is not open"
+    );
+}
+
+/// ADR-0389 d3: the first `peer.*` call of a PC without an identity makes it — `peer.list` then shows an ID to pair with.
+#[test]
+fn the_first_peer_call_creates_this_pcs_identity() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::NoIdentityYet;
+        state.id = None;
+    });
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(listed["state"], "ready");
+    assert_eq!(listed["id"], id_text(0xAA));
+    assert_eq!(rig.ops.calls(), ["ensureIdentity"]);
+    run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(rig.ops.calls(), ["ensureIdentity"], "made once");
+}
+
+/// A PC that only knocked can be looked at by its ID.
+#[test]
+fn peer_list_by_id_finds_a_pc_that_only_knocked() {
+    let rig = rig();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    let one = run(&rig, LIST, json!({ "id": id_text(0x55) }), &agent()).unwrap();
+    assert_eq!(one["knocks"][0]["id"], id_text(0x55));
+    assert!(one["pcs"].as_array().unwrap().is_empty());
+}
+
+/// The adopt request's third answer through the command: `peer.approve --start_fresh true`; on any other request it is refused and the
+///   request stays.
+#[test]
+fn approve_with_start_fresh_answers_the_adopt_request() {
+    let rig = rig();
+    let request = run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "laptop" }),
+        &agent(),
+    )
+    .unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let refused = run(
+        &rig,
+        APPROVE,
+        json!({ "request": request, "start_fresh": true }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    rig.ops.with(|state| {
+        state.status = PeerStatus::AdoptOrFresh {
+            machines: vec!["m".to_string()],
+        }
+    });
+    rig.commands.approvals.sync_state(&rig.ops.snapshot());
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let adopt = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "adopt")
+        .expect("the adopt request")["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let actions = listed["actions"].to_string();
+    assert!(
+        actions.contains(&format!("answers request {adopt}")),
+        "{actions}"
+    );
+    let fresh = run(
+        &rig,
+        APPROVE,
+        json!({ "request": adopt, "start_fresh": true }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(fresh["id"], id_text(0xDD));
+    assert!(rig.ops.calls().contains(&"startFresh".to_string()));
+}
+
+/// A held-back question is not pointed at: `actions` says the user put it off.
+#[test]
+fn actions_do_not_point_at_a_question_the_user_put_off() {
+    let rig = rig();
+    rig.ops
+        .with(|state| state.status = PeerStatus::ListChangedOutside);
+    rig.commands.approvals.sync_state(&rig.ops.snapshot());
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let request = listed["requests"][0]["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(listed["actions"].to_string().contains(&request));
+    run(&rig, DENY, json!({ "request": request }), &human()).unwrap();
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let actions = listed["actions"].to_string();
+    assert!(actions.contains("put the question off"), "{actions}");
+    assert!(!actions.contains(&request), "{actions}");
+}
+
+/// An agent's network request with a server the link refuses is refused at once, not queued for the human.
+#[test]
+fn a_network_request_the_link_would_refuse_is_refused_at_once() {
+    let rig = rig();
+    let refused = run(
+        &rig,
+        SET_NETWORK,
+        json!({ "relay": "https://xn--a.example" }),
+        &agent(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.code(),
+        ErrorCode::InvalidArgument,
+        "{}",
+        refused.message()
+    );
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert!(listed["requests"].as_array().unwrap().is_empty());
+}
+
+/// A stored relay URL the link refuses, kept while relay is off, refuses no change that leaves relay off — switching off included;
+///   turning relay on with it while the switch is on is refused.
+#[test]
+fn a_refused_url_kept_while_its_method_is_off_refuses_no_change_that_leaves_it_off() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.network.enabled = true;
+        state.network.direct = true;
+        state.network.relay = Helper::Url("https://xn--a.example".to_string());
+    });
+    let refused = run(&rig, SET_NETWORK, json!({ "relay_on": true }), &human()).unwrap_err();
+    assert_eq!(
+        refused.code(),
+        ErrorCode::InvalidArgument,
+        "{}",
+        refused.message()
+    );
+    assert!(!rig.ops.state.lock().unwrap().network.relay_on);
+    run(&rig, SET_NETWORK, json!({ "enabled": false }), &human())
+        .expect("switching off is not refused for a URL that stays off");
+    assert!(!rig.ops.state.lock().unwrap().network.enabled);
+}
+
+/// A stored relay URL the link refuses, with relay on, refuses no switch-off (relay stays on); turning the switch back on with it is
+///   refused.
+#[test]
+fn a_refused_url_whose_method_stays_on_does_not_refuse_the_switch_going_off() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.network.enabled = true;
+        state.network.relay_on = true;
+        state.network.relay = Helper::Url("https://xn--a.example".to_string());
+    });
+    run(&rig, SET_NETWORK, json!({ "enabled": false }), &human())
+        .expect("switching off is not refused for a URL the endpoint stops using");
+    let refused = run(&rig, SET_NETWORK, json!({ "enabled": true }), &human()).unwrap_err();
+    assert_eq!(
+        refused.code(),
+        ErrorCode::InvalidArgument,
+        "{}",
+        refused.message()
+    );
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert!(!network.enabled && network.relay_on);
+}
+
+/// E1: while the current settings are not known (the list file could not be read), a network request is refused — the question could
+///   not show a true "from", and the approval could not tell what moved.
+#[test]
+fn a_network_request_is_refused_while_the_settings_are_unknown() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::ListRefused(
+            crate::link::peer::trusted::ListRefusal::ReadFailed("locked".to_string()),
+        );
+        state.network_unknown = true;
+    });
+    for caller in [agent(), human()] {
+        let refused = run(&rig, SET_NETWORK, json!({ "relay_on": true }), &caller).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Conflict, "{caller:?}");
+        assert!(
+            refused
+                .message()
+                .starts_with("the current network settings are not known"),
+            "{}",
+            refused.message()
+        );
+    }
+    assert!(run(&rig, LIST, json!({}), &agent()).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(rig.ops.calls().is_empty());
+}
+
+/// ADR-0391: each PC's agents from its directory copy, sorted by name, with the copy's state; `--agents false` leaves them out.
+#[test]
+fn peer_list_shows_each_pcs_agents_and_leaves_them_out_on_request() {
+    use crate::link::peer::book::Online;
+    use crate::link::peer::wire::{AgentState, DirAgent};
+    let rig = rig();
+    office(&rig);
+    for (byte, name) in [(0x22, "laptop"), (0x33, "nas")] {
+        run(
+            &rig,
+            ADD,
+            json!({ "id": id_text(byte), "name": name }),
+            &human(),
+        )
+        .unwrap();
+    }
+    let row = |id: &str, name: &str, state| DirAgent {
+        id: id.to_string(),
+        name: name.to_string(),
+        state,
+    };
+    rig.ops.with(|state| {
+        state.online.insert(pc(0x11), Online::Online);
+        state.agents.insert(
+            pc(0x11),
+            vec![
+                row("id-a", "alice", AgentState::Live),
+                row("id-b", "bob", AgentState::Sleeping),
+            ],
+        );
+        state
+            .agents
+            .insert(pc(0x22), vec![row("id-c", "carol", AgentState::Live)]);
+    });
+
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    let pcs = listed["pcs"].as_array().unwrap();
+    assert_eq!(pcs[0]["directory"], "connected");
+    assert_eq!(
+        pcs[0]["agents"],
+        json!([
+            { "name": "alice", "id": "id-a", "state": "live" },
+            { "name": "bob", "id": "id-b", "state": "sleeping" },
+        ])
+    );
+    assert_eq!(
+        pcs[1]["directory"], "disconnected",
+        "a copy kept while its PC is offline"
+    );
+    assert_eq!(pcs[1]["agents"][0]["name"], "carol");
+    assert_eq!(pcs[2]["directory"], "unknown", "no copy this run");
+    assert_eq!(pcs[2]["agents"], json!([]));
+
+    let bare = run(&rig, LIST, json!({ "agents": false }), &agent()).unwrap();
+    assert!(bare["pcs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|pc| pc["agents"] == json!([])));
+    assert_eq!(
+        bare["pcs"][0]["directory"], "connected",
+        "the state stays without the rows"
+    );
+    let one = run(&rig, LIST, json!({ "name": "office" }), &agent()).unwrap();
+    assert_eq!(one["pcs"].as_array().unwrap().len(), 1);
+    assert_eq!(one["pcs"][0]["agents"].as_array().unwrap().len(), 2);
+}
+
+/// The app's copy of the peer area is `peer.list`'s answer field for field — the app reads one shape from both (ADR-0394): the
+///   mapping carries every field, and the copy the hub sends is what `peer.list --agents false` answers.
+#[test]
+fn the_app_state_serializes_like_the_peer_list_answer() {
+    let ok = PeerListOk {
+        state: "ready".to_string(),
+        reason: Some("r".to_string()),
+        id: Some("id".to_string()),
+        addresses: vec!["10.0.0.2:47120".to_string()],
+        network: Some(PeerNetworkRow {
+            enabled: true,
+            lan: true,
+            relay_on: false,
+            relay: "default".to_string(),
+            direct: true,
+            port: Some(1),
+            listen_port: 2,
+            lookup_on: true,
+            address_lookup: "https://dns.example.net".to_string(),
+            lan_name: Some("office".to_string()),
+        }),
+        name: Some("office".to_string()),
+        endpoint: "up".to_string(),
+        endpoint_error: Some("e".to_string()),
+        pcs: vec![PeerPcRow {
+            id: "p".to_string(),
+            name: "office".to_string(),
+            address: Some("10.0.0.3:47120".to_string()),
+            online: "refused".to_string(),
+            warning: Some("w".to_string()),
+            directory: "connected".to_string(),
+            agents: vec![PeerAgentRow {
+                name: "alice".to_string(),
+                id: "id-a".to_string(),
+                state: "live".to_string(),
+            }],
+            last_connected_ms: Some(7),
+        }],
+        knocks: vec![PeerKnockRow {
+            id: "k".to_string(),
+            name: Some("laptop".to_string()),
+            count: 3,
+            last_at_ms: 4,
+        }],
+        nearby: vec![PeerNearbyRow {
+            id: "n".to_string(),
+            name: None,
+            addresses: vec!["10.0.0.4:5000".to_string()],
+            last_seen_ms: 8,
+        }],
+        requests: vec![PeerRequestRow {
+            request: "q".to_string(),
+            kind: "add".to_string(),
+            summary: "s".to_string(),
+            agent_id: Some("a".to_string()),
+            agent_name: Some("n".to_string()),
+            origin: Some("o".to_string()),
+            asked_at_ms: 5,
+            expires_in_s: Some(6),
+            title: "t".to_string(),
+            heading: "h".to_string(),
+            lines: vec!["l1".to_string(), String::new(), "l2".to_string()],
+            popup: true,
+        }],
+        actions: vec!["x".to_string()],
+    };
+    assert_eq!(
+        serde_json::to_value(app_state(ok.clone())).unwrap(),
+        serde_json::to_value(ok).unwrap()
+    );
+
+    use crate::peer_state::PeerStateSource as _;
+    let rig = rig();
+    office(&rig);
+    with_agents(&rig, 0x11, 2);
+    run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+    // The app shows the request on the seam's own task — both reads after it, so they see one popup.
+    eventually("the request became the popup", || {
+        rig.commands.approvals.pending().iter().any(|row| row.popup)
+    });
+    let app = AppPeerState::new(rig.commands.approvals.clone()).state();
+    assert_eq!(
+        serde_json::to_value(app).unwrap(),
+        run(&rig, LIST, json!({ "agents": false }), &human()).unwrap()
+    );
+}
+
+/// Puts `count` agent rows in the directory copy of PC `byte` and marks it online.
+fn with_agents(rig: &Rig, byte: u8, count: usize) {
+    use crate::link::peer::book::Online;
+    use crate::link::peer::wire::{AgentState, DirAgent};
+    rig.ops.with(|state| {
+        state.online.insert(pc(byte), Online::Online);
+        state.agents.insert(
+            pc(byte),
+            (0..count)
+                .map(|n| DirAgent {
+                    id: format!("id-{n:04}"),
+                    name: format!("agent-{n:04}"),
+                    state: AgentState::Live,
+                })
+                .collect(),
+        );
+    });
+}
+
+/// The app's copy leaves every agent row out, however many a PC lists — the app does not show them, and they must not grow one push
+///   past the shell's message cap. The directory word stays.
+#[test]
+fn the_app_copy_carries_no_agent_rows() {
+    use crate::peer_state::PeerStateSource as _;
+    let rig = rig();
+    office(&rig);
+    with_agents(&rig, 0x11, 500);
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["pcs"][0]["agents"].as_array().unwrap().len(), 500);
+    let app = AppPeerState::new(rig.commands.approvals.clone()).state();
+    assert_eq!(app.pcs.len(), 1);
+    assert_eq!(app.pcs[0].agents.len(), 0);
+    assert_eq!(app.pcs[0].directory, "connected");
+}
+
+/// `peer.approve` names the network fields an approved request replaced although they had moved — the app shows them (ADR-0394).
+#[test]
+fn an_approve_answer_names_the_network_fields_that_moved() {
+    assert_eq!(
+        moved_fields(&Applied::NetworkMoved(vec!["relay", "lan"])),
+        vec!["relay".to_string(), "lan".to_string()]
+    );
+    assert!(moved_fields(&Applied::Done).is_empty());
+}
+
+/// A request row carries the question as the dialog shows it (ADR-0394 d6): every value a request would write, the grouped
+///   IDs, the flags the dialog raises and what approving allows — so the app's card shows no less than the dialog.
+#[test]
+fn a_request_row_carries_the_question_the_dialog_shows() {
+    let rig = rig();
+    office(&rig);
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x44), "name": "home" }),
+        &human(),
+    )
+    .unwrap();
+    // A first request lets the approvals see "office" held by 0x11; then the human removes it and an agent asks for the name again.
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x22), "name": "laptop" }),
+        &agent(),
+    )
+    .unwrap();
+    run(&rig, REMOVE, json!({ "name": "office" }), &human()).unwrap();
+    for (name, args) in [
+        (ADD, json!({ "id": id_text(0x33), "name": "office" })),
+        (SET_NETWORK, json!({ "relay_on": true })),
+        (REGENERATE_KEY, json!({})),
+        (EDIT, json!({ "name": "home", "new_name": "house" })),
+    ] {
+        run(&rig, name, args, &agent()).unwrap();
+    }
+    let list = run(&rig, LIST, json!({}), &human()).unwrap();
+    let text_of = |kind: &str, needle: &str| -> String {
+        let row = list["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == kind && row["lines"].to_string().contains(needle))
+            .unwrap_or_else(|| panic!("no {kind} request mentioning {needle}: {list}"));
+        assert!(!row["title"].as_str().unwrap().is_empty());
+        assert!(!row["heading"].as_str().unwrap().is_empty());
+        row["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let add = text_of("add", &pc(0x33).grouped());
+    assert!(
+        add.contains(&format!(
+            "belonged to another PC (ID {})",
+            pc(0x11).grouped()
+        )),
+        "{add}"
+    );
+    assert!(add.contains("Approving adds it"), "{add}");
+    let network = text_of("setNetwork", "Relay server");
+    assert!(network.contains("Relay server: off → on"), "{network}");
+    let regenerate = text_of("regenerateKey", "new ID");
+    assert!(
+        regenerate.contains("every other PC must remove the old ID"),
+        "{regenerate}"
+    );
+    let rename = text_of("rename", "house");
+    assert!(rename.contains("\"home\" → \"house\""), "{rename}");
+    assert!(rename.contains(&pc(0x44).grouped()), "{rename}");
+    // The agent's id comes before its name, and its name is made visible.
+    assert!(
+        add.contains("(id 6f1c2a90…) asks. Its name: \"lead\""),
+        "{add}"
+    );
+}
+
+/// Outside strings in a request row are made visible and bounded before they leave the daemon (ADR-0394 d6).
+#[test]
+fn a_request_rows_agent_name_is_made_visible_and_capped() {
+    let rig = rig();
+    let hostile = PeerCaller::Agent(Requester {
+        id: "6f1c2a90-0000-4000-8000-000000000002".to_string(),
+        name: Some(format!("a\u{202E}b{}", "x".repeat(200))),
+    });
+    run(&rig, REGENERATE_KEY, json!({}), &hostile).unwrap();
+    let list = run(&rig, LIST, json!({}), &human()).unwrap();
+    let name = list["requests"][0]["agent_name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!name.contains('\u{202E}'), "{name:?}");
+    assert!(name.contains('\u{FFFD}'), "{name:?}");
+    assert!(name.starts_with('"') && name.ends_with("…\""), "{name:?}");
+}
+
+// ── S37 PC connection settings: the switch, the methods, the LAN name, redial ──
+
+#[test]
+fn set_network_takes_the_switch_the_method_flags_and_the_lan_name() {
+    let rig = rig();
+    run(
+        &rig,
+        SET_NETWORK,
+        json!({
+            "enabled": true, "lan": true, "relay_on": true, "direct": true, "lookup_on": true,
+            "address_lookup": "https://dns.example.net", "lan_name": "office"
+        }),
+        &human(),
+    )
+    .unwrap();
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert!(
+        network.enabled && network.lan && network.relay_on && network.direct && network.lookup_on
+    );
+    assert_eq!(
+        network.address_lookup,
+        Helper::Url("https://dns.example.net".to_string())
+    );
+    assert_eq!(network.lan_name.as_deref(), Some("office"));
+    run(
+        &rig,
+        SET_NETWORK,
+        json!({ "lan_name": "default", "relay_on": false }),
+        &human(),
+    )
+    .unwrap();
+    let network = rig.ops.state.lock().unwrap().network.clone();
+    assert_eq!(
+        network.lan_name, None,
+        "default = back to the computer name"
+    );
+    assert!(
+        !network.relay_on && network.lan,
+        "only the named fields change"
+    );
+}
+
+/// An agent's `--enabled true` is a request of its own kind; nothing is applied.
+#[test]
+fn an_agents_turn_on_is_an_enable_request() {
+    let rig = rig();
+    let answer = run(&rig, SET_NETWORK, json!({ "enabled": true }), &agent()).unwrap();
+    assert_eq!(answer["outcome"], "requested");
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["requests"][0]["kind"], "enable");
+    assert!(!rig.ops.state.lock().unwrap().network.enabled);
+    let answer = run(&rig, SET_NETWORK, json!({ "lan_name": "office" }), &agent()).unwrap();
+    assert_eq!(
+        answer["outcome"], "requested",
+        "the LAN name is gated like any network change"
+    );
+    assert!(
+        rig.ops.calls().iter().all(|call| call != "setNetwork"),
+        "{:?}",
+        rig.ops.calls()
+    );
+}
+
+#[test]
+fn peer_list_shows_the_name_the_last_link_up_the_nearby_pcs_and_a_knocks_announced_name() {
+    use crate::link::peer::nearby::NearbyPc;
+    let rig = rig();
+    office(&rig);
+    let now = std::time::SystemTime::now();
+    rig.ops.with(|state| {
+        state.name = Some("DESKTOP-1".to_string());
+        state.last_connected.insert(pc(0x11), 1_700_000_000_000);
+        knock(state, pc(0x33));
+        state.nearby = vec![NearbyPc {
+            id: pc(0x33),
+            name: Some("laptop".to_string()),
+            addrs: vec!["192.168.0.9:5000".parse().unwrap()],
+            last_seen: now,
+        }];
+    });
+    let listed = run(&rig, LIST, json!({}), &agent()).unwrap();
+    assert_eq!(listed["name"], "DESKTOP-1");
+    assert_eq!(listed["pcs"][0]["last_connected_ms"], 1_700_000_000_000_i64);
+    assert_eq!(listed["knocks"][0]["name"], "laptop");
+    assert_eq!(listed["nearby"][0]["id"], id_text(0x33));
+    assert_eq!(
+        listed["nearby"][0]["addresses"],
+        json!(["192.168.0.9:5000"])
+    );
+    let network = &listed["network"];
+    for flag in ["enabled", "lan", "relay_on", "direct", "lookup_on"] {
+        assert_eq!(network[flag], false, "{flag} is off by default");
+    }
+}
+
+#[test]
+fn redial_is_open_to_agents_and_says_whether_it_was_needed() {
+    let rig = rig();
+    office(&rig);
+    let answer = run(&rig, REDIAL, json!({ "name": "office" }), &agent()).unwrap();
+    assert_eq!(answer["redial"], "requested");
+    rig.ops.with(|state| state.redial = Ok(Redialed::NotNeeded));
+    let answer = run(&rig, REDIAL, json!({ "id": id_text(0x11) }), &human()).unwrap();
+    assert_eq!(answer["redial"], "not_needed");
+    let unknown = run(&rig, REDIAL, json!({ "name": "nobody" }), &agent()).unwrap_err();
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    assert_eq!(
+        rig.ops
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("redial"))
+            .count(),
+        2
+    );
+}
+
+/// ADR-0519: a link not running is a conflict whose reason says whether the saved settings keep it off; only then do the words tell
+///   the caller to turn the switch on.
+#[test]
+fn redial_with_the_peer_link_not_running_says_off_or_down() {
+    let rig = rig();
+    office(&rig);
+    let refusal = |kind| {
+        rig.ops
+            .with(|state| state.redial = Err(PeerError::NotRunning(kind)));
+        let refused = run(&rig, REDIAL, json!({ "name": "office" }), &agent()).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Conflict, "{kind:?}");
+        refused
+    };
+    let off = refusal(NotRunning::Off);
+    assert_eq!(args_of(&off), json!({ "reason": "link_off" }));
+    assert!(
+        off.message().contains("Turn on the switch"),
+        "{}",
+        off.message()
+    );
+    for kind in [NotRunning::Down, NotRunning::Stopping] {
+        let down = refusal(kind);
+        assert_eq!(args_of(&down), json!({ "reason": "link_down" }), "{kind:?}");
+        assert!(
+            !down.message().to_lowercase().contains("turn on"),
+            "{kind:?}: {}",
+            down.message()
+        );
+    }
+}
+
+// ── the add dialog's entry token ──
+
+fn add_entry(rig: &Rig, byte: u8, name: &str) -> String {
+    let added = run(
+        rig,
+        ADD,
+        json!({ "id": id_text(byte), "name": name }),
+        &human(),
+    )
+    .unwrap();
+    added["entry"].as_str().expect("an entry token").to_string()
+}
+
+fn removals(rig: &Rig) -> usize {
+    rig.ops
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("remove"))
+        .count()
+}
+
+/// The add dialog's cancel: a matching token removes the PC it added; saved false is reported.
+#[test]
+fn remove_with_the_entry_peer_add_answered_removes_that_pc() {
+    let rig = rig();
+    let entry = add_entry(&rig, 0x11, "office");
+    let removed = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": entry }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(removed["saved"], true);
+    assert!(rig.ops.state.lock().unwrap().peers.is_empty());
+
+    let entry = add_entry(&rig, 0x22, "laptop");
+    rig.ops.with(|state| state.save_fails = true);
+    let removed = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x22), "entry": entry }),
+        &human(),
+    )
+    .unwrap();
+    assert_eq!(removed["saved"], false);
+}
+
+/// After a remove and a re-add of the same ID the old token names nothing listed → CONFLICT, and nothing is revoked or removed.
+#[test]
+fn an_old_entry_after_a_re_add_is_a_conflict_and_removes_nothing() {
+    let rig = rig();
+    let old = add_entry(&rig, 0x11, "office");
+    run(&rig, REMOVE, json!({ "id": id_text(0x11) }), &human()).unwrap();
+    let new = add_entry(&rig, 0x11, "office");
+    assert_ne!(old, new);
+    let before = removals(&rig);
+    let refused = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": old }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert_eq!(removals(&rig), before, "nothing revoked or removed");
+    assert_eq!(rig.ops.state.lock().unwrap().peers.len(), 1);
+}
+
+/// After a daemon restart the tokens are gone: a PC still listed answers CONFLICT, one removed after the restart NOT_FOUND — no
+///   collision; an entry removed elsewhere answers NOT_FOUND. Neither refusal removes anything.
+#[test]
+fn entry_refusals_after_a_restart_and_after_a_removal_elsewhere() {
+    let rig = rig();
+    let entry = add_entry(&rig, 0x11, "office");
+    // A restart: the list stays, the tokens are memory only.
+    rig.ops.with(|state| state.entries.clear());
+    let before = removals(&rig);
+    let listed = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(listed.code(), ErrorCode::Conflict);
+    assert_eq!(removals(&rig), before);
+
+    run(&rig, REMOVE, json!({ "id": id_text(0x11) }), &human()).unwrap();
+    let gone = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x11), "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(gone.code(), ErrorCode::NotFound);
+
+    let entry = add_entry(&rig, 0x22, "laptop");
+    run(&rig, REMOVE, json!({ "name": "laptop" }), &agent()).unwrap();
+    let elsewhere = run(
+        &rig,
+        REMOVE,
+        json!({ "id": id_text(0x22), "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(elsewhere.code(), ErrorCode::NotFound);
+}
+
+#[test]
+fn an_entry_goes_with_the_id_not_the_name() {
+    let rig = rig();
+    let entry = add_entry(&rig, 0x11, "office");
+    let refused = run(
+        &rig,
+        REMOVE,
+        json!({ "name": "office", "entry": entry }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert_eq!(rig.ops.state.lock().unwrap().peers.len(), 1);
+}
+
+// ── peer.ignore (ADR-0506) ──
+
+/// A PC ID that is none of the one-byte test PCs — the n-th of many.
+fn many(n: u32) -> PeerId {
+    let mut bytes = [0x9Cu8; 32];
+    bytes[..4].copy_from_slice(&n.to_le_bytes());
+    PeerId::from_bytes(bytes)
+}
+
+/// Runs `peer.ignore --id` inside a log capture (every run of that log line is captured — `log_capture` observation rule ①).
+fn ignore(
+    rig: &Rig,
+    id: &PeerId,
+    caller: &PeerCaller,
+) -> (Result<Value, CommandError>, Vec<String>) {
+    let mut out = None;
+    let logged = crate::log_capture::capture_levels(|| {
+        out = Some(run(rig, IGNORE, json!({ "id": id.to_text() }), caller));
+    });
+    let lines = logged.into_iter().map(|(_, line)| line).collect();
+    (out.expect("ran"), lines)
+}
+
+/// ADR-0506 decisions 4 · 5: an agent may ignore a row (it only narrows) — the row goes, and the call is logged with the caller.
+#[test]
+fn an_agent_ignores_a_row_and_the_call_is_logged_with_its_caller() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        knock(state, pc(0x55));
+        knock(state, pc(0x56));
+    });
+    let (answer, lines) = ignore(&rig, &pc(0x55), &agent());
+    let answer = answer.unwrap();
+    assert_eq!(answer["ignored"], true);
+    assert!(answer["message"]
+        .as_str()
+        .unwrap()
+        .contains("until the daemon restarts"));
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    let knocks: Vec<&str> = listed["knocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(knocks, [id_text(0x56)], "only that row went");
+    let line = lines
+        .iter()
+        .find(|line| line.contains("peer.ignore applied"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        line.contains("caller=6f1c2a90-0000-4000-8000-000000000001"),
+        "{line}"
+    );
+    assert!(line.contains(&format!("pc={}", id_text(0x55))), "{line}");
+
+    let (_, lines) = ignore(&rig, &pc(0x56), &human());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("peer.ignore applied") && line.contains("caller=human")),
+        "{lines:?}"
+    );
+}
+
+/// No row has that ID: NOT_FOUND, logged with the caller like every call.
+#[test]
+fn ignoring_an_id_without_a_row_is_not_found() {
+    let rig = rig();
+    let (refused, lines) = ignore(&rig, &pc(0x55), &agent());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::NotFound);
+    assert!(
+        refused.message().contains("knocks"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("peer.ignore refused") && line.contains("caller=6f1c2a90")),
+        "{lines:?}"
+    );
+}
+
+/// ADR-0506 decision 4: the 256th ignore is taken, the 257th is CONFLICT saying a restart clears the list, and nothing changes.
+#[test]
+fn the_ignore_after_the_256th_is_a_conflict_and_changes_nothing() {
+    let rig = rig();
+    for n in 0..256 {
+        rig.ops.with(|state| knock(state, many(n)));
+        let (answer, _) = ignore(&rig, &many(n), &human());
+        assert_eq!(answer.unwrap()["ignored"], true, "ignore {n}");
+    }
+    rig.ops.with(|state| knock(state, many(256)));
+    let (refused, _) = ignore(&rig, &many(256), &human());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused
+            .message()
+            .contains("restarting the daemon clears the list"),
+        "{}",
+        refused.message()
+    );
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(
+        listed["knocks"][0]["id"],
+        many(256).to_text(),
+        "its row stays"
+    );
+    let ignored: std::collections::HashSet<PeerId> = rig
+        .ops
+        .state
+        .lock()
+        .unwrap()
+        .knocks
+        .ignored()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        ignored,
+        (0..256).map(many).collect(),
+        "all 256 still ignored — none evicted"
+    );
+}
+
+/// ADR-0506 decision 5: a `peer.ignore` the argument check rejects (no ID, an undeclared field) is logged with its caller and the
+///   refusal code too, as is one the handler refuses (an ID that does not parse).
+#[test]
+fn a_rejected_ignore_call_is_logged_with_its_caller() {
+    let rig = rig();
+    for args in [
+        json!({}),
+        json!({ "id": id_text(0x55), "extra": 1 }),
+        json!({ "id": "not an id" }),
+    ] {
+        let mut out = None;
+        let logged = crate::log_capture::capture_levels(|| {
+            out = Some(run(&rig, IGNORE, args.clone(), &agent()));
+        });
+        let refused = out.expect("ran").unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
+        assert!(
+            logged
+                .iter()
+                .any(|(_, line)| line.contains("peer.ignore refused")
+                    && line.contains("caller=6f1c2a90-0000-4000-8000-000000000001")
+                    && line.contains("InvalidArgument")),
+            "{args}: {logged:?}"
+        );
+    }
+}
+
+/// ADR-0506 decision 4: adding an ignored PC ends its ignore — once removed again, its attempts are rows again.
+#[test]
+fn a_later_add_ends_the_ignore() {
+    let rig = rig();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    ignore(&rig, &pc(0x55), &human()).0.unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    assert!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["knocks"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "ignored: no row"
+    );
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x55), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    run(&rig, REMOVE, json!({ "id": id_text(0x55) }), &human()).unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    assert_eq!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["knocks"][0]["id"],
+        id_text(0x55),
+        "a row again"
+    );
+}
+
+/// ADR-0506 decision 4: a row left for a PC now listed (a refusal recorded before its add published, not yet forgotten) is never
+///   shown, and `peer.ignore` of it is CONFLICT and changes nothing.
+#[test]
+fn a_listed_pc_shows_no_knock_and_ignoring_it_is_a_conflict() {
+    let rig = rig();
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x55), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    rig.ops.with(|state| {
+        state.knocks.knock(
+            pc(0x55),
+            std::time::Instant::now(),
+            std::time::SystemTime::now(),
+            false,
+        );
+    });
+    assert!(
+        run(&rig, LIST, json!({}), &human()).unwrap()["knocks"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "a listed PC is not a knock"
+    );
+    let (refused, _) = ignore(&rig, &pc(0x55), &agent());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(
+        refused.message().contains("is on the trusted list"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        rig.ops.state.lock().unwrap().knocks.ignored().is_empty(),
+        "nothing ignored"
+    );
+}
+
+/// ADR-0506 decision 4: a listed PC with no row is NOT_FOUND, as for any ID without a row — and its refusals record none.
+#[test]
+fn ignoring_a_listed_pc_without_a_row_is_not_found() {
+    let rig = rig();
+    run(
+        &rig,
+        ADD,
+        json!({ "id": id_text(0x55), "name": "laptop" }),
+        &human(),
+    )
+    .unwrap();
+    rig.ops.with(|state| knock(state, pc(0x55)));
+    let (refused, _) = ignore(&rig, &pc(0x55), &agent());
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::NotFound);
+}
+
+/// ADR-0506 decision 2: the accept-new window's command is gone — not in the table, so the entrance answers it as unknown.
+#[test]
+fn peer_accept_new_is_not_a_command() {
+    let rig = rig();
+    assert!(!rig.commands.contains("peer.acceptNew"));
+}

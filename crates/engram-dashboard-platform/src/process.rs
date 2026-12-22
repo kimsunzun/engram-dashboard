@@ -1,6 +1,6 @@
 //! PID liveness · process start time (creation time) query and its three outcomes (known, gone, unreadable) · one process table (pid,
 //!   ppid) · child PID enumeration · identities of live processes under one root
-//! ([`subtree`]) · killing one process tree ([`kill_tree`]) · whether one identity is still running ([`presence`]) and ending it only if
+//! ([`subtree`]) · whether one identity is still running ([`presence`]) and ending it only if
 //!   it is ([`terminate_if_same`]).
 //!
 //! "Is that PID still that process" is decided in several crates (`daemon` portfile stale decision and its own start time in daemon.json,
@@ -15,8 +15,8 @@
 //! Unix (ADR-0430): existence is `kill(pid, 0)` (`ESRCH` = gone, `EPERM` = exists); the start time is Linux `/proc/<pid>/stat`
 //!   (folded with the boot id) or macOS `proc_pidinfo`, read only after `kill` said the pid exists. A zombie (exited, not yet
 //!   reaped) reads gone for liveness ([`pid_alive`], [`presence`], [`terminate_if_same`]) but [`process_start`] still reads its
-//!   start time — as Windows reads an exited process whose object someone holds. The process table, [`child_pids`] and
-//!   [`kill_tree`] are placeholders there.
+//!   start time — as Windows reads an exited process whose object someone holds. The process table and [`child_pids`] are
+//!   placeholders there.
 
 // ADR-0266
 
@@ -39,10 +39,8 @@ pub enum ProcessStart {
 // ADR-0257
 #[cfg(windows)]
 pub fn process_start(pid: u32) -> ProcessStart {
-    use windows::Win32::Foundation::{CloseHandle, FILETIME};
-    use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     // The System Idle Process is alive but `OpenProcess` fails with 87 like absence — opening it would read as `Gone`.
     if pid == 0 {
@@ -57,21 +55,30 @@ pub fn process_start(pid: u32) -> ProcessStart {
         Err(_) => return ProcessStart::Gone,
     };
 
-    let mut creation = FILETIME::default();
-    let mut exit = FILETIME::default();
-    let mut kernel = FILETIME::default();
-    let mut user = FILETIME::default();
-    // SAFETY: the valid handle just opened + four FILETIME output pointers on the stack.
-    let ok = unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }
-        .is_ok();
+    let created = creation_time_of(handle);
     // SAFETY: close the valid handle once.
     unsafe {
         let _ = CloseHandle(handle);
     }
-    if !ok {
-        return ProcessStart::Unknown;
+    match created {
+        Some(created) => ProcessStart::Known(created),
+        None => ProcessStart::Unknown,
     }
-    ProcessStart::Known(((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64))
+}
+
+/// The creation time (the scale of [`process_creation_time`]) of the process behind an open handle; `None` = it could not be read.
+#[cfg(windows)]
+pub(crate) fn creation_time_of(handle: windows::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: a handle the caller keeps open + four FILETIME output pointers on the stack.
+    unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }.ok()?;
+    Some(((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64))
 }
 
 /// One `u64` per process, invariant for that process, different for a reused PID, ordered by creation within one OS (callers compare
@@ -91,6 +98,80 @@ pub fn process_creation_time(pid: u32) -> Option<u64> {
 /// The value the daemon records in daemon.json.
 pub fn current_process_start_time() -> Option<u64> {
     process_creation_time(std::process::id())
+}
+
+/// The current time from the precise system clock (`GetSystemTimePreciseAsFileTime`), on the scale of [`process_creation_time`] —
+///   the "`Create` returned" instant of [`launched_identity`]. A coarse clock could read a tick before our own child's creation time.
+// ADR-0445
+#[cfg(windows)]
+pub(crate) fn precise_now() -> u64 {
+    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+    // SAFETY: takes no arguments and returns a FILETIME by value.
+    let now = unsafe { GetSystemTimePreciseAsFileTime() };
+    (u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime)
+}
+
+/// The identity of the process a launch just created, from the pid the launch reported: `Some` only if, through one handle, that pid's
+///   image is `exe` ([`same_image`]) and its creation time is not later than `not_after` (the instant the launch call returned, read
+///   with [`precise_now`]). A pid that cannot be opened (the child already ended), whose image or creation time cannot be read, or
+///   that another program took after our child ended (another image, or created after `not_after`) → `None`. Known limit: a
+///   process of the same exe that took the pid before `not_after` passes (ADR-0445 residual (a)).
+// ADR-0445
+#[cfg(windows)]
+pub fn launched_identity(
+    pid: u32,
+    exe: &std::path::Path,
+    not_after: u64,
+) -> Option<ProcessIdentity> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: opens only the query right.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let created = crate::group::creation_time(handle);
+    let image = crate::group::image_path(handle);
+    // SAFETY: closes the handle just opened, once.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    let (created, image) = (created?, image?);
+    let accepted = accept_launched(
+        same_image(std::path::Path::new(&image), exe),
+        created,
+        not_after,
+    );
+    accepted.then_some(ProcessIdentity {
+        pid,
+        start_time: created,
+    })
+}
+
+/// The rule of [`launched_identity`] without the OS: our own image, created no later than the launch call returned (equal passes —
+///   one clock tick can hold both).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn accept_launched(same_image: bool, created: u64, not_after: u64) -> bool {
+    same_image && created <= not_after
+}
+
+/// Do two paths name the same file — by file identity (volume + file id, so case, 8.3 names and junctions all agree), or, when
+///   either identity cannot be read, by the canonical paths compared without case. An identity that differs is final.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_image(image: &std::path::Path, exe: &std::path::Path) -> bool {
+    match (
+        crate::fs::file_identity(image),
+        crate::fs::file_identity(exe),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => match (std::fs::canonicalize(image), std::fs::canonicalize(exe)) {
+            (Ok(a), Ok(b)) => {
+                a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }
+            _ => false,
+        },
+    }
 }
 
 /// A windows-rs `OpenProcess` failure is a `windows::core::Error` whose `.code().0` is an `HRESULT_FROM_WIN32` HRESULT
@@ -403,32 +484,6 @@ fn walk(
         }
     }
     out
-}
-
-/// Forcibly ends `pid` and all its descendants — Windows = `taskkill /PID <pid> /F /T`; it only hands off the ending and does not wait.
-///   The taskkill exit code is not looked at (an already-ended process answers non-zero, 128), so
-/// `Ok` means "taskkill was run", not "it ended". `Err` = taskkill could not be launched (kind `Other`, reason in the message). Outside
-///   Windows = `Unsupported` — the caller uses that kind to tell "cannot do this on this OS";
-/// ★on Windows `Unsupported` does not occur★.
-// ADR-0266
-pub fn kill_tree(pid: u32) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new("taskkill");
-        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        crate::spawn::hide_console_window(&mut cmd);
-        cmd.status()
-            .map(drop)
-            .map_err(|e| std::io::Error::other(format!("failed to run taskkill: {e}")))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = pid;
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
 }
 
 /// Ends that PID if it is still the very process born at `start_time` (start time on the scale of [`process_creation_time`]) and still
@@ -1356,6 +1411,139 @@ mod tests {
         assert!(
             found.iter().all(|p| p.start_time != 0),
             "an item with half of its identity empty is mixed in: {found:?}"
+        );
+    }
+
+    // ── launch identity (ADR-0445) ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_launch_is_ours_only_with_our_image_and_created_no_later_than_the_return() {
+        assert!(
+            accept_launched(true, 5, 5),
+            "created on the very tick the call returned"
+        );
+        assert!(accept_launched(true, 4, 5));
+        assert!(
+            !accept_launched(true, 6, 5),
+            "created after the call returned — a reused pid"
+        );
+        assert!(
+            !accept_launched(false, 4, 5),
+            "another image — a reused pid"
+        );
+    }
+
+    /// A folder of its own under the temp folder, removed on drop.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "U3-engram-platform-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir(&dir).expect("test folder");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = crate::fs::unlink_dir(&self.0.join("link"));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_same_image_is_recognised_through_another_spelling_and_another_file_is_not() {
+        let folder = Folder::new("image");
+        let real = folder.0.join("inner");
+        std::fs::create_dir(&real).expect("inner folder");
+        let exe = real.join("Daemon.exe");
+        let other = real.join("other.exe");
+        std::fs::write(&exe, b"d").expect("exe");
+        std::fs::write(&other, b"o").expect("other");
+
+        assert!(same_image(&exe, &exe));
+        assert!(
+            same_image(&real.join(".").join("Daemon.exe"), &exe),
+            "a `.` segment"
+        );
+        if cfg!(windows) {
+            assert!(same_image(&real.join("DAEMON.EXE"), &exe), "another case");
+        }
+        let link = folder.0.join("link");
+        crate::fs::link_dir(&real, &link).expect("link to the folder");
+        assert!(same_image(&link.join("Daemon.exe"), &exe), "through a link");
+
+        assert!(!same_image(&other, &exe));
+        assert!(
+            !same_image(&real.join("missing.exe"), &exe),
+            "a path that names nothing"
+        );
+    }
+
+    #[cfg(windows)]
+    fn command_processor() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var_os("ComSpec").expect("ComSpec names cmd.exe"))
+    }
+
+    // ADR-0445: the identity of a live child of that exe, and nothing for another exe or a creation after the given instant.
+    #[cfg(windows)]
+    #[test]
+    fn a_launched_identity_names_a_live_child_of_that_exe_only() {
+        let mut child = crate::testing::spawn_gated_cmd("exit 0", 0);
+        let pid = child.id();
+        let now = precise_now();
+        let created = process_creation_time(pid).expect("the child's creation time");
+        let cmd = command_processor();
+
+        let ours = launched_identity(pid, &cmd, now);
+        let upper = launched_identity(
+            pid,
+            std::path::Path::new(&cmd.to_string_lossy().to_uppercase()),
+            now,
+        );
+        let other_exe = launched_identity(pid, &std::env::current_exe().expect("this test"), now);
+        let too_late = launched_identity(pid, &cmd, created - 1);
+
+        crate::testing::open_gate(&mut child);
+        let _ = child.wait();
+        drop(child);
+        let gone = launched_identity(pid, &cmd, now);
+
+        let expected = Some(ProcessIdentity {
+            pid,
+            start_time: created,
+        });
+        assert_eq!(ours, expected);
+        assert_eq!(upper, expected, "the exe spelled in another case");
+        assert_eq!(other_exe, None, "another exe — a reused pid");
+        assert_eq!(
+            too_late, None,
+            "created after the given instant — a reused pid"
+        );
+        assert_eq!(gone, None, "a child that already ended");
+    }
+
+    // The production rule needs only `created <= after` for our own child. The kernel may stamp the creation time from the coarse
+    //   clock (not verified), which reads up to one default tick (15.625 ms) behind a precise read taken just before the spawn — the
+    //   lower bound allows that tick and still catches a clock on another scale.
+    #[cfg(windows)]
+    #[test]
+    fn the_precise_clock_is_on_the_creation_time_scale() {
+        const ONE_TICK: u64 = 156_250; // 15.625 ms in 100 ns units
+        let before = precise_now();
+        let mut child = crate::testing::spawn_gated_cmd("exit 0", 0);
+        let created = process_creation_time(child.id()).expect("the child's creation time");
+        let after = precise_now();
+        crate::testing::open_gate(&mut child);
+        let _ = child.wait();
+        assert!(created <= after, "{created} <= {after}");
+        assert!(
+            before.saturating_sub(ONE_TICK) <= created,
+            "{before} - one tick <= {created}"
         );
     }
 }

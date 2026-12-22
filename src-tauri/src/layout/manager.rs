@@ -25,6 +25,10 @@
 //!    is forced up within the same operation.
 //! 5. **Multiple agent references allowed:** the same `agent_id` can be assigned to slots of two different Views (two windows watch the same
 //!    agent, progress independent · ADR-0046). A different matter from "one View in two windows" (forbidden by invariant 2).
+//! 6. **One holder per library number:** at most one live slot (in a window) shows `SlotContent::Library { number }` for each number.
+//!    The public write `set_slot_content` refuses a second (`LibraryHeld`), restore folds repeats (`fold_repeated_libraries`) and the
+//!    pop-out revalidates in its phase C (`apply::move_slot`); the private `write_slot_content` does not check, because the pop-out's
+//!    phase A copies the slot through it into a temporary view in no window (ADR-0428).
 //!
 //! ## ★Side table of unknown slot content★
 //! Slot content is written only through `write_slot_content`, and views are removed only through `remove_view`; those two and `close_slot` reap the `unknown_content` side table entries. Calling `tree::set_in_tree` directly or removing from `views` directly revives old raw text in a slot the user changed when saving (§12 R6). The free/occupied decision is `slot_is_free` alone.
@@ -38,14 +42,17 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::dock::{self, DockAnchor, DockSide, DockTreeError};
+use super::find_focus::Recency;
+use super::find_focus::{Candidate, FocusKind, Wanted};
 use super::geometry::{self, has_area, PxRect, RectF64};
+use super::library_view::Panels;
 use super::numbering;
 use super::reference_graph::GraphViewers;
 use super::tab_name::effective_tab_name;
 use super::tree;
 use super::types::{
-    LayoutNode, SlotContent, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View, ViewMeta,
-    ViewSnapshot,
+    LayoutNode, SlotContent, SlotGeneration, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View,
+    ViewMeta, ViewSnapshot,
 };
 use crate::theme::UiTheme;
 use crate::ui_text::Lang;
@@ -81,6 +88,10 @@ pub enum LayoutError {
     SplitTooDeep,
     #[error("the tab name is empty — empty text · whitespace-only names are not accepted")]
     EmptyName,
+    /// Another live slot already shows that library number — a number is shown in one place at a time.
+    // ADR-0428
+    #[error("Library {number} is already open in slot {slot} — focus it with libraryView.open {number} (or slot.openUnique), or close it first")]
+    LibraryHeld { number: u8, slot: Uuid },
 }
 
 /// The result of `ViewManager::set_split_ratio` — `ratio` is the value the shell holds now (just written if `Applied`, otherwise the untouched original).
@@ -327,13 +338,27 @@ pub struct ViewManager {
     closed_labels: HashSet<WindowLabel>,
     // Closing popouts (label → that window), not saved. If that window's `Destroyed` never comes, the number stays taken until the run ends (accepted). (TRD S26-window-chrome §4-1 W7)
     closing: HashMap<WindowLabel, Closing>,
-    // Agent id → display name: a derived cache of the names from the daemon's `AgentListUpdated`, not saved. Tab auto names read it (an agent without an entry is "Agent"). Production writes only through `update_agent_names` (daemon list — overwrites) and `seed_agent_names` (boot · copy accept — empty entries only); nothing removes entries. (TRD S26-window-chrome §4-3)
+    // Agent id → display name (the daemon's canonical name, ADR-0101), a derived cache, not saved. Tab auto names read it (an agent without an entry is "Agent"). Production writes only through `update_agent_names` (the live list — overwrites), `update_roster_names` (an `agent.list` answer — names agents that are not live, and is the only remover) and `seed_agent_names` (boot · copy accept — empty entries only). (TRD S26-window-chrome §4-3)
     agent_names: HashMap<String, String>,
+    // The ids of the latest live list — an `agent.list` answer never overwrites their names (the live list is the newer word for a live agent). Not saved.
+    live_agents: HashSet<String>,
+    // The last `agent.list` ask handed out and the newest one whose answer was applied — an answer older than an applied one is dropped. Never reset. Not saved.
+    roster_asked: u64,
+    roster_applied: u64,
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
-    // The Reference Graph viewers' registrations, last-touched value and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
+    // The Reference Graph viewers' registrations and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
     pub(super) graph_viewers: GraphViewers,
+    // Find-and-focus: when each live slot was last focused or touched, bound to its content; not saved; pruned on every change. Rules: `super::find_focus`.
+    pub(super) recency: Recency,
+    // Slot → content generation, raised on every content write (`write_slot_content`) and given anew to every slot a restore accept brings in (`adopt_restored`); pruned on every change by the slots the views still hold (`bump_version` → `prune_generations`), so a slot moved between views keeps it. Not saved — a boot-restored slot starts at 0. Rules: `super::find_focus`.
+    pub(super) content_generations: HashMap<Uuid, u64>,
+    next_generation: u64,
+    // Per-number library view state, the shared collapse toggles and the agent preset slot's collapse (`super::library_view`) — saved in `state.json` beside the windows.
+    pub(super) panels: Panels,
+    // +1 on every `panels` change — the writer's third change number (`state::convert::StateRevision`); never reset, like `attrs_rev`.
+    pub(super) panels_rev: u64,
 }
 
 impl Default for ViewManager {
@@ -417,8 +442,16 @@ impl ViewManager {
             closed_labels: HashSet::new(),
             closing: HashMap::new(),
             agent_names: HashMap::new(),
+            live_agents: HashSet::new(),
+            roster_asked: 0,
+            roster_applied: 0,
             lang: Lang::default(),
             graph_viewers: GraphViewers::default(),
+            recency: Recency::default(),
+            content_generations: HashMap::new(),
+            next_generation: 0,
+            panels: Panels::default(),
+            panels_rev: 0,
         }
     }
 
@@ -566,6 +599,13 @@ impl ViewManager {
             split_rects: geo.splits,
             ratio_min: tree::RATIO_MIN,
             ratio_max: tree::RATIO_MAX,
+            slot_generations: tree::slot_ids(&v.layout)
+                .into_iter()
+                .map(|slot_id| SlotGeneration {
+                    slot_id,
+                    generation: self.content_generation(slot_id),
+                })
+                .collect(),
             version: self.version,
         })
     }
@@ -610,11 +650,49 @@ impl ViewManager {
         self.agent_names.get(agent_id).map(String::as_str)
     }
 
-    /// Overwrites `names` (agent id, display name) into the name ledger without removing: slots of agents dropped from the list (dead) keep the last name. Returns the labels of windows where an auto-named tab's visible name actually changed (sorted, no duplicates); if any, `version` goes up, otherwise it stays — the web drops tab notices with the same version, and the writer rewrites tab names in the file only when the version changes. (TRD S26-window-chrome §4-3)
+    /// Overwrites `names` (agent id, display name — the whole live list) into the name ledger without removing: slots of agents dropped from the list (dead) keep the last name until an `agent.list` answer names them ([`Self::update_roster_names`]). Returns the labels of windows where an auto-named tab's visible name actually changed (sorted, no duplicates); if any, `version` goes up, otherwise it stays — the web drops tab notices with the same version, and the writer rewrites tab names in the file only when the version changes. (TRD S26-window-chrome §4-3)
     pub(crate) fn update_agent_names(&mut self, names: &[(String, String)]) -> Vec<WindowLabel> {
         self.rename_auto_tabs(|mgr| {
+            mgr.live_agents = names.iter().map(|(agent_id, _)| agent_id.clone()).collect();
             for (agent_id, name) in names {
                 mgr.agent_names.insert(agent_id.clone(), name.clone());
+            }
+        })
+    }
+
+    /// Forgets which agents the last live list held — on a new daemon link only, before its first `agent.list` ask is numbered. The old
+    /// link's live set would make [`Self::update_roster_names`] skip agents that stopped (and were renamed) while the link was down, and the
+    /// new link's answer can arrive before its greeting live list (a reply does not wait in the inbox); that live list rebuilds the set.
+    pub(crate) fn forget_live_agents(&mut self) {
+        self.live_agents.clear();
+    }
+
+    /// Hands out the number of one `agent.list` ask — taken when the ask is sent and given back with its answer ([`Self::update_roster_names`]).
+    pub(crate) fn ask_agent_roster(&mut self) -> u64 {
+        self.roster_asked += 1;
+        self.roster_asked
+    }
+
+    /// Applies the answer to `agent.list` ask `ask` — `names` = (agent id, canonical name) of every agent the daemon knows, live or not. An answer to an ask older than one already applied changes nothing. Ids of the latest live list keep their live-list name (that list may be newer than the answer, and for a live agent both carry the same name); every other answered id takes its name; ids neither answered nor live (a deleted profile, an old seed) leave the ledger. Same return and `version` contract as [`Self::update_agent_names`].
+    pub(crate) fn update_roster_names(
+        &mut self,
+        ask: u64,
+        names: &[(String, String)],
+    ) -> Vec<WindowLabel> {
+        if ask <= self.roster_applied {
+            return Vec::new();
+        }
+        self.roster_applied = ask;
+        self.rename_auto_tabs(|mgr| {
+            let answered: HashSet<&str> = names.iter().map(|(id, _)| id.as_str()).collect();
+            // The live set must be this link's — a new link clears it first (`forget_live_agents`), or a stale set hides new names here.
+            let live = &mgr.live_agents;
+            mgr.agent_names
+                .retain(|id, _| answered.contains(id.as_str()) || live.contains(id));
+            for (agent_id, name) in names {
+                if !live.contains(agent_id) {
+                    mgr.agent_names.insert(agent_id.clone(), name.clone());
+                }
             }
         })
     }
@@ -734,6 +812,8 @@ impl ViewManager {
     fn bump_version(&mut self) {
         self.version += 1;
         self.prune_graph_viewers();
+        self.prune_recency();
+        self.prune_generations();
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────────────
@@ -750,6 +830,9 @@ impl ViewManager {
             return Err(LayoutError::SlotNotFound(slot_id));
         }
         self.forget_unknown(view_id, slot_id);
+        self.next_generation += 1;
+        self.content_generations
+            .insert(slot_id, self.next_generation);
         Ok(())
     }
 
@@ -1126,13 +1209,22 @@ impl ViewManager {
         Ok(())
     }
 
-    // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union (Empty/Agent/AgentList/Usage). ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense).
+    // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union. ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense) — except that a library number already shown by another live slot is refused (`LibraryHeld`); writing it again into the slot that shows it is not a conflict.
+    // ADR-0428: the uniqueness check sits on this public door, not on `write_slot_content` — the pop-out's phase A copies a library slot through that private door into a view in no window, which is no second holder (`apply::move_slot` revalidates in phase C).
     pub fn set_slot_content(
         &mut self,
         view_id: Uuid,
         slot_id: Uuid,
         content: SlotContent,
     ) -> Result<(), LayoutError> {
+        if let SlotContent::Library { number } = content {
+            if let Some(holder) = self.library_holder(number, Some(slot_id)) {
+                return Err(LayoutError::LibraryHeld {
+                    number,
+                    slot: holder.slot,
+                });
+            }
+        }
         self.write_slot_content(view_id, slot_id, content)?;
         self.bump_version();
         Ok(())
@@ -1149,6 +1241,47 @@ impl ViewManager {
         self.remember_unknown(view_id, slot_id, raw);
         self.bump_version();
         Ok(())
+    }
+
+    /// The live slot (in a window) showing library `number`, `except` left out — at most one by the rule of [`Self::set_slot_content`].
+    // ADR-0428
+    pub fn library_holder(&self, number: u8, except: Option<Uuid>) -> Option<Candidate> {
+        let wanted = Wanted {
+            library: Some(number),
+            ..Wanted::kind(FocusKind::Library)
+        };
+        self.candidates(&wanted, except).into_iter().next()
+    }
+
+    /// Restore's fold: a library slot whose number is outside 1–4, or whose number a slot earlier in window-number order → tab row →
+    /// tree preorder already shows, becomes an empty slot. Answers (window id, tab, slot, number) of each one folded.
+    // ADR-0428
+    pub(crate) fn fold_repeated_libraries(&mut self) -> Vec<(String, ViewId, Uuid, u8)> {
+        let mut seen = HashSet::new();
+        let mut folded = Vec::new();
+        for found in self.candidates(&Wanted::kind(FocusKind::Library), None) {
+            let super::find_focus::Identity::Library(number) = found.identity else {
+                continue;
+            };
+            if super::types::LIBRARY_NUMBERS.contains(&number) && seen.insert(number) {
+                continue;
+            }
+            let window_id = self
+                .windows
+                .get(&found.window)
+                .map(|w| w.window_id.clone())
+                .unwrap_or_default();
+            if self
+                .write_slot_content(found.view, found.slot, SlotContent::Empty)
+                .is_ok()
+            {
+                folded.push((window_id, found.view, found.slot, number));
+            }
+        }
+        if !folded.is_empty() {
+            self.bump_version();
+        }
+        folded
     }
 
     // ── move_slot_to_window 2-phase support (§5-3) ───────────────────────────
@@ -1537,9 +1670,19 @@ impl ViewManager {
             closed_labels: _,
             closing: _,
             agent_names: seeds,
+            // The live run's knowledge of the daemon — the copy holds none.
+            live_agents: _,
+            roster_asked: _,
+            roster_applied: _,
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
             graph_viewers: _,
+            // Memory of the live run's slots: the copy's slots start untouched, and get fresh generations below.
+            recency: _,
+            content_generations: _,
+            next_generation: _,
+            panels,
+            panels_rev: _,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)
@@ -1585,6 +1728,11 @@ impl ViewManager {
         live.active = main.active;
         live.attrs = main.attrs;
         live.placement_memo = PlacementMemo::default();
+        // ADR-0493: a copy can bring back a slot id of this run with other content — a fresh generation drops every report sent for the old one.
+        for slot in views.values().flat_map(|v| tree::slot_ids(&v.layout)) {
+            self.next_generation += 1;
+            self.content_generations.insert(slot, self.next_generation);
+        }
         self.views.extend(views);
         self.view_owner.extend(view_owner);
         self.unknown_content.extend(unknown_content);
@@ -1597,6 +1745,7 @@ impl ViewManager {
             window.number = number;
             self.insert_window_entry(label, window);
         }
+        self.replace_panels(panels);
         self.bump_version();
         self.attrs_rev += 1;
         Ok(removed)
@@ -2717,6 +2866,122 @@ mod tests {
         mgr.update_agent_names(&names(&[("a2", "beta")]));
         assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["myproj", "Work"]);
         assert_eq!(mgr.agent_name("a1"), Some("myproj"));
+    }
+
+    // A sleeping agent is named only by an `agent.list` answer — its presets slot reads "Presets - <name>", not the agent word.
+    #[test]
+    fn an_agent_list_answer_names_a_sleeping_agent_for_its_presets_tab() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot_of(&mgr, view);
+        mgr.set_slot_content(
+            view,
+            slot,
+            SlotContent::AgentPresets {
+                agent_id: "a1".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["Presets - Agent"]);
+        let ver = mgr.version;
+
+        let ask = mgr.ask_agent_roster();
+        assert_eq!(
+            mgr.update_roster_names(ask, &names(&[("a1", "agentcwd")])),
+            [MAIN_WINDOW_LABEL]
+        );
+        assert_eq!(mgr.version, ver + 1);
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["Presets - agentcwd"]);
+    }
+
+    // The live list is the newer word for a live agent: an answer asked before it does not overwrite that name.
+    #[test]
+    fn an_answer_does_not_overwrite_a_name_from_the_live_list() {
+        let mut mgr = agents_in_two_windows();
+        let ask = mgr.ask_agent_roster();
+        mgr.update_agent_names(&names(&[("a1", "renamed")]));
+
+        mgr.update_roster_names(ask, &names(&[("a1", "old"), ("a2", "beta")]));
+
+        assert_eq!(mgr.agent_name("a1"), Some("renamed"));
+        assert_eq!(
+            mgr.agent_name("a2"),
+            Some("beta"),
+            "not live — the answer names it"
+        );
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["renamed", "Work"]);
+    }
+
+    // A new link: the old live set must not hide a name the agent got while the link was down, though the answer beats the greeting live list.
+    #[test]
+    fn a_new_link_forgets_the_live_set_so_its_first_answer_names_every_agent() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot_of(&mgr, view);
+        mgr.set_slot_content(
+            view,
+            slot,
+            SlotContent::AgentPresets {
+                agent_id: "a1".into(),
+            },
+        )
+        .unwrap();
+        mgr.update_agent_names(&names(&[("a1", "old")]));
+
+        mgr.forget_live_agents();
+        let ask = mgr.ask_agent_roster();
+        mgr.update_roster_names(ask, &names(&[("a1", "new")]));
+        mgr.update_agent_names(&[]);
+
+        assert_eq!(mgr.agent_name("a1"), Some("new"));
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["Presets - new"]);
+    }
+
+    #[test]
+    fn an_answer_older_than_an_applied_one_changes_nothing() {
+        let mut mgr = agents_in_two_windows();
+        let first = mgr.ask_agent_roster();
+        let second = mgr.ask_agent_roster();
+        mgr.update_roster_names(second, &names(&[("a1", "new")]));
+        let ver = mgr.version;
+
+        assert!(mgr
+            .update_roster_names(first, &names(&[("a1", "old")]))
+            .is_empty());
+        assert_eq!(mgr.agent_name("a1"), Some("new"));
+        assert_eq!(mgr.version, ver);
+    }
+
+    #[test]
+    fn an_answer_drops_names_neither_answered_nor_live() {
+        let mut mgr = agents_in_two_windows();
+        mgr.update_agent_names(&names(&[("a1", "myproj")]));
+        mgr.seed_agent_names(names(&[("gone", "seeded")]));
+        let ask = mgr.ask_agent_roster();
+
+        mgr.update_roster_names(ask, &names(&[("a2", "beta")]));
+
+        assert_eq!(mgr.agent_name("a1"), Some("myproj"), "live — kept");
+        assert_eq!(mgr.agent_name("a2"), Some("beta"));
+        assert_eq!(
+            mgr.agent_name("gone"),
+            None,
+            "a deleted profile leaves the ledger"
+        );
+    }
+
+    // live → stopped: the agent keeps its last live name until the next answer names it as the daemon names it asleep.
+    #[test]
+    fn a_stopped_agent_takes_its_name_from_the_next_answer() {
+        let mut mgr = agents_in_two_windows();
+        mgr.update_agent_names(&names(&[("a1", "live-name")]));
+        mgr.update_agent_names(&[]);
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["live-name", "Work"]);
+
+        let ask = mgr.ask_agent_roster();
+        mgr.update_roster_names(ask, &names(&[("a1", "asleep-name")]));
+
+        assert_eq!(tab_names(&mgr, MAIN_WINDOW_LABEL), ["asleep-name", "Work"]);
     }
 
     #[test]
@@ -3990,6 +4255,30 @@ mod tests {
         (mgr, a, b, p)
     }
 
+    // ADR-0493: a copy may bring back slot ids of this run with other content — its slots get fresh generations, and the old run's
+    //   entries go with their slots.
+    #[test]
+    fn adopt_restored_gives_the_copys_slots_fresh_generations_and_drops_the_old_runs() {
+        let mut mgr = ViewManager::new();
+        let old_main = main_active(&mgr);
+        let old_slot = first_slot_of(&mgr, old_main);
+        mgr.set_slot_content(old_main, old_slot, SlotContent::AgentList)
+            .unwrap();
+        let held = mgr.content_generation(old_slot);
+        let (fresh, a, b, p) = restored_with_popout("slot-popup-2");
+        let copied: Vec<Uuid> = [a.id, b.id, p.id]
+            .iter()
+            .flat_map(|view| tree::slot_ids(&fresh.views[view].layout))
+            .collect();
+
+        mgr.adopt_restored(fresh).unwrap();
+
+        assert!(!mgr.content_generations.contains_key(&old_slot));
+        for slot in copied {
+            assert!(mgr.content_generation(slot) > held, "{slot}");
+        }
+    }
+
     #[test]
     fn adopt_restored_swaps_the_windows_bumps_both_counters_once_and_moves_the_side_table() {
         let mut mgr = ViewManager::new();
@@ -4389,10 +4678,10 @@ mod tests {
             mgr.close_window("p-1").unwrap();
         }
 
-        crate::layout::release_window_number(&state, "p-1");
-        crate::layout::release_window_number(&state, "p-2");
-        crate::layout::release_window_number(&state, "p-9");
-        crate::layout::release_window_number(&state, MAIN_WINDOW_LABEL);
+        crate::layout::release_window_number(&state, "p-1", || false);
+        crate::layout::release_window_number(&state, "p-2", || false);
+        crate::layout::release_window_number(&state, "p-9", || false);
+        crate::layout::release_window_number(&state, MAIN_WINDOW_LABEL, || false);
 
         let mut mgr = state.0.lock().unwrap();
         assert!(mgr.closing_numbers().is_empty());
@@ -4405,6 +4694,45 @@ mod tests {
         mgr.create_window("p-3").unwrap();
         mgr.create_window("p-4").unwrap();
         assert_eq!(["p-3", "p-4"].map(|l| number_of(&mgr, l)), [2, 3]);
+    }
+
+    // ADR-0460 decision 3: the same branch while Close windows unloads — a pop-out still in the model is kept whole for the rebuild; a closing window's number is still released.
+    #[test]
+    fn release_window_number_keeps_a_live_model_popout_while_unloading() {
+        let state = crate::layout::LayoutState::new();
+        let kept_number = {
+            let mut mgr = state.0.lock().unwrap();
+            mgr.create_window("p-1").unwrap();
+            mgr.create_window("p-2").unwrap();
+            mgr.close_window("p-1").unwrap();
+            number_of(&mgr, "p-2")
+        };
+        let mut asked = 0;
+
+        crate::layout::release_window_number(&state, "p-1", || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 0, "a closing window is not in the model — not asked");
+        crate::layout::release_window_number(&state, "p-2", || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 1);
+
+        let mut mgr = state.0.lock().unwrap();
+        assert!(
+            mgr.closing_numbers().is_empty(),
+            "the closing number is released"
+        );
+        assert!(
+            mgr.windows.contains_key("p-2"),
+            "the live model pop-out stays"
+        );
+        assert_eq!(number_of(&mgr, "p-2"), kept_number);
+        assert_invariants(&mgr);
+        mgr.create_window("p-3").unwrap();
+        assert_eq!(number_of(&mgr, "p-3"), 2, "p-1's freed number is reused");
     }
 
     #[test]

@@ -3,11 +3,12 @@
 //   dedicated commands and contributions are gathered here in one place. Every item attaches to the menu only by command id reference (ADR-0064 invariant —
 //   no direct store calls from the menu).
 
-import { open } from '@tauri-apps/plugin-dialog'
-
 import { t } from '../i18n'
 import { agentClient } from '../api/clientFactory'
 import { DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
+import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
+import { pickFolder } from '../api/localOs'
+import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
 import { register } from './registry'
@@ -61,6 +62,22 @@ register({
   },
 })
 
+// ADR-0428: "Library n" — the shell's `libraryView.open` (the LLM's bus command too): shows the area already holding that number, or
+//   puts the number into the right-clicked area.
+const LIBRARY_NUMBERS = [1, 2, 3, 4] as const
+for (const number of LIBRARY_NUMBERS) {
+  const id = `slot.fill.library${number}`
+  register({
+    id,
+    title: () => t('slot.libraryTitle', { number: String(number) }),
+    category: 'slot',
+    run: async args => {
+      const { viewId, slotId } = requireCoords(args, id)
+      await runLibraryScreenCommand('libraryView.open', { number, view_id: viewId, slot_id: slotId })
+    },
+  })
+}
+
 register({
   id: 'slot.createAgentHere',
   title: () => t('agent.create'),
@@ -69,17 +86,19 @@ register({
   //   invoke — the two authorities are separate. async — passes the Promise on so the caller (cdp/menu) can await it.
   run: async args => {
     const { viewId, slotId } = requireCoords(args, 'slot.createAgentHere')
-    // Native OS folder picker window (outside the webview). directory+multiple:false → returns string | null.
-    const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
-    const cwd = typeof picked === 'string' ? picked : null
+    // ADR-0492: the shell's native folder picker (outside the webview) — null = cancelled.
+    const cwd = await pickFolder(t('dialog.pickAgentCwd'))
     if (!cwd) return // cancelled — no-op
     // ★The harness is named explicitly★ — the spawn packet has no default harness (ADR-0448 — the daemon refuses its absence),
     //   so the caller says what it picked: this window's default (`harness-display/`). That this command picks no other harness is not a
     //   blank but a placement matter — the door where a human picks the harness is on the tree side (`agentlist.create*`), and this command
     //   is out of the menu (ADR-0067 — comment below). The mode is the harness's default.
-    const agent = await agentClient.spawnAgent(cwd, DEFAULT_HARNESS)
+    // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}`
+    //   once the agent is placed — the rows a person sees (failure-reporting rule e).
+    const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, DEFAULT_HARNESS))
     // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
-    return useViewStore.getState().assignAgent(viewId, slotId, agent.id)
+    await useViewStore.getState().assignAgent(viewId, slotId, agent.id)
+    return { agent, notices }
   },
 })
 
@@ -98,8 +117,9 @@ register({
 })
 
 // group='content' — rendered above the common slot-ops.
-// ★"New content ▶" one-level submenu (ADR-0065)★: folds the content-filling items (tree · usage · reference graph) into one container to
-//   tidy the empty slot menu ("what goes into this area" = separating the content plane). Child order = tree → usage → reference graph.
+// ★"New content ▶" submenu (ADR-0065)★: folds the content-filling items into one container to tidy the empty slot menu ("what goes
+//   into this area" = separating the content plane). Child order = tree → usage → reference graph → "Library ▶".
+// ADR-0514: Library 1–4 sit one level deeper under "Library ▶" so New content stays short.
 //   The commands stay directly callable as the registry single source (§5 unchanged) — the submenu is presentation only.
 //   An extension spot where future backend types (codex/gemini) attach as children.
 // ADR-0067: `slot.createAgentHere` was removed from this menu — spawning lives in the tree (reserved profile double-click + agent_list menu `agentlist.createAgent`); the definition stays for direct calls · possible future reuse.
@@ -113,12 +133,19 @@ registerSlotMenu('empty', [
       { commandId: 'slot.fill.agentList', group: 'content', order: 10 },
       { commandId: 'slot.fill.usage', group: 'content', order: 30 },
       { commandId: 'slot.fill.referenceGraph', group: 'content', order: 40 },
+      {
+        id: 'slot.newContent.library',
+        title: () => t('slot.newContentLibrary'),
+        group: 'content',
+        order: 50,
+        children: LIBRARY_NUMBERS.map(number => ({ commandId: `slot.fill.library${number}`, group: 'content', order: number })),
+      },
     ],
   },
 ])
 
 // ADR-0067: "Monitor agent" contribution — shown on empty·agent slots (assigns a running agent to the right-clicked slot).
-//   ★hideOn = ['agent_list','usage','reference_graph']★: on the source slot (tree), the usage slot and the reference graph slot, "monitor an agent
+//   ★hideOn = ['agent_list','usage','reference_graph','settings','library','agent_presets']★: on the source slot (tree), the usage slot, the reference graph slot, the settings slot and the library and agent preset slots, "monitor an agent
 //   here" is meaningless (the content of those slots is itself UI). The universal '*' registration covers empty·agent together and only these types
 //   are taken out by subtraction (ADR-0065 hideOn — not an allowlist, keeps the common single source).
 registerSlotMenu('*', [
@@ -126,7 +153,7 @@ registerSlotMenu('*', [
     commandId: 'slot.assignRunningAgent',
     group: 'content',
     order: 5,
-    hideOn: ['agent_list', 'usage', 'reference_graph'],
+    hideOn: ['agent_list', 'usage', 'reference_graph', 'settings', 'library', 'agent_presets'],
   },
 ])
 

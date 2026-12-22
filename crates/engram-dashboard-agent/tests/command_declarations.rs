@@ -2,14 +2,17 @@
 
 use engram_dashboard_agent::commands::{
     AgentAttachPresetArgs, AgentCancelQueuedInputArgs, AgentDetachPresetArgs, AgentDuplicateArgs,
-    AgentInterruptArgs, AgentListArgs, AgentListQueuedInputsArgs, AgentMoveArgs, AgentNewArgs,
-    AgentPresetsArgs, AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs,
-    AgentSetWorkspaceArgs, AgentSpawnArgs, HarnessListArgs, LibraryAddMountArgs, LibraryCopyArgs,
-    LibraryDeleteArgs, LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs,
-    LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs,
-    LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs,
-    LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
-    LibraryRestoreArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
+    AgentInterruptArgs, AgentLaunchBlocksArgs, AgentListArgs, AgentListQueuedInputsArgs,
+    AgentMoveArgs, AgentNewAgentPresetArgs, AgentNewArgs, AgentNoticesShownArgs, AgentPresetsArgs,
+    AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs, AgentRosterSummaryArgs,
+    AgentSetNewAgentPresetArgs, AgentSetWorkspaceArgs, AgentSpawnArgs, HarnessListArgs,
+    LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs, LibraryEmptyTrashArgs,
+    LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs,
+    LibraryNewFolderArgs, LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs,
+    LibraryRelinkArgs, LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs,
+    LibraryRenameMountArgs, LibraryRestoreArgs, LibraryRestoreDefaultArgs,
+    LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs, LibrarySkillMembersArgs,
+    LibraryStatusArgs, PresetAddArgs, PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs,
     PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
     PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
     INPUT_AFFECTING, SHELL_ONLY,
@@ -33,15 +36,20 @@ fn declared_names_are_the_cli_verbs() {
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.list",
             "agent.listQueuedInputs",
             "agent.move",
             "agent.new",
+            "agent.newAgentPreset",
             "agent.newProgram",
+            "agent.noticesShown",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "agent.spawn",
             "harness.list",
@@ -64,8 +72,13 @@ fn declared_names_are_the_cli_verbs() {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
+            "preset.backendTags",
             "preset.check",
             "preset.get",
             "preset.previewFolder",
@@ -90,7 +103,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 31 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` (since v10 `setHarness`) · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; one in v10 — `agent.newProgram`
+            == 35 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` (since v10 `setHarness`) · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; five in v10 — `agent.setNewAgentPreset` · `agent.noticesShown` · `agent.newProgram`, `library.restoreDefault` · `restoreDeletedDefaults`
     );
 }
 
@@ -227,6 +240,26 @@ fn the_preset_verbs_are_declared_in_generation_9_or_10_with_their_effect() {
     }
 }
 
+/// The S25 screen-stage additions (ADR-0490 · TRD step 11a (7) · ADR-0491) — catalog 10, ordinary; only the setting's write
+/// and the notice acknowledgement are `Write`.
+#[test]
+fn the_screen_stage_verbs_are_declared_in_generation_10_with_their_effect() {
+    let cases = [
+        ("agent.newAgentPreset", Effect::Read),
+        ("agent.setNewAgentPreset", Effect::Write),
+        ("agent.noticesShown", Effect::Write),
+        ("agent.rosterSummary", Effect::Read),
+        ("agent.launchBlocks", Effect::Read),
+        ("preset.backendTags", Effect::Read),
+    ];
+    for (name, effect) in cases {
+        let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
+        assert_eq!(spec.effect, effect, "{name}");
+        assert_eq!(spec.since, 10, "{name}");
+        assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
+    }
+}
+
 /// The four agent-preset commands (ADR-0386) — all in catalog 9 and ordinary; the view is `Read`, the three edits
 /// `Write`.
 #[test]
@@ -300,13 +333,98 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 10 now — the `harness` fields carry harness ids, `agent.spawn` gained `harness` · `mode`,
-/// `agent.newProgram` was added and the `harness.list` row grew (ADR-0441), and `runtime.status` joined the same
-/// unreleased generation (ADR-0469). It is bumped by hand when a declaration
+/// The generation is 10 now — the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
+/// `library.status`'s `writable` and the detail reads (ADR-0492); in the same unreleased generation the `harness`
+/// fields carry harness ids, `agent.spawn` gained `harness` · `mode`, `agent.newProgram` was added and the
+/// `harness.list` row grew (ADR-0441), and `runtime.status` joined (ADR-0469). It is bumped by hand when a declaration
 /// changes, so the value is pinned here.
 #[test]
 fn the_catalog_generation_is_10() {
     assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 10);
+}
+
+/// The detail reads (ADR-0492) — the skill listing and its preview came into catalog 10, `Read` and ordinary; `library.read`
+/// keeps its generation and gains the optional `text`.
+#[test]
+fn the_detail_reads_are_declared_in_generation_10() {
+    for name in ["library.skillMembers", "library.skillMember"] {
+        let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
+        assert_eq!(spec.effect, Effect::Read, "{name}");
+        assert_eq!(spec.since, 10, "{name}");
+        assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
+    }
+    let read = spec_of("library.read").expect("declaration");
+    assert_eq!(read.since, 9, "library.read keeps its generation");
+    let schema: serde_json::Value = serde_json::from_str(read.args_schema).expect("args schema");
+    assert!(
+        schema["properties"]["text"].is_object()
+            && !schema["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!("text"))),
+        "{schema}"
+    );
+}
+
+/// A file size crosses the wire as a JSON number, which the webview's `JSON.parse` reads as a `number`: the schema
+/// says integer up to `Number.MAX_SAFE_INTEGER` (what a JSON number holds exactly) and the TS binding `number`, not
+/// ts-rs's default `bigint` (ADR-0492).
+#[test]
+fn the_detail_read_sizes_are_json_numbers_in_the_schema_and_the_bindings() {
+    use engram_dashboard_agent::commands::{FileTextRow, SkillMemberRow};
+    use ts_rs::TS;
+
+    assert!(
+        FileTextRow::decl().contains("size: number,"),
+        "{}",
+        FileTextRow::decl()
+    );
+    assert!(
+        SkillMemberRow::decl().contains("size?: number | null,"),
+        "{}",
+        SkillMemberRow::decl()
+    );
+    let ok: serde_json::Value = serde_json::from_str(
+        spec_of("library.skillMembers")
+            .expect("declaration")
+            .ok_schema,
+    )
+    .expect("ok schema");
+    let size = &ok["properties"]["rows"]["items"]["properties"]["size"]["anyOf"];
+    assert_eq!(
+        size,
+        &json!([{ "type": "integer", "minimum": 0, "maximum": 9007199254740991_u64 }, { "type": "null" }]),
+        "{ok}"
+    );
+    let ok: serde_json::Value = serde_json::from_str(
+        spec_of("library.skillMember")
+            .expect("declaration")
+            .ok_schema,
+    )
+    .expect("ok schema");
+    assert_eq!(
+        ok["properties"]["text"]["properties"]["size"],
+        json!({ "type": "integer", "minimum": 0, "maximum": 9007199254740991_u64 }),
+        "{ok}"
+    );
+    assert!(
+        ok["properties"]["text"]["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!("size"))),
+        "{ok}"
+    );
+}
+
+/// `library.newFile` advertises the four file kinds — `Hook` makes a hook's `hooks.json` (ADR-0420).
+#[test]
+fn library_new_file_advertises_the_four_kinds() {
+    let schema: serde_json::Value =
+        serde_json::from_str(spec_of("library.newFile").expect("declaration").args_schema)
+            .expect("args schema");
+    assert_eq!(
+        schema["properties"]["kind"]["enum"],
+        json!(["Markdown", "Settings", "Preset", "Hook"]),
+        "{schema}"
+    );
 }
 
 /// ★The input-moving command list holds only this crate's `Write` declarations★ — a missing name or a query slipping in would make the
@@ -456,6 +574,9 @@ fn error_sets_are_golden() {
     //   NOT_FOUND (the agent deleted meanwhile) and CONFLICT.
     for name in [
         "library.read",
+        // ADR-0492: no such skill folder or file · a mount that cannot be read, a target outside its mount.
+        "library.skillMembers",
+        "library.skillMember",
         // ADR-0427: no such agent or item, the agent gone · the agent name taken twice, an ambiguous bare name.
         "library.referenceGraph",
         "library.newFolder",
@@ -468,6 +589,10 @@ fn error_sets_are_golden() {
         // ADR-0386: the agent not found or deleted meanwhile; `workspace-locked`, the roster ceiling.
         "agent.setWorkspace",
         "agent.duplicate",
+        // ADR-0490: a preset not in the library · a store refusal, `library-unavailable`.
+        "agent.setNewAgentPreset",
+        // ADR-0361: the agent not found · the target name taken twice, no library.
+        "agent.launchBlocks",
     ] {
         assert_eq!(
             declared(name),
@@ -528,7 +653,7 @@ fn required_matches_what_deserialization_actually_demands() {
         (
             "agent.spawn",
             parses::<AgentSpawnArgs>,
-            json!({ "target": "alpha", "cwd": "C:/work/x", "name": "beta" }),
+            json!({ "target": "alpha", "cwd": "C:/work/x", "name": "beta", "presets": ["p.yaml"] }),
         ),
         (
             "agent.new",
@@ -628,7 +753,17 @@ fn required_matches_what_deserialization_actually_demands() {
         (
             "library.read",
             parses::<LibraryReadArgs>,
-            json!({ "path": "rules/a.md" }),
+            json!({ "path": "rules/a.md", "text": true }),
+        ),
+        (
+            "library.skillMembers",
+            parses::<LibrarySkillMembersArgs>,
+            json!({ "folder": "team/skills/review", "cursor": "a.md" }),
+        ),
+        (
+            "library.skillMember",
+            parses::<LibrarySkillMemberArgs>,
+            json!({ "folder": "team/skills/review", "path": "team/skills/review/a.md" }),
         ),
         (
             "library.referenceGraph",
@@ -662,6 +797,17 @@ fn required_matches_what_deserialization_actually_demands() {
                 "path": "p.yaml", "presets": [], "instructions": [{ "path": "a.md", "harness": "codex" }],
                 "skills": [], "settings": [], "folders": ["C:/f"],
             }),
+        ),
+        // ADR-0524 d5
+        (
+            "preset.check",
+            parses::<PresetCheckArgs>,
+            json!({ "path": "p.yaml", "candidates": { "section": "presets" } }),
+        ),
+        (
+            "preset.check",
+            parses::<PresetCheckArgs>,
+            json!({ "path": "p.yaml", "candidates": { "paths": ["a/P.yaml"] } }),
         ),
         (
             "preset.add",
@@ -745,6 +891,16 @@ fn required_matches_what_deserialization_actually_demands() {
             }),
         ),
         (
+            "library.restoreDefault",
+            parses::<LibraryRestoreDefaultArgs>,
+            json!({ "path": "built-in/presets/default.yaml", "root_generation": 3 }),
+        ),
+        (
+            "library.restoreDeletedDefaults",
+            parses::<LibraryRestoreDeletedDefaultsArgs>,
+            json!({ "root_generation": 3 }),
+        ),
+        (
             "library.emptyTrash",
             parses::<LibraryEmptyTrashArgs>,
             json!({
@@ -771,6 +927,36 @@ fn required_matches_what_deserialization_actually_demands() {
             "agent.reorderPresets",
             parses::<AgentReorderPresetsArgs>,
             json!({ "target": "alpha", "order": ["p.yaml"], "base_rev": "r", "root_generation": 3 }),
+        ),
+        (
+            "agent.newAgentPreset",
+            parses::<AgentNewAgentPresetArgs>,
+            json!({}),
+        ),
+        (
+            "agent.setNewAgentPreset",
+            parses::<AgentSetNewAgentPresetArgs>,
+            json!({ "preset": "p.yaml" }),
+        ),
+        (
+            "agent.noticesShown",
+            parses::<AgentNoticesShownArgs>,
+            json!({ "target": "alpha", "token": "t-1" }),
+        ),
+        (
+            "agent.rosterSummary",
+            parses::<AgentRosterSummaryArgs>,
+            json!({}),
+        ),
+        (
+            "agent.launchBlocks",
+            parses::<AgentLaunchBlocksArgs>,
+            json!({ "target": "alpha" }),
+        ),
+        (
+            "preset.backendTags",
+            parses::<PresetBackendTagsArgs>,
+            json!({}),
         ),
     ];
 

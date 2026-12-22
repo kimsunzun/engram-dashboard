@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::failure::AgentFailureKind;
-use crate::profile_edit::{Attachments, PresetPathRename};
+use crate::profile_edit::{Attachments, PresetPathRename, Rewritten};
 use crate::session_id::SessionId;
 use crate::types::AgentId;
 
@@ -36,12 +36,14 @@ pub enum AgentOutputFormat {
 ///   `protocol::AgentSpawnCommand`;
 /// frontend mirror = the same-named type in `src/api/types.ts`.
 ///
-/// A new variant makes an older build treat agent-profiles.json as damaged — it copies it to .corrupt and overwrites it with an
-///   empty list on first save; bump the PROFILES schema_version so an older build refuses instead (persistence/mod.rs, ADR-0291).
+/// A new variant needs no PROFILES `schema_version` bump: a build with the entry-by-entry read keeps a profile of a kind it does not
+///   know as read and writes it back (persistence/mod.rs); builds without that rule are older than the profile file. Add its tag to
+///   [`AgentLaunch::KINDS`].
 /// This shape replaced the per-backend variants with no migration and no schema bump: before a feature ships its data gets no
-///   migration (ADR-0398), so an old dev file is copied aside on first save.
+///   migration (ADR-0398), so an old dev profile of a per-backend kind is kept as an unknown kind (ADR-0485).
 // ADR-0398
 // ADR-0441
+// ADR-0485
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AgentLaunch {
@@ -109,6 +111,13 @@ impl AgentLaunch {
     }
 }
 
+impl AgentLaunch {
+    /// The `kind` tags this build reads — the profile store keeps an entry with any other string tag as read instead of judging the
+    ///   file damaged.
+    // ADR-0485
+    pub const KINDS: &'static [&'static str] = &["Harness", "Program"];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnMode {
     /// Start a new session (for claude, `--session-id <new uuid>`).
@@ -168,12 +177,85 @@ pub enum RestoreOutcome {
 
 // ── Persistent profiles ────────────────────────────────────────────────────────────────
 
-/// One preset attached to an agent — a library reference (a `/` path from the root, or a built-in `engram/…`).
+/// One preset attached to an agent — a library reference (a `/` path from the root, the built-in mount's included).
 /// The 「Default」 preset is not in here — the [`AgentProfile::default_preset`] field carries it separately.
 // ADR-0315
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachedPreset {
     pub path: String,
+}
+
+/// The default preset — the Default slot's spelling ([`AgentProfile::default_preset`]): the shipped file's path in the
+/// built-in mount, the one identity it has everywhere (the asset library's well-known path).
+// ADR-0520 decision 2
+pub const DEFAULT_PRESET_PATH: &str = "built-in/presets/default.yaml";
+
+/// Whether `path` spells the default preset ([`DEFAULT_PRESET_PATH`]) — compared by platform path key, as preset paths
+/// are.
+pub fn is_default_preset_path(path: &str) -> bool {
+    path_key(Path::new(path)) == path_key(Path::new(DEFAULT_PRESET_PATH))
+}
+
+/// "Preset attached to new agents" — the one registry-level setting every creation path applies before registration
+/// ([`NewAgentPreset::apply_to`]), stored beside the profiles in the profile file.
+// ADR-0490
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum NewAgentPreset {
+    /// Never set (no field in the file) — new agents get [`DEFAULT_PRESET_PATH`].
+    #[default]
+    Unset,
+    /// Explicitly none (JSON `null`) — new agents get nothing attached.
+    None,
+    /// A preset path as written — [`DEFAULT_PRESET_PATH`] or a library preset. A path that no longer resolves is
+    /// attached as is; the launch skips it like any missing item.
+    Path(String),
+}
+
+impl NewAgentPreset {
+    /// The preset new agents get; `None` = nothing.
+    pub fn effective(&self) -> Option<&str> {
+        match self {
+            NewAgentPreset::Unset => Some(DEFAULT_PRESET_PATH),
+            NewAgentPreset::None => None,
+            NewAgentPreset::Path(path) => Some(path),
+        }
+    }
+
+    /// Sets a new agent's attachments to this setting: [`DEFAULT_PRESET_PATH`] = the Default slot only — and nothing
+    /// while the default preset is not there (`default_present` false — the creation-time judgement,
+    /// [`crate::launch::LaunchKitSource::default_preset_present`]), a library path = that one preset with the Default slot
+    /// off, none = nothing.
+    // ADR-0490 decision 7: a user preset is an ordinary attached row and the Default flag stays false.
+    // ADR-0520 decision 6: a new agent created while the default preset is missing gets no Default slot.
+    pub fn apply_to(&self, profile: &mut AgentProfile, default_present: bool) {
+        profile.presets.clear();
+        profile.default_preset = false;
+        match self.effective() {
+            Some(DEFAULT_PRESET_PATH) => profile.default_preset = default_present,
+            Some(path) => profile.presets.push(AttachedPreset {
+                path: path.to_owned(),
+            }),
+            None => {}
+        }
+    }
+}
+
+/// What a [`ProfileStore`] holds — the profiles and the registry-level setting, written in one atomic file write.
+// ADR-0490
+#[derive(Debug, Clone, Default)]
+pub struct StoredProfiles {
+    pub profiles: Vec<AgentProfile>,
+    pub new_agent_preset: NewAgentPreset,
+}
+
+/// Profiles with the setting never set.
+impl From<Vec<AgentProfile>> for StoredProfiles {
+    fn from(profiles: Vec<AgentProfile>) -> Self {
+        StoredProfiles {
+            profiles,
+            new_agent_preset: NewAgentPreset::Unset,
+        }
+    }
 }
 
 /// The persistent profile of one agent — the unit stored in the profile file (`persistence::PROFILES_FILE`).
@@ -209,7 +291,9 @@ pub struct AgentProfile {
     /// ※No credentials. On persist, `*_KEY`/`*_TOKEN` patterns are warned about (persistence).
     pub env: Vec<(String, String)>,
 
-    /// Whether the 「Default」 preset is attached — `true` at creation. An entry without the key reads as `true` too (the same value as just created).
+    /// Whether the 「Default」 preset is attached. [`AgentProfile::new`] sets `true`; the creation paths then apply "Preset
+    /// attached to new agents" or the creation's list (ADR-0490). An entry without the key reads as `true` (the value
+    /// `new` gives).
     #[serde(default = "default_preset_attached")]
     pub default_preset: bool,
 
@@ -230,8 +314,9 @@ pub struct AgentProfile {
     /// The omission identity ([`crate::launch::notice_fingerprint`]) of the launch notices last delivered to a caller.
     /// `None` = nothing recorded · `Some("")` = an empty set was delivered (X → none → X shows X again).
     /// ★Author = the launch alone★ — written by `ProfileRegistry::record_notice_fingerprint` once a caller that delivers
-    ///   notices got a success reply from a launch that started a process; never on boot restore, a moot activation or
-    ///   any failure. `merge_preserving_live` keeps the live value. A duplicated agent starts without it (`None`) —
+    ///   notices got a success reply from a launch that started a process, or once the screen acknowledged that
+    ///   launch's set (`AgentManager::notices_shown` — ADR-0491); never on boot restore, a moot activation or any
+    ///   failure. `merge_preserving_live` keeps the live value. A duplicated agent starts without it (`None`) —
     ///   `agent.duplicate` builds its copy from `AgentProfile::new` and does not carry it. The creation paths store the
     ///   caller copy's value as is, so this holds only while every builder starts from `AgentProfile::new`.
     // ADR-0341
@@ -292,6 +377,19 @@ pub struct AgentProfile {
     #[serde(skip)]
     pub last_failure_reason: Option<String>,
 
+    /// The working-folder and command-line rows ([`crate::launch::LaunchBlocked::launch_only`]) the last launch a person
+    /// asked for from the screen was refused with — the roster summary shows them beside the rows it resolves itself,
+    /// so a refusal of an agent whose block window does not open (only the Default slot on) stays visible at
+    /// its row. Empty = none.
+    /// ★Its own rule, not [`Self::last_failure`]'s★: a screen launch refused by a block writes it; a launch of any
+    ///   caller that starts a process clears it — the checks it holds passed — on the codex ready branches too, where
+    ///   ADR-0202 keeps `last_failure`. A bus or boot launch never writes it (its caller gets the rows in its reply).
+    ///   One writer: `manager::AgentManager::note_refusal`. Memory only, as `last_failure`.
+    // ADR-0172
+    // ADR-0202
+    #[serde(skip)]
+    pub last_refusal: Vec<crate::launch::BlockReason>,
+
     pub auto_restore: bool,
 
     /// Auto-restart policy. **Reserved** — behavior unimplemented (gated), do not remove (see the RestartPolicy comment).
@@ -350,6 +448,7 @@ impl AgentProfile {
             epoch: 0,
             last_failure: None,
             last_failure_reason: None,
+            last_refusal: Vec::new(),
             auto_restore,
             restart_policy: RestartPolicy::Always,
             restart_count: 0,
@@ -452,11 +551,29 @@ pub enum StoreStatus {
     Refusing(Refusal),
 }
 
+/// The stored links of a profile the store keeps as read because this build does not know its kind — it takes part in the hierarchy
+///   rules but is never shown or changed.
+// ADR-0485
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptAgent {
+    pub id: AgentId,
+    pub parent_id: Option<AgentId>,
+}
+
 pub trait ProfileStore: Send + Sync + 'static {
-    /// Saves the whole snapshot atomically. The implementation logs the failure — the caller only branches the flow on `Err`.
-    fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError>;
-    /// Loaded once at boot. Empty list if missing, damaged or refused.
-    fn load(&self) -> Vec<AgentProfile>;
+    /// Saves the whole snapshot — the profiles and the registry-level setting — atomically. The implementation logs the
+    /// failure — the caller only branches the flow on `Err`.
+    // ADR-0490
+    fn save(&self, stored: &StoredProfiles) -> Result<(), StoreError>;
+    /// Loaded once at boot. Empty list and the setting unset if missing, damaged or refused.
+    fn load(&self) -> StoredProfiles;
+    /// The links of the entries the first [`Self::load`] kept as read (a kind this build does not know) — asked once, right after it.
+    ///   Default = none. ★A store wrapping another must pass this through★, or the registry treats those agents as absent and clears
+    ///   the links that point at them.
+    // ADR-0485
+    fn kept_agents(&self) -> Vec<KeptAgent> {
+        Vec::new()
+    }
     /// Default = always usable (a store that never refuses).
     fn status(&self) -> StoreStatus {
         StoreStatus::Writable
@@ -474,17 +591,24 @@ pub trait ProfileStore: Send + Sync + 'static {
 /// reviving a parent deleted in between; validating only in reparent would let these paths persist cycles and dangling references.
 ///
 /// **Idempotent**: an already-valid forest trips no rule; running it twice gives the same result.
-fn normalize_hierarchy(map: &mut HashMap<AgentId, AgentProfile>) {
+///
+/// Kept agents (`kept`) count with their stored links — a known child of a kept root is not dangling, a known agent under a kept child
+///   is two levels deep, a known agent with a kept child is a parent — but only known agents are changed.
+// ADR-0485
+fn normalize_hierarchy(map: &mut ProfileMap, kept: &KeptLinks) {
     // The decision is based on the pre-change snapshot (so a clear within the same pass does not pollute the decision of other nodes).
     // Mixing has_own_parent (= a child) and is_a_parent (= a node that has children) would misdetect normal children.
-    let existing: std::collections::HashSet<AgentId> = map.keys().copied().collect();
-    let has_own_parent: std::collections::HashSet<AgentId> = map
-        .values()
-        .filter(|p| p.parent_id.is_some())
-        .map(|p| p.id)
+    let links = || {
+        map.values()
+            .map(|p| (p.id, p.parent_id))
+            .chain(kept.iter().map(|(&id, &parent)| (id, parent)))
+    };
+    let existing: HashSet<AgentId> = links().map(|(id, _)| id).collect();
+    let has_own_parent: HashSet<AgentId> = links()
+        .filter(|(_, parent)| parent.is_some())
+        .map(|(id, _)| id)
         .collect();
-    let is_a_parent: std::collections::HashSet<AgentId> =
-        map.values().filter_map(|p| p.parent_id).collect();
+    let is_a_parent: HashSet<AgentId> = links().filter_map(|(_, parent)| parent).collect();
 
     let mut clear: Vec<AgentId> = Vec::new();
     for p in map.values() {
@@ -533,6 +657,9 @@ fn normalize_hierarchy(map: &mut HashMap<AgentId, AgentProfile>) {
 // ADR-0291 R17 (D2 · E1)
 pub struct ProfileRegistry {
     profiles: Mutex<Profiles>,
+    /// The stored `(id, parent_id)` of the agents the store kept as read at load — read-only for the whole run.
+    // ADR-0485
+    kept: KeptLinks,
     store: Arc<dyn ProfileStore>,
     /// How many takes of the registry lock found it held — tests observe a waiter.
     #[cfg(test)]
@@ -540,6 +667,7 @@ pub struct ProfileRegistry {
 }
 
 type ProfileMap = HashMap<AgentId, AgentProfile>;
+type KeptLinks = HashMap<AgentId, Option<AgentId>>;
 
 /// The registry and its save state — kept under one lock (every place that sets and clears them is inside a change path holding that lock).
 struct Profiles {
@@ -550,14 +678,27 @@ struct Profiles {
     ///   the exit path★.
     // ADR-0291 (D2 · E1)
     dirty: bool,
+    /// The registry-level "Preset attached to new agents", saved with the map in every save.
+    // ADR-0490
+    new_agent_preset: NewAgentPreset,
 }
 
 impl ProfileRegistry {
     pub fn new(store: Arc<dyn ProfileStore>) -> Self {
         let loaded = store.load();
-        let map = loaded.into_iter().map(|p| (p.id, p)).collect();
+        let map = loaded.profiles.into_iter().map(|p| (p.id, p)).collect();
+        let kept = store
+            .kept_agents()
+            .into_iter()
+            .map(|k| (k.id, k.parent_id))
+            .collect();
         Self {
-            profiles: Mutex::new(Profiles { map, dirty: false }),
+            profiles: Mutex::new(Profiles {
+                map,
+                dirty: false,
+                new_agent_preset: loaded.new_agent_preset,
+            }),
+            kept,
             store,
             #[cfg(test)]
             lock_blocked: std::sync::atomic::AtomicUsize::new(0),
@@ -587,7 +728,7 @@ impl ProfileRegistry {
     fn mutate<R>(&self, f: impl FnOnce(&mut ProfileMap) -> R) -> R {
         let mut guard = self.lock();
         let result = f(&mut guard.map);
-        normalize_hierarchy(&mut guard.map);
+        normalize_hierarchy(&mut guard.map, &self.kept);
         // ADR-0071 · ADR-0207
         self.persist(&mut guard);
         result
@@ -600,7 +741,7 @@ impl ProfileRegistry {
         let mut guard = self.lock();
         let changed = f(&mut guard.map);
         if changed {
-            normalize_hierarchy(&mut guard.map);
+            normalize_hierarchy(&mut guard.map, &self.kept);
         }
         // The pending change is not deferred until the next save 「with a change」.
         // ADR-0291 (D2)
@@ -611,7 +752,10 @@ impl ProfileRegistry {
     }
 
     fn persist(&self, profiles: &mut Profiles) {
-        match self.store.save(&snapshot(&profiles.map)) {
+        match self
+            .store
+            .save(&snapshot(&profiles.map, &profiles.new_agent_preset))
+        {
             Ok(()) => profiles.dirty = false,
             Err(error) => {
                 profiles.dirty = true;
@@ -625,7 +769,8 @@ impl ProfileRegistry {
         let mut guard = self.lock();
         let mut draft = guard.map.clone();
         let result = f(&mut draft);
-        self.commit_if_saved(&mut guard, draft)?;
+        let setting = guard.new_agent_preset.clone();
+        self.commit_if_saved(&mut guard, draft, setting)?;
         Ok(result)
     }
 
@@ -633,16 +778,27 @@ impl ProfileRegistry {
     /// ★While dirty, even that request without a change saves the pending change while holding the profiles lock (disk IO)★ — the same as
     ///   `mutate_if`.
     fn try_mutate_if(&self, f: impl FnOnce(&mut ProfileMap) -> bool) -> Result<bool, StoreError> {
+        self.try_mutate_registry_if(|map, _| f(map))
+    }
+
+    /// [`Self::try_mutate_if`] whose closure also gets the registry-level setting — both drafts commit together, only
+    /// if the one save succeeds.
+    // ADR-0490
+    fn try_mutate_registry_if(
+        &self,
+        f: impl FnOnce(&mut ProfileMap, &mut NewAgentPreset) -> bool,
+    ) -> Result<bool, StoreError> {
         let mut guard = self.lock();
         let mut draft = guard.map.clone();
-        if !f(&mut draft) {
+        let mut setting = guard.new_agent_preset.clone();
+        if !f(&mut draft, &mut setting) {
             // A failure of this save carrying the pending change is not this request's failure — this request changed nothing.
             if guard.dirty {
                 self.persist(&mut guard);
             }
             return Ok(false);
         }
-        self.commit_if_saved(&mut guard, draft)?;
+        self.commit_if_saved(&mut guard, draft, setting)?;
         Ok(true)
     }
 
@@ -650,10 +806,12 @@ impl ProfileRegistry {
         &self,
         profiles: &mut Profiles,
         mut draft: ProfileMap,
+        setting: NewAgentPreset,
     ) -> Result<(), StoreError> {
-        normalize_hierarchy(&mut draft);
-        self.store.save(&snapshot(&draft))?;
+        normalize_hierarchy(&mut draft, &self.kept);
+        self.store.save(&snapshot(&draft, &setting))?;
         profiles.map = draft;
+        profiles.new_agent_preset = setting;
         profiles.dirty = false;
         Ok(())
     }
@@ -670,12 +828,40 @@ impl ProfileRegistry {
         self.store.status()
     }
 
+    /// The stored profiles as they are — for write-back paths (a snapshot that goes back through `upsert`/`update_with`). An outbound
+    ///   view reads [`Self::list_presented`].
     pub fn list(&self) -> Vec<AgentProfile> {
         self.lock().map.values().cloned().collect()
     }
 
+    /// The stored profile as it is — for write-back paths; an outbound view reads [`Self::get_presented`].
     pub fn get(&self, id: AgentId) -> Option<AgentProfile> {
         self.lock().map.get(&id).cloned()
+    }
+
+    /// [`Self::list`] as every outbound view shows it ([`Self::present`]).
+    // ADR-0485
+    pub fn list_presented(&self) -> Vec<AgentProfile> {
+        self.list().into_iter().map(|p| self.present(p)).collect()
+    }
+
+    /// [`Self::get`] as every outbound view shows it ([`Self::present`]).
+    // ADR-0485
+    pub fn get_presented(&self, id: AgentId) -> Option<AgentProfile> {
+        self.get(id).map(|p| self.present(p))
+    }
+
+    /// The one projection for outbound use: a stored `parent_id` that names a kept agent becomes `None`, so no view carries a parent it
+    ///   cannot show (ADR-0072). The stored link stays for the build that knows that agent.
+    // ADR-0485
+    fn present(&self, mut profile: AgentProfile) -> AgentProfile {
+        if profile
+            .parent_id
+            .is_some_and(|parent| self.kept.contains_key(&parent))
+        {
+            profile.parent_id = None;
+        }
+        profile
     }
 
     pub fn restorable(&self) -> Vec<AgentProfile> {
@@ -715,8 +901,21 @@ impl ProfileRegistry {
         profile: AgentProfile,
         still: impl FnOnce() -> bool,
     ) -> Result<bool, StoreError> {
-        self.try_mutate_if(|m| {
-            if !still() {
+        self.try_upsert_where(profile, |_| still())
+    }
+
+    /// [`ProfileRegistry::try_upsert_if`] whose `still` also sees "Preset attached to new agents" as the registry holds it
+    /// in the same lock — a creation that applied the setting inserts only while it is still the value applied, so a
+    /// rewrite or reset of it (which rewrites the roster in the same lock) is never missed.
+    // ADR-0400 decision 18
+    // ADR-0490
+    pub fn try_upsert_where(
+        &self,
+        profile: AgentProfile,
+        still: impl FnOnce(&NewAgentPreset) -> bool,
+    ) -> Result<bool, StoreError> {
+        self.try_mutate_registry_if(|m, setting| {
+            if !still(setting) {
                 return false;
             }
             m.insert(profile.id, profile);
@@ -792,6 +991,7 @@ fn merge_preserving_live(m: &mut HashMap<AgentId, AgentProfile>, mut profile: Ag
         // ADR-0172
         profile.last_failure = live.last_failure;
         profile.last_failure_reason = live.last_failure_reason.clone();
+        profile.last_refusal = live.last_refusal.clone();
         // ★The backend session handle and its history also keep the live value★ — the writer is the runtime (the first-submission latch
         //   writes it **after** this upsert, ADR-0226; the claude file watcher too), not the
         //   snapshot. ★Prevents★ a handle that arrived after the copy was taken being overwritten and **persisted** (the way back to that
@@ -852,7 +1052,7 @@ impl ProfileRegistry {
 
     /// Sets/clears the tree parent (ADR-0072 — reparent). `Some(pid)` makes child_id a child of pid, `None` promotes to root. All
     ///   validation inside **one critical
-    /// section (try_mutate)**; persists and returns `true` only on success, otherwise no-op and `false`.
+    /// section (try_mutate)**; persists and returns [`Reparent::Moved`] only on success, otherwise no-op and a refusal.
     ///
     /// **One-level nesting rule (cycle prevention):** child must exist. `Some(pid)`: ① pid exists ② `pid != child_id` ③ child is not
     ///   currently anyone's parent ④ pid is itself
@@ -862,15 +1062,20 @@ impl ProfileRegistry {
     ///   where concurrent reparent/delete would
     /// leak cycles and orphans (ADR-0071 lock discipline).
     ///
-    /// The entry with a caller — a save is attempted even on a rule violation (`Ok(false)`).
+    /// Kept agents count with their stored links: a child that has only kept children is refused with
+    ///   [`Reparent::RefusedForKeptChildren`]; a parent whose stored parent is kept with [`Reparent::RefusedForKeptParent`]; a kept
+    ///   agent is never moved and is not a parent to move under (the generic refusal).
+    ///
+    /// The entry with a caller — a save is attempted even on a rule violation (`Ok(Reparent::Refused…)`).
     // ADR-0072
     // ADR-0291 R17
+    // ADR-0485
     pub fn try_reparent(
         &self,
         child_id: AgentId,
         parent_id: Option<AgentId>,
-    ) -> Result<bool, StoreError> {
-        self.try_mutate(|m| reparent_one_level(m, child_id, parent_id))
+    ) -> Result<Reparent, StoreError> {
+        self.try_mutate(|m| reparent_one_level(m, &self.kept, child_id, parent_id))
     }
 
     pub fn update_with(&self, id: AgentId, f: impl FnOnce(&mut AgentProfile)) -> bool {
@@ -946,6 +1151,28 @@ impl ProfileRegistry {
         }
     }
 
+    /// Records/clears [`AgentProfile::last_refusal`] — the same contract as [`Self::set_last_failure`]: `true` if the
+    /// value changed; `incarnation` `Some(epoch)` writes only while it is the profile's current epoch, `None` (a
+    /// refusal before any incarnation) writes at once. No disk write (the field is `#[serde(skip)]`). ★One caller★:
+    /// `AgentManager::note_refusal`.
+    // ADR-0172
+    pub(crate) fn set_last_refusal(
+        &self,
+        id: AgentId,
+        incarnation: Option<u32>,
+        rows: Vec<crate::launch::BlockReason>,
+    ) -> bool {
+        let mut guard = self.lock();
+        match guard.map.get_mut(&id) {
+            Some(p) if incarnation.is_some_and(|e| e != p.epoch) => false,
+            Some(p) if p.last_refusal != rows => {
+                p.last_refusal = rows;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Records the notice fingerprint a caller was just shown — a compare-and-set. `true` = the in-memory map changed.
     ///
     /// Written only when, under the roster lock, both hold:
@@ -958,7 +1185,7 @@ impl ProfileRegistry {
     /// launch's compare and its epoch bump) can still leave the earlier set stored — accepted (S25 step 16 review).
     /// The fingerprint already stored → no write. An internal roster write, like the post-launch `auto_restore` raise
     /// (ADR-0291): a save failure keeps the change in memory, dirty (no `Err`) — the activation has already succeeded,
-    /// and its reply is about to leave.
+    /// and its reply is about to leave or the screen has already shown the set.
     // ADR-0341
     // ADR-0291
     // TRD S25 §1-5 「Notices once per agent」
@@ -1213,6 +1440,61 @@ impl ProfileRegistry {
             .collect()
     }
 
+    /// "Preset attached to new agents" as the registry holds it.
+    // ADR-0490
+    pub fn new_agent_preset(&self) -> NewAgentPreset {
+        self.lock().new_agent_preset.clone()
+    }
+
+    /// Sets "Preset attached to new agents" — an entry with a caller (commits only if the save succeeds). The same value
+    /// is not saved (only pending dirty changes ride — that save's failure is not this request's failure).
+    // ADR-0490
+    pub fn try_set_new_agent_preset(&self, next: NewAgentPreset) -> Result<(), StoreError> {
+        self.try_set_new_agent_preset_if(next, || true)?;
+        Ok(())
+    }
+
+    /// [`ProfileRegistry::try_set_new_agent_preset`] only when `still` answers `true`, asked inside the registry lock
+    /// just before the write — `Ok(None)` = it answered `false` and nothing changed; `Ok(Some(changed))` = it held, and
+    /// whether the value changed (`false` = it already was `next`). `still` takes no lock but a leaf (the library's turn
+    /// mutex) and must not call back into the registry.
+    // ADR-0400 decision 18
+    // ADR-0490
+    pub fn try_set_new_agent_preset_if(
+        &self,
+        next: NewAgentPreset,
+        still: impl FnOnce() -> bool,
+    ) -> Result<Option<bool>, StoreError> {
+        let mut refused = false;
+        let changed = self.try_mutate_registry_if(|_, setting| {
+            if !still() {
+                refused = true;
+                return false;
+            }
+            if *setting == next {
+                return false;
+            }
+            *setting = next;
+            true
+        })?;
+        Ok((!refused).then_some(changed))
+    }
+
+    /// Resets "Preset attached to new agents" to [`NewAgentPreset::Unset`] only while it is a path equal to `observed`
+    /// by platform `same_path` — a confirmed delete's detach. `Ok(true)` = reset; `Ok(false)` = it no longer points
+    /// there (nothing saved for this request).
+    // ADR-0490 decision 6
+    pub(crate) fn try_reset_new_agent_preset(&self, observed: &str) -> Result<bool, StoreError> {
+        let gone = path_key(Path::new(observed));
+        self.try_mutate_registry_if(|_, setting| match setting {
+            NewAgentPreset::Path(path) if path_key(Path::new(path.as_str())) == gone => {
+                *setting = NewAgentPreset::Unset;
+                true
+            }
+            _ => false,
+        })
+    }
+
     /// Whether the current launch inputs equal `seen` — compares the three fields together under one roster lock and does not save.
     /// `None` = the profile is gone (deleted meanwhile).
     // TRD S25 §1-5 (ga) 2 「compare-and-swap」
@@ -1245,8 +1527,9 @@ impl ProfileRegistry {
         Ok(present)
     }
 
-    /// Rewrites attached paths across the roster per `renames` — one lock · one save (an entry with a caller). Returns = agents whose
-    /// value actually changed (id order). Nothing changed = no save.
+    /// Rewrites attached paths across the roster per `renames` — one lock · one save (an entry with a caller) — and "Preset
+    /// attached to new agents" by the same mapping. Returns = agents whose value actually changed (id order). Nothing
+    /// changed = no save.
     ///
     /// The mapping applies all at once — each path is looked up once by its **original** value (no chaining). Matching compares the
     /// whole path with platform `same_path` (no prefix match). Several `from` with the same key = the first line wins. 「Changed」 is
@@ -1256,7 +1539,7 @@ impl ProfileRegistry {
     pub(crate) fn try_rewrite_preset_paths(
         &self,
         renames: &[PresetPathRename],
-    ) -> Result<Vec<AgentId>, StoreError> {
+    ) -> Result<Rewritten, StoreError> {
         // ADR-0325: looked up by a key that answers like `same_path`.
         let mut mapping: HashMap<PathKey, &str> = HashMap::with_capacity(renames.len());
         for r in renames {
@@ -1265,7 +1548,18 @@ impl ProfileRegistry {
                 .or_insert(r.to.as_str());
         }
         let mut changed = Vec::new();
-        self.try_mutate_if(|m| {
+        let mut setting_now = None;
+        self.try_mutate_registry_if(|m, setting| {
+            // ADR-0490 decision 6: the setting is a reference, rewritten by the same mapping in the same save.
+            if let NewAgentPreset::Path(path) = setting {
+                match mapping.get(&path_key(Path::new(path.as_str()))) {
+                    Some(&to) if to != path.as_str() => {
+                        *path = to.to_owned();
+                        setting_now = Some(NewAgentPreset::Path(to.to_owned()));
+                    }
+                    _ => {}
+                }
+            }
             for p in m.values_mut() {
                 let mut touched = false;
                 for preset in &mut p.presets {
@@ -1286,10 +1580,13 @@ impl ProfileRegistry {
                     changed.push(p.id);
                 }
             }
-            !changed.is_empty()
+            setting_now.is_some() || !changed.is_empty()
         })?;
         changed.sort_unstable();
-        Ok(changed)
+        Ok(Rewritten {
+            agents: changed,
+            new_agent_preset: setting_now,
+        })
     }
 
     /// Removes attached paths across the roster per `paths` — one lock · one save (an entry with a caller · rules =
@@ -1446,30 +1743,70 @@ fn remove_promoting_children(m: &mut ProfileMap, id: AgentId) {
     }
 }
 
-fn reparent_one_level(m: &mut ProfileMap, child_id: AgentId, parent_id: Option<AgentId>) -> bool {
+fn reparent_one_level(
+    m: &mut ProfileMap,
+    kept: &KeptLinks,
+    child_id: AgentId,
+    parent_id: Option<AgentId>,
+) -> Reparent {
     if !m.contains_key(&child_id) {
-        return false;
+        return Reparent::Refused;
     }
     if let Some(pid) = parent_id {
         if pid == child_id {
-            return false;
+            return Reparent::Refused;
         }
         match m.get(&pid) {
             Some(parent) if parent.parent_id.is_none() => {}
-            _ => return false,
+            // ADR-0485: every view shows this parent at the root, so the generic "not top-level" would not explain it.
+            Some(parent) if parent.parent_id.is_some_and(|up| kept.contains_key(&up)) => {
+                return Reparent::RefusedForKeptParent;
+            }
+            _ => return Reparent::Refused,
         }
         if m.values().any(|p| p.parent_id == Some(child_id)) {
-            return false;
+            return Reparent::Refused;
+        }
+        // ADR-0485: a kept child makes it a parent too — no B → A → H chain.
+        if kept.values().any(|&parent| parent == Some(child_id)) {
+            return Reparent::RefusedForKeptChildren;
         }
     }
     match m.get_mut(&child_id) {
         Some(c) => {
             c.parent_id = parent_id;
-            true
+            Reparent::Moved
         }
-        None => false,
+        None => Reparent::Refused,
     }
 }
+
+/// The answer of [`ProfileRegistry::try_reparent`] when the store saved.
+// ADR-0485
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reparent {
+    Moved,
+    /// A one-level rule refused it (child or parent missing, self-parent, the parent is not a root, the child has a child this build
+    ///   shows) — each route keeps its own sentence for these.
+    Refused,
+    /// Refused only because every child of the moved agent is a kept agent — the routes answer [`KEPT_CHILDREN_REFUSAL`].
+    RefusedForKeptChildren,
+    /// Refused because the new parent's stored parent is a kept agent (it is shown at the root) — the routes answer
+    ///   [`KEPT_PARENT_REFUSAL`].
+    RefusedForKeptParent,
+}
+
+/// The refusal text of [`Reparent::RefusedForKeptChildren`] on every route (bus `agent.move`, WebSocket `ReparentProfile`) — without it
+///   the caller sees a root with no children refused for no visible reason.
+// ADR-0485
+pub const KEPT_CHILDREN_REFUSAL: &str =
+    "This agent has child agents with backend kinds this version cannot show.";
+
+/// The refusal text of [`Reparent::RefusedForKeptParent`] on every route — the new parent looks top-level in every view, so the
+///   generic one-level sentence would not explain the refusal.
+// ADR-0485
+pub const KEPT_PARENT_REFUSAL: &str =
+    "The new parent sits under an agent with a backend kind this version cannot show.";
 
 fn update_present(m: &mut ProfileMap, id: AgentId, f: impl FnOnce(&mut AgentProfile)) -> bool {
     match m.get_mut(&id) {
@@ -1481,8 +1818,11 @@ fn update_present(m: &mut ProfileMap, id: AgentId, f: impl FnOnce(&mut AgentProf
     }
 }
 
-fn snapshot(map: &ProfileMap) -> Vec<AgentProfile> {
-    map.values().cloned().collect()
+fn snapshot(map: &ProfileMap, new_agent_preset: &NewAgentPreset) -> StoredProfiles {
+    StoredProfiles {
+        profiles: map.values().cloned().collect(),
+        new_agent_preset: new_agent_preset.clone(),
+    }
 }
 
 /// The **common body** of the two incarnation-guarded session id record verbs ([`ProfileRegistry::observe_session_id`] ·
@@ -1556,7 +1896,7 @@ pub(crate) mod scripted_store {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use super::{AgentId, AgentProfile, ProfileStore, Refusal, StoreError};
+    use super::{AgentId, AgentProfile, ProfileStore, Refusal, StoreError, StoredProfiles};
 
     #[derive(Clone, Copy, Debug)]
     pub(crate) enum Outcome {
@@ -1628,7 +1968,7 @@ pub(crate) mod scripted_store {
     }
 
     impl ProfileStore for ScriptedStore {
-        fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
             self.attempts.fetch_add(1, Ordering::SeqCst);
             let queued = {
                 let mut queue = self.queue.lock().unwrap();
@@ -1640,7 +1980,7 @@ pub(crate) mod scripted_store {
             };
             match queued.unwrap_or_else(|| *self.then.lock().unwrap()) {
                 Outcome::Saves => {
-                    *self.disk.lock().unwrap() = profiles.to_vec();
+                    *self.disk.lock().unwrap() = profiles.profiles.clone();
                     Ok(())
                 }
                 Outcome::FailsIo => Err(StoreError::Io(std::io::Error::other("disk full"))),
@@ -1648,8 +1988,8 @@ pub(crate) mod scripted_store {
             }
         }
 
-        fn load(&self) -> Vec<AgentProfile> {
-            self.disk.lock().unwrap().clone()
+        fn load(&self) -> StoredProfiles {
+            self.disk.lock().unwrap().clone().into()
         }
     }
 }
@@ -1665,13 +2005,13 @@ mod tests {
         saves: std::sync::atomic::AtomicUsize,
     }
     impl ProfileStore for MemStore {
-        fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
             self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            *self.saved.lock().unwrap() = profiles.to_vec();
+            *self.saved.lock().unwrap() = profiles.profiles.clone();
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.saved.lock().unwrap().clone()
+        fn load(&self) -> StoredProfiles {
+            self.saved.lock().unwrap().clone().into()
         }
     }
 
@@ -1783,7 +2123,7 @@ mod tests {
 
         assert!(!reg.observe_session_id(id, None, SessionId::from(sid2)));
 
-        let persisted = store.load();
+        let persisted = store.load().profiles;
         assert_eq!(persisted[0].backend_session_id, Some(SessionId::from(sid2)));
     }
 
@@ -1880,7 +2220,7 @@ mod tests {
             Some(minted.clone())
         );
         assert_eq!(
-            store.load()[0].backend_session_id,
+            store.load().profiles[0].backend_session_id,
             Some(minted),
             "when the compare-and-swap succeeds, it persists on the spot"
         );
@@ -1914,7 +2254,7 @@ mod tests {
             "the old value is pushed into the history"
         );
         assert_eq!(
-            store.load()[0].backend_session_id,
+            store.load().profiles[0].backend_session_id,
             Some(SessionId::from(resumed_as))
         );
     }
@@ -2065,7 +2405,7 @@ mod tests {
             "the old value goes into the history"
         );
         assert_eq!(
-            store.load()[0].backend_session_id,
+            store.load().profiles[0].backend_session_id,
             None,
             "the empty field is persisted"
         );
@@ -2243,7 +2583,11 @@ mod tests {
         );
 
         assert!(
-            store.load().iter().all(|p| p.last_failure.is_none()),
+            store
+                .load()
+                .profiles
+                .iter()
+                .all(|p| p.last_failure.is_none()),
             "the value is not carried in the snapshot that went out to the store either"
         );
     }
@@ -2384,7 +2728,10 @@ mod tests {
             reg.get(id).unwrap().display_name,
             Some("my agent".to_string())
         );
-        assert_eq!(store.load()[0].display_name, Some("my agent".to_string()));
+        assert_eq!(
+            store.load().profiles[0].display_name,
+            Some("my agent".to_string())
+        );
     }
 
     #[test]
@@ -2407,6 +2754,224 @@ mod tests {
             .expect("save succeeds"));
     }
 
+    // ── Kept agents — entries of kinds this build does not read (ADR-0485) ──────────────────
+
+    /// The known kind tags are exactly the serde tags of the variants — the exhaustive match fails to compile on a new variant, and
+    ///   the serialized tag must be in [`AgentLaunch::KINDS`].
+    // ADR-0485
+    #[test]
+    fn the_known_kind_tags_are_the_serde_variant_tags() {
+        fn tag(command: &AgentLaunch) -> &'static str {
+            match command {
+                AgentLaunch::Harness { .. } => "Harness",
+                AgentLaunch::Program { .. } => "Program",
+            }
+        }
+        let each = [
+            AgentLaunch::Harness {
+                harness: "claude".into(),
+                mode: AgentOutputFormat::Terminal,
+                extra_args: vec![],
+            },
+            AgentLaunch::Program {
+                program: "p".into(),
+                args: vec![],
+            },
+        ];
+        let serialized: Vec<String> = each
+            .iter()
+            .map(|c| {
+                let kind = serde_json::to_value(c).unwrap()["kind"].clone();
+                assert_eq!(kind, tag(c), "{c:?}");
+                kind.as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(serialized, AgentLaunch::KINDS);
+    }
+
+    /// A store holding `kept` as the links of entries it keeps as read.
+    #[derive(Default)]
+    struct KeptStore {
+        saved: Mutex<Vec<AgentProfile>>,
+        kept: Vec<KeptAgent>,
+    }
+    impl ProfileStore for KeptStore {
+        fn save(&self, stored: &StoredProfiles) -> Result<(), StoreError> {
+            *self.saved.lock().unwrap() = stored.profiles.clone();
+            Ok(())
+        }
+        fn load(&self) -> StoredProfiles {
+            self.saved.lock().unwrap().clone().into()
+        }
+        fn kept_agents(&self) -> Vec<KeptAgent> {
+            self.kept.clone()
+        }
+    }
+
+    fn kept_store(known: Vec<AgentProfile>, kept: Vec<KeptAgent>) -> Arc<KeptStore> {
+        Arc::new(KeptStore {
+            saved: Mutex::new(known),
+            kept,
+        })
+    }
+
+    fn saved_parent(store: &KeptStore, id: AgentId) -> Option<AgentId> {
+        store
+            .saved
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == id)
+            .expect("saved")
+            .parent_id
+    }
+
+    /// A known child of a kept root keeps its stored link across saves, and every presented read shows it at the root.
+    // ADR-0485
+    #[test]
+    fn a_known_child_of_a_kept_parent_keeps_its_link_and_is_presented_at_the_root() {
+        let hidden = Uuid::new_v4();
+        let mut child = sample();
+        child.parent_id = Some(hidden);
+        let cid = child.id;
+        let store = kept_store(
+            vec![child],
+            vec![KeptAgent {
+                id: hidden,
+                parent_id: None,
+            }],
+        );
+        let reg = ProfileRegistry::new(store.clone());
+
+        reg.upsert(sample());
+        assert_eq!(
+            saved_parent(&store, cid),
+            Some(hidden),
+            "the stored link is kept on save"
+        );
+        assert_eq!(
+            reg.get(cid).unwrap().parent_id,
+            Some(hidden),
+            "the raw read is the stored link"
+        );
+        assert_eq!(reg.get_presented(cid).unwrap().parent_id, None);
+        let presented = reg.list_presented();
+        assert_eq!(
+            presented.iter().find(|p| p.id == cid).unwrap().parent_id,
+            None
+        );
+    }
+
+    /// Moving visible root A whose only child H is kept under root B is refused with its own reason — no B → A → H chain; A keeps its
+    ///   root place on save. With a visible child too, it is the generic refusal.
+    // ADR-0485
+    #[test]
+    fn moving_a_root_whose_only_children_are_kept_is_refused_for_the_kept_children() {
+        let a = sample();
+        let b = sample();
+        let (aid, bid) = (a.id, b.id);
+        let hidden = KeptAgent {
+            id: Uuid::new_v4(),
+            parent_id: Some(aid),
+        };
+        let store = kept_store(vec![a, b], vec![hidden]);
+        let reg = ProfileRegistry::new(store.clone());
+
+        assert_eq!(
+            reg.try_reparent(aid, Some(bid)).expect("save succeeds"),
+            Reparent::RefusedForKeptChildren
+        );
+        assert_eq!(reg.get(aid).unwrap().parent_id, None);
+        assert_eq!(
+            saved_parent(&store, aid),
+            None,
+            "A keeps its root place on save"
+        );
+
+        let visible = sample();
+        let vid = visible.id;
+        reg.upsert(visible);
+        assert_eq!(
+            reg.try_reparent(vid, Some(aid)).expect("save succeeds"),
+            Reparent::Moved
+        );
+        assert_eq!(
+            reg.try_reparent(aid, Some(bid)).expect("save succeeds"),
+            Reparent::Refused,
+            "a child this build shows explains the refusal by itself"
+        );
+    }
+
+    /// A known agent under a kept child is two levels deep — its link is cleared on save. A kept agent is not a parent to move under.
+    // ADR-0485
+    #[test]
+    fn a_known_agent_under_a_kept_child_is_cleared_and_a_kept_agent_is_no_parent_to_move_under() {
+        let a = sample();
+        let aid = a.id;
+        let hidden = KeptAgent {
+            id: Uuid::new_v4(),
+            parent_id: Some(aid),
+        };
+        let mut c = sample();
+        c.parent_id = Some(hidden.id);
+        let cid = c.id;
+        let store = kept_store(vec![a, c], vec![hidden]);
+        let reg = ProfileRegistry::new(store.clone());
+
+        reg.upsert(sample());
+        assert_eq!(saved_parent(&store, cid), None);
+        assert_eq!(saved_parent(&store, aid), None);
+
+        let root_hidden = Uuid::new_v4();
+        let store = kept_store(
+            vec![sample()],
+            vec![KeptAgent {
+                id: root_hidden,
+                parent_id: None,
+            }],
+        );
+        let reg = ProfileRegistry::new(store.clone());
+        let id = reg.list()[0].id;
+        assert_eq!(
+            reg.try_reparent(id, Some(root_hidden))
+                .expect("save succeeds"),
+            Reparent::Refused
+        );
+    }
+
+    /// A known agent whose stored parent is kept is shown at the root, so moving another agent under it is refused with its own
+    ///   reason, not the generic one-level one. A known parent with a known parent stays the generic refusal.
+    // ADR-0485
+    #[test]
+    fn moving_under_an_agent_whose_parent_is_kept_is_refused_for_the_kept_parent() {
+        let hidden = Uuid::new_v4();
+        let mut under_hidden = sample();
+        under_hidden.parent_id = Some(hidden);
+        let lead = sample();
+        let mut under_lead = sample();
+        under_lead.parent_id = Some(lead.id);
+        let mover = sample();
+        let (kid, sub, mid) = (under_hidden.id, under_lead.id, mover.id);
+        let store = kept_store(
+            vec![under_hidden, lead, under_lead, mover],
+            vec![KeptAgent {
+                id: hidden,
+                parent_id: None,
+            }],
+        );
+        let reg = ProfileRegistry::new(store.clone());
+
+        assert_eq!(
+            reg.try_reparent(mid, Some(kid)).expect("save succeeds"),
+            Reparent::RefusedForKeptParent
+        );
+        assert_eq!(reg.get(mid).unwrap().parent_id, None);
+        assert_eq!(
+            reg.try_reparent(mid, Some(sub)).expect("save succeeds"),
+            Reparent::Refused
+        );
+    }
+
     // ── Tree hierarchy reparent (ADR-0072) ────────────────────────────────────────────
 
     #[test]
@@ -2419,9 +2984,12 @@ mod tests {
         reg.upsert(parent);
         reg.upsert(child);
 
-        assert!(reg.try_reparent(cid, Some(pid)).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, Some(pid)).expect("save succeeds"),
+            Reparent::Moved
+        );
         assert_eq!(reg.get(cid).unwrap().parent_id, Some(pid));
-        let disk = store.load();
+        let disk = store.load().profiles;
         let persisted_child = disk.iter().find(|p| p.id == cid).unwrap();
         assert_eq!(persisted_child.parent_id, Some(pid));
     }
@@ -2435,7 +3003,10 @@ mod tests {
         reg.upsert(parent);
         reg.upsert(child);
         reg.try_reparent(cid, Some(pid)).expect("save succeeds");
-        assert!(reg.try_reparent(cid, None).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, None).expect("save succeeds"),
+            Reparent::Moved
+        );
         assert_eq!(reg.get(cid).unwrap().parent_id, None);
     }
 
@@ -2445,8 +3016,9 @@ mod tests {
         let p = sample();
         let id = p.id;
         reg.upsert(p);
-        assert!(
-            !reg.try_reparent(id, Some(id)).expect("save succeeds"),
+        assert_eq!(
+            reg.try_reparent(id, Some(id)).expect("save succeeds"),
+            Reparent::Refused,
             "self-parent is refused"
         );
         assert_eq!(reg.get(id).unwrap().parent_id, None);
@@ -2458,9 +3030,10 @@ mod tests {
         let child = sample();
         let cid = child.id;
         reg.upsert(child);
-        assert!(
-            !reg.try_reparent(cid, Some(Uuid::new_v4()))
+        assert_eq!(
+            reg.try_reparent(cid, Some(Uuid::new_v4()))
                 .expect("save succeeds"),
+            Reparent::Refused,
             "specifying a missing parent is refused"
         );
         assert_eq!(reg.get(cid).unwrap().parent_id, None);
@@ -2472,9 +3045,10 @@ mod tests {
         let parent = sample();
         let pid = parent.id;
         reg.upsert(parent);
-        assert!(
-            !reg.try_reparent(Uuid::new_v4(), Some(pid))
+        assert_eq!(
+            reg.try_reparent(Uuid::new_v4(), Some(pid))
                 .expect("save succeeds"),
+            Reparent::Refused,
             "a missing child is refused"
         );
     }
@@ -2489,9 +3063,13 @@ mod tests {
         reg.upsert(a);
         reg.upsert(b);
         reg.upsert(c);
-        assert!(reg.try_reparent(bid, Some(aid)).expect("save succeeds"));
-        assert!(
-            !reg.try_reparent(aid, Some(cid)).expect("save succeeds"),
+        assert_eq!(
+            reg.try_reparent(bid, Some(aid)).expect("save succeeds"),
+            Reparent::Moved
+        );
+        assert_eq!(
+            reg.try_reparent(aid, Some(cid)).expect("save succeeds"),
+            Reparent::Refused,
             "a node with children cannot become a child (one level)"
         );
         assert_eq!(reg.get(aid).unwrap().parent_id, None);
@@ -2507,9 +3085,13 @@ mod tests {
         reg.upsert(a);
         reg.upsert(b);
         reg.upsert(c);
-        assert!(reg.try_reparent(bid, Some(aid)).expect("save succeeds"));
-        assert!(
-            !reg.try_reparent(cid, Some(bid)).expect("save succeeds"),
+        assert_eq!(
+            reg.try_reparent(bid, Some(aid)).expect("save succeeds"),
+            Reparent::Moved
+        );
+        assert_eq!(
+            reg.try_reparent(cid, Some(bid)).expect("save succeeds"),
+            Reparent::Refused,
             "specifying a child is refused when the parent has a parent (one level)"
         );
         assert_eq!(reg.get(cid).unwrap().parent_id, None);
@@ -2542,7 +3124,7 @@ mod tests {
             "c is promoted to root"
         );
 
-        let disk = store.load();
+        let disk = store.load().profiles;
         assert!(!disk.iter().any(|p| p.id == aid));
         assert!(disk
             .iter()
@@ -2564,7 +3146,7 @@ mod tests {
         a.parent_id = Some(bid);
         b.parent_id = Some(aid);
         let store = Arc::new(MemStore::default());
-        store.save(&[a, b]).expect("memory save");
+        store.save(&vec![a, b].into()).expect("memory save");
         let reg = ProfileRegistry::new(store.clone());
         assert_eq!(
             reg.get(aid).unwrap().parent_id,
@@ -2585,7 +3167,7 @@ mod tests {
             None,
             "cycle participant B → root"
         );
-        let disk = store.load();
+        let disk = store.load().profiles;
         assert!(
             disk.iter().all(|p| p.parent_id.is_none()),
             "no cycle on disk either"
@@ -2610,6 +3192,7 @@ mod tests {
         assert!(
             store
                 .load()
+                .profiles
                 .iter()
                 .find(|p| p.id == cid)
                 .unwrap()
@@ -2627,7 +3210,10 @@ mod tests {
         let (pid, cid) = (parent.id, child.id);
         reg.upsert(parent);
         reg.upsert(child);
-        assert!(reg.try_reparent(cid, Some(pid)).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, Some(pid)).expect("save succeeds"),
+            Reparent::Moved
+        );
         reg.try_rename(cid, Some("x".into()))
             .expect("save succeeds");
         reg.try_rename(pid, Some("y".into()))
@@ -2663,7 +3249,7 @@ mod tests {
             h1.join().unwrap();
             h2.join().unwrap();
 
-            let disk = store.load();
+            let disk = store.load().profiles;
             assert!(!disk.iter().any(|p| p.id == pid), "the parent is deleted");
             if let Some(c) = disk.iter().find(|p| p.id == cid) {
                 assert_ne!(
@@ -2696,7 +3282,10 @@ mod tests {
         assert_eq!(stale_snapshot.display_name, None);
 
         // In between, another connection commits a reparent + rename.
-        assert!(reg.try_reparent(cid, Some(rid)).expect("save succeeds"));
+        assert_eq!(
+            reg.try_reparent(cid, Some(rid)).expect("save succeeds"),
+            Reparent::Moved
+        );
         assert!(reg
             .try_rename(cid, Some("live".into()))
             .expect("save succeeds"));
@@ -2893,6 +3482,7 @@ mod tests {
         assert_eq!(
             store
                 .load()
+                .profiles
                 .into_iter()
                 .find(|p| p.id == id)
                 .unwrap()
@@ -2975,6 +3565,7 @@ mod tests {
         assert_eq!(
             store
                 .load()
+                .profiles
                 .into_iter()
                 .find(|p| p.id == id)
                 .unwrap()
@@ -3066,7 +3657,7 @@ mod tests {
         }
 
         let mem = reg.list();
-        let disk = store.load();
+        let disk = store.load().profiles;
         assert_eq!(mem.len(), 201, "1 root + 200 children");
         assert_eq!(
             disk.len(),
@@ -3094,7 +3685,7 @@ mod tests {
         reg.upsert(p);
         reg.try_rename(id, Some("final".to_string()))
             .expect("save succeeds");
-        let disk = store.load();
+        let disk = store.load().profiles;
         let mem = reg.list();
         assert_eq!(disk.len(), mem.len());
         assert_eq!(disk[0].display_name, Some("final".to_string()));
@@ -3129,7 +3720,7 @@ mod tests {
         }
 
         let mem = reg.list();
-        let disk = store.load();
+        let disk = store.load().profiles;
         assert_eq!(mem.len(), 200, "200 in-memory upserts");
         assert_eq!(
             disk.len(),
@@ -3290,6 +3881,226 @@ mod tests {
         assert_eq!(reg2.list().len(), 1);
     }
 
+    // ── "Preset attached to new agents" (ADR-0490) ─────────────────────────────────────────────
+
+    /// A registry over the profile file in its own temp folder.
+    fn file_registry(tag: &str) -> (ProfileRegistry, PathBuf) {
+        use crate::persistence::FileProfileStore;
+        let dir = std::env::temp_dir().join(format!(
+            "engram-new-agent-preset-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let reg = ProfileRegistry::new(Arc::new(FileProfileStore::new(dir.clone())));
+        (reg, dir)
+    }
+
+    /// ADR-0490 decision 3: every save writes the setting with the map, so editing and saving any profile — an entry
+    /// with a caller or an internal one — keeps it on disk.
+    #[test]
+    fn saving_any_profile_keeps_the_new_agent_preset() {
+        let (reg, dir) = file_registry("keep");
+        let p = sample();
+        let id = p.id;
+        reg.try_upsert(p).unwrap();
+        reg.try_set_new_agent_preset(NewAgentPreset::Path("team/P.yaml".into()))
+            .unwrap();
+        assert!(reg.try_rename(id, Some("renamed".into())).unwrap());
+        assert!(reg.update_with(id, |p| p.auto_restore = false));
+
+        let back = crate::persistence::FileProfileStore::new(dir.clone()).load();
+        assert_eq!(
+            back.new_agent_preset,
+            NewAgentPreset::Path("team/P.yaml".into())
+        );
+        assert_eq!(back.profiles[0].display_name.as_deref(), Some("renamed"));
+        assert!(!back.profiles[0].auto_restore);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The setting's write is a change with a caller: a refused save leaves it as it was.
+    #[test]
+    fn a_refused_save_leaves_the_new_agent_preset_as_it_was() {
+        for failure in FAILURES {
+            let (reg, store, _) = scripted();
+            store.set(failure);
+            assert!(reg.try_set_new_agent_preset(NewAgentPreset::None).is_err());
+            assert_eq!(reg.new_agent_preset(), NewAgentPreset::Unset, "{failure:?}");
+        }
+    }
+
+    /// ADR-0490 decision 6: a path rewrite rewrites the setting by the same mapping, in the same save, even when no
+    /// agent attaches that path.
+    #[test]
+    fn a_path_rewrite_rewrites_the_new_agent_preset_like_an_attachment() {
+        let store = Arc::new(MemStore::default());
+        let reg = ProfileRegistry::new(store.clone());
+        reg.try_set_new_agent_preset(NewAgentPreset::Path("team/a.yaml".into()))
+            .unwrap();
+        let saves = store.saves.load(std::sync::atomic::Ordering::SeqCst);
+
+        let changed = reg
+            .try_rewrite_preset_paths(&[PresetPathRename {
+                from: "team/a.yaml".into(),
+                to: "team/b.yaml".into(),
+            }])
+            .unwrap();
+
+        assert!(changed.agents.is_empty(), "no agent changed");
+        assert_eq!(
+            changed.new_agent_preset,
+            Some(NewAgentPreset::Path("team/b.yaml".into())),
+            "the answer names the setting it changed"
+        );
+        assert_eq!(
+            reg.new_agent_preset(),
+            NewAgentPreset::Path("team/b.yaml".into())
+        );
+        assert_eq!(
+            store.saves.load(std::sync::atomic::Ordering::SeqCst),
+            saves + 1,
+            "saved once"
+        );
+    }
+
+    /// TRD 11a (7): the refusal has its own writer, apart from the last failure — written at once with no incarnation,
+    /// cleared only by the current incarnation (a stale epoch writes nothing), and neither touches `last_failure`.
+    // ADR-0172
+    #[test]
+    fn the_last_refusal_is_written_apart_from_the_last_failure_and_epoch_guarded() {
+        use crate::launch::{BlockReason, Reason};
+        let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
+        let p = sample();
+        let (id, epoch) = (p.id, p.epoch);
+        reg.upsert(p);
+        let row = BlockReason::Broken {
+            item: "working-folder:/w".into(),
+            via: Vec::new(),
+            reason: Reason {
+                code: "codex-working-folder-unsafe".into(),
+                args: serde_json::json!({ "cwd": "/w" }),
+                line: None,
+            },
+        };
+        assert!(reg.set_last_failure(id, None, Some(AgentFailureKind::Other), None));
+
+        assert!(reg.set_last_refusal(id, None, vec![row.clone()]));
+        assert_eq!(reg.get(id).unwrap().last_refusal, [row.clone()]);
+        assert!(
+            !reg.set_last_refusal(id, Some(epoch + 1), Vec::new()),
+            "another incarnation's outcome writes nothing"
+        );
+        assert_eq!(reg.get(id).unwrap().last_refusal, [row]);
+        assert!(reg.set_last_refusal(id, Some(epoch), Vec::new()));
+        assert!(reg.get(id).unwrap().last_refusal.is_empty());
+        assert_eq!(
+            reg.get(id).unwrap().last_failure,
+            Some(AgentFailureKind::Other),
+            "the last failure is not touched"
+        );
+    }
+
+    /// ADR-0490: a conditional insert sees the setting as the registry holds it in the same lock — a path rewrite (or a
+    /// set) landing first makes a guard holding the old value refuse, nothing inserted.
+    #[test]
+    fn a_conditional_insert_sees_the_setting_the_registry_holds_now() {
+        let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
+        let old = NewAgentPreset::Path("team/a.yaml".into());
+        reg.try_set_new_agent_preset(old.clone()).unwrap();
+        reg.try_rewrite_preset_paths(&[PresetPathRename {
+            from: "team/a.yaml".into(),
+            to: "team/b.yaml".into(),
+        }])
+        .unwrap();
+        let p = sample();
+        let id = p.id;
+
+        assert!(!reg.try_upsert_where(p.clone(), |now| *now == old).unwrap());
+        assert!(reg.get(id).is_none(), "nothing inserted");
+        assert!(reg
+            .try_upsert_where(p, |now| *now == NewAgentPreset::Path("team/b.yaml".into()))
+            .unwrap());
+        assert!(reg.get(id).is_some());
+    }
+
+    /// The conditional set writes only while its guard holds — `Ok(None)` leaves the setting as it was — and tells a
+    /// change from a value it already held.
+    #[test]
+    fn a_conditional_set_writes_only_while_its_guard_holds() {
+        let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
+        assert_eq!(
+            reg.try_set_new_agent_preset_if(NewAgentPreset::None, || false)
+                .unwrap(),
+            None
+        );
+        assert_eq!(reg.new_agent_preset(), NewAgentPreset::Unset);
+        assert_eq!(
+            reg.try_set_new_agent_preset_if(NewAgentPreset::None, || true)
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(reg.new_agent_preset(), NewAgentPreset::None);
+        assert_eq!(
+            reg.try_set_new_agent_preset_if(NewAgentPreset::None, || true)
+                .unwrap(),
+            Some(false),
+            "the value it already held is no change"
+        );
+    }
+
+    /// FIX 5 · ADR-0520 decision 6: the setting naming the default preset gives the Default slot only while the default
+    /// preset is there; a library preset and none are applied alike either way.
+    #[test]
+    fn applying_the_setting_gives_the_default_slot_only_while_the_default_preset_is_there() {
+        let applied = |setting: NewAgentPreset, present: bool| {
+            let mut profile = sample();
+            profile.presets.push(AttachedPreset {
+                path: "old/x.yaml".into(),
+            });
+            setting.apply_to(&mut profile, present);
+            let paths: Vec<String> = profile.presets.iter().map(|p| p.path.clone()).collect();
+            (profile.default_preset, paths)
+        };
+        for setting in [
+            NewAgentPreset::Unset,
+            NewAgentPreset::Path(DEFAULT_PRESET_PATH.into()),
+        ] {
+            assert_eq!(
+                applied(setting.clone(), true),
+                (true, vec![]),
+                "{setting:?}"
+            );
+            assert_eq!(
+                applied(setting.clone(), false),
+                (false, vec![]),
+                "{setting:?}"
+            );
+        }
+        for present in [true, false] {
+            assert_eq!(
+                applied(NewAgentPreset::Path("team/P.yaml".into()), present),
+                (false, vec!["team/P.yaml".to_owned()])
+            );
+            assert_eq!(applied(NewAgentPreset::None, present), (false, vec![]));
+        }
+    }
+
+    /// ADR-0490 decision 6: a delete's reset applies only while the setting still names the deleted preset.
+    #[test]
+    fn a_reset_applies_only_while_the_setting_names_the_deleted_preset() {
+        let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
+        reg.try_set_new_agent_preset(NewAgentPreset::Path("team/a.yaml".into()))
+            .unwrap();
+
+        assert!(!reg.try_reset_new_agent_preset("team/other.yaml").unwrap());
+        assert_eq!(
+            reg.new_agent_preset(),
+            NewAgentPreset::Path("team/a.yaml".into())
+        );
+        assert!(reg.try_reset_new_agent_preset("team/a.yaml").unwrap());
+        assert_eq!(reg.new_agent_preset(), NewAgentPreset::Unset);
+    }
+
     // ── The two change entries · dirty (ADR-0291 R17 · D2 · E1) ─────────────────────────────
 
     use super::scripted_store::{Outcome, ScriptedStore, FAILURES};
@@ -3390,7 +4201,7 @@ mod tests {
             .try_rename(id, Some("next change".into()))
             .expect("save succeeds"));
         assert!(!reg.is_dirty());
-        let on_disk = FileProfileStore::new(dir.clone()).load();
+        let on_disk = FileProfileStore::new(dir.clone()).load().profiles;
         let saved = on_disk
             .iter()
             .find(|p| p.id == id)
@@ -3532,7 +4343,10 @@ mod tests {
         let parent = sample();
         let parent_id = parent.id;
         reg.try_upsert(parent).unwrap();
-        assert!(reg.try_reparent(id, Some(parent_id)).unwrap());
+        assert_eq!(
+            reg.try_reparent(id, Some(parent_id)).unwrap(),
+            Reparent::Moved
+        );
         assert!(reg.try_rename(id, Some("name".into())).unwrap());
         assert!(!reg.try_rename(Uuid::new_v4(), None).unwrap());
         assert!(reg.try_update_with(id, |p| p.auto_restore = false).unwrap());
@@ -3738,7 +4552,7 @@ mod tests {
     #[test]
     fn attachment_reads_mirror_the_profile_fields() {
         let (reg, _store, id) = scripted();
-        let other = seed_with(&reg, &["/a.md", "engram/default"]);
+        let other = seed_with(&reg, &["/a.md", "built-in/presets/default.yaml"]);
 
         assert_eq!(
             reg.attachments_of(id),
@@ -3748,7 +4562,10 @@ mod tests {
             }),
             "just created = 「Default」 only"
         );
-        assert_eq!(paths_of(&reg, other), ["/a.md", "engram/default"]);
+        assert_eq!(
+            paths_of(&reg, other),
+            ["/a.md", "built-in/presets/default.yaml"]
+        );
         assert_eq!(reg.attachments_of(Uuid::new_v4()), None);
 
         let mut all = reg.attachments();
@@ -3882,7 +4699,8 @@ mod tests {
                 rename("/b.md", "/c.md"),
                 rename("/x.md", "/x.md"),
             ])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         let mut expected = vec![a, b];
         expected.sort_unstable();
@@ -3922,7 +4740,8 @@ mod tests {
                 rename("/a.md", "/first.md"),
                 rename("/a.md", "/second.md"),
             ])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         assert_eq!(changed, vec![a]);
         assert_eq!(paths_of(&reg, a), ["/first.md"]);
@@ -3937,8 +4756,9 @@ mod tests {
         assert!(reg
             .try_rewrite_preset_paths(&[rename("/nowhere.md", "/b.md")])
             .unwrap()
+            .agents
             .is_empty());
-        assert!(reg.try_rewrite_preset_paths(&[]).unwrap().is_empty());
+        assert!(reg.try_rewrite_preset_paths(&[]).unwrap().agents.is_empty());
         assert_eq!(store.attempts(), before);
         assert_eq!(paths_of(&reg, a), ["/a.md"]);
     }
@@ -3954,7 +4774,8 @@ mod tests {
 
         let changed = reg
             .try_rewrite_preset_paths(&[rename("/dir", "/moved"), rename("/a.md", "/b.md")])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         if folds {
             assert_eq!(changed, vec![a]);
@@ -3973,7 +4794,8 @@ mod tests {
 
         let changed = reg
             .try_rewrite_preset_paths(&[rename("/a.md", "/A.md"), rename("/A.md", "/second.md")])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         assert_eq!(changed, vec![a]);
         assert_eq!(paths_of(&reg, a), ["/A.md"]);
@@ -3987,7 +4809,8 @@ mod tests {
 
         let changed = reg
             .try_rewrite_preset_paths(&[rename("/a.md", "/b.md")])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         ids.sort_unstable();
         assert_eq!(changed, ids);
@@ -4003,7 +4826,8 @@ mod tests {
 
         let changed = reg
             .try_rewrite_preset_paths(&[rename("/a.md", "/b.md")])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         let mut expected = vec![ab, ba, axb];
         expected.sort_unstable();
@@ -4033,7 +4857,8 @@ mod tests {
 
         let changed = reg
             .try_rewrite_preset_paths(&[rename("/a.md", "/b.md")])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         assert_eq!(changed, vec![a]);
         if folds {
@@ -4052,7 +4877,8 @@ mod tests {
 
         let changed = reg
             .try_rewrite_preset_paths(&[rename("/a.md", "/b.md"), rename("/d.md", "/d.md")])
-            .unwrap();
+            .unwrap()
+            .agents;
 
         assert_eq!(changed, vec![a]);
         assert_eq!(paths_of(&reg, dup), ["/d.md", "/d.md"]);

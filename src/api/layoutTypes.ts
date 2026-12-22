@@ -25,8 +25,15 @@ export type { NewWindow } from '../../src-tauri/bindings/NewWindow'
 export type { WindowControlAction } from '../../src-tauri/bindings/WindowControlAction'
 export type { WindowControlOutcome } from '../../src-tauri/bindings/WindowControlOutcome'
 export type { WindowCloseResult } from '../../src-tauri/bindings/WindowCloseResult'
+export type { HideOrigin } from '../../src-tauri/bindings/HideOrigin'
 // ADR-0427: `referenceGraph.show` — the request a viewer takes and where a newly opened viewer went.
 export type { GraphShowMode } from '../../src-tauri/bindings/GraphShowMode'
 export type { GraphShowRequest } from '../../src-tauri/bindings/GraphShowRequest'
 export type { GraphShowTarget } from '../../src-tauri/bindings/GraphShowTarget'
 export type { GraphViewerOpened } from '../../src-tauri/bindings/GraphViewerOpened'
+// ADR-0462: the settings tabs the shell accepts on a write, and where `open_settings` (⚙) showed the settings slot.
+export type { SettingsTabId } from '../../src-tauri/bindings/SettingsTabId'
+export type { SettingsShown } from '../../src-tauri/bindings/SettingsShown'
+// ADR-0348: the answer and the refusal of `spawn_into` — the started agent's notices, the block reasons, the created-asleep id.
+export type { SpawnIntoAnswer } from '../../src-tauri/bindings/SpawnIntoAnswer'
+export type { SpawnIntoRefusal } from '../../src-tauri/bindings/SpawnIntoRefusal'

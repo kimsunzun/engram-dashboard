@@ -59,7 +59,18 @@ pub fn slot_label<'n>(
             show_codex: _,
         } => tab_word(lang, TabWord::Usage).to_owned(),
         SlotContent::ReferenceGraph => tab_word(lang, TabWord::ReferenceGraph).to_owned(),
+        SlotContent::Settings { tab: _ } => tab_word(lang, TabWord::Settings).to_owned(),
+        SlotContent::Library { number } => format!("{} {number}", tab_word(lang, TabWord::Library)),
+        SlotContent::AgentPresets { agent_id } => presets_label(lang, agent(agent_id)),
     }
+}
+
+/// "Presets - <agent>" — the agent word when the name is missing or blank, as an agent slot's own label (PRD SD42).
+fn presets_label(lang: Lang, agent: Option<&str>) -> String {
+    let name = agent
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(tab_word(lang, TabWord::AgentUnknown));
+    format!("{} - {name}", tab_word(lang, TabWord::Presets))
 }
 
 /// OS window title (R3) — 「<active tab name> - Engram:<n>」 · 「Engram:<n>」 with no tab yet · for no number (a window outside the model — a hidden prewarmed window) just 「Engram」 regardless of tabs. The name is not truncated — taskbar truncation is the OS's job.
@@ -213,6 +224,43 @@ mod tests {
         }
     }
 
+    // ADR-0462: a settings slot is one word whatever tab it shows, an id this version does not know included.
+    #[test]
+    fn settings_slot_is_one_word_whatever_tab_it_shows() {
+        for tab in ["pc_connection", "from_the_future"] {
+            let settings = SlotContent::Settings {
+                tab: tab.to_owned(),
+            };
+            assert_eq!(slot_label(Lang::Ko, &settings, no_names), "설정"); // hangul-ok: the Korean UI table
+            assert_eq!(slot_label(Lang::En, &settings, no_names), "Settings");
+        }
+    }
+
+    #[test]
+    fn a_library_slot_is_its_word_and_number() {
+        let library = SlotContent::Library { number: 3 };
+        assert_eq!(slot_label(Lang::En, &library, no_names), "Library 3");
+        assert_eq!(slot_label(Lang::Ko, &library, no_names), "라이브러리 3"); // hangul-ok: the Korean UI table
+    }
+
+    #[test]
+    fn an_agent_preset_slot_is_presets_then_the_agent_name_else_the_agent_word() {
+        let presets = SlotContent::AgentPresets {
+            agent_id: "a-1".to_owned(),
+        };
+        let named = |id: &str| (id == "a-1").then_some("reviewer");
+        assert_eq!(slot_label(Lang::En, &presets, named), "Presets - reviewer");
+        assert_eq!(slot_label(Lang::En, &presets, no_names), "Presets - Agent");
+        assert_eq!(
+            slot_label(Lang::En, &presets, |_: &str| Some("  ")),
+            "Presets - Agent"
+        );
+        assert_eq!(
+            slot_label(Lang::Ko, &presets, named),
+            "프리셋 - reviewer" // hangul-ok: the Korean UI table
+        );
+    }
+
     #[test]
     fn agent_slot_uses_the_ledger_name() {
         let names = HashMap::from([("a1".to_owned(), "myproj".to_owned())]);
@@ -276,6 +324,9 @@ mod tests {
                 show_codex: true,
             },
             SlotContent::ReferenceGraph,
+            SlotContent::Settings {
+                tab: "pc_connection".to_owned(),
+            },
         ] {
             slot_label(Lang::En, &content, lookup);
         }

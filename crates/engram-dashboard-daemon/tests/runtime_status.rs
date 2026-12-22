@@ -1144,20 +1144,35 @@ impl Daemon {
         }
     }
 
-    fn info(&self) -> engram_dashboard_protocol::DaemonInfo {
-        let path = DataLayout::new(&self.data).daemon_file();
-        let mut info = None;
+    /// The published record and this account's token file (ADR-0395 — the token left `daemon.json`).
+    fn info(&self) -> Published {
+        let layout = DataLayout::new(&self.data);
+        let path = layout.daemon_file();
+        let account =
+            engram_dashboard_platform::account::current_account_id().expect("the account id");
+        let token_path = layout.token_file(&account);
+        let mut published = None;
         assert!(
             wait_until(Duration::from_secs(60), || {
-                info = std::fs::read(&path)
+                let info = std::fs::read(&path)
                     .ok()
                     .and_then(|bytes| engram_dashboard_protocol::DaemonInfo::parse(&bytes).ok());
-                info.is_some()
+                let token = std::fs::read_to_string(&token_path).ok();
+                published = info
+                    .zip(token)
+                    .map(|(info, token)| Published { info, token });
+                published.is_some()
             }),
-            "the daemon published daemon.json"
+            "the daemon published daemon.json and its token file"
         );
-        info.unwrap()
+        published.unwrap()
     }
+}
+
+/// What a client attaches with: the published record and the token from this account's token file.
+struct Published {
+    info: engram_dashboard_protocol::DaemonInfo,
+    token: String,
 }
 
 impl Drop for Daemon {
@@ -1178,16 +1193,16 @@ mod ws {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
-    pub async fn connect(info: &engram_dashboard_protocol::DaemonInfo) -> Socket {
+    pub async fn connect(info: &super::Published) -> Socket {
         let (mut ws, _) = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", info.port)),
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", info.info.port)),
         )
         .await
         .expect("connect in time")
         .expect("connect");
         let auth = AuthFrame::Auth {
-            token: Secret::new(info.token.expose()),
+            token: Secret::new(info.token.trim()),
             protocol_version: PROTOCOL_VERSION,
         };
         ws.send(Message::Text(serde_json::to_string(&auth).unwrap().into()))

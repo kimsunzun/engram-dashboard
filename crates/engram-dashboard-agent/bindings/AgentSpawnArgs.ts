@@ -21,4 +21,10 @@ harness?: string | null,
 /**
  * With `cwd`: `Terminal` | `StreamJson`. Unspecified = the harness's default (built-ins: `StreamJson`).
  */
-mode?: AgentOutputFormat | null, };
+mode?: AgentOutputFormat | null, 
+/**
+ * With `cwd` only (INVALID_ARGUMENT with `target`): exactly the presets to attach, judged as
+ * `agent.attachPreset` judges them — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing.
+ * Unspecified = "Preset attached to new agents".
+ */
+presets?: Array<string> | null, };

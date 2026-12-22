@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { FileQuestionMark, Plus } from 'lucide-react'
 
 import type { LayoutNode, SlotRect } from '../../api/layoutTypes'
+import type { AgentInfo, AgentProfile } from '../../api/types'
 import { useCurrentViewId, useViewStore } from '../../store/viewStore'
 import { useAgentStore } from '../../store/agentStore'
 import TerminalSlot from '../slot/TerminalSlot'
@@ -13,9 +14,12 @@ import RichSlot from '../slot/RichSlot'
 import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
 import ReferenceGraphSlot from '../../slots/reference-graph/ReferenceGraphSlot'
+import SettingsSlot from '../../slots/settings/SettingsSlot'
+import LibrarySlot from '../../slots/library/LibrarySlot'
+import AgentPresetsSlot from '../../slots/agent-presets/AgentPresetsSlot'
 import AgentList from '../agent/AgentList'
 import { isContentSlot } from '../agent/selectOpenTarget'
-import { agentPresence } from '../agent/mergeTreeNodes'
+import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
 import SlotContextMenu from '../slot/SlotContextMenu'
 import { SlotErrorBoundary } from '../slot/SlotErrorBoundary'
 import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
@@ -205,11 +209,15 @@ const SlotBody = memo(function SlotBody({
           : presence === 'reserved'
             ? 'stopped'
             : 'noTarget'
-  // The agent_list, usage and reference_graph variants are real renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
+  // The agent_list, usage, reference_graph, settings, library and agent_presets variants are renderers that fill the slot 100%, so hasContent=true (the centering placeholder style must not break them, ADR-0060/0062).
   const isAgentList = node.content.type === 'agent_list'
   const isUsage = node.content.type === 'usage'
   const isReferenceGraph = node.content.type === 'reference_graph'
-  const hasContent = agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph
+  const isSettings = node.content.type === 'settings'
+  const isLibrary = node.content.type === 'library'
+  const isAgentPresets = node.content.type === 'agent_presets'
+  const hasContent =
+    agentSlot === 'view' || isAgentList || isUsage || isReferenceGraph || isSettings || isLibrary || isAgentPresets
   return (
     <div
       ref={borderRef}
@@ -244,7 +252,7 @@ const SlotBody = memo(function SlotBody({
       >
         {node.content.type === 'agent' ? (
           agentSlot === 'connecting' ? (
-            <span>{t('agent.connecting')}</span>
+            <span className="engram-status-text">{t('agent.connecting')}</span>
           ) : agentSlot === 'stopped' ? (
             // Do not bring up the slot component — no mount memory of that agent (never mounted, or dropped on re-assignment), so nothing to subscribe to or keep. Restart/restore, popout/slot-id remount and A→B→A re-assignment all come here.
             slotProfile?.last_failure === 'RuntimeFailed' ? (
@@ -254,7 +262,7 @@ const SlotBody = memo(function SlotBody({
             )
           ) : agentSlot === 'noTarget' ? (
             // No profile either (deleted in the tree) — an invalid assignment. ★The conversation being preserved disappearing here is intended★: profile deletion is the user's explicit cleanup, and ADR-0149 fixed the display for that case as text.
-            <span>{t('agent.noTarget')}</span>
+            <span className="engram-status-text">{t('agent.noTarget')}</span>
           ) : (
             (() => {
               // ★viewId = node.id (slot id, ADR-0046)★: the slot subscribes by its own slot id — two slots with the same agentId progress independently (bug B). The key is the slot id too (an agent_id key made two slots of one agent share a React key and tangled remounts).
@@ -280,6 +288,17 @@ const SlotBody = memo(function SlotBody({
           <UsageSlot content={node.content} viewId={targetViewId} slotId={node.id} />
         ) : node.content.type === 'reference_graph' ? (
           <ReferenceGraphSlot slotId={node.id} />
+        ) : node.content.type === 'settings' ? (
+          // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
+          <SettingsSlot viewId={targetViewId} slotId={node.id} tab={node.content.tab} />
+        ) : node.content.type === 'library' ? (
+          <LibrarySlot slotId={node.id} number={node.content.number} />
+        ) : node.content.type === 'agent_presets' ? (
+          <AgentPresetsSlot
+            slotId={node.id}
+            agentId={node.content.agent_id}
+            title={t('slot.presetsTitle', { agent: presetsAgentName(node.content.agent_id, agents, profiles) })}
+          />
         ) : isForeign ? (
           // TRD S21-storage §6-2: only the shell holds the original — the menu is the empty-slot menu as is, and placing content there erases the original.
           // ADR-0280
@@ -334,6 +353,15 @@ const SlotBody = memo(function SlotBody({
     </div>
   )
 })
+
+/**
+ * The agent an agent preset slot edits, by the tree's name (`agentTreeName`). It must equal the shell's tab name for the slot
+ * (`src-tauri/src/layout/tab_name.rs` `slot_label`), which is the daemon's display name — rename, else folder name (ADR-0101).
+ */
+function presetsAgentName(agentId: string, agents: AgentInfo[], profiles: AgentProfile[]): string {
+  const name = agentTreeName(agentId, agents, profiles)
+  return name !== null && name.trim() !== '' ? name : t('slot.presetsAgentUnknown')
+}
 
 /**
  * The open slot menu — assembles the menu ctx. ★If the menu gains store state to show, subscribe here and carry it in ctx (ADR-0252)★ — menu contributions read only ctx (ADR-0064), and subscribing here makes the open menu redraw with that state, the subscription living only while the menu is open. No store state is carried now.

@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::layout::library_view::SavedPanels;
 use crate::layout::{SlotContent, SplitDir};
 use crate::theme::UiTheme;
 
@@ -24,6 +25,28 @@ pub struct StateFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_crash_copy: Option<String>,
     pub windows: Vec<WindowEntry>,
+    /// The library screens' view state — optional fields beside `windows` (`library_views` · `library_collapse` · `agent_presets_collapse`)
+    /// that still read when missing, so `version` is not bumped (header 「Field addition rule」).
+    // ADR-0428
+    #[serde(flatten)]
+    pub panels: SavedPanels,
+}
+
+/// What a save writes besides the file header — the windows and the library screens' view state. A bare window list is a
+/// screen with the default view state.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Screen {
+    pub windows: Vec<WindowEntry>,
+    pub panels: SavedPanels,
+}
+
+impl From<Vec<WindowEntry>> for Screen {
+    fn from(windows: Vec<WindowEntry>) -> Self {
+        Screen {
+            windows,
+            panels: SavedPanels::default(),
+        }
+    }
 }
 
 /// One window. `id` = the persisted identity — fixed `main`, and for a popout the UUID drawn when the window was first created; not the runtime label (TRD §6-3). Shape checks (duplicate `id`s · a missing main) are not done here — the restore side (`from_persisted`) re-establishes them.
@@ -133,6 +156,8 @@ impl<'de> Deserialize<'de> for PersistedContent {
 /// The `type` strings of retired slot kinds.
 // ADR-0314: old data is dropped without asking — held as unknown content, the raw object would survive every save and
 //   that slot would stay as "unknown content" with a restore warning.
+// ADR-0462: `peers` (the removed PC list slot) is deliberately not listed — an old one stays unknown content
+//   (`convert.rs` `a_saved_peers_slot_loads_as_unknown_content_and_is_written_back`).
 const RETIRED_KINDS: [&str; 1] = ["preset_palette"];
 
 fn is_retired(raw: &Value) -> bool {
@@ -204,6 +229,9 @@ mod tests {
                         show_codex: _,
                     } => "usage",
                     SlotContent::ReferenceGraph => "reference_graph",
+                    SlotContent::Settings { tab: _ } => "settings",
+                    SlotContent::Library { number: _ } => "library",
+                    SlotContent::AgentPresets { agent_id: _ } => "agent_presets",
                 });
             }
             LayoutNode::Split {
@@ -255,7 +283,23 @@ mod tests {
                 layout: split(
                     SplitDir::LeftRight,
                     slot(SlotContent::Empty),
-                    slot(SlotContent::ReferenceGraph),
+                    split(
+                        SplitDir::TopBottom,
+                        slot(SlotContent::ReferenceGraph),
+                        split(
+                            SplitDir::LeftRight,
+                            slot(SlotContent::Settings {
+                                tab: "pc_connection".to_string(),
+                            }),
+                            split(
+                                SplitDir::TopBottom,
+                                slot(SlotContent::Library { number: 2 }),
+                                slot(SlotContent::AgentPresets {
+                                    agent_id: "a-2".to_string(),
+                                }),
+                            ),
+                        ),
+                    ),
                 ),
                 focused_slot_id: None,
             },
@@ -287,6 +331,9 @@ mod tests {
                 "agent_list",
                 "usage",
                 "reference_graph",
+                "settings",
+                "library",
+                "agent_presets",
                 "left_right",
                 "top_bottom",
             ])

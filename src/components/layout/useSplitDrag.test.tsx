@@ -53,6 +53,7 @@ function snap(version: number, p: { a?: number; cAt?: number; withC?: boolean } 
     ],
     ratio_min: 0.1,
     ratio_max: 0.9,
+    slot_generations: [],
     version,
   }
 }
@@ -74,6 +75,7 @@ function snapV2(version: number, at = 0.5): ViewSnapshot {
     split_rects: [{ split_id: 'w-sp', dir: 'left_right', x0: 0, y0: 0, x1: 1, y1: 1, at }],
     ratio_min: 0.1,
     ratio_max: 0.9,
+    slot_generations: [],
     version,
   }
 }

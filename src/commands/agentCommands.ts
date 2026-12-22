@@ -2,12 +2,12 @@
 //
 // ★ADR-0064 slot menu contribution co-location★: knowledge of the tree (agent_list) content is gathered in this module (the common part is owned by '*').
 
-import { open } from '@tauri-apps/plugin-dialog'
-
 import { t } from '../i18n'
 import type { AgentProfile, AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { pickFolder } from '../api/localOs'
+import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
 import { BUILTIN_HARNESS } from '../harness-display/harnessDisplay'
@@ -19,8 +19,7 @@ import { registerSlotMenu } from './slotMenu'
 //   immutable afterwards — the mode is picked in the pane "Create agent" submenu, which makes a reserved profile (an activation-time override
 //   was rejected: the activation row menu keeps a single "Activate"). Only registers a reserved (inactive) profile (does not spawn).
 async function createReserved(make: (cwd: string) => Promise<AgentProfile>) {
-  const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
-  const cwd = typeof picked === 'string' ? picked : null
+  const cwd = await pickFolder(t('dialog.pickAgentCwd'))
   if (!cwd) return // cancelled — no-op
   const profile = await make(cwd)
   // broadcast can be lost (ws queue full, ws.rs:145) and the subscription comes after layout init (eventBus.ts), so right after creation
@@ -39,6 +38,7 @@ async function createReservedProfile(harness: string, outputFormat: AgentOutputF
 //   every caller. The `humanOnly` gate the two codex doors once carried was lifted on 2026-09-22, when its premise (codex's folder
 //   trust modal blocks a non-human caller) died by measurement — that modal is TUI-only. `agentCommands.test.ts` measures that both
 //   entry points make the same profile.
+// The gate itself is in use again elsewhere — the PC link UI's trust actions (`peerCommands.ts`, ADR-0394); it is just not a spawn door.
 
 // ★ADR-0078★: the outputFormat of `agentlist.createAgent` — a compile-time union is no runtime defence, so the shared check narrows it
 //   (`optionalModeArg`: any letter case in, the declared spelling out — user decision 2026-09-23; a bad value throws, naming the argument).
@@ -72,7 +72,12 @@ register({
       throw new Error(`agent.spawn: harness is required: ${String(harness)}`)
     }
     const mode = optionalModeArg('agent.spawn:', 'mode', args?.mode)
-    return agentClient.spawnAgent(cwd.trim(), harness.trim(), mode)
+    // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}` —
+    //   the rows a person sees (failure-reporting rule e). A refusal is a `LaunchRefusedError` with `code` / `args`.
+    return handOverLaunchAnswer(null, agentClient.spawnAgent(cwd.trim(), harness.trim(), mode)).then(({ agent, notices }) => ({
+      agent,
+      notices,
+    }))
   },
 })
 

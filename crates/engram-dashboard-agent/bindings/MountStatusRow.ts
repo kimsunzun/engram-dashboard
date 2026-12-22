@@ -5,7 +5,7 @@
  */
 export type MountStatusRow = { name: string, 
 /**
- * The folder it maps to (the built-in `engram`: the install's built-in folder, empty when there is none).
+ * The folder it maps to (the built-in `built-in`: its editable copy in the data folder).
  */
 path: string, 
 /**
@@ -13,16 +13,28 @@ path: string,
  */
 default: boolean, 
 /**
- * The built-in read-only mount `engram`.
+ * The built-in mount `built-in` (it cannot be removed, renamed or relocated).
  */
 builtin: boolean, 
 /**
+ * Library writes may go into it: `true` for every mount, the built-in's included (a write can still be
+ * refused — by its state or by the disk).
+ */
+writable: boolean, 
+/**
  * `ok` | `missing` (not there or not a folder — its items read as absent) | `unreadable` (there but cannot be
- * read, did not answer, or overlaps an earlier mount — a launch reaching it is refused); a user mount's is
- * checked now, the built-in's is the one read at start.
+ * read, did not answer, or overlaps an earlier mount — a launch reaching it is refused), checked now.
  */
 state: string, 
 /**
  * Why `state` is not `ok`.
  */
-state_why?: string | null, };
+state_why?: string | null, 
+/**
+ * The built-in only, when it reads `ok`: how many files Engram ships have nothing at their path in its copy on
+ * disk (deleted, moved away or never copied — a folder above the path missing counts too) — exactly the files
+ * `library.restoreDeletedDefaults` copies back; a path held by something else (a folder, or a file that is no
+ * library item) or behind a link is not counted. `null` = a user mount, a built-in that cannot be read, or the
+ * shipped files are not known (the daemon could not read them at start).
+ */
+deleted_defaults?: number | null, };

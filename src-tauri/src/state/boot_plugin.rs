@@ -12,7 +12,7 @@ use engram_dashboard_base::file::Claim;
 use engram_dashboard_base::time::SystemClock;
 use engram_dashboard_base::{logging, sync};
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Wry};
 
 use super::boot::{
     self, BootModel, BootPlan, FsBootFiles, Guard, StateAside, CRASH_COPY_FILE, STATE_FILE,
@@ -24,7 +24,7 @@ use super::restore::{
     EVT_RESTORE_CHANGED,
 };
 use super::saver::{self, CloseFlag, RequestOutcome, SaveOutcome, SaverClock, SaverHandle};
-use super::schema::WindowEntry;
+use super::schema::Screen;
 use crate::discovery::DataLayout;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
@@ -43,7 +43,7 @@ pub struct Boot {
     pub settings: Arc<SettingsService>,
 }
 
-pub fn init<R: Runtime>(boot: Boot) -> TauriPlugin<R> {
+pub fn init(boot: Boot) -> TauriPlugin<Wry> {
     PluginBuilder::new(PLUGIN_NAME)
         .setup(move |app, _api| {
             boot.restore
@@ -54,12 +54,12 @@ pub fn init<R: Runtime>(boot: Boot) -> TauriPlugin<R> {
         .build()
 }
 
-/// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
-struct TauriRestoreNotifier<R: Runtime> {
-    app: AppHandle<R>,
+/// Emits [`EVT_RESTORE_CHANGED`] to the main window when the restore state changes, and re-renders the tray. ⑥ has no window, so no receiver — the window sees the decided value with its first `restore_status` pull (I5).
+struct TauriRestoreNotifier {
+    app: AppHandle,
 }
 
-impl<R: Runtime> RestoreNotifier for TauriRestoreNotifier<R> {
+impl RestoreNotifier for TauriRestoreNotifier {
     fn changed(&self, status: CrashCopyStatus) {
         if let Err(e) = self
             .app
@@ -72,6 +72,8 @@ impl<R: Runtime> RestoreNotifier for TauriRestoreNotifier<R> {
                 "could not notify the main window of the restore status change"
             );
         }
+        // ADR-0460 decision 5: the tray greys out Close windows while the crash-copy question is open.
+        crate::tray::post_render(&self.app);
     }
 }
 
@@ -98,9 +100,11 @@ impl Boot {
         let mut model = match &plan.model {
             BootModel::Default => ViewManager::new(),
             BootModel::Restore(file) => {
-                let restored =
+                let mut restored =
                     ViewManager::from_persisted(file.windows.clone(), self.labels.as_ref());
                 restored.warnings.iter().for_each(report_restore_warning);
+                // ADR-0428
+                restored.layout.restore_panels(file.panels.clone());
                 restored.layout
             }
         };
@@ -110,7 +114,10 @@ impl Boot {
         let marker = boot::write_run_marker(
             &files,
             &mut plan,
-            to_persisted(&model),
+            Screen {
+                windows: to_persisted(&model),
+                panels: model.saved_panels(),
+            },
             SystemClock.wall_ms(),
         );
         let claim = boot::saver_claim(&plan, marker);
@@ -416,14 +423,17 @@ impl saver::SnapshotSource for LiveSource {
         StateRevision::of(&layout)
     }
 
-    fn snapshot(&self) -> Result<Vec<WindowEntry>, String> {
+    fn snapshot(&self) -> Result<Screen, String> {
         // A poisoned model is not used — a panicked change may remain half-done, and if used, the next boot restores that shape.
         let layout = self
             .layout
             .0
             .lock()
             .map_err(|_| "the layout lock is poisoned".to_string())?;
-        Ok(to_persisted(&layout))
+        Ok(Screen {
+            windows: to_persisted(&layout),
+            panels: layout.saved_panels(),
+        })
     }
 }
 
@@ -525,6 +535,7 @@ mod tests {
         let view = previous.windows[MAIN_WINDOW_LABEL].active;
         previous.rename_tab(view, "Last tab".into()).unwrap();
         let text = codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit,
@@ -581,9 +592,10 @@ mod tests {
             .set_window_theme(MAIN_WINDOW_LABEL, Some(UiTheme::EInk))
             .unwrap();
 
-        let windows = source.snapshot().expect("snapshot");
+        let screen = source.snapshot().expect("snapshot");
         let expected = to_persisted(&layout.0.lock().unwrap());
-        assert_eq!(windows, expected);
+        assert_eq!(screen.windows, expected);
+        assert_eq!(screen.panels, layout.0.lock().unwrap().saved_panels());
     }
 
     #[test]
@@ -614,6 +626,7 @@ mod tests {
                 .set_window_theme(MAIN_WINDOW_LABEL, Some(UiTheme::Dark))
                 .unwrap();
             let text = codec::encode(&StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: true,
@@ -1334,6 +1347,9 @@ mod tests {
         fn record_placement(&self, _label: &str) {}
         fn focus(&self, _label: &str) {}
         fn destroy(&self, _label: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn require_built(&self) -> Result<(), String> {
             Ok(())
         }
     }

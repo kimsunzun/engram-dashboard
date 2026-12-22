@@ -46,6 +46,8 @@ function stubClient() {
     },
     onRestoreResult: off,
     onProfileListUpdated: off,
+    onPeerStateUpdated: off,
+    getCachedPeerState: async () => null,
     onUsageLimitsUpdated: off,
     onHarnessesChanged: (cb: (revision: number) => void) => {
       heard.harnesses = cb

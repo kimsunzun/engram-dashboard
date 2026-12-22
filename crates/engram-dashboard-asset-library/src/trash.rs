@@ -91,7 +91,7 @@ use crate::edit::LIBRARY_WRITE_FAILED;
 use crate::folder::{FolderStatus, NOT_CHECKED};
 use crate::gate::NOT_FOUND;
 use crate::launch::LIBRARY_READ_FAILED;
-use crate::mounts::{is_builtin, virtual_path, Mount, MountName, MountPath, Mounts};
+use crate::mounts::{virtual_path, Mount, MountName, MountPath, Mounts};
 use crate::ops::{address_json, reason, TrashAddress, INSIDE_ROOT};
 use crate::path::LibPath;
 use crate::store::{EntryKind, LibraryStore, NameWalk, TrashBundle, OS_HOOKS, TRASH_DIR};
@@ -1121,7 +1121,8 @@ pub(crate) fn below(path: &MountPath, folder: &MountPath) -> bool {
             .all(|(a, b)| path_key(Path::new(a)) == path_key(Path::new(b)))
 }
 
-/// The whole trash view: every registered mount in list order, with its bundles or why its trash could not be read.
+/// The whole trash view: every mount in list order (the built-in last), with its bundles or why its trash could not be
+/// read.
 #[derive(Debug)]
 pub struct TrashListing {
     pub mounts: Vec<MountTrash>,
@@ -1145,8 +1146,8 @@ impl MountTrash {
 }
 
 impl LibraryService {
-    /// The trash view (`library.listTrash` material — ADR-0409 M15): every registered mount's bundles, read from disk with
-    /// no library lock and no ticket. The mount list is read once in a brief read lock; each mount's `.trash` is read
+    /// The trash view (`library.listTrash` material — ADR-0409 M15): every mount's bundles, the built-in's included
+    /// (ADR-0520 decision 3), read from disk with no library lock and no ticket. The mount list is read once in a brief read lock; each mount's `.trash` is read
     /// by [`view_mount`] on a bounded job ([`BoundedIo::run_all`]) on one read budget ([`crate::folder::IO_LIMIT`]),
     /// so a mount that does not answer is named, not waited for. A mount held as overlapping another (ADR-0400 decision
     /// 10 — delete and restore refuse it) is named and never read; so is every mount while the load-time overlap check
@@ -1403,9 +1404,8 @@ impl LibraryService {
             let ours: Vec<usize> = (first..groups.len())
                 .filter(|&at| path_key(Path::new(&groups[at].mount)) == key)
                 .collect();
-            let mount = MountName::parse(&groups[first].mount)
+            let mount = MountName::of_trash_row(&groups[first].mount)
                 .ok()
-                .filter(|name| !is_builtin(name.as_str()))
                 .and_then(|name| mounts.get(name.as_str()).cloned());
             let untouched = match &mount {
                 None => None,
@@ -1798,10 +1798,12 @@ fn judge_in_files(
             EntryKind::File | EntryKind::Link => Judged::Remove(found.path.clone()),
         };
     }
-    match store.check_names(&mount.folder, &row_path(id, &path)) {
+    let judged = match store.check_names(&mount.folder, &row_path(id, &path)) {
         Ok(NameWalk::Present(_)) => remaining(
             LIBRARY_READ_FAILED,
-            json!({ "why": "the bundle's record cannot be read, and this is none of its files" }),
+            json!({
+                "why": "the bundle's record is missing or cannot be read, and this is none of its files"
+            }),
         ),
         Ok(NameWalk::Link(_)) => remaining(PATH_THROUGH_LINK, json!({})),
         Ok(NameWalk::Missing(_) | NameWalk::NotAFolder(_)) => match mount_gone(store, mount) {
@@ -1809,7 +1811,17 @@ fn judge_in_files(
             None => Judged::Answered(not_found(row)),
         },
         Err(e) => remaining(LIBRARY_READ_FAILED, json!({ "why": e.to_string() })),
+    };
+    if let Judged::Answered(Emptied::Remaining(why)) = &judged {
+        tracing::debug!(
+            mount = mount.name.as_str(),
+            bundle = id.as_str(),
+            path = %escape_controls(&row.path),
+            code = why.code.as_str(),
+            "library trash: row remaining; bundle record missing or unreadable"
+        );
     }
+    judged
 }
 
 /// Why the mount folder of `mount` reads as gone or unusable — a pulled volume after its bounded stat — as
@@ -1946,8 +1958,7 @@ fn is_git_folder(path: &Path) -> bool {
 }
 
 /// Replaces `file` with `bytes`: a fresh base temp name beside it made create-new (a taken name — a file or a link
-/// planted there — draws another, never opened), filled and synced, then renamed over `file`. Not base
-/// `write_atomic`, whose temp open follows a link already at the temp name.
+/// planted there — draws another, never opened), filled and synced, then renamed over `file`.
 fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut made = None;
     for _ in 0..DRAWS {

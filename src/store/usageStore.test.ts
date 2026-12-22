@@ -306,6 +306,7 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       onProfileListUpdated: off,
       onHarnessesChanged: off,
       onRuntimeChanged: off,
+      onPeerStateUpdated: off,
       onConnectionStateChange: (cb: (s: ConnectionState) => void) => {
         cb('connected')
         return () => {}
@@ -473,6 +474,9 @@ describe('eventBus — broadcast hookup first, pull later', () => {
     close(): void {}
     requestReplay(): Promise<bigint> {
       return Promise.resolve(1n)
+    }
+    getCachedPeerState(): Promise<null> {
+      return Promise.resolve(null)
     }
     getUsageSnapshot(): Promise<UsageSnapshotPull> {
       return Promise.resolve(this.usagePull)

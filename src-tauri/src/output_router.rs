@@ -130,6 +130,15 @@ impl OutputRouter {
         self.table.store(Arc::new(snapshot));
         delta
     }
+
+    /// Swaps in an empty table and returns the agents the old one routed (sorted) — the caller unsubscribes them. Same call contract as [`Self::rebuild`] (under the ViewManager lock); the next rebuild diffs against the empty table.
+    // ADR-0460 decision 4: Close windows leaves the router as a tray-only boot has it.
+    pub fn clear(&self) -> Vec<AgentKey> {
+        let prev = self.table.swap(Arc::new(RoutingSnapshot::default()));
+        let mut agents: Vec<AgentKey> = prev.by_agent.keys().copied().collect();
+        agents.sort();
+        agents
+    }
 }
 
 // Window cleanup core (Tauri-free — G1 headless required, TRD §8 stage 1): drops all tab Views of window `label` (views + view_owner + windows entry), runs `rebuild` once and returns that delta. The caller fires the returned `to_unsubscribe` (agents remaining in no window) to the daemon inside the lock (F1).
@@ -243,6 +252,28 @@ mod tests {
         router.rebuild(&mgr);
 
         assert_eq!(targets_set(&router, aid), vec!["main".to_string()]);
+    }
+
+    // ADR-0460 decision 4: after Close windows the router is empty, and the next rebuild (the reopened windows) subscribes from nothing.
+    #[test]
+    fn clear_empties_the_table_and_returns_what_it_routed() {
+        let mut mgr = ViewManager::new();
+        let (aid, astr) = agent();
+        assign_to_main(&mut mgr, &astr);
+        let router = OutputRouter::new();
+        router.rebuild(&mgr);
+
+        assert_eq!(router.clear(), [aid]);
+
+        assert!(router.targets(aid).is_empty());
+        assert!(router.clear().is_empty());
+        assert_eq!(
+            router.rebuild(&mgr),
+            SubscriptionDelta {
+                to_subscribe: vec![aid],
+                to_unsubscribe: vec![],
+            }
+        );
     }
 
     #[test]

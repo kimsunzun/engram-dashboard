@@ -1474,6 +1474,8 @@ fn the_builtin_codex_working_folder_check_and_materialize_agree() {
         PathBuf::from(r"C:\Work\a^b"),
         PathBuf::from(r"C:\Work\a|b"),
         PathBuf::from(r"C:\Work\a<b>"),
+        PathBuf::from(r"C:\Work\a<b"),
+        PathBuf::from(r"C:\Work\a>b"),
         PathBuf::from(r"D:\%USERNAME% Projects"),
         PathBuf::from(r"C:\%A%\b"),
         PathBuf::from(r#"D:\a b"&calc"#),

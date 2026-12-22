@@ -1,5 +1,5 @@
 //! The mail-CLI decider for priming text ([`teaches_mail_cli`] · [`mentions_mail_cli_surface`]) and the content checks
-//! on the shipped built-in priming (`builtin/instructions/priming.md` — the launch materials' priming source, ADR-0327).
+//! on the shipped built-in priming (`defaults/instructions/priming.md` — the launch materials' priming source, ADR-0327).
 //!
 //! ★No priming provider lives here — do not revive one★: the daemon resolves no priming path per spawn and
 //!   `ENGRAM_PRIMING_FILE` is read nowhere; the launch materials (`LaunchKitSource`) are the only priming seam.
@@ -170,7 +170,7 @@ mod tests {
 
     /// The built-in priming the launch materials merge into every claude and codex launch — these checks guard it.
     // ADR-0368
-    const BUILTIN_PRIMING: &str = "builtin/instructions/priming.md";
+    const BUILTIN_PRIMING: &str = "defaults/instructions/priming.md";
 
     // ── ADR-0099/0126: consistency invariant pin (content-based) — the channel the production priming file actually teaches ──────
     /// Tests run inside the compile-time source tree, so MANIFEST_DIR is trustworthy.

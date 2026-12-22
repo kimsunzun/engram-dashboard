@@ -494,6 +494,7 @@ async fn roster_excludes_a_terminal_session_still_in_the_map() {
             engram_dashboard_messaging::SenderIdentity {
                 peer_id: AgentId::new_v4(),
                 epoch: 0,
+                node: None,
             },
             "outsider",
             &["corpse".to_string()],
@@ -1945,10 +1946,27 @@ async fn c2_live_mid_turn_send_parks_and_delivers_after_turn_end() {
         },
     )
     .to_json();
-    assert_eq!(
-        v1["results"][0]["status"], "delivered",
-        "an immediate injection to an idle recipient: {v1}"
-    );
+    // An idle recipient gets the letter at once. ★Two outcomes are correct★ (ADR-0125 decision 1, tracking T-184): the send injects it
+    //   itself (`delivered`), or the appearance flush of the just-spawned agent takes the parked letter first and injects it, and the
+    //   send backs off with `pending` + the "at the same time" hint. In the second case the letter must still be observed delivered.
+    let id1 = v1["id"].as_str().expect("msg id").to_string();
+    match v1["results"][0]["status"].as_str() {
+        Some("delivered") => {}
+        Some("pending")
+            if v1["results"][0]["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("at the same time")) =>
+        {
+            assert!(
+                wait_until(Duration::from_secs(10), || seen.lock().unwrap().iter().any(
+                    |o: &engram_dashboard_messaging::envelope::DeliveryObservation| o.msg_id == id1
+                        && o.is_delivered()
+                )),
+                "the send backed off for a concurrent flush, so that flush must have delivered the letter: {v1}"
+            );
+        }
+        _ => panic!("an immediate injection to an idle recipient: {v1}"),
+    }
     // The ACP link writes the prompt on its own thread after the hand-over `delivered` answers, emitting the user bubble at
     //   that write — so the turn start is polled for, not read at once.
     assert!(
@@ -2483,6 +2501,16 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
     handle.shutdown().await;
 }
 
+/// The rmcp client builds a reqwest 0.13 client, and the daemon's graph turns on reqwest's `rustls-no-provider` (through transport's
+///   `iroh`), so building one without an installed rustls provider panics. Installs ring's for the process; a later call answers `Err`
+///   (already installed), which is the state wanted.
+// rustls 0.23.48 (the merged lock — the S52 ureq needs it) marks `ring::default_provider` deprecated (no post-quantum); the test
+//   only needs some provider.
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 // ── MCP eg_send tool: happy path + corrective errors (rmcp client) ─────────────────────────────
 // multi_thread: the ACP launch waits for claude to bind the MCP server this runtime serves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2505,6 +2533,7 @@ async fn mcp_send_message_tool_happy_and_error() {
     let sender = AgentId::new_v4();
     registry.issue(sender, 0, "mcp-sender-tok".to_string(), true);
 
+    install_tls_provider();
     let config = StreamableHttpClientTransportConfig::with_uri(handle.url.clone())
         .auth_header("mcp-sender-tok");
     let transport = StreamableHttpClientTransport::from_config(config);
@@ -3377,6 +3406,7 @@ async fn d_mcp_and_cli_entrances_return_identical_json_for_messages_and_group() 
     registry.issue(caller, 0, "d-parity-tok".to_string(), true);
     let tok = Some("d-parity-tok");
 
+    install_tls_provider();
     let config = StreamableHttpClientTransportConfig::with_uri(handle.url.clone())
         .auth_header("d-parity-tok");
     let transport = StreamableHttpClientTransport::from_config(config);

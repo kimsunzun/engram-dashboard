@@ -29,7 +29,7 @@ use engram_dashboard_agent::runtime::npm::{
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
 use engram_dashboard_base::testing::wait_until;
 use engram_dashboard_base::time::{Clock, ManualClock, SystemClock};
-use engram_dashboard_platform::process::{kill_tree, pid_alive};
+use engram_dashboard_platform::process::pid_alive;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
@@ -1218,6 +1218,21 @@ fn npm_output_never_reaches_the_reason_or_the_log_but_its_error_code_does() {
     assert_eq!(reason, "npm cache add failed (exit 1); codes: ENOTCACHED");
 }
 
+/// Ends `pid` and its descendants — Windows `taskkill /PID <pid> /F /T`, without waiting; elsewhere nothing. Test cleanup only
+///   (the platform crate dropped its `kill_tree` — no production caller was left).
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F", "/T"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 /// Ends, when dropped, every process the pid file lists that still runs — whatever the test's outcome.
 struct EndListed(PathBuf);
 
@@ -1225,7 +1240,7 @@ impl Drop for EndListed {
     fn drop(&mut self) {
         for pid in read_pids(&self.0).unwrap_or_default() {
             if pid_alive(pid) {
-                let _ = kill_tree(pid);
+                kill_tree(pid);
             }
         }
     }

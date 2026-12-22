@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { __resetRegistryForTest, getCommand, list, register, run, runAsHuman } from './registry'
+import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
 
 beforeEach(() => {
   __resetRegistryForTest()
@@ -105,6 +106,7 @@ describe('command registry (ADR-0055)', () => {
         effect: 'write',
         args: { theme: { type: 'string', enum: ['dark'] } },
         required: ['theme'],
+        agentArgs: ['theme'],
       },
       run: () => {},
     })
@@ -115,6 +117,7 @@ describe('command registry (ADR-0055)', () => {
     leaked.args!.theme.type = 'number'
     leaked.args!.theme.enum!.push('intruder')
     leaked.required!.push('ghost')
+    leaked.agentArgs!.push('ghost')
     const viaGet = getCommand('demo.theme')!.help!
     viaGet.summary = 'tampered via get'
     viaGet.args!.theme.description = 'intruder'
@@ -124,6 +127,7 @@ describe('command registry (ADR-0055)', () => {
     expect(fresh.effect).toBe('write')
     expect(fresh.args!.theme).toEqual({ type: 'string', enum: ['dark'] })
     expect(fresh.required).toEqual(['theme'])
+    expect(fresh.agentArgs).toEqual(['theme'])
   })
 
   it('getCommand: returns a copy → tampering with cmd.run does not leak into the registry (FIX-C)', () => {
@@ -161,6 +165,27 @@ describe('humanOnly gate', () => {
     expect(runAsHuman('open.door')).toBe('ran')
   })
 
+  // ADR-0456: the human mark comes only from the human entry point — the LLM entry point passes the caller's context as is.
+  it('runAsHuman passes the human mark; run passes only the context it was given', () => {
+    const spy = vi.fn()
+    register({ id: 'mark.door', title: () => 'm', run: spy })
+    runAsHuman('mark.door', { a: 1 })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { human: true })
+    run('mark.door', { a: 1 })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 })
+    run('mark.door', { a: 1 }, { requestId: 'r1' })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { requestId: 'r1' })
+  })
+
+  it('run drops a human mark its caller claims (the entry `__engramCmd.run` exposes)', () => {
+    const spy = vi.fn()
+    register({ id: 'mark.door', title: () => 'm', run: spy })
+    run('mark.door', { a: 1 }, { human: true, requestId: 'r1' })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, { requestId: 'r1' })
+    run('mark.door', { a: 1 }, { human: true })
+    expect(spy).toHaveBeenLastCalledWith({ a: 1 }, {})
+  })
+
   it('runAsHuman also throws on an unknown id (no silent no-op)', () => {
     expect(() => runAsHuman('nope.nope')).toThrow(/unknown command id/)
   })
@@ -171,5 +196,66 @@ describe('humanOnly gate', () => {
     const items = list()
     expect(items.find(i => i.id === 'closed.door')!.humanOnly).toBe('reason')
     expect(items.find(i => i.id === 'open.door')!.humanOnly).toBeUndefined()
+  })
+})
+
+// ADR-0512: the in-page leave seam — `runAsHuman` asks it (through the real `confirmLeave`) for commands that declare `leaves`.
+describe('runAsHuman — the in-page leave seam (ADR-0512)', () => {
+  const dirty: Registration = {
+    hasPendingEdits: () => true,
+    patch: () => ({ relay: 'https://r' }),
+    inFlight: () => [],
+    save: async () => ({ outcome: 'ok' }),
+  }
+  let unregister: () => void = () => {}
+  beforeEach(() => {
+    unregister = registerPanel('s1', dirty)
+  })
+  afterEach(() => {
+    askedLeave()?.settle(false)
+    unregister()
+  })
+
+  it('a command without leaves runs and returns synchronously, as before', () => {
+    register({ id: 'plain', title: () => 'plain', run: () => 7 })
+    expect(runAsHuman('plain')).toBe(7)
+  })
+
+  it('a declaring command waits for the seam and runs with the arguments leaves resolved before it', async () => {
+    const ran = vi.fn((args?: Record<string, unknown>) => args?.target)
+    register({ id: 'leave', title: () => 'leave', leaves: () => ({ slots: ['s1'], args: { target: 'resolved' } }), run: ran })
+    const result = runAsHuman('leave', { target: 'given' })
+    expect(result).toBeInstanceOf(Promise)
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    expect(ran).not.toHaveBeenCalled()
+    askedLeave()!.settle(true)
+    await expect(result).resolves.toBe('resolved')
+    expect(ran).toHaveBeenCalledWith({ target: 'resolved' }, { human: true })
+  })
+
+  it('Cancel resolves undefined (not a rejection) and the command never runs', async () => {
+    const ran = vi.fn()
+    register({ id: 'leave', title: () => 'leave', leaves: args => ({ slots: ['s1'], args: args ?? {} }), run: ran })
+    const result = runAsHuman('leave', {})
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    askedLeave()!.settle(false)
+    await expect(result).resolves.toBeUndefined()
+    expect(ran).not.toHaveBeenCalled()
+  })
+
+  it('leaves answering null runs the command with the arguments given, without asking', async () => {
+    const ran = vi.fn(() => 'done')
+    register({ id: 'leave', title: () => 'leave', leaves: () => null, run: ran })
+    await expect(runAsHuman('leave', { a: 1 }) as Promise<unknown>).resolves.toBe('done')
+    expect(ran).toHaveBeenCalledWith({ a: 1 }, { human: true })
+    expect(askedLeave()).toBeNull()
+  })
+
+  it('run (agents, the bus) never reads leaves and never asks', () => {
+    const leaves = vi.fn(() => ({ slots: ['s1'], args: {} }))
+    register({ id: 'leave', title: () => 'leave', leaves, run: () => 'ran' })
+    expect(run('leave', { a: 1 })).toBe('ran')
+    expect(leaves).not.toHaveBeenCalled()
+    expect(askedLeave()).toBeNull()
   })
 })

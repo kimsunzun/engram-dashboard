@@ -3,13 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
+// ADR-0491: the launch-notice queue acknowledges through the client.
+const busCommand = vi.hoisted(() => vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({ recorded: true })))
+vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 
 import { invoke } from '@tauri-apps/api/core'
 
 import './tabCommands' // side-effect register
-import { run } from './registry'
+import { CommandFailure, run, runAsHuman } from './registry'
+import { LaunchRefusedError } from '../api/agentClient'
+import { useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
 import { useViewStore } from '../store/viewStore'
-import type { WindowTabsPayload } from '../store/viewStore'
+import type { CachedView, WindowTabsPayload } from '../store/viewStore'
+import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
+import { __resetSettingsTabsForTest, registerSettingsTab, type OpenableSettingsTab } from '../slots/settings/settingsTabs'
 import type { LayoutNode, WindowControlAction, WindowControlOutcome } from '../api/layoutTypes'
 
 const POPUP = 'slot-popup-0a1b2c3d-1'
@@ -46,7 +53,7 @@ const switchTabSpy = vi.fn(async () => undefined)
 const closeTabSpy = vi.fn(async () => undefined)
 const NEW_WINDOW = { window: 'slot-popup-0a1b2c3d-1', window_id: '7d2f0b8e-1c3a-4f5e-9b6d-2a4c6e8f0a1b', number: 2 }
 const createWindowSpy = vi.fn(async () => NEW_WINDOW)
-/** Imitates the shell `window_control` answer — every field is true, so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
+/** Imitates the shell `window_control` answer — every field is set (booleans true, `ui` too), so it shows whether each command trimmed it to the bus answer shape. `close` is main = hide. */
 const controlWindowSpy = vi.fn(
   async (window: string, action: WindowControlAction, ifEmpty?: boolean): Promise<WindowControlOutcome> => ({
     deferred: true,
@@ -54,6 +61,7 @@ const controlWindowSpy = vi.fn(
     shown_all: true,
     focused: true,
     close: action !== 'close' ? null : window === 'main' ? 'hidden_all' : ifEmpty ? 'kept' : 'closed',
+    ui: 'building',
   }),
 )
 const renameTabSpy = vi.fn(async () => undefined)
@@ -185,17 +193,33 @@ describe('tabCommands routing (window resolution)', () => {
 
   it('window.close (window omitted) → window_control close(this window=main) · answer = bus-spelled outcome', async () => {
     await expect(run('window.close')).resolves.toEqual({ outcome: 'HiddenAll' })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('window.close (popout window_id) → answer outcome = Closed', async () => {
     await expect(run('window.close', { window: POPUP_ID })).resolves.toEqual({ outcome: 'Closed' })
-    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false, 'command')
   })
 
   it('window.close (if_empty = true · window_id) → sends ifEmpty along · answer outcome = Kept', async () => {
     await expect(run('window.close', { window: POPUP_ID, if_empty: true })).resolves.toEqual({ outcome: 'Kept' })
-    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', true)
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', true, 'command')
+  })
+
+  // ADR-0456 decision 5: only a person's hide may show the first-hide notice — the human entry point (the title-bar button's path)
+  //   hides as `user`, the LLM entry point (`__engramCmd` · the bus bridge) as `command` even when it names a request.
+  it('window.close: the human entry point hides as user, the LLM entry point as command', async () => {
+    await runAsHuman('window.close', {})
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'user')
+    await run('window.close', {})
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
+    await run('window.close', {}, { requestId: 'r1' })
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
+  })
+
+  it('window.close: a human mark forged through the LLM entry point still hides as command', async () => {
+    await run('window.close', {}, { human: true })
+    expect(controlWindowSpy).toHaveBeenLastCalledWith('main', 'close', false, 'command')
   })
 
   it('window.close (if_empty = true · window omitted) → throw — falling back to this window label, the shell finds nothing', () => {
@@ -229,7 +253,7 @@ describe('tabCommands routing (window resolution)', () => {
 
   it.each([
     ['window.hideAll', 'hide_all', {}],
-    ['window.showAll', 'show_all', { focused: true }],
+    ['window.showAll', 'show_all', { focused: true, ui: 'building' }],
   ] as const)('%s → window_control %s · does not pick a window by the window argument and fills this window label', async (id, action, answer) => {
     window.location.hash = `#/popup?window=${POPUP}`
     for (const w of [undefined, null, 'main', POPUP_ID]) {
@@ -271,12 +295,12 @@ describe('tabCommands routing (window resolution)', () => {
   // ── An empty window argument is not folded into this window ──
   it('window: undefined → falls back to this window (main)', () => {
     run('window.close', { window: undefined })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('window: null → falls back to this window (main) like undefined', () => {
     run('window.close', { window: null })
-    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false)
+    expect(controlWindowSpy).toHaveBeenCalledWith('main', 'close', false, 'command')
   })
 
   it('throws an error with the command prefix even when window is a BigInt or a cyclic object', () => {
@@ -364,10 +388,24 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'reference_graph' })
   })
 
-  it('the removed kind preset_palette is refused by the whitelist', () => {
+  // ADR-0462
+  it('the settings variant passes the whitelist with its tab · its tag folds to the declared spelling', () => {
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: 'pc_connection' } })
+    run('layout.setSlotContent', { viewId: 'v1', slotId: 's2', content: { type: 'Settings', tab: 'pc_connection' } })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's1', { type: 'settings', tab: 'pc_connection' })
+    expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's2', { type: 'settings', tab: 'pc_connection' })
+  })
+
+  it('a settings variant without a string tab → throw', () => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings' } })).toThrow(/tab/)
     expect(() =>
-      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'preset_palette' } }),
-    ).toThrow(/SlotContent variant/)
+      run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type: 'settings', tab: '' } }),
+    ).toThrow(/tab/)
+    expect(setSlotContentSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['preset_palette', 'peers'])('the removed kind %s is refused by the whitelist', type => {
+    expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content: { type } })).toThrow(/SlotContent variant/)
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
 
@@ -501,8 +539,263 @@ describe('tab.next (Ctrl+Tab cycling)', () => {
   })
 })
 
+// ADR-0348 · ADR-0491: `agent.spawnInto` reads the widened `spawn_into` answer — it answers `{agent_id, notices}`, the launch
+//   notices and a refusal's block reasons go to the screen's launch consumer, and a structured refusal is a typed error.
+describe('agent.spawnInto — the spawn_into answer and refusal', () => {
+  function shellSpawn(reply: (args: unknown) => unknown): void {
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd !== 'spawn_into') return undefined
+      return reply(args)
+    })
+  }
+
+  beforeEach(() => {
+    busCommand.mockClear()
+    useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 1 })
+  })
+  afterEach(() => {
+    useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 0 })
+  })
+
+  // ADR-0491 · failure-reporting rule e: the LLM caller reads the rows a person sees, in the shell bus agent.spawnInto's shape.
+  it('answers {agent_id, notices} and hands the notices over', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
+    shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: null, notices_changed: false }))
+    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({
+      agent_id: 'a1',
+      notices: [{ ...row, line: null }],
+    })
+    expect(info).toHaveBeenCalledWith('[launchNotices] agent=a1 count=1 codes=folder-listing-partial')
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a1'])
+    expect(busCommand).not.toHaveBeenCalled()
+    info.mockRestore()
+  })
+
+  // ADR-0491 decision 1: the answer's token reaches the popup queue with the rows. ADR-0503 d2: a changed empty set comes with no
+  //   token — the daemon recorded it — and still drops a set waiting for that agent.
+  it('the notice_token goes to the popup queue with the rows; a changed empty set acknowledges nothing and drops a waiting set', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
+    shellSpawn(() => ({ agent_id: 'a1', notices: [row], notice_token: 'tok-1', notices_changed: true }))
+    await run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => [e.agentId, e.token])).toEqual([['a1', 'tok-1']])
+    expect(busCommand).not.toHaveBeenCalled()
+    const waiting = { agentId: 'a2', notices: [{ ...row, line: null }], token: 'old', revision: 1 }
+    useLaunchNoticeQueue.setState({ pending: [waiting] })
+    shellSpawn(() => ({ agent_id: 'a2', notices: [], notice_token: null, notices_changed: true }))
+    await expect(run('agent.spawnInto', { cwd: 'C:/w', window: 'main' })).resolves.toEqual({ agent_id: 'a2', notices: [] })
+    expect(busCommand).not.toHaveBeenCalled()
+    expect(useLaunchNoticeQueue.getState().pending).toEqual([])
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a1'])
+    info.mockRestore()
+  })
+
+  it('a launch block rejects with LaunchRefusedError carrying the reasons and the created agent', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    shellSpawn(() => {
+      throw {
+        message: 'launch refused',
+        launch_blocked: { reasons: [reason] },
+        created_agent_id: 'a9',
+        live_agent_id: null,
+        notices: [],
+      }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(LaunchRefusedError)
+    expect((err as LaunchRefusedError).message).toBe('launch refused')
+    expect((err as LaunchRefusedError).blocked).toEqual({ reasons: [reason] })
+    expect((err as LaunchRefusedError).createdAgentId).toBe('a9')
+    // The bus agent.spawn refusal's code and args: created and asleep = INTERNAL with the agent and the reasons.
+    expect((err as LaunchRefusedError).code).toBe('INTERNAL')
+    expect((err as LaunchRefusedError).args).toEqual({ reasons: [reason], agent_id: 'a9' })
+    expect(info).toHaveBeenCalledWith('[launchBlocked] agent=new created=a9 reasons=1 codes=preset-cycle')
+    expect(busCommand).not.toHaveBeenCalled()
+    info.mockRestore()
+  })
+
+  // ADR-0348: a reason row that does not read is dropped by the reader — the refusal stays the typed error with its other fields.
+  it('a block reason that does not read leaves the refusal typed, with the created agent', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    shellSpawn(() => {
+      throw {
+        message: 'launch refused',
+        launch_blocked: { reasons: [{ kind: 'broken', item: 42, via: [], code: 'yaml-syntax', args: {} }] },
+        created_agent_id: 'a9',
+        live_agent_id: null,
+        notices: [],
+      }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(LaunchRefusedError)
+    expect((err as LaunchRefusedError).blocked).toEqual({ reasons: [] })
+    expect((err as LaunchRefusedError).createdAgentId).toBe('a9')
+    expect(warn).toHaveBeenCalledTimes(1)
+    info.mockRestore()
+    warn.mockRestore()
+  })
+
+  it("a refusal without structure is an Error with the shell's text", async () => {
+    shellSpawn(() => {
+      throw { message: 'no such window', launch_blocked: null, created_agent_id: null, live_agent_id: null, notices: [] }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(LaunchRefusedError)
+    expect(err).not.toBeInstanceOf(CommandFailure)
+    expect((err as Error).message).toBe('no such window')
+  })
+
+  it("a start that was not placed is a CONFLICT with the live agent and its rows; the rows go over, unacknowledged", async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, text: 'Notice: …' }
+    shellSpawn(() => {
+      throw {
+        message: 'placement failed — agent a2 is running',
+        launch_blocked: null,
+        created_agent_id: null,
+        live_agent_id: 'a2',
+        notices: [row],
+      }
+    })
+    const err = await (run('agent.spawnInto', { cwd: 'C:/w', window: 'main' }) as Promise<unknown>).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(CommandFailure)
+    expect((err as CommandFailure).message).toBe('placement failed — agent a2 is running')
+    expect((err as CommandFailure).code).toBe('CONFLICT')
+    expect((err as CommandFailure).args).toEqual({ agent_id: 'a2', notices: [{ ...row, line: null }] })
+    expect(info).toHaveBeenCalledWith('[launchNotices] agent=a2 count=1 codes=folder-listing-partial')
+    // A refusal carries no token: the rows are shown and never acknowledged (the set shows again on the next launch).
+    expect(useLaunchNoticeQueue.getState().entries.map((e) => e.agentId)).toEqual(['a2'])
+    expect(busCommand).not.toHaveBeenCalled()
+    info.mockRestore()
+  })
+})
+
+// ADR-0512: a person's tab close, pop-out close and settings switch are in-page leaves — asked about through `runAsHuman` with the targets
+//   resolved before the prompt; agents (`run`) never ask.
+describe('the in-page leave seam (person)', () => {
+  const dirty: Registration = {
+    hasPendingEdits: () => true,
+    patch: () => ({ port: '1' }),
+    inFlight: () => [],
+    save: async () => ({ outcome: 'ok' }),
+  }
+  const cached = (slotId: string, content: Record<string, unknown> = { type: 'empty' }) =>
+    ({ layout: { type: 'slot', id: slotId, content } }) as unknown as CachedView
+  const tabsOf = (ids: string[]) => ids.map(id => ({ id, name: id, named: true }))
+  let unregister: () => void = () => {}
+  beforeEach(() => {
+    unregister = registerPanel('s1', dirty)
+  })
+  afterEach(() => {
+    askedLeave()?.settle(false)
+    unregister()
+    __resetSettingsTabsForTest()
+    useViewStore.setState({ layouts: {} })
+  })
+
+  it('tab.close (view omitted): asks about the active tab resolved before the prompt and closes that tab even if another became active', async () => {
+    shellWith(payload(POPUP, POPUP_ID, 2, ['v1', 'v2'], 'v1'))
+    useViewStore.setState({ layouts: { v1: cached('s1'), v2: cached('s2') } })
+    const result = runAsHuman('tab.close', { window: POPUP }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    shellWith(payload(POPUP, POPUP_ID, 2, ['v1', 'v2'], 'v2'))
+    askedLeave()!.settle(true)
+    await result
+    expect(closeTabSpy).toHaveBeenCalledWith(POPUP, 'v1')
+  })
+
+  it('tab.close cancelled closes nothing', async () => {
+    useViewStore.setState({ layouts: { v1: cached('s1') } })
+    const result = runAsHuman('tab.close', { view: 'v1' }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    askedLeave()!.settle(false)
+    await expect(result).resolves.toBeUndefined()
+    expect(closeTabSpy).not.toHaveBeenCalled()
+  })
+
+  it('window.close of a pop-out: asks about every slot of its tabs, then closes that window by its window_id', async () => {
+    useViewStore.setState({
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: tabsOf(['v1', 'v2']), active: 'v1', version: 1 } },
+      layouts: { v1: cached('s0'), v2: cached('s1') },
+    })
+    // A panel in the other tab (not the active one) is asked about too.
+    const unregisterOther = registerPanel('s0', dirty)
+    const result = runAsHuman('window.close', { window: POPUP }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId).sort()).toEqual(['s0', 's1']))
+    unregisterOther()
+    expect(controlWindowSpy).not.toHaveBeenCalled()
+    askedLeave()!.settle(true)
+    await result
+    expect(controlWindowSpy).toHaveBeenCalledWith(POPUP_ID, 'close', false, 'user')
+  })
+
+  it("main's close (hide all) and the automatic if_empty close never ask", async () => {
+    useViewStore.setState({
+      windows: {
+        main: { windowId: 'main', number: 1, tabs: tabsOf(['v1']), active: 'v1', version: 1 },
+        [POPUP]: { windowId: POPUP_ID, number: 2, tabs: tabsOf(['v2']), active: 'v2', version: 1 },
+      },
+      layouts: { v1: cached('s1'), v2: cached('s1') },
+    })
+    await runAsHuman('window.close', { window: 'main' })
+    await runAsHuman('window.close', { window: POPUP_ID, if_empty: true })
+    expect(askedLeave()).toBeNull()
+    expect(controlWindowSpy.mock.calls).toEqual([
+      ['main', 'close', false, 'user'],
+      [POPUP_ID, 'close', true, 'user'],
+    ])
+  })
+
+  it('layout.setSlotContent: a settings slot switched to another panel asks; the same shown panel again does not; an agent never asks', async () => {
+    const panel = (id: string, order: number) => ({ id, title: () => id, order, panel: () => null }) as unknown as OpenableSettingsTab
+    registerSettingsTab(panel('pc_connection', 1))
+    registerSettingsTab(panel('other', 2))
+    const setSlotContent = vi.fn(async () => undefined)
+    useViewStore.setState({ layouts: { v1: cached('s1', { type: 'settings', tab: 'pc_connection' }) }, setSlotContent })
+    const to = (content: Record<string, unknown>) => ({ viewId: 'v1', slotId: 's1', content })
+
+    await runAsHuman('layout.setSlotContent', to({ type: 'settings', tab: 'pc_connection' }))
+    expect(askedLeave()).toBeNull()
+    expect(setSlotContent).toHaveBeenCalledTimes(1)
+
+    await run('layout.setSlotContent', to({ type: 'empty' }))
+    expect(askedLeave()).toBeNull()
+    expect(setSlotContent).toHaveBeenCalledTimes(2)
+
+    const result = runAsHuman('layout.setSlotContent', to({ type: 'settings', tab: 'other' })) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    expect(setSlotContent).toHaveBeenCalledTimes(2)
+    askedLeave()!.settle(true)
+    await result
+    expect(setSlotContent).toHaveBeenLastCalledWith('v1', 's1', { type: 'settings', tab: 'other' })
+  })
+})
+
 // ADR-0448: the webview `agent.spawnInto` speaks the bus words — `harness` · `mode` reach the shell's `spawn_into` under those names.
 describe('agent.spawnInto → spawn_into', () => {
+  // The shell answers `spawn_into` with the agent and its notices (ADR-0491).
+  beforeEach(() => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'spawn_into' ? { agent_id: 'a1', notices: [], notice_token: null, notices_changed: false } : undefined,
+    )
+  })
+
   it('passes harness as given and mode in its declared spelling, under the shell argument names harness · mode', async () => {
     await run('agent.spawnInto', { cwd: 'C:/work', harness: 'codex', mode: 'streamjson' })
     expect(invoke).toHaveBeenCalledWith('spawn_into', {

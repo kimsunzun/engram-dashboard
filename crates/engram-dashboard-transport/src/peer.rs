@@ -9,7 +9,8 @@
 //! - ★**Every** branch that drops the connection wakes the waiters★ — table entries, queued requests, and requests arriving after leaving the
 //!   operating phase. One miss and that slot waits forever: the given-up state has no loop to run the deadline, and the waiting caller holds the
 //!   handle, so the channel never closes either.
-//! - ★Every write carries a deadline★ — `write_deadline < ping_interval`, so a write cannot starve keepalive (the deleted `net` crate did).
+//! - ★Every write carries a deadline★ — `write_deadline < ping_interval` while the supervisor keepalive is on ([`Policy::supervisor_keepalive`]), so a write cannot
+//!   starve keepalive (the deleted `net` crate did). With it off the supervisor neither pings nor cuts for silence; the link's own liveness ends a dead link.
 //! - ★The handle is immortal across reconnects★ — a generation boundary shows up as a marker on [`crate::Arrival::generation`].
 //! - ★A command never leaves the generation it is bound to (TRD 3 §3-0 ③)★ — every queued command is stamped with a generation and the supervisor
 //!   compares it with the current one just before writing (`Supervisor::on_cmd`); the handle entry check is only a fast path. The queue survives
@@ -121,13 +122,13 @@ enum Turn {
 /// keeps the frame queue empty, so the later arms get polled whatever `select` does; a mutant reviving `biased` turned no flood test red), so the rule is asserted here.
 fn next_turn(
     now: Instant,
-    wake: Instant,
+    wake: Option<Instant>,
     frames_in_row: usize,
     outbound_len: usize,
     outbound_cap: usize,
 ) -> Turn {
     // TODO(stream-replay-vs-timer): a window deadline passing mid-write closes the window before a replay already in the read-ahead queue (crate header 「known limits」).
-    if wake <= now {
+    if wake.is_some_and(|wake| wake <= now) {
         return Turn::Timer;
     }
     if outbound_len == 0 {
@@ -199,7 +200,35 @@ enum PeerOp<W: Wire> {
 
 enum Ctl {
     ReconnectNow,
+    /// [`Peer::reconnect_if_waiting`] — acted on only while waiting out a backoff; every other control reader keeps waiting through it.
+    ReconnectIfWaiting,
     Close,
+}
+
+/// [`Peer::abort`]'s signal: the flag the supervisor reads where it drops the link, and a wake for a close already waiting for delivery.
+#[derive(Default)]
+struct AbortSignal {
+    set: AtomicBool,
+    wake: Notify,
+}
+
+impl AbortSignal {
+    fn raise(&self) {
+        self.set.store(true, Ordering::Release);
+        // A stored permit: a close wait that starts later still sees it.
+        self.wake.notify_one();
+    }
+
+    fn raised(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+}
+
+/// What ended one turn of [`Supervisor::drop_link`]'s wait.
+enum CloseWait {
+    Done,
+    Abort,
+    Flush,
 }
 
 fn cause_code(cause: DisconnectCause) -> u8 {
@@ -252,6 +281,8 @@ struct PeerInner<W: Wire> {
     goodbye: Arc<OnceLock<Close>>,
     /// Wakes the supervisor when `goodbye` is written, for places that do not read the data queue.
     flush_wake: Arc<Notify>,
+    /// [`Peer::abort`] was called — the link is dropped with [`LinkTx::abort`], not [`LinkTx::close`] (the same field of `Supervisor`).
+    abort: Arc<AbortSignal>,
     /// It is an accepted peer (`Origin::Accepted`) — it does not reconnect.
     accepted: bool,
     /// The counter from which this supervisor draws generations (`PeerConfig::generations`) — whoever replaces the same name tag inherits it.
@@ -422,6 +453,17 @@ impl<W: Wire> Peer<W> {
         let _ = self.inner.ctl_tx.send(Ctl::ReconnectNow);
     }
 
+    /// ★「redial now if waiting」★ ([`Input::ReconnectIfWaiting`]) — dials at once only if the supervisor is waiting out a backoff when it reads this, with the
+    /// retry budget reset (the flap count stays — unlike [`Peer::reconnect_now`]). ★A live link, an attempt in progress and a given-up peer are left untouched★ — nothing is cut and no pending
+    /// request fails — so a consumer may send it to every handle it thinks is waiting (a network change) without checking first; the state it read may be
+    /// stale by the time this lands. Ignored after [`Peer::close_after_flush`] and by an accepted peer, as `reconnect_now`.
+    pub fn reconnect_if_waiting(&self) {
+        if self.flushing() || self.inner.accepted {
+            return;
+        }
+        let _ = self.inner.ctl_tx.send(Ctl::ReconnectIfWaiting);
+    }
+
     /// Ends connection `generation` as a lost link with `cause` — the read-failure path (`Disconnected`, flap accounting, backoff before the next dial; an accepted peer
     /// ends). ★Unlike [`Peer::reconnect_now`] it keeps the budget and backoff★ so a remote that keeps sending the offending input cannot cause a reconnect loop.
     /// ★Only that connection★ — a no-op unless `generation` is live, at the entry and when taken. It goes through the outbound queue; a full queue counts an
@@ -441,6 +483,18 @@ impl<W: Wire> Peer<W> {
     /// called, this loads its close without waiting for the marker). ★No completion signal★ — the supervisor may still be closing and may issue **one more generation**;
     /// the per-name-tag shared counter (`Registry::add_with_policy`) keeps numbers from clashing.
     pub fn close(&self) {
+        self.inner.close_requested.store(true, Ordering::Release);
+        let _ = self.inner.ctl_tx.send(Ctl::Close);
+    }
+
+    /// Cuts the link now, carrying `code` · `reason` — like [`Peer::close`] (no re-attach, the queue is not waited for), and ★the link
+    ///   itself is dropped with [`LinkTx::abort`]★: no wait for what was written to be delivered (iroh closes the QUIC connection at once
+    ///   instead of waiting for the peer to acknowledge the tail), so a peer that stopped reading cannot hold the link open. For a peer the
+    ///   consumer no longer trusts; a graceful close keeps [`Peer::close_after_flush`]. A [`Peer::close_after_flush`] called earlier keeps
+    ///   its code; sends after this are rejected as after that call. ★No completion signal★ (as [`Peer::close`]).
+    pub fn abort(&self, code: CloseCode, reason: impl Into<String>) {
+        let _ = self.inner.goodbye.set(Close::new(code, reason));
+        self.inner.abort.raise();
         self.inner.close_requested.store(true, Ordering::Release);
         let _ = self.inner.ctl_tx.send(Ctl::Close);
     }
@@ -668,6 +722,7 @@ fn new_peer<W: Wire>(cfg: PeerConfig<W>) -> (Peer<W>, Supervisor<W>) {
     let last_cause = Arc::new(AtomicU8::new(cause_code(DisconnectCause::WriteFailed)));
     let goodbye = Arc::new(OnceLock::new());
     let flush_wake = Arc::new(Notify::new());
+    let abort = Arc::new(AbortSignal::default());
     let ledger = Ledger::new(cfg.byte_budget, cfg.clock.clone());
     let (mode, link, admission, leave) = match cfg.origin {
         Origin::Dial { addr, dialer } => (Mode::Dial { addr, dialer }, None, None, None),
@@ -716,6 +771,7 @@ fn new_peer<W: Wire>(cfg: PeerConfig<W>) -> (Peer<W>, Supervisor<W>) {
             close_requested: AtomicBool::new(false),
             goodbye: goodbye.clone(),
             flush_wake: flush_wake.clone(),
+            abort: abort.clone(),
             accepted,
             generations: cfg.generations.clone(),
             #[cfg(test)]
@@ -749,6 +805,7 @@ fn new_peer<W: Wire>(cfg: PeerConfig<W>) -> (Peer<W>, Supervisor<W>) {
         last_cause,
         goodbye,
         flush_wake,
+        abort,
         flush_deadline: None,
         tx,
         rx_raw,
@@ -809,8 +866,8 @@ enum Connecting<T> {
 
 enum Guarded {
     Done(Result<(), Input>),
-    /// The pre-close flush started (or a 「retry now」 that came during the drain was dropped) — put a deadline and keep
-    /// waiting on the same write.
+    /// The pre-close flush started (or a 「retry now」 that came during the drain was dropped, or a 「redial if waiting」 came — never
+    /// acted on while live) — put a deadline if draining and keep waiting on the same write.
     Flush,
 }
 
@@ -890,6 +947,8 @@ struct Supervisor<W: Wire> {
     /// The close that [`Peer::close_after_flush`] wrote (the same field of `PeerInner`) — if standing, do not reconnect.
     goodbye: Arc<OnceLock<Close>>,
     flush_wake: Arc<Notify>,
+    /// [`Peer::abort`] asked to cut the link without waiting for delivery (the same field of `PeerInner`).
+    abort: Arc<AbortSignal>,
     /// The pre-close flush deadline — set when the supervisor first notices `goodbye` ([`Policy::flush_timeout`]).
     flush_deadline: Option<Instant>,
     tx: Option<Box<dyn LinkTx>>,
@@ -1043,16 +1102,21 @@ impl<W: Wire> Supervisor<W> {
         follow
     }
 
-    /// Collects piled-up control signals; `Close` beats `ReconnectNow`. ★Folding consecutive `ReconnectNow` into one is the point★ — otherwise each press cancels the dial
-    /// before it is polled and 「cut → stop mid-dial」 repeats forever. ★During a pre-close flush `ReconnectNow` is dropped★ (also entries from before the drain): listening
-    /// would drop the channel and lose the drain's close; every control reader follows this.
+    /// Collects piled-up control signals; `Close` beats `ReconnectNow`, which beats `ReconnectIfWaiting`. ★Folding consecutive `ReconnectNow` into one is the point★ —
+    /// otherwise each press cancels the dial before it is polled and 「cut → stop mid-dial」 repeats forever. ★During a pre-close flush both reconnects are dropped★
+    /// (also entries from before the drain): listening would drop the channel and lose the drain's close; every control reader follows this.
     fn drain_ctl(&mut self) -> Option<Ctl> {
         let mut seen = None;
         while let Ok(signal) = self.ctl_rx.try_recv() {
             match signal {
                 Ctl::Close => return Some(Ctl::Close),
-                Ctl::ReconnectNow if self.flushing() => {}
+                Ctl::ReconnectNow | Ctl::ReconnectIfWaiting if self.flushing() => {}
                 Ctl::ReconnectNow => seen = Some(Ctl::ReconnectNow),
+                Ctl::ReconnectIfWaiting => {
+                    if seen.is_none() {
+                        seen = Some(Ctl::ReconnectIfWaiting);
+                    }
+                }
             }
         }
         seen
@@ -1081,6 +1145,11 @@ impl<W: Wire> Supervisor<W> {
             }
             Connecting::Done(Err(failure)) => Input::ConnectFailed(failure),
             Connecting::Ctl(Some(Ctl::ReconnectNow)) => Input::ReconnectNow,
+            Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {
+                // `connecting` keeps waiting through it; reaching this is our bug, and redialling loses nothing an attempt in progress had.
+                debug_assert!(false, "connecting returned ReconnectIfWaiting");
+                Input::ReconnectNow
+            }
             Connecting::Ctl(Some(Ctl::Close))
             | Connecting::Ctl(None)
             | Connecting::Room(_)
@@ -1128,6 +1197,11 @@ impl<W: Wire> Supervisor<W> {
                 Input::ConnectFailed(failed.failure)
             }
             Connecting::Ctl(Some(Ctl::ReconnectNow)) => Input::ReconnectNow,
+            Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {
+                // `connecting` keeps waiting through it; reaching this is our bug, and redialling loses nothing an attempt in progress had.
+                debug_assert!(false, "connecting returned ReconnectIfWaiting");
+                Input::ReconnectNow
+            }
             Connecting::Ctl(Some(Ctl::Close))
             | Connecting::Ctl(None)
             | Connecting::Room(_)
@@ -1172,6 +1246,8 @@ impl<W: Wire> Supervisor<W> {
                 Connecting::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {
                     return Connecting::Flush;
                 }
+                // An attempt is in progress — 「redial if waiting」 leaves it running.
+                Connecting::Ctl(Some(Ctl::ReconnectIfWaiting)) => {}
                 other => return other,
             }
         }
@@ -1201,6 +1277,7 @@ impl<W: Wire> Supervisor<W> {
             if let Some(signal) = self.drain_ctl() {
                 return match signal {
                     Ctl::ReconnectNow => Input::ReconnectNow,
+                    Ctl::ReconnectIfWaiting => Input::ReconnectIfWaiting,
                     Ctl::Close => Input::Close,
                 };
             }
@@ -1226,7 +1303,9 @@ impl<W: Wire> Supervisor<W> {
             };
             match woken {
                 Down::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {}
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) if self.flushing() => {}
                 Down::Ctl(Some(Ctl::ReconnectNow)) => return Input::ReconnectNow,
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) => return Input::ReconnectIfWaiting,
                 Down::Ctl(Some(Ctl::Close)) | Down::Ctl(None) => return Input::Close,
                 Down::Cmd(None) => return Input::Close,
                 Down::Cmd(Some(cmd)) => self.reject_command(cmd),
@@ -1244,11 +1323,11 @@ impl<W: Wire> Supervisor<W> {
             if self.receiver_gone() || self.flushing() {
                 return Input::Close;
             }
-            if let Some(signal) = self.drain_ctl() {
-                return match signal {
-                    Ctl::ReconnectNow => Input::ReconnectNow,
-                    Ctl::Close => Input::Close,
-                };
+            // Given up (or not started) is not waiting out a backoff — 「redial if waiting」 leaves it parked.
+            match self.drain_ctl() {
+                Some(Ctl::ReconnectNow) => return Input::ReconnectNow,
+                Some(Ctl::Close) => return Input::Close,
+                Some(Ctl::ReconnectIfWaiting) | None => {}
             }
             let backlog = !self.order.is_empty();
             let woken = {
@@ -1266,6 +1345,7 @@ impl<W: Wire> Supervisor<W> {
             };
             match woken {
                 Down::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => {}
+                Down::Ctl(Some(Ctl::ReconnectIfWaiting)) => {}
                 Down::Ctl(Some(Ctl::ReconnectNow)) => return Input::ReconnectNow,
                 Down::Ctl(Some(Ctl::Close)) | Down::Ctl(None) => return Input::Close,
                 Down::Cmd(None) => return Input::Close,
@@ -1332,11 +1412,11 @@ impl<W: Wire> Supervisor<W> {
             if self.frames_rx.is_none() {
                 return Input::LinkLost(DisconnectCause::ReadFailed);
             }
-            if let Some(signal) = self.drain_ctl() {
-                return match signal {
-                    Ctl::ReconnectNow => Input::ReconnectNow,
-                    Ctl::Close => Input::Close,
-                };
+            // A live link is not waiting — 「redial if waiting」 leaves it alone.
+            match self.drain_ctl() {
+                Some(Ctl::ReconnectNow) => return Input::ReconnectNow,
+                Some(Ctl::Close) => return Input::Close,
+                Some(Ctl::ReconnectIfWaiting) | None => {}
             }
 
             let wake = self.wake_at();
@@ -1353,7 +1433,7 @@ impl<W: Wire> Supervisor<W> {
                         return input;
                     }
                     // ★Check progress★ — a timer that cannot push its deadline spins without `await`; on current_thread nothing else runs (measured: a mutant hung over 10 minutes).
-                    if self.wake_at() <= now {
+                    if self.wake_at().is_some_and(|wake| wake <= now) {
                         debug_assert!(
                             false,
                             "the timer could not push its own deadline — the operating loop spins without await"
@@ -1377,7 +1457,10 @@ impl<W: Wire> Supervisor<W> {
                 Turn::Wait => {}
             }
 
-            let sleep = self.clock.sleep(wake.saturating_duration_since(now));
+            // No timer source (supervisor keepalive off, nothing pending) = no timer arm; every other arm still wakes the loop.
+            let sleep: OptionFuture<_> = wake
+                .map(|wake| self.clock.sleep(wake.saturating_duration_since(now)))
+                .into();
             let backlog = !self.order.is_empty();
             // Wakes when the read gate opens. ★If the turn start saw a hold by the read gate (`paused` · ordering area empty), the arm stands even if it has since cleared★ — it
             //   wakes at once and the next turn writes the clearing; otherwise a quiet peer's clearing waits for the ping. An extra wake-up is not a spin.
@@ -1398,12 +1481,13 @@ impl<W: Wire> Supervisor<W> {
                     open = drain_order(lane, order), if backlog => Wake::Room(open),
                     () = lane.closed() => Wake::Room(false),
                     () = ledger.holder_room(), if over => Wake::Budget,
-                    _ = sleep => Wake::Timer,
+                    Some(()) = sleep => Wake::Timer,
                 }
             };
 
             let outcome = match woken {
                 Wake::Ctl(Some(Ctl::ReconnectNow)) if self.flushing() => None,
+                Wake::Ctl(Some(Ctl::ReconnectIfWaiting)) => None,
                 Wake::Ctl(Some(Ctl::ReconnectNow)) => Some(Input::ReconnectNow),
                 Wake::Ctl(Some(Ctl::Close)) | Wake::Ctl(None) => Some(Input::Close),
                 Wake::Link(None) | Wake::Link(Some(LinkMsg::Failed)) => {
@@ -1460,25 +1544,32 @@ impl<W: Wire> Supervisor<W> {
         None
     }
 
-    /// The next time to wake. ★Every timer source gathers here★ — one missed wakes nobody. ★Deadlines that stop while held (silence · resume window) are masked by `paused`★
-    /// (`on_timer` decides by it; re-looking at backpressure here would break the progress check).
-    fn wake_at(&self) -> Instant {
-        let mut wake = self.last_ping + self.policy.ping_interval;
-        if !self.paused {
-            wake = wake.min(self.last_rx + self.policy.idle_timeout);
+    /// The next time to wake; `None` = no timer source. ★Every timer source gathers here★ — one missed wakes nobody. ★Deadlines that stop while held (silence · resume
+    /// window) are masked by `paused`★ (`on_timer` decides by it; re-looking at backpressure here would break the progress check). ★Ping and silence count only while
+    /// [`Policy::supervisor_keepalive`] is on★ — `on_timer` skips them otherwise, and a deadline here that `on_timer` cannot push would trip the progress check.
+    fn wake_at(&self) -> Option<Instant> {
+        let mut wake: Option<Instant> = None;
+        let mut take = |deadline: Instant| {
+            wake = Some(wake.map_or(deadline, |wake| wake.min(deadline)));
+        };
+        if self.policy.supervisor_keepalive {
+            take(self.last_ping + self.policy.ping_interval);
+            if !self.paused {
+                take(self.last_rx + self.policy.idle_timeout);
+            }
         }
         if let Some(deadline) = self.pending.next_deadline() {
-            wake = wake.min(deadline);
+            take(deadline);
         }
         // ★Without it nobody can close the re-request window★ — a stream that goes quiet after a hole would keep it open forever.
         if !self.paused {
             if let Some(deadline) = self.streams.next_resume_deadline() {
-                wake = wake.min(deadline);
+                take(deadline);
             }
         }
         // ★Unrelated to holding★ — the drain deadline runs even when the receiving line is backed up.
         if let Some(deadline) = self.flush_deadline {
-            wake = wake.min(deadline);
+            take(deadline);
         }
         wake
     }
@@ -1541,7 +1632,11 @@ impl<W: Wire> Supervisor<W> {
             return Some(Input::Close);
         }
         self.track_pause(now);
-        if !self.paused && now.saturating_duration_since(self.last_rx) >= self.policy.idle_timeout {
+        let keepalive = self.policy.supervisor_keepalive;
+        if keepalive
+            && !self.paused
+            && now.saturating_duration_since(self.last_rx) >= self.policy.idle_timeout
+        {
             return Some(Input::LinkLost(DisconnectCause::Idle));
         }
         for (tag, slot) in self.pending.expire(now) {
@@ -1558,7 +1653,7 @@ impl<W: Wire> Supervisor<W> {
             let expired = self.streams.expire_resumes(now);
             self.hand_over_truncations(expired);
         }
-        if now.saturating_duration_since(self.last_ping) >= self.policy.ping_interval {
+        if keepalive && now.saturating_duration_since(self.last_ping) >= self.policy.ping_interval {
             self.last_ping = now;
             if let Err(input) = self.ping().await {
                 return Some(input);
@@ -1865,6 +1960,7 @@ impl<W: Wire> Supervisor<W> {
                         // Drop it and keep waiting on the same write — we are draining, so set the deadline together (`Guarded::Flush`).
                         Some(Ctl::ReconnectNow) if goodbye.get().is_some() => Guarded::Flush,
                         Some(Ctl::ReconnectNow) => Guarded::Done(Err(Input::ReconnectNow)),
+                        Some(Ctl::ReconnectIfWaiting) => Guarded::Flush,
                         Some(Ctl::Close) | None => Guarded::Done(Err(Input::Close)),
                     },
                     () = lane.closed() => Guarded::Done(Err(Input::Close)),
@@ -1893,8 +1989,9 @@ impl<W: Wire> Supervisor<W> {
     /// ★Do not revert★ — the consumer branches on it: a sent close reads 「said goodbye and left」, otherwise 「link error」. When congested the code is still lost
     /// (`write_deadline`; `lib.rs` 「known limits」).
     ///
-    /// ★The only thing listened for is the start of the pre-close flush★ — then the wait is the shorter of `write_deadline` and the flush deadline's remainder
-    /// ([`Peer::close_after_flush`]); the close future is held, not dropped.
+    /// ★Two things are listened for★: the start of the pre-close flush — then the wait is the shorter of `write_deadline` and the flush deadline's
+    /// remainder ([`Peer::close_after_flush`]) — and a [`Peer::abort`], which drops the pending close and closes at once (`LinkTx::abort`). Otherwise the
+    /// close future is held, not dropped.
     ///
     /// ★Known limit — this wait is tied to the clock★: in a hand-advanced harness a channel dropped during a blocked write keeps the supervisor here until the clock
     /// advances by `write_deadline` or the stall is released (`testing::MemoryEndpoint::stall_writes`); the real clock always flows.
@@ -1910,28 +2007,49 @@ impl<W: Wire> Supervisor<W> {
                 Some(goodbye) if !lost => goodbye.clone(),
                 _ => Close::new(code, "closing"),
             };
-            let closing = with_deadline(&*clock, self.policy.write_deadline, tx.close(close));
-            tokio::pin!(closing);
-            loop {
+            if self.abort.raised() {
+                // [`Peer::abort`]: no flush and no wait for delivery — the adapter cuts at once (the deadline only bounds a slow adapter).
+                let _ = with_deadline(&*clock, self.policy.write_deadline, tx.abort(close)).await;
+                return self.forget_link().await;
+            }
+            let mut closing = Box::pin(with_deadline(
+                &*clock,
+                self.policy.write_deadline,
+                tx.close(close.clone()),
+            ));
+            let aborted = loop {
                 let flush_deadline = self.flush_deadline;
                 let flush_due =
                     OptionFuture::from(flush_deadline.map(|deadline| {
                         clock.sleep(deadline.saturating_duration_since(clock.now()))
                     }));
                 let flush = &self.flush_wake;
+                let abort = &self.abort.wake;
                 // ★The close arm is first and `biased`★ — even past the flush deadline the close is pushed once (0 in `with_deadline`).
-                let started = tokio::select! {
+                // ★A [`Peer::abort`] arriving during the wait for delivery preempts it★ — a graceful close must not hold a link the consumer cut.
+                let next = tokio::select! {
                     biased;
-                    _ = &mut closing => false,
-                    () = flush.notified(), if flush_deadline.is_none() => true,
-                    _ = flush_due, if flush_deadline.is_some() => false,
+                    _ = &mut closing => CloseWait::Done,
+                    () = abort.notified() => CloseWait::Abort,
+                    () = flush.notified(), if flush_deadline.is_none() => CloseWait::Flush,
+                    _ = flush_due, if flush_deadline.is_some() => CloseWait::Done,
                 };
-                if !started {
-                    break;
+                match next {
+                    CloseWait::Done => break false,
+                    CloseWait::Abort => break true,
+                    CloseWait::Flush => self.note_flush(),
                 }
-                self.note_flush();
+            };
+            if aborted {
+                drop(closing);
+                let _ = with_deadline(&*clock, self.policy.write_deadline, tx.abort(close)).await;
             }
         }
+        self.forget_link().await;
+    }
+
+    /// The rest of [`Supervisor::drop_link`] once the write side is closed: the reading side goes.
+    async fn forget_link(&mut self) {
         self.rx_raw = None;
         // A branch that left the operating phase was already folded by `salvage_read_ahead`; what is left is a gone receiver.
         self.frames_rx = None;
@@ -2557,7 +2675,11 @@ mod tests {
     }
 
     async fn live() -> (Harness, Arc<MemoryEndpoint>) {
-        let mut h = build(Policy::default(), Arc::new(ImmediateHandshake));
+        live_with(Policy::default()).await
+    }
+
+    async fn live_with(policy: Policy) -> (Harness, Arc<MemoryEndpoint>) {
+        let mut h = build(policy, Arc::new(ImmediateHandshake));
         settle_until("first connection", || {
             h.peer.peer_state() == PeerState::Live
         })
@@ -2627,14 +2749,14 @@ mod tests {
         for frames_in_row in [0usize, 1, FRAME_BURST, 10_000] {
             for outbound in [0usize, 1, CAP] {
                 assert_eq!(
-                    next_turn(t0, t0, frames_in_row, outbound, CAP),
+                    next_turn(t0, Some(t0), frames_in_row, outbound, CAP),
                     Turn::Timer,
                     "frames={frames_in_row} outbound={outbound}"
                 );
                 assert_eq!(
                     next_turn(
                         t0 + Duration::from_secs(1),
-                        t0,
+                        Some(t0),
                         frames_in_row,
                         outbound,
                         CAP
@@ -2649,7 +2771,7 @@ mod tests {
     #[test]
     fn a_frame_burst_yields_a_turn_to_the_outbound_queue() {
         let t0 = Instant::now();
-        let future = t0 + Duration::from_secs(1);
+        let future = Some(t0 + Duration::from_secs(1));
         assert_eq!(
             next_turn(t0, future, FRAME_BURST, 1, CAP),
             Turn::Outbound(1)
@@ -2663,7 +2785,7 @@ mod tests {
     #[test]
     fn below_the_burst_and_before_the_deadline_the_loop_just_waits() {
         let t0 = Instant::now();
-        let future = t0 + Duration::from_secs(1);
+        let future = Some(t0 + Duration::from_secs(1));
         assert_eq!(next_turn(t0, future, 0, 1, CAP), Turn::Wait);
         assert_eq!(next_turn(t0, future, FRAME_BURST - 1, 1, CAP), Turn::Wait);
     }
@@ -2671,21 +2793,28 @@ mod tests {
     #[test]
     fn an_empty_outbound_queue_never_takes_a_turn() {
         let t0 = Instant::now();
-        let future = t0 + Duration::from_secs(1);
+        let future = Some(t0 + Duration::from_secs(1));
         assert_eq!(next_turn(t0, future, FRAME_BURST * 10, 0, CAP), Turn::Wait);
+    }
+
+    #[test]
+    fn without_a_timer_source_the_loop_never_takes_the_timer_turn() {
+        let t0 = Instant::now();
+        assert_eq!(next_turn(t0, None, 0, 0, CAP), Turn::Wait);
+        assert_eq!(next_turn(t0, None, FRAME_BURST, 1, CAP), Turn::Outbound(1));
     }
 
     #[test]
     fn the_deadline_outranks_the_burst_when_both_are_due() {
         let t0 = Instant::now();
-        assert_eq!(next_turn(t0, t0, FRAME_BURST, 5, CAP), Turn::Timer);
+        assert_eq!(next_turn(t0, Some(t0), FRAME_BURST, 5, CAP), Turn::Timer);
     }
 
     #[test]
     fn the_burst_bound_is_finite_so_the_outbound_queue_cannot_be_starved() {
         assert!(FRAME_BURST > 0);
         let t0 = Instant::now();
-        let future = t0 + Duration::from_secs(1);
+        let future = Some(t0 + Duration::from_secs(1));
         // ★Search with a limit★ — an unbounded search hangs when the rule is broken.
         let first_yield = (0..FRAME_BURST * 4)
             .find(|n| matches!(next_turn(t0, future, *n, 1, CAP), Turn::Outbound(_)))
@@ -2697,7 +2826,7 @@ mod tests {
     #[test]
     fn a_backlog_past_half_capacity_does_not_wait_for_a_frame_burst() {
         let t0 = Instant::now();
-        let future = t0 + Duration::from_secs(1);
+        let future = Some(t0 + Duration::from_secs(1));
         let half = CAP / 2;
         for outbound in [half, half + 1, CAP] {
             assert_eq!(
@@ -2716,7 +2845,7 @@ mod tests {
     #[test]
     fn a_yield_drains_the_whole_backlog_not_one_item() {
         let t0 = Instant::now();
-        let future = t0 + Duration::from_secs(1);
+        let future = Some(t0 + Duration::from_secs(1));
         for outbound in [1usize, 7, 64, CAP] {
             assert_eq!(
                 next_turn(t0, future, FRAME_BURST, outbound, CAP),
@@ -3501,6 +3630,74 @@ mod tests {
         assert_eq!(h.peer.peer_state(), PeerState::Live);
     }
 
+    // ★Long past both default windows (ping 20 s · silence 50 s)★ — a supervisor still arming either would ping or cut here.
+    #[tokio::test]
+    async fn with_the_supervisor_keepalive_off_no_ping_goes_out_and_silence_never_cuts() {
+        let (mut h, endpoint) = live_with(Policy {
+            supervisor_keepalive: false,
+            ..Policy::default()
+        })
+        .await;
+        for _ in 0..3 {
+            h.clock.advance(Duration::from_secs(600));
+            settle().await;
+        }
+        assert!(!endpoint.drain().contains(&ClientMsg::Ping));
+        assert_eq!(h.disconnect_cause(), None);
+        assert_eq!(h.peer.peer_state(), PeerState::Live);
+        assert!(
+            !h.task.is_finished(),
+            "the supervisor ended (a panic looks the same)"
+        );
+    }
+
+    // ★The timer still wakes for a request, long after both keepalive windows★ — the shape of the peer link (request deadline 120 s, silence 50 s, ping 20 s).
+    //   Waking there must neither ping nor cut for silence: those guards sit in `on_timer`, which this wake-up runs.
+    #[tokio::test]
+    async fn with_the_supervisor_keepalive_off_a_request_deadline_wake_neither_pings_nor_cuts() {
+        let policy = Policy {
+            supervisor_keepalive: false,
+            request_timeout: Duration::from_secs(120),
+            ..Policy::default()
+        };
+        assert!(policy.request_timeout > policy.idle_timeout);
+        assert!(policy.request_timeout > policy.ping_interval);
+        let (mut h, endpoint) = live_with(policy.clone()).await;
+        let asked = spawn_request(&h.peer, 9);
+        settle().await;
+        h.clock.advance(policy.request_timeout);
+        settle().await;
+        assert!(matches!(
+            joined(asked).await,
+            Err(RequestError::TimedOut { .. })
+        ));
+        assert!(!endpoint.drain().contains(&ClientMsg::Ping));
+        assert_eq!(h.disconnect_cause(), None);
+        assert_eq!(h.peer.peer_state(), PeerState::Live);
+        assert!(
+            !h.task.is_finished(),
+            "the supervisor ended (a panic looks the same)"
+        );
+    }
+
+    // ★Its request deadline still fires★ — turning keepalive off removes only the ping and silence sources from the timer, not the pending table's.
+    #[tokio::test]
+    async fn with_the_supervisor_keepalive_off_a_request_still_times_out() {
+        let (h, _endpoint) = live_with(Policy {
+            supervisor_keepalive: false,
+            ..Policy::default()
+        })
+        .await;
+        let asked = spawn_request(&h.peer, 9);
+        settle().await;
+        h.clock.advance(Policy::default().request_timeout);
+        settle().await;
+        assert!(matches!(
+            joined(asked).await,
+            Err(RequestError::TimedOut { .. })
+        ));
+    }
+
     #[tokio::test]
     async fn an_inbound_keepalive_keeps_the_idle_timer_from_firing() {
         let (h, endpoint) = live().await;
@@ -4239,6 +4436,93 @@ mod tests {
         )
         .await;
         settle_until("reconnect", || h.peer.peer_state() == PeerState::Live).await;
+    }
+
+    // ── reconnect_if_waiting ──
+    #[tokio::test]
+    async fn reconnect_if_waiting_dials_a_backing_off_peer_before_its_backoff_ends() {
+        let mut h = build(Policy::default(), Arc::new(ImmediateHandshake));
+        h.net.fail_next(1);
+        settle_until("backoff", || h.peer.peer_state() == PeerState::Backoff).await;
+        assert_eq!(h.net.dials(), 1);
+        h.drain();
+
+        h.peer.reconnect_if_waiting();
+        settle_until("redialled without the clock moving", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
+        assert_eq!(h.net.dials(), 2);
+        assert!(h.kinds().contains(&"Connected"));
+    }
+
+    #[tokio::test]
+    async fn reconnect_if_waiting_leaves_a_live_link_and_its_pending_request_alone() {
+        let (mut h, endpoint) = live().await;
+        let pending = spawn_request(&h.peer, 21);
+        settle().await;
+
+        h.peer.reconnect_if_waiting();
+        settle().await;
+        assert_eq!(h.peer.peer_state(), PeerState::Live);
+        assert_eq!(h.net.dials(), 1, "no redial");
+        assert!(h.kinds().is_empty(), "no disconnect was raised");
+        assert!(!endpoint.client_gone(), "the link was not dropped");
+
+        endpoint.push(TestWire::reply(21));
+        assert!(
+            joined(pending).await.is_ok(),
+            "the request sent before the signal is still answered"
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_if_waiting_leaves_a_handshake_in_progress_running() {
+        let h = build(Policy::default(), Arc::new(HelloHandshake));
+        settle_until("handshaking", || {
+            h.peer.peer_state() == PeerState::Handshaking
+        })
+        .await;
+        let endpoint = h.net.accept().expect("a link was opened");
+
+        h.peer.reconnect_if_waiting();
+        settle().await;
+        assert_eq!(h.peer.peer_state(), PeerState::Handshaking);
+        assert_eq!(h.net.dials(), 1, "the attempt was not restarted");
+
+        endpoint.push(Frame::Text(HelloHandshake::WELCOME.into()));
+        settle_until("the same attempt finishes", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
+        assert_eq!(h.net.dials(), 1);
+    }
+
+    #[tokio::test]
+    async fn reconnect_if_waiting_leaves_a_given_up_peer_parked() {
+        let mut h = build(Policy::default(), Arc::new(ImmediateHandshake));
+        h.net.fail_forever();
+        settle().await;
+        for delay in [500u64, 1000, 2000] {
+            h.clock.advance(Duration::from_millis(delay));
+            settle().await;
+        }
+        assert!(h.peer.peer_state().is_terminal());
+        let dials = h.net.dials();
+        h.drain();
+
+        h.net.allow();
+        h.peer.reconnect_if_waiting();
+        settle().await;
+        assert!(h.peer.peer_state().is_terminal());
+        assert_eq!(h.net.dials(), dials);
+        assert!(h.kinds().is_empty());
+
+        h.peer.reconnect_now();
+        settle_until("still listening to control", || {
+            h.peer.peer_state() == PeerState::Live
+        })
+        .await;
     }
 
     #[tokio::test]

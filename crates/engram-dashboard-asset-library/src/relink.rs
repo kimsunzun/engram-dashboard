@@ -16,17 +16,17 @@
 //! - **A reference is re-pointed only in the list its new target goes into.** An entry of the old path in another list
 //!   of the file as read stays as it is. A touched list keeps the first place of each target (ADR-0339). Folder
 //!   entries are never touched.
-//! - **A per-file refusal skips the file; an IO failure stops.** A refusal tied to the file's content or name (a reader or
-//!   writer refusal, a link or a dot / temp name, the file gone, a rewrite that would make the preset reach itself —
-//!   `preset-cycle`) is recorded and the walk and the agent rewrite go on. A file in a mount that cannot be read (each
-//!   unreadable mount walked again first, before the change; inside it the recorded states decide) is skipped the same
-//!   way with `library-unavailable` `{mount, message}` — its disk is not touched under the write lock. A mount that
-//!   cannot be read and was never walked this run is one skipped row at its top: what in it refers to the old paths is
-//!   unknown, so references there may remain; `fixed` and `more` keep meaning the pairs fixed within the mounts read,
-//!   and the same relink run again once the mount is back finishes it (ADR-0400 decision 6). A read or write failure stops the walk, and
-//!   the agents are not rewritten. A stop before any file was written answers that failure's refusal; after one, the
-//!   answer carries it. Once the failure is cleared, running the same relink again recovers the rest — there is no
-//!   journal (ADR-0335).
+//! - **A per-file refusal skips the file; an IO failure stops.** A refusal tied to the file's content or name (a reader
+//!   or writer refusal, a link or a dot / temp name, the file gone, the file changed outside Engram since its read —
+//!   `rev-mismatch`, a rewrite that would make the preset reach itself — `preset-cycle`) is recorded and the walk and
+//!   the agent rewrite go on. A file in a mount that cannot be read (each unreadable mount walked again first, before
+//!   the change; inside it the recorded states decide) is skipped the same way with `library-unavailable`
+//!   `{mount, message}` — its disk is not touched under the write lock. A mount that cannot be read and was never walked this
+//!   run is one skipped row at its top: what in it refers to the old paths is unknown, so references there may remain;
+//!   `fixed` and `more` keep meaning the pairs fixed within the mounts read, and the same relink run again once the
+//!   mount is back finishes it (ADR-0400 decision 6). A read or write failure stops the walk, and the agents are not
+//!   rewritten. A stop before any file was written answers that failure's refusal; after one, the answer carries it.
+//!   Once the failure is cleared, running the same relink again recovers the rest — there is no journal (ADR-0335).
 // ADR-0330
 // ADR-0335
 // ADR-0339
@@ -37,6 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use engram_dashboard_agent::launch::Reason;
+use engram_dashboard_agent::profile::NewAgentPreset;
 use engram_dashboard_agent::profile_edit::{Attachments, PresetPathRename};
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_platform::fs::{same_path, PathKey};
@@ -50,6 +51,7 @@ use crate::edit::{
 use crate::format::{ListName, PresetDoc, PresetLists};
 use crate::mounts::MountName;
 use crate::path::{AssetRef, LibPath};
+use crate::refs::rewrite_sources;
 use crate::resolve::{ref_key, PRESET_CYCLE};
 use crate::{
     is_known, mount_unavailable, refuse_unusable_now, virtual_root_read_only, LibraryRefusal,
@@ -79,6 +81,9 @@ pub struct RelinkAnswer {
     pub skipped: Vec<RelinkSkip>,
     /// Why the walk stopped part-way; `None` = it ran to the end.
     pub stopped: Option<RelinkStop>,
+    /// "Preset attached to new agents" as the relink left it, when it re-pointed it; `None` = unchanged.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<NewAgentPreset>,
 }
 
 /// A preset file the relink skipped and why (the refusal's reason; its class is not kept — a skip applies nothing to
@@ -130,8 +135,7 @@ impl LibraryService {
     ///
     /// `from` and `to` may lie in different mounts (ADR-0396 decision 3).
     ///
-    /// Refusals, nothing applied: a spelling that is not a library path `InvalidArgument` · `item-path-invalid`; `from`
-    /// or `to` in the built-in mount `Conflict` · `mount-read-only` (ADR-0400 decision 20); a `to`
+    /// Refusals, nothing applied: a spelling that is not a library path `InvalidArgument` · `item-path-invalid`; a `to`
     /// of one name (a mount's top, or a name at the virtual root) `InvalidArgument` · `virtual-root-read-only`, before
     /// any lookup — `from` may have one name, a reference written before mounts (ADR-0398); no first scan applied
     /// `Unavailable` · `library-unavailable`; `to`'s mount cannot be read `Unavailable` · `library-unavailable` `{mount,
@@ -202,7 +206,7 @@ impl LibraryService {
             None => return Err(not_found(to.as_str())),
         };
         self.admit(mounts, to)?;
-        let attachments = self.values.registry.attachments();
+        let attachments = rewrite_sources(&self.values.registry);
         let uses = uses_of(catalog, &attachments, from);
         if let Some(expected) = uses.needs.iter().find(|need| Some(**need) != found) {
             return Err(LibraryRefusal::new(
@@ -341,6 +345,7 @@ impl LibraryService {
             }
         }
         let mut agents_rewritten = false;
+        let mut new_agent_preset = None;
         if let (None, Some(port)) = (&stopped, &port) {
             let renames: Vec<PresetPathRename> = pairs
                 .iter()
@@ -353,7 +358,11 @@ impl LibraryService {
             match port.rewrite_preset_paths(&renames) {
                 Ok(changed) => {
                     agents_rewritten = true;
-                    tracing::info!(agents = changed.len(), "agent presets re-pointed by relink");
+                    tracing::info!(
+                        agents = changed.agents.len(),
+                        "agent presets re-pointed by relink"
+                    );
+                    new_agent_preset = changed.new_agent_preset;
                 }
                 Err(e) => {
                     stopped = Some(RelinkStop {
@@ -399,6 +408,7 @@ impl LibraryService {
             written,
             skipped,
             stopped,
+            new_agent_preset,
         })
     }
 }
@@ -507,9 +517,7 @@ fn renamed(
         let entries = list_mut(&mut lists, list);
         let mut changed = false;
         for entry in entries.iter_mut() {
-            let AssetRef::Library(path) = &entry.target else {
-                continue;
-            };
+            let AssetRef::Library(path) = &entry.target;
             let Some((to, _)) = renames
                 .get(&key(path))
                 .filter(|(to, goes)| *goes == list && to.as_str() != path.as_str())
@@ -546,8 +554,11 @@ mod tests {
 
     use engram_dashboard_agent::profile::{
         AgentLaunch, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, StoreError,
+        StoredProfiles,
     };
-    use engram_dashboard_agent::profile_edit::{ProfileEditError, ProfileEditPort, WorkspaceLock};
+    use engram_dashboard_agent::profile_edit::{
+        ProfileEditError, ProfileEditPort, Rewritten, WorkspaceLock,
+    };
     use engram_dashboard_base::sync::lock;
     use engram_dashboard_platform::fs::{link_dir, normalize_folder, unlink_dir};
     use tempfile::TempDir;
@@ -664,11 +675,14 @@ mod tests {
         }
     }
 
-    /// A profile-edit port that logs each agent rewrite (and its renames) and fails the next one when a test sets it.
+    /// A profile-edit port that logs each agent rewrite (and its renames) and fails the next one when a test sets it. A
+    /// rewrite applies its renames, in order, to "Preset attached to new agents" in `registry` as the real port does
+    /// (agents' attachments are left alone).
     struct Port {
         probe: Arc<Probe>,
         renames: Mutex<Vec<Vec<PresetPathRename>>>,
         fail: Mutex<Option<ProfileEditError>>,
+        registry: Arc<ProfileRegistry>,
     }
 
     impl ProfileEditPort for Port {
@@ -679,16 +693,38 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             renames: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<Rewritten, ProfileEditError> {
             self.probe.note("agents".to_owned());
             lock(&self.renames).push(renames.to_vec());
-            match lock(&self.fail).take() {
-                Some(failure) => Err(failure),
-                None => Ok(Vec::new()),
+            if let Some(failure) = lock(&self.fail).take() {
+                return Err(failure);
             }
+            let before = self.registry.new_agent_preset();
+            let after = renames
+                .iter()
+                .fold(before.clone(), |setting, rename| match setting {
+                    NewAgentPreset::Path(path) if path == rename.from => {
+                        NewAgentPreset::Path(rename.to.clone())
+                    }
+                    other => other,
+                });
+            if after == before {
+                return Ok(Rewritten::default());
+            }
+            self.registry
+                .try_set_new_agent_preset(after.clone())
+                .expect("the setting saves");
+            Ok(Rewritten {
+                agents: Vec::new(),
+                new_agent_preset: Some(after),
+            })
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+            unreachable!("not a relink call")
+        }
+
+        fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
             unreachable!("not a relink call")
         }
 
@@ -700,11 +736,11 @@ mod tests {
     struct Fixed(Vec<AgentProfile>);
 
     impl ProfileStore for Fixed {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -761,14 +797,17 @@ mod tests {
                 true => LibraryConfig::usable(&state, MountPlace::Explicit(base.join("lib"))),
                 false => LibraryConfig::missing(&state),
             };
+            let registry = Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles))));
             let values = LibraryValues {
-                registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles)))),
+                registry: Arc::clone(&registry),
                 backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
                 builtin_dir: None,
+                shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -797,6 +836,7 @@ mod tests {
                 probe: Arc::clone(&probe),
                 renames: Mutex::new(Vec::new()),
                 fail: Mutex::new(None),
+                registry,
             });
             if plugged {
                 let weak: Weak<Port> = Arc::downgrade(&port);
@@ -1001,6 +1041,42 @@ mod tests {
         }
     }
 
+    // ADR-0490 decision 6: with no agent and no preset file naming `from`, "Preset attached to new agents" naming it is
+    //   still a reference — the relink re-points it through the port.
+    #[test]
+    fn a_relink_re_points_the_new_agent_preset_when_only_it_names_from() {
+        let w = World::new();
+        w.put("new/X.yaml", &preset(""));
+        w.scan();
+        w.svc
+            .values
+            .registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/old/X.yaml".into()))
+            .unwrap();
+
+        let answer = w
+            .relink("library/old/X.yaml", "library/new/X.yaml")
+            .unwrap();
+
+        assert_eq!(
+            w.renames(),
+            [vec![rename("library/old/X.yaml", "library/new/X.yaml")]]
+        );
+        assert_eq!(
+            fixed(&answer),
+            [("library/old/X.yaml", "library/new/X.yaml")]
+        );
+        assert_eq!(
+            answer.new_agent_preset,
+            Some(NewAgentPreset::Path("library/new/X.yaml".into())),
+            "the answer carries the setting the rewrite left"
+        );
+        assert_eq!(
+            w.svc.values.registry.new_agent_preset(),
+            NewAgentPreset::Path("library/new/X.yaml".into())
+        );
+    }
+
     // ADR-0426: one relink — preset files and agents re-pointed in one change — signals once; a refused one not at all.
     #[test]
     fn a_relink_signals_once_and_a_refused_one_not_at_all() {
@@ -1177,8 +1253,6 @@ mod tests {
         assert!(w.text("P.yaml").contains("old/a.md"));
     }
 
-    // ADR-0400 decision 20: a path in the built-in mount is a library path, but it is read-only — `from` or `to` there
-    //   refuses `mount-read-only`.
     #[test]
     fn from_and_to_must_be_library_paths() {
         let w = World::new();
@@ -1192,17 +1266,6 @@ mod tests {
             assert_eq!(
                 code(w.relink(from, to)),
                 (RefusalClass::InvalidArgument, ITEM_PATH_INVALID.to_owned()),
-                "{from} -> {to}"
-            );
-        }
-        for (from, to) in [
-            ("engram/default", "library/new/a.md"),
-            ("library/old/a.md", "engram/priming"),
-            ("library/old/a.md", "engram/settings/x.md"),
-        ] {
-            assert_eq!(
-                code(w.relink(from, to)),
-                (RefusalClass::Conflict, crate::MOUNT_READ_ONLY.to_owned()),
                 "{from} -> {to}"
             );
         }
@@ -1652,6 +1715,65 @@ mod tests {
         assert_eq!(
             w.renames(),
             [vec![rename("library/old/Y.yaml", "library/new/Y.yaml")]]
+        );
+    }
+
+    // T-117: part (b) re-points another missing target that is a folder — a skill — as it does a file.
+    #[test]
+    fn part_b_also_links_a_missing_skill_folder_of_the_old_folder() {
+        let skill = "---\nname: s\ndescription: d\n---\n";
+        let w = World::new();
+        w.put("new/a.md", "a");
+        w.put("new/s/SKILL.md", skill);
+        w.put(
+            "P.yaml",
+            &preset("instructions:\n- library/old/a.md\nskills:\n- library/old/s\n"),
+        );
+
+        let answer = w.relink("library/old/a.md", "library/new/a.md").unwrap();
+
+        assert_eq!(
+            (fixed(&answer), answer.more),
+            (
+                vec![
+                    ("library/old/a.md", "library/new/a.md"),
+                    ("library/old/s", "library/new/s")
+                ],
+                1
+            )
+        );
+        assert_eq!(
+            w.listed("P.yaml", ListName::Skills),
+            [entry("library/new/s")]
+        );
+    }
+
+    // T-117: the profile-edit port is plugged once — a second plug is ignored, and the agent rewrite still goes through
+    //   the first port.
+    #[test]
+    fn a_second_profile_edit_plug_is_ignored_and_the_first_port_stays() {
+        let w = World::with(vec![agent(&["library/old/X.yaml"])]);
+        w.put("new/X.yaml", &preset(""));
+        let second = Arc::new(Port {
+            registry: Arc::clone(&w.svc.values.registry),
+            probe: Arc::new(Probe::default()),
+            renames: Mutex::new(Vec::new()),
+            fail: Mutex::new(None),
+        });
+        let weak: Weak<Port> = Arc::downgrade(&second);
+        w.svc.plug_profile_edit(weak);
+
+        w.relink("library/old/X.yaml", "library/new/X.yaml")
+            .unwrap();
+
+        assert_eq!(
+            w.renames(),
+            [vec![rename("library/old/X.yaml", "library/new/X.yaml")]],
+            "the first port rewrote the agents"
+        );
+        assert!(
+            lock(&second.renames).is_empty(),
+            "the second port was never called"
         );
     }
 

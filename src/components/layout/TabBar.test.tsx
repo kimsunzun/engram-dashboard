@@ -30,6 +30,8 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'ma
 vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.Engram.Test' }))
 
 import TabBar from './TabBar'
+// ADR-0462: registers `settings.open`, which the ⚙ button runs.
+import '../../commands/settingsCommands'
 import type { ViewMeta } from '../../api/layoutTypes'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { localDrag } from './dock/localDrag'
@@ -75,6 +77,14 @@ function openEdit(id: string) {
 const openEditForV1 = () => openEdit('v1')
 
 describe('TabBar', () => {
+  it('draws a small dot after the name of a tab showing an unsaved preset draft (SD9)', () => {
+    const bar = renderBar()
+    expect(screen.queryByTestId('tab-unsaved')).toBeNull()
+    bar.rerender({ unsaved: new Set(['v2']) })
+    expect(head('v2').querySelector('[data-testid="tab-unsaved"]')!.getAttribute('aria-label')).toBe('Unsaved changes')
+    expect(head('v1').querySelector('[data-testid="tab-unsaved"]')).toBeNull()
+  })
+
   it('renders tabs and highlights the active tab with data-active=true', () => {
     renderBar('v2')
     const tabs = screen.getAllByTestId('tab')
@@ -121,6 +131,24 @@ describe('TabBar', () => {
     const { onCreate } = renderBar()
     fireEvent.click(screen.getByTestId('tab-add'))
     expect(onCreate).toHaveBeenCalledTimes(1)
+  })
+
+  // ADR-0462
+  it('⚙ click → settings.open → invoke open_settings with no tab (a reused settings slot keeps its tab)', () => {
+    renderBar('v1')
+    invokeMock.mockClear()
+    fireEvent.click(screen.getByTestId('tab-settings'))
+    expect(invokeMock).toHaveBeenCalledWith('open_settings', { tab: null })
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('⚙ sits after the tab row — outside the strip measure and the tab drag zone — and is not a window drag spot', () => {
+    renderBar('v1')
+    const gear = screen.getByTestId('tab-settings')
+    expect(screen.getByTestId('tab-strip-row').contains(gear)).toBe(false)
+    expect(screen.getByTestId('tab-bar').lastElementChild).toBe(gear)
+    expect(gear.hasAttribute('data-tauri-drag-region')).toBe(false)
+    expect(gear.getAttribute('aria-label')).toBe('Open settings')
   })
 
   it('tab × click → onClose(that view id) · pressing × is not a head press (no switch)', () => {

@@ -27,6 +27,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         split_rects: [],
         ratio_min: 0.1,
         ratio_max: 0.9,
+        slot_generations: [],
         version: 1,
       }
     }
@@ -45,7 +46,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
 vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.engram.test' }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => undefined) }))
 
 // One agentClient for every surface — the connection band reads `connection*` and is driven by `emitBand`.
@@ -73,6 +73,9 @@ const { client, listeners } = vi.hoisted(() => {
     onLibraryChanged: () => () => {},
     onAgentListUpdated: () => () => {},
     onProfileListUpdated: () => () => {},
+    // The PC connection tab reads `peer.list` on mount — it answers the state a test puts in `peerState`.
+    peerState: null as unknown,
+    peerCommand: vi.fn(async (name: string): Promise<unknown> => (name === 'peer.list' ? client.peerState : {})),
   }
   return { client, listeners }
 })
@@ -80,7 +83,7 @@ vi.mock('../api/clientFactory', () => ({
   agentClient: client,
   getAgentClient: vi.fn(),
   getDaemonControl: () => ({ start: vi.fn(async () => undefined) }),
-  bootstrapDaemonIfNeeded: vi.fn(async () => {}),
+  attachDaemonAtBoot: vi.fn(async () => {}),
 }))
 
 // App's global wiring is out of scope (`App.test.tsx`).
@@ -108,12 +111,20 @@ import ViewLayoutRenderer from '../components/layout/ViewLayoutRenderer'
 import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
+import PcConnectionTab from '../slots/settings/pcLink/PcConnectionTab'
+import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
+import { CONNECT_WAIT_MS } from '../slots/settings/pcLink/AddPcDialog'
+import { PcDialogHost } from '../slots/settings/pcLink/PcDialogs'
+import { HOLD_MS } from '../slots/settings/pcLink/peerUi'
+import SettingsSlot from '../slots/settings/SettingsSlot'
 import { node, sampleReply } from '../slots/reference-graph/testing/graphFixtures'
 import { view } from '../api/testing/fakeRestoreIpc'
 import type { StateFileStatus } from '../api/restoreClient'
 import type { AgentInfo, AgentProfile, Capabilities } from '../api/types'
 import type { WindowFrameSource } from '../components/layout/dock/windowFrame'
+import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { useAgentStore } from '../store/agentStore'
+import { usePeerStore } from '../store/peerStore'
 import { useUsageStore } from '../store/usageStore'
 import { en } from './en'
 import { __test__, setLanguage, t } from './index'
@@ -202,6 +213,62 @@ function profile(id: string, displayName: string | null): AgentProfile {
     cwd: 'C:/work/beta', env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
     restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null, last_failure_reason: null,
     created_at: 0, last_active: 0, last_start_at: null,
+  }
+}
+
+/** A peer state for the PC connection tab; daemon-written text is Korean, as the daemon writes it in the Korean UI. */
+function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; filled?: boolean }): PeerState {
+  const id = (c: string) => c.repeat(64)
+  const now = Date.now()
+  const filled = o.filled === true
+  return {
+    state: filled ? 'list_changed_outside' : 'ready',
+    reason: null,
+    id: id('a'),
+    addresses: [],
+    network: {
+      enabled: o.enabled ?? true,
+      lan: o.lan ?? true,
+      relay_on: false,
+      relay: 'default',
+      direct: false,
+      port: null,
+      listen_port: 47120,
+      lookup_on: false,
+      address_lookup: 'default',
+      lan_name: null,
+    },
+    name: 'desk-home',
+    endpoint: filled ? 'error' : (o.endpoint ?? 'up'),
+    endpoint_error: filled ? 'bind: 47120' : null,
+    pcs: filled
+      ? ['online', 'refused', 'offline', 'version_mismatch'].map((online, i) => ({
+          id: id(String(i)),
+          name: `pc-${i}`,
+          address: null,
+          online,
+          warning: null,
+          directory: 'unknown',
+          agents: [],
+          last_connected_ms: online === 'offline' ? now - 2 * 3600_000 : null,
+        }))
+      : [],
+    knocks: filled ? [{ id: id('k'), name: null, count: 2, last_at_ms: now - 60_000 }] : [],
+    nearby: filled ? [{ id: id('n'), name: 'study-pc', addresses: ['192.168.0.31:47120'], last_seen_ms: now }] : [],
+    requests: filled
+      ? [
+          {
+            request: 'r1', kind: 'add', summary: '', agent_id: '6f1c2a90-0000-4000-8000-000000000001', agent_name: '"builder"', origin: null,
+            asked_at_ms: 0, expires_in_s: 100, title: 'Engram — 승인 필요', // hangul-ok
+            heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, // hangul-ok
+          },
+          {
+            request: 's1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
+            title: 'Engram — 승인 필요', heading: '신뢰 PC 목록을 받아들이시겠습니까?', lines: [], popup: false, // hangul-ok
+          },
+        ]
+      : [],
+    actions: [],
   }
 }
 
@@ -355,6 +422,12 @@ describe('Korean render shows no English table text', () => {
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
     expect(nodeEl('down/x.md')!.textContent).toContain(t('referenceGraph.mountMissing'))
+    // React Flow's screen-reader descriptions come from the table too (ariaLabelConfig).
+    for (const [prefix, key] of [['node', 'referenceGraph.nodeDescription'], ['edge', 'referenceGraph.edgeDescription']] as const) {
+      const desc = document.querySelector(`[id^="react-flow__${prefix}-desc-"]`)?.textContent ?? ''
+      expect(desc).toBe(t(key))
+      expect(HANGUL.test(desc)).toBe(true)
+    }
     expectNoEnglish()
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())
@@ -362,6 +435,101 @@ describe('Korean render shows no English table text', () => {
     expect(tip.querySelectorAll('.rg-popup-problem')).toHaveLength(8)
     expect(tip.textContent).toContain(t('referenceGraph.tipMore', { count: '2' }))
     expectNoEnglish()
+  })
+
+  // ADR-0462: the tab list with the coming-soon entries and the PC connection tab.
+  it('SettingsSlot — the tab list and the PC connection tab', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(4)
+    expectNoEnglish()
+  })
+
+  // ADR-0493: the Agents tab — the placeholder line and the confirmation reset (its value not received yet, so no "None hidden").
+  it('SettingsSlot — the Agents tab', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="agents" />)
+    expect(document.querySelector('[data-testid="settings-agents"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
+  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
+  //   an agent request in ①, a system question in ②, each row state in ③, ④ with a
+  //   nearby PC and a PC that tried to connect, a link error, and the new-ID-key confirm open.
+  it.each<[string, () => PeerState]>([
+    ['a fresh install', () => peerFixture({ endpoint: 'off', enabled: false, lan: false })],
+    ['every section filled', () => peerFixture({ filled: true })],
+  ])('PcConnectionTab — %s', async (_name, make) => {
+    client.peerState = make()
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
+    expectNoEnglish()
+    fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
+  // ADR-0463: the add dialog — the ID checks and the turn-on line, then waiting and no response (fake timers for the hold and the
+  //   wait) — and the edit dialog.
+  it('PcDialogs — the add dialog (an ID error, the turn-on line, connecting, no response)', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = peerFixture({ endpoint: 'off' })
+      usePeerStore.setState({ state: s, broadcasts: 1, readFailed: false })
+      const { rerender } = render(<PcDialogHost request={{ kind: 'add' }} state={s} onClose={() => {}} />)
+      fireEvent.change(document.querySelector('[data-testid="pc-add-id"]') as HTMLElement, { target: { value: 'zz' } })
+      expect(document.querySelector('[data-testid="pc-add-id-error"]')).not.toBeNull()
+      expect(document.querySelector('[data-testid="pc-add-turn-on"]')).not.toBeNull()
+      expectNoEnglish()
+      const up = peerFixture({})
+      client.peerCommand.mockImplementation(async (name: string) =>
+        name === 'peer.add' ? { outcome: 'applied', request: null, message: '', entry: 'e1' } : name === 'peer.list' ? up : {},
+      )
+      rerender(<PcDialogHost request={{ kind: 'add', prefill: { id: 'b'.repeat(64), name: 'study-pc' } }} state={up} onClose={() => {}} />)
+      await act(async () => {
+        vi.advanceTimersByTime(HOLD_MS)
+      })
+      fireEvent.click(document.querySelector('[data-testid="pc-add-submit"]') as HTMLElement)
+      await act(async () => {})
+      expect(document.querySelector('[data-testid="pc-add-connecting"]')).not.toBeNull()
+      expectNoEnglish()
+      await act(async () => {
+        vi.advanceTimersByTime(CONNECT_WAIT_MS)
+      })
+      expect(document.querySelector('[data-testid="pc-add-no-response"]')).not.toBeNull()
+      expectNoEnglish()
+    } finally {
+      client.peerCommand.mockImplementation(async (name: string): Promise<unknown> => (name === 'peer.list' ? client.peerState : {}))
+      usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+      vi.useRealTimers()
+    }
+  })
+
+  it('PcDialogs — the edit dialog', () => {
+    const s = peerFixture({ filled: true })
+    render(<PcDialogHost request={{ kind: 'edit', id: s.pcs[0].id }} state={s} onClose={() => {}} />)
+    expectNoEnglish()
+  })
+
+  // ADR-0518: a row's [Remove] opens its confirm from the page.
+  it('PcConnectionTab — a PC row with its remove confirm open', async () => {
+    const s = peerFixture({ filled: true })
+    client.peerState = s
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    await waitFor(() => expect(document.querySelector('[data-testid="pc-remove"]')).not.toBeNull())
+    fireEvent.click(document.querySelector('[data-testid="pc-remove"]') as HTMLElement)
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expectNoEnglish()
+  })
+
+  // ADR-0468: main's approval popup — an agent request shown, with two more waiting.
+  it('ApprovalPopup — an agent request with more waiting', () => {
+    const s = peerFixture({ filled: true })
+    usePeerStore.setState({ state: { ...s, requests: s.requests.map((r, i) => ({ ...r, popup: i === 0 })) }, broadcasts: 1, readFailed: false })
+    render(<ApprovalPopup />)
+    expect(document.querySelector('[data-testid="approval-popup-more"]')).not.toBeNull()
+    expectNoEnglish()
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
   })
 
   it.each<[string, Band]>([
@@ -406,3 +574,38 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 })
+// hangul-ok-begin — the Korean particle after a PC name (ADR-0509)
+// ADR-0509: the two dialog strings with a particle after a PC name — `Sentence` fills the name as an isolated node and the particle
+//   beside it follows that name.
+describe('Korean particle after a PC name', () => {
+  it.each([
+    ['본점', '으로'],
+    ['회사', '로'],
+    ['desk-home', '(으)로'],
+  ])('PcConnectionTab — the name hint for %s', async (name, direction) => {
+    client.peerState = { ...peerFixture({}), name }
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    await waitFor(() => expect(document.body.textContent).toContain(`다른 PC에 「${name}」${direction} 표시됩니다`))
+    expect([...document.querySelectorAll('bdi[data-outside]')].some(el => el.textContent === name)).toBe(true)
+  })
+
+  it.each([
+    ['본점', '을'],
+    ['회사', '를'],
+    ['pc-1', '을'],
+    ['office', '을(를)'],
+  ])('PcConnectionTab — the remove confirm for %s', async (name, object) => {
+    const s = peerFixture({ filled: true })
+    s.pcs[0] = { ...s.pcs[0], name }
+    client.peerState = s
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
+    render(<PcConnectionTab viewId={null} slotId="s1" />)
+    const remove = `[data-pc="${s.pcs[0].id}"] [data-testid="pc-remove"]`
+    await waitFor(() => expect(document.querySelector(remove)).not.toBeNull())
+    fireEvent.click(document.querySelector(remove) as HTMLElement)
+    const confirm = document.querySelector('[role="alertdialog"]') as HTMLElement
+    expect(confirm.textContent).toContain(`「${name}」${object} 제거하시겠습니까?`)
+  })
+})
+// hangul-ok-end

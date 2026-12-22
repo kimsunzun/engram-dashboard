@@ -3,7 +3,8 @@
 // Run the whole wiring (AppLayout + restoreClient + the shortcut dispatcher) over a fake IPC — the modal alone cannot measure 「blocks main」
 // (the lock is one set: AppLayout's `inert` plus the modal's focus · stop).
 
-import { StrictMode, type ReactNode } from 'react'
+import { StrictMode, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -25,6 +26,8 @@ import { deferred, fakeRestoreIpc, flush, view } from '../../api/testing/fakeRes
 import { installKeybindings } from '../../commands/keybindings'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { setLanguage, t } from '../../i18n'
+import { MODAL_GUARD_MS } from '../ui/Modal'
+import { useModalLayer } from '../ui/modalStack'
 import type { AnswerReply } from '../../../src-tauri/bindings/AnswerReply'
 
 async function settle(): Promise<void> {
@@ -44,6 +47,9 @@ function mount(initial: RestoreStatusView, opts: { strict?: boolean } = {}) {
 }
 
 const dialog = () => screen.queryByRole('alertdialog')
+const overlay = () => screen.queryByTestId('restore-overlay')
+/** Past the modal's input guard (ADR-0484) — only `performance` is faked, so the IPC fakes' promises run as before. */
+const pastGuard = () => vi.advanceTimersByTime(MODAL_GUARD_MS)
 const acceptBtn = () => screen.getByRole('button', { name: t('restore.accept') }) as HTMLButtonElement
 const rejectBtn = () => screen.getByRole('button', { name: t('restore.reject') }) as HTMLButtonElement
 
@@ -57,6 +63,7 @@ let disposeKeys: (() => void) | null = null
 let shortcut: Mock<() => void>
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['performance'] })
   __resetRegistryForTest()
   shortcut = vi.fn<() => void>()
   register({ id: 'tab.next', title: () => 'next', run: shortcut })
@@ -69,6 +76,7 @@ afterEach(() => {
   disposeKeys?.()
   disposeKeys = null
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('RestoreModal — covers and blocks', () => {
@@ -83,22 +91,67 @@ describe('RestoreModal — covers and blocks', () => {
   })
 
   it('the notice layer is also inside the locked layer, and the modal is outside it · above it (z-50 > 40)', async () => {
-    const { layer, container } = mount(view('awaiting', { saves: false }))
+    const { layer } = mount(view('awaiting', { saves: false }))
     await settle()
     const notices = screen.getByTestId('notice-overlay')
     expect(layer().hasAttribute('inert')).toBe(true)
     expect(layer().contains(notices)).toBe(true)
     expect(notices.contains(screen.getByRole('status'))).toBe(true)
     expect(getComputedStyle(notices).zIndex).toBe('40')
-    const overlay = container.querySelector('[data-restore-overlay]') as HTMLElement
-    expect(layer().contains(overlay)).toBe(false)
-    expect(overlay.className).toMatch(/\bz-50\b/)
+    expect(layer().contains(overlay())).toBe(false)
+    expect(overlay()?.style.zIndex).toBe('50')
+  })
+
+  // ADR-0468: the approval popup and this modal share main's modal stack — one already open (a stand-in here) goes inert beneath the
+  //   restore question when it appears, and the restore question stays usable.
+  it('is on the window\'s modal stack — a modal open before it goes beneath it, and gets its turn back after the answer', async () => {
+    function Earlier() {
+      const ref = useRef<HTMLDivElement>(null)
+      useModalLayer(ref)
+      return createPortal(<div ref={ref} data-earlier-modal="" />, document.body)
+    }
+    render(<Earlier />)
+    const earlier = document.querySelector('[data-earlier-modal]') as HTMLElement
+    mount(view('awaiting'))
+    await settle()
+    pastGuard()
+    expect(overlay()?.parentElement).toBe(document.body)
+    expect(overlay()?.hasAttribute('inert')).toBe(false)
+    expect(earlier.hasAttribute('inert')).toBe(true)
+
+    fireEvent.click(acceptBtn())
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(earlier.hasAttribute('inert')).toBe(false)
+  })
+
+  it('when a modal above it closes, the focus that fell outside comes back to 「restore previous screen」', async () => {
+    mount(view('awaiting'))
+    await settle()
+    expect(document.activeElement).toBe(acceptBtn())
+    function Above() {
+      const ref = useRef<HTMLDivElement>(null)
+      useModalLayer(ref)
+      return createPortal(
+        <div ref={ref}>
+          <button type="button" data-above-button="">
+            above
+          </button>
+        </div>,
+        document.body,
+      )
+    }
+    const above = render(<Above />)
+    ;(document.querySelector('[data-above-button]') as HTMLElement).focus()
+    above.unmount()
+    expect(document.activeElement).toBe(acceptBtn())
   })
 
   it('even with a load without a saves field (version mismatch with the shell) the modal shows — there is no guard ⅱ notice', async () => {
     const { saves: _omit, ...withoutSaves } = view('awaiting')
     mount(withoutSaves as RestoreStatusView)
     await settle()
+    pastGuard()
     expect(dialog()).not.toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
 
@@ -111,6 +164,7 @@ describe('RestoreModal — covers and blocks', () => {
   it('even with a load where state_file is an unknown value (version mismatch with the shell) the modal shows — there is no notice', async () => {
     mount({ ...view('awaiting', { saves: false }), state_file: 'from_a_newer_shell' as never })
     await settle()
+    pastGuard()
     expect(dialog()).not.toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
 
@@ -121,10 +175,10 @@ describe('RestoreModal — covers and blocks', () => {
   })
 
   it('if not awaiting there is neither a covering layer nor inert', async () => {
-    const { layer, container } = mount(view('none'))
+    const { layer } = mount(view('none'))
     await settle()
     expect(dialog()).toBeNull()
-    expect(container.querySelector('[data-restore-overlay]')).toBeNull()
+    expect(overlay()).toBeNull()
     expect(layer().hasAttribute('inert')).toBe(false)
   })
 
@@ -142,6 +196,7 @@ describe('RestoreModal — covers and blocks', () => {
   it('while up the shortcut dispatcher stops, and runs again after the answer (N4)', async () => {
     mount(view('awaiting'))
     await settle()
+    pastGuard()
     const blocked = fireCtrlTab(document.body)
     expect(shortcut).not.toHaveBeenCalled()
     expect(blocked.defaultPrevented).toBe(false)
@@ -167,10 +222,9 @@ describe('RestoreModal — covers and blocks', () => {
   })
 
   it('even pressing outside the buttons does not drop focus (mousedown default is prevented) — the button is still pressed as is', async () => {
-    const { container } = mount(view('awaiting'))
+    mount(view('awaiting'))
     await settle()
-    const overlay = container.querySelector('[data-restore-overlay]') as HTMLElement
-    expect(fireEvent.mouseDown(overlay)).toBe(false)
+    expect(fireEvent.mouseDown(overlay() as HTMLElement)).toBe(false)
     expect(fireEvent.mouseDown(screen.getByRole('heading'))).toBe(false)
     expect(fireEvent.mouseDown(acceptBtn())).toBe(true)
   })
@@ -201,6 +255,7 @@ describe('RestoreModal — covers and blocks', () => {
   it('if the saved time is a value Date cannot represent (near the u64 limit) only that line is dropped and the modal is still usable', async () => {
     const { f } = mount(view('awaiting', { saved_at_ms: 1.8e19 }))
     await settle()
+    pastGuard()
     expect(dialog()).not.toBeNull()
     expect(dialog()?.querySelector('[data-restore-saved-at]')).toBeNull()
     expect(dialog()?.querySelector('[data-restore-tabs]')?.textContent).toBe('5')
@@ -209,6 +264,29 @@ describe('RestoreModal — covers and blocks', () => {
     await settle()
     expect(f.answerArgs).toEqual([true])
     expect(dialog()).toBeNull()
+  })
+
+  // ADR-0484: a guarded modal — it appears at startup, under a click aimed at something else.
+  it('a click on its buttons within 1 s of appearing answers nothing; Esc and a backdrop press never close it, before or after', async () => {
+    const { f } = mount(view('awaiting'))
+    await settle()
+    vi.advanceTimersByTime(MODAL_GUARD_MS - 1)
+    fireEvent.click(acceptBtn())
+    fireEvent.click(rejectBtn())
+    fireEvent.keyDown(acceptBtn(), { key: 'Escape' })
+    fireEvent.mouseDown(overlay() as HTMLElement, { button: 0 })
+    await settle()
+    expect(f.answerArgs).toEqual([])
+    expect(dialog()).not.toBeNull()
+    vi.advanceTimersByTime(1)
+    fireEvent.keyDown(acceptBtn(), { key: 'Escape' })
+    fireEvent.mouseDown(overlay() as HTMLElement, { button: 0 })
+    await settle()
+    expect(f.answerArgs).toEqual([])
+    expect(dialog()).not.toBeNull()
+    fireEvent.click(rejectBtn())
+    await settle()
+    expect(f.answerArgs).toEqual([false])
   })
 
   it('Tab cycles inside the modal', async () => {
@@ -244,6 +322,7 @@ describe('RestoreModal — answer and closing', () => {
   it('accept answers with accept:true, and closes only in the state pulled again after the answer ends (it does not close at the moment of pressing)', async () => {
     const { f, layer } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     const gate = deferred<AnswerReply>()
     f.setOnAnswer(async () => {
       const reply = await gate.promise
@@ -266,6 +345,7 @@ describe('RestoreModal — answer and closing', () => {
   it('reject answers with accept:false', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     fireEvent.click(rejectBtn())
     await settle()
     expect(f.answerArgs).toEqual([false])
@@ -275,6 +355,7 @@ describe('RestoreModal — answer and closing', () => {
   it('while an answer is processing both buttons are disabled and a second answer is not made', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     const gate = deferred<AnswerReply>()
     f.setOnAnswer(() => gate.promise)
 
@@ -293,6 +374,7 @@ describe('RestoreModal — answer and closing', () => {
   it('on failure it shows an error line, pulls again, and revives the buttons while open', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     f.setOnAnswer(async () => {
       throw 'INTERNAL: shell is still starting'
     })
@@ -311,6 +393,7 @@ describe('RestoreModal — answer and closing', () => {
   it('when the buttons revive after a failure it brings focus that fell outside back to 「restore previous screen」', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     const gate = deferred<AnswerReply>()
     f.setOnAnswer(() => gate.promise)
     // Chromium releases the focus of a button that became disabled — jsdom does not, and ignores blur on a disabled button, so before pressing,
@@ -329,6 +412,7 @@ describe('RestoreModal — answer and closing', () => {
   it('pressing again lifts the earlier error line', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     f.setOnAnswer(async () => {
       throw 'CONFLICT'
     })
@@ -348,6 +432,7 @@ describe('RestoreModal — answer and closing', () => {
   it('it stays open even when a revert notice (awaiting) arrives', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
+    pastGuard()
     const gate = deferred<AnswerReply>()
     f.setOnAnswer(() => gate.promise)
     fireEvent.click(acceptBtn())
@@ -433,6 +518,7 @@ describe('AppLayout — state file notice', () => {
   ])('the guard ⅱ (saves:false · ok) notice stays after the modal is closed by %s', async (_label, button) => {
     mount(view('awaiting', { saves: false }))
     await settle()
+    pastGuard()
     expect(dialog()).not.toBeNull()
 
     fireEvent.click(button())
@@ -446,6 +532,7 @@ describe('AppLayout — state file notice', () => {
   it('a run that saves (saves:true · ok) has no notice even after answering', async () => {
     mount(view('awaiting'))
     await settle()
+    pastGuard()
     fireEvent.click(acceptBtn())
     await settle()
     expect(dialog()).toBeNull()
