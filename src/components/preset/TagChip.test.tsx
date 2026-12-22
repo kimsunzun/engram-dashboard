@@ -106,7 +106,7 @@ beforeEach(() => {
   answer(`preset.get ${ROOT}`, VIEW)
   answer('preset.get team/inner.yaml', INNER)
   answer('preset.check', { save_refuses: false, folders: [], conflicts: [], problems: [] })
-  answer('preset.backendTags', { tags: ['claude', 'codex'] })
+  answer('preset.harnessTags', { tags: ['claude', 'codex'] })
   answer('preset.save', (args: { path: string }) => preset(args.path))
   answer('library.status', { daemon_id: 'd', mounts: [], config: '', suggested_new: '', root_generation: 1 })
 })
@@ -119,12 +119,12 @@ afterEach(() => {
 })
 
 describe('TagChip — the chip on instruction, skill and hook rows', () => {
-  it('a press lists Common and the words preset.backendTags offers, the row\'s own checked, and does not select the row', async () => {
+  it('a press lists Common and the words preset.harnessTags offers, the row\'s own checked, and does not select the row', async () => {
     await mount()
-    expect(calls('preset.backendTags')).toEqual([])
+    expect(calls('preset.harnessTags')).toEqual([])
     fireEvent.click(chip('zeta', 'codex'))
     await advance()
-    expect(calls('preset.backendTags')).toEqual([['preset.backendTags', {}]])
+    expect(calls('preset.harnessTags')).toEqual([['preset.harnessTags', {}]])
     expect(menuRows()).toEqual(['Common', 'claude', '✓codex'])
     expect(row('zeta').hasAttribute('data-selected')).toBe(false)
   })
@@ -184,7 +184,7 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
   })
 
   it('a refused read shows why in the menu, with nothing to pick', async () => {
-    answer('preset.backendTags', new Error('connection lost'))
+    answer('preset.harnessTags', new Error('connection lost'))
     await mount()
     fireEvent.click(chip('zeta', 'codex'))
     await advance()

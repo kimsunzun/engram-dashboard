@@ -95,7 +95,7 @@ declare_commands! {
     //   `library.skillMembers` · `library.skillMember` are added. So does "Preset attached to new agents" (ADR-0490):
     //   `agent.newAgentPreset` · `agent.setNewAgentPreset` are added, `agent.spawn` takes `presets` and answers
     //   `attached` · `skipped`, and `agent.new`'s `presets` became exactly what is attached. And the roster reads
-    //   `agent.rosterSummary` · `agent.launchBlocks` and the tag list `preset.backendTags`; `library.read` answers
+    //   `agent.rosterSummary` · `agent.launchBlocks` and the tag list `preset.harnessTags`; `library.read` answers
     //   `new_agent_preset`, and the move, rename, relink, delete and mount-rename answers carry it when they changed it.
     //   And the screen's acknowledgement `agent.noticesShown` (ADR-0491). And the editable built-in (ADR-0515 · ADR-0520):
     //   `library.restoreDefault` · `library.restoreDeletedDefaults` are added, `library.list` / `library.read` rows gain
@@ -1091,9 +1091,9 @@ declare_commands! {
     struct RosterSummaryRow {
         agent_id: String,
         name: String,
-        backend: String,
+        harness: String,
         mode: AgentOutputFormat,
-        /// `false` = its backend takes no preset: `reasons`, `skipped` and `omissions` empty.
+        /// `false` = its harness takes no preset: `reasons`, `skipped` and `omissions` empty.
         takes_presets: bool,
         /// `blocked` (`reasons` or `last_refusal` not empty) | `warning` | `none`.
         severity: String,
@@ -1101,7 +1101,7 @@ declare_commands! {
         reasons: Vec<ProblemRow>,
         /// The rows a launch would skip (not found, or in a mount that is not registered or not there).
         skipped: Vec<ProblemRow>,
-        /// What this agent's backend and mode leave out of its presets (a launch carries it as a notice).
+        /// What this agent's harness and mode leave out of its presets (a launch carries it as a notice).
         omissions: Vec<LaunchNoticeRow>,
         /// The working-folder and command-line rows — which `reasons` does not check — its last launch from the
         /// screen was refused with; empty = none (no such refusal since a launch of it last started a process, or since
@@ -2373,8 +2373,8 @@ declare_commands! {
     // ADR-0441
     #[effect(Read)]
     #[since(10)]
-    "preset.backendTags" => args PresetBackendTagsArgs {}
-        -> ok PresetBackendTagsOk {
+    "preset.harnessTags" => args PresetHarnessTagsArgs {}
+        -> ok PresetHarnessTagsOk {
             tags: Vec<String>,
         } errors [];
 
@@ -5716,9 +5716,9 @@ mod tests {
                 "library.skillMembers",
                 "library.status",
                 "preset.add",
-                "preset.backendTags",
                 "preset.check",
                 "preset.get",
+                "preset.harnessTags",
                 "preset.previewFolder",
                 "preset.remove",
                 "preset.reorder",

@@ -73,8 +73,8 @@ export type { LibraryStatusOk } from '../../crates/engram-dashboard-agent/bindin
 // The preset commands.
 export type { PresetAddArgs } from '../../crates/engram-dashboard-agent/bindings/PresetAddArgs'
 export type { PresetAddOk } from '../../crates/engram-dashboard-agent/bindings/PresetAddOk'
-export type { PresetBackendTagsArgs } from '../../crates/engram-dashboard-agent/bindings/PresetBackendTagsArgs'
-export type { PresetBackendTagsOk } from '../../crates/engram-dashboard-agent/bindings/PresetBackendTagsOk'
+export type { PresetHarnessTagsArgs } from '../../crates/engram-dashboard-agent/bindings/PresetHarnessTagsArgs'
+export type { PresetHarnessTagsOk } from '../../crates/engram-dashboard-agent/bindings/PresetHarnessTagsOk'
 export type { PresetCheckArgs } from '../../crates/engram-dashboard-agent/bindings/PresetCheckArgs'
 export type { PresetCheckOk } from '../../crates/engram-dashboard-agent/bindings/PresetCheckOk'
 export type { PresetGetArgs } from '../../crates/engram-dashboard-agent/bindings/PresetGetArgs'

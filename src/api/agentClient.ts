@@ -64,8 +64,8 @@ import type {
   LibraryStatusOk,
   PresetAddArgs,
   PresetAddOk,
-  PresetBackendTagsArgs,
-  PresetBackendTagsOk,
+  PresetHarnessTagsArgs,
+  PresetHarnessTagsOk,
   PresetCheckArgs,
   PresetCheckOk,
   PresetGetArgs,
@@ -184,7 +184,7 @@ export interface BusCommands {
   'library.status': { args: LibraryStatusArgs; ok: LibraryStatusOk }
   // The preset editor's commands.
   'preset.add': { args: PresetAddArgs; ok: PresetAddOk }
-  'preset.backendTags': { args: PresetBackendTagsArgs; ok: PresetBackendTagsOk }
+  'preset.harnessTags': { args: PresetHarnessTagsArgs; ok: PresetHarnessTagsOk }
   'preset.check': { args: PresetCheckArgs; ok: PresetCheckOk }
   'preset.get': { args: PresetGetArgs; ok: PresetGetOk }
   'preset.previewFolder': { args: PresetPreviewFolderArgs; ok: PresetPreviewFolderOk }

@@ -15,7 +15,7 @@ function summary(over: Partial<RosterSummaryRow>): RosterSummaryRow {
   return {
     agent_id: 'a1',
     name: 'a1',
-    backend: 'claude',
+    harness: 'claude',
     mode: 'Terminal',
     takes_presets: true,
     severity: 'none',

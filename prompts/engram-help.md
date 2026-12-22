@@ -91,7 +91,7 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       Registers a copy beside it (the same parent), asleep, named with the next number (bob → bob(1)): the same harness, mode, folder, env and presets, without its conversation or history. After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second copy.
 
   {tool} agent.rosterSummary
-      Every agent at once, as a start would resolve its presets: severity blocked (a start would be refused — reasons, the rows of agent.spawn's args.reasons — or its last start from the screen was — last_refusal) · warning (only rows a start skips — skipped — or what its backend and mode leave out — omissions, e.g. the instruction files a codex terminal agent cannot load) · none, with backend, mode and takes_presets (false = its backend takes no preset). It does not run the working-folder and command-line checks — agent.launchBlocks does; last_refusal carries the rows of those two checks the last start from the screen was refused with (kept until a start opens the agent's process or the daemon restarts; a start through agent.spawn or the CLI never writes it; the shell's agent.spawnInto counts as a screen start).
+      Every agent at once, as a start would resolve its presets: severity blocked (a start would be refused — reasons, the rows of agent.spawn's args.reasons — or its last start from the screen was — last_refusal) · warning (only rows a start skips — skipped — or what its harness and mode leave out — omissions, e.g. the instruction files a codex terminal agent cannot load) · none, with harness, mode and takes_presets (false = its harness takes no preset). It does not run the working-folder and command-line checks — agent.launchBlocks does; last_refusal carries the rows of those two checks the last start from the screen was refused with (kept until a start opens the agent's process or the daemon restarts; a start through agent.spawn or the CLI never writes it; the shell's agent.spawnInto counts as a screen start).
   {tool} agent.launchBlocks --target <name|id>
       The whole launch check without starting anything: reasons = the rows a start would be refused with now, the working folder and the command line included; empty = the check found no block. It reads folders on the short read budget, so a slow share can answer a timeout row where a real start, with its longer wait, might pass.
   {tool} agent.noticesShown --target <name|id> --token <token>
@@ -451,7 +451,7 @@ Emptying the trash and deleting for good are done by the user in the library scr
   {tool} preset.remove --path <path> (--items <list> | --folders <list>)
   {tool} preset.setHarness --path <path> --items <list> [--harness <id>]
       harness omitted = every harness. It drops the tag's old key from each entry it names
-  {tool} preset.backendTags
+  {tool} preset.harnessTags
       The harness ids an entry can be tagged with (the ids the creation doors accept now)
   {tool} preset.reorder --path <path> --section <presets|instructions|skills|hooks|settings|folders> --order <list> --base_rev <rev>
       order = every entry preset.get shows in that section, each once. The section words are lowercase, as the preset file spells its keys

@@ -12,7 +12,7 @@ use engram_dashboard_agent::commands::{
     LibraryRelinkArgs, LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs,
     LibraryRenameMountArgs, LibraryRestoreArgs, LibraryRestoreDefaultArgs,
     LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs, LibrarySkillMembersArgs,
-    LibraryStatusArgs, PresetAddArgs, PresetBackendTagsArgs, PresetCheckArgs, PresetGetArgs,
+    LibraryStatusArgs, PresetAddArgs, PresetHarnessTagsArgs, PresetCheckArgs, PresetGetArgs,
     PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
     PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
     INPUT_AFFECTING, SHELL_ONLY,
@@ -78,9 +78,9 @@ fn declared_names_are_the_cli_verbs() {
             "library.skillMembers",
             "library.status",
             "preset.add",
-            "preset.backendTags",
             "preset.check",
             "preset.get",
+            "preset.harnessTags",
             "preset.previewFolder",
             "preset.remove",
             "preset.reorder",
@@ -250,7 +250,7 @@ fn the_screen_stage_verbs_are_declared_in_generation_10_with_their_effect() {
         ("agent.noticesShown", Effect::Write),
         ("agent.rosterSummary", Effect::Read),
         ("agent.launchBlocks", Effect::Read),
-        ("preset.backendTags", Effect::Read),
+        ("preset.harnessTags", Effect::Read),
     ];
     for (name, effect) in cases {
         let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
@@ -954,8 +954,8 @@ fn required_matches_what_deserialization_actually_demands() {
             json!({ "target": "alpha" }),
         ),
         (
-            "preset.backendTags",
-            parses::<PresetBackendTagsArgs>,
+            "preset.harnessTags",
+            parses::<PresetHarnessTagsArgs>,
             json!({}),
         ),
     ];

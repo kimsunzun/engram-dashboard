@@ -30,7 +30,7 @@ use engram_dashboard_agent::commands::{
     LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk,
     LibraryRestoreOk, LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs,
     LibrarySkillMembersOk, LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk,
-    PresetBackendTagsArgs, PresetBackendTagsOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs,
+    PresetHarnessTagsArgs, PresetHarnessTagsOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs,
     PresetGetOk, PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
     PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
     PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, UsageGetArgs, UsageRefreshArgs,
@@ -208,10 +208,10 @@ fn export_typescript_bindings() {
         .expect("failed to export the AgentLaunchBlocksArgs bindings");
     AgentLaunchBlocksOk::export_all_to(out)
         .expect("failed to export the AgentLaunchBlocksOk bindings");
-    PresetBackendTagsArgs::export_all_to(out)
-        .expect("failed to export the PresetBackendTagsArgs bindings");
-    PresetBackendTagsOk::export_all_to(out)
-        .expect("failed to export the PresetBackendTagsOk bindings");
+    PresetHarnessTagsArgs::export_all_to(out)
+        .expect("failed to export the PresetHarnessTagsArgs bindings");
+    PresetHarnessTagsOk::export_all_to(out)
+        .expect("failed to export the PresetHarnessTagsOk bindings");
     LibraryMoveArgs::export_all_to(out).expect("failed to export the LibraryMoveArgs bindings");
     LibraryMoveOk::export_all_to(out).expect("failed to export the LibraryMoveOk bindings");
     LibraryRenameArgs::export_all_to(out).expect("failed to export the LibraryRenameArgs bindings");

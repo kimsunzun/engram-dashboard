@@ -63,7 +63,7 @@ use crate::commands::{
 use crate::commands::{
     AgentLaunchBlocksArgs, AgentLaunchBlocksOk, AgentNewAgentPresetArgs, AgentNewAgentPresetOk,
     AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
-    AgentSetNewAgentPresetOk, PresetBackendTagsArgs, PresetBackendTagsOk, RosterSummaryRow,
+    AgentSetNewAgentPresetOk, PresetHarnessTagsArgs, PresetHarnessTagsOk, RosterSummaryRow,
 };
 use crate::harness_lookup::{door_ids, HarnessLookup};
 use crate::launch::{escape_controls, put_reason, BlockReason, Reason};
@@ -1178,15 +1178,15 @@ pub(crate) fn insert(
         .expect("could not plug agent.setNewAgentPreset into the table");
     table
         .insert(
-            "preset.backendTags",
+            "preset.harnessTags",
             // ADR-0441: the tag words are the harness ids the doors accept now (built-in first) — no closed list here.
-            blocking_handler(move |_: PresetBackendTagsArgs| {
-                Ok(PresetBackendTagsOk {
+            blocking_handler(move |_: PresetHarnessTagsArgs| {
+                Ok(PresetHarnessTagsOk {
                     tags: door_ids(tag_ids.as_ref()),
                 })
             }),
         )
-        .expect("could not plug preset.backendTags into the table");
+        .expect("could not plug preset.harnessTags into the table");
     let attach = (Arc::clone(host), Arc::clone(&library));
     table
         .insert(
@@ -1823,7 +1823,7 @@ fn verb_roster_summary(
             Some(RosterSummaryRow {
                 agent_id: agent_id.to_string(),
                 name,
-                backend,
+                harness: backend,
                 mode,
                 takes_presets,
                 severity,
@@ -5071,12 +5071,12 @@ mod tests {
         );
     }
 
-    /// `preset.backendTags` answers the harness ids the doors accept, in registry order (ADR-0441).
+    /// `preset.harnessTags` answers the harness ids the doors accept, in registry order (ADR-0441).
     #[test]
-    fn backend_tags_answer_the_registry_words() {
+    fn harness_tags_answer_the_registry_words() {
         let out = call(
             &table(Vec::new(), FakeLibrary::answering(Ok(json!({})))),
-            "preset.backendTags",
+            "preset.harnessTags",
             json!({}),
         )
         .expect("reads");
