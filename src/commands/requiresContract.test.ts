@@ -120,6 +120,7 @@ async function diagnose(id: string, given: CommandArgs): Promise<Verdict> {
 const FIXTURE_FAILURES: Record<string, RegExp> = {
   // A widget command acts on the widget a key was pressed in; the probe runs it without a key context.
   'popup.close': /runs only from a key/,
+  'chat.send': /runs only from a key/,
   'rename.commit': /runs only from a key/,
   'rename.cancel': /runs only from a key/,
   'referenceGraph.activateNode': /runs only from a key/,

@@ -112,18 +112,6 @@ function isNonLatinLetter(produced: string): boolean {
   return [...produced].length === 1 && /^\p{L}$/u.test(produced) && !/^\p{Script=Latin}$/u.test(produced)
 }
 
-/** Codes of the non-character keys IME rule 3 matches from `code`: Escape, Enter, Tab, the arrows and the F-keys. */
-function isNonCharacterCode(code: string): boolean {
-  return (
-    code === 'Escape' ||
-    code === 'Enter' ||
-    code === 'NumpadEnter' ||
-    code === 'Tab' ||
-    code.startsWith('Arrow') ||
-    /^F([1-9]|1[0-9]|2[0-4])$/.test(code)
-  )
-}
-
 function functionKey(name: string): string | undefined {
   const m = /^F([1-9]|1[0-9]|2[0-4])$/.exec(name)
   return m ? `f${m[1]}` : undefined
@@ -192,16 +180,14 @@ export function noteKeydown(flag: CompositionFlag, e: Pick<KeyEventLike, 'isComp
  * `keyboard-ime.ts`):
  * 1. composing (`isComposing` or the window's flag open) → pass;
  * 2. `229` with ctrl, alt or meta held → a key from `code` (an idle Korean IME can report Ctrl+Shift+Y as `229` + `KeyY`, cf. xterm.js#6065);
- * 3. `229` on a non-character key (Escape, Enter, Tab, arrows, F-keys) → a key from `code`;
- * 4. any other `229` → pass (it belongs to the IME's next syllable).
+ * 3. any other `229` → pass (it belongs to the IME).
  */
 export function classifyKeydown(e: KeyEventLike, flag: CompositionFlag): KeyVerdict {
   if (e.isComposing || flag.open) return { kind: 'pass' }
   if (e.keyCode === IME_KEYCODE) {
     if (e.ctrlKey || e.altKey || e.metaKey) return fromCode(e)
-    // Unverified: whether WebView2 under the Microsoft Korean IME reports these keys as 229 with their `code` is the U2 manual
-    //   measurement still open (docs/unverified-tests.md); if it does not, this rule never applies and nothing is lost.
-    if (isNonCharacterCode(e.code)) return fromCode(e)
+    // T-223 (docs/tracking.md), decision pending: unmeasured whether an idle Korean IME in WebView2 also reports Escape, Enter, Tab, the
+    //   arrows and the F-keys as 229; if it does, their rows do not fire then, and matching those keys from `code` belongs here.
     return { kind: 'pass' }
   }
   if (BARE_MODIFIER_KEYS.has(e.key)) return { kind: 'pass' }

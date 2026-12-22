@@ -67,7 +67,7 @@ import { rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useAgentStore } from '../../store/agentStore'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
-import { OVERLAY_SELECTOR } from '../slot/interruptKey'
+import { POPUP_SELECTOR } from '../../keymap/areas'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
 import '../../keymap/coreBindings'
 import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
@@ -495,12 +495,12 @@ describe('row right-click menu', () => {
   it('carries the overlay marker only while open (ADR-0237) — it disappears with it when Esc closes it', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
+    expect(document.querySelector(POPUP_SELECTOR)).toBeNull()
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(document.querySelector(OVERLAY_SELECTOR)?.textContent).toContain('Stop')
+    expect(document.querySelector(POPUP_SELECTOR)?.textContent).toContain('Stop')
     // ADR-0530: the menu holds the focus, so Esc lands in it and runs its `popup` row.
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
+    expect(document.querySelector(POPUP_SELECTOR)).toBeNull()
   })
 
   it('running row: kill calls killAgent, restart is "coming soon" disabled (no-op)', () => {

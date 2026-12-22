@@ -406,6 +406,9 @@ export default function TabBar({
                     // Calling select() from an inline callback ref here would rerun on every render and break typing (FIX 1).
                     ref={inputRef}
                     onChange={e => setDraft(e.target.value)}
+                    // T-230 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
+                    //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
+                    onKeyDown={e => e.stopPropagation()}
                     onBlur={() => commitEdit(tab, false)}
                     style={{
                       // ★Fit to content width★: with field-sizing:content the input takes only the draft text's width (a default input is fixed at the ~160px size attribute width); the browser measures real glyph width, so CJK · proportional fonts are exact (WebView2 = Chromium 123+). minWidth guards empty / one character, maxWidth is the upper limit.

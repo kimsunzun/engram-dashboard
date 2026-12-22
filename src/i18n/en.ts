@@ -263,6 +263,7 @@ export const en = {
     queuedRemove: 'Remove from list',
     queuedMore: '+{count} more',
     queuedListLabel: 'Inputs waiting to be sent', // Off-screen name (aria-label) — the list has no header line.
+    sendCommand: 'Send message', // Title of chat.send — a key in the chat input.
     toolGroupSetExpanded: 'Expand or collapse tool group',
     toolGroupSearch: 'Search {count}',
     toolGroupRead: 'Read {count}',

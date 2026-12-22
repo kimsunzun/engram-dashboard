@@ -77,7 +77,7 @@ export function innermostAreaElement(root: Element): Element | null {
   return found
 }
 
-/** The popup area's marker — `popup.close` asks whether a target is inside any popup. */
+/** The popup area's marker — `popup.close` asks whether a target is inside any popup, and `agent.interrupt`'s `when` whether one is open (ADR-0237). */
 export const POPUP_SELECTOR = '[data-engram-overlay]'
 
 /** ADR-0066: a slot frame whose content is a content slot (`isContentSlot`) carries this marker (`LayoutLeaf.tsx`). */

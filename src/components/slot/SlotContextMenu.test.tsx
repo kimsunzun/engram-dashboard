@@ -15,14 +15,13 @@ vi.mock('../../commands/dispatch', async importOriginal => ({
 }))
 
 import SlotContextMenu, { ANCHOR_GAP, clampMenuPosition, flyoutPosition } from './SlotContextMenu'
-import { OVERLAY_SELECTOR } from './interruptKey'
 // ADR-0530: registers `popup.close` and its `popup` Esc row.
 import '../../keymap/coreBindings'
 import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
 import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../commands/keybindings'
 import { register } from '../../commands/registry'
-import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { POPUP_SELECTOR, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { topmostOpenPopup } from '../../keymap/openPopups'
 
 // A competing user `global` Esc row (tried before the default `global` row): while its `when` holds it runs instead of `popup.close`
@@ -54,7 +53,7 @@ describe('SlotContextMenu — overlay marker (ADR-0237)', () => {
         onClose={vi.fn()}
       />,
     )
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBe(container.firstElementChild)
+    expect(document.querySelector(POPUP_SELECTOR)).toBe(container.firstElementChild)
   })
 })
 

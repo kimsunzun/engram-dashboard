@@ -108,8 +108,8 @@ import RestoreModal from '../components/layout/RestoreModal'
 import StateFileNotice from '../components/layout/StateFileNotice'
 import TitleRow from '../components/layout/titleRow/TitleRow'
 import ViewLayoutRenderer from '../components/layout/ViewLayoutRenderer'
-import { OVERLAY_SELECTOR } from '../components/slot/interruptKey'
 import UsageSlot from '../components/slot/UsageSlot'
+import { POPUP_SELECTOR } from '../keymap/areas'
 import ReferenceGraphSlot from '../slots/reference-graph/ReferenceGraphSlot'
 import PcConnectionTab from '../slots/settings/pcLink/PcConnectionTab'
 import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
@@ -366,7 +366,7 @@ describe('Korean render shows no English table text', () => {
     useAgentStore.setState({ agents: [agent('a-1')], agentsLoaded: true, profiles: [profile('p-1', 'alpha')], profilesLoaded: true })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement)
-    expect(document.querySelector(OVERLAY_SELECTOR)).not.toBeNull()
+    expect(document.querySelector(POPUP_SELECTOR)).not.toBeNull()
     expectNoEnglish()
   })
 

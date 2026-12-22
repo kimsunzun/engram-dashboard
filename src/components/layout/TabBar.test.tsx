@@ -411,6 +411,25 @@ describe('TabBar', () => {
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
+  it('input keystrokes during edit stop at the input — a document or window keydown listener does not receive them (stopPropagation), while the keymap rows still fire', () => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    const outside = vi.fn()
+    document.addEventListener('keydown', outside)
+    window.addEventListener('keydown', outside)
+    try {
+      fireEvent.keyDown(input, { key: 'a' })
+      fireEvent.keyDown(input, { key: ' ', code: 'Space', shiftKey: true })
+      expect(outside).not.toHaveBeenCalled()
+      fireEvent.change(input, { target: { value: 'Renamed' } })
+      expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+    } finally {
+      document.removeEventListener('keydown', outside)
+      window.removeEventListener('keydown', outside)
+    }
+    expect(onRename).toHaveBeenCalledWith('v1', 'Renamed')
+  })
+
   it('inactive tab name double-click gesture → switches to that tab on press · enters edit', () => {
     const { onSwitch } = renderBar('v1')
     const name = nameOf('v2')

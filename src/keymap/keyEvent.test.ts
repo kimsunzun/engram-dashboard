@@ -135,20 +135,26 @@ describe('classifyKeydown — IME rules in order', () => {
 
   it('rule 1: the composition flag open → text, so a 229 Esc during composition stays text', () => {
     expect(candidates(ev({ key: 'Process', code: 'Escape', keyCode: 229 }), { open: true })).toBe('pass')
+    // A chord is what the other rules would match — only the open flag keeps this one text.
+    expect(candidates(ev({ key: 'Process', code: 'Enter', keyCode: 229, ctrlKey: true }), { open: true })).toBe('pass')
   })
 
   it('rule 2: an idle 229 Ctrl+Shift+KeyY fires as ctrl+shift+y', () => {
     expect(candidates(ev({ key: 'Process', code: 'KeyY', keyCode: 229, ctrlKey: true, shiftKey: true }))).toEqual(['ctrl+shift+y'])
   })
 
-  it('rule 3: a 229 non-character key (Escape, Enter, Tab, arrows, F-keys) is matched from code', () => {
-    expect(candidates(ev({ key: 'Process', code: 'Escape', keyCode: 229 }))).toEqual(['escape'])
-    expect(candidates(ev({ key: 'Process', code: 'Enter', keyCode: 229 }))).toEqual(['enter'])
-    expect(candidates(ev({ key: 'Process', code: 'ArrowDown', keyCode: 229 }))).toEqual(['down'])
-    expect(candidates(ev({ key: 'Process', code: 'F2', keyCode: 229 }))).toEqual(['f2'])
+  // T-223, decision pending: the chat's Enter and Esc ignored every 229 before they became keymap rows.
+  it('rule 3: a 229 non-character key (Escape, Enter, Tab, arrows, F-keys) with no composition open is text, Shift alone included; with Ctrl, Alt or Meta it is a chord', () => {
+    for (const code of ['Escape', 'Enter', 'NumpadEnter', 'Tab', 'ArrowDown', 'F2']) {
+      expect(candidates(ev({ key: 'Process', code, keyCode: 229 })), code).toBe('pass')
+      expect(candidates(ev({ key: 'Process', code, keyCode: 229, shiftKey: true })), `shift+${code}`).toBe('pass')
+    }
+    expect(candidates(ev({ key: 'Process', code: 'Tab', keyCode: 229, ctrlKey: true }))).toEqual(['ctrl+tab'])
+    expect(candidates(ev({ key: 'Process', code: 'Enter', keyCode: 229, altKey: true }))).toEqual(['alt+enter'])
+    expect(candidates(ev({ key: 'Process', code: 'Enter', keyCode: 229, metaKey: true }))).toEqual(['meta+enter'])
   })
 
-  it('rule 4: an unmodified 229 character key stays text (shift alone is not a chord)', () => {
+  it('rule 3: an unmodified 229 character key stays text (shift alone is not a chord)', () => {
     expect(candidates(ev({ key: 'Process', code: 'KeyY', keyCode: 229 }))).toBe('pass')
     expect(candidates(ev({ key: 'Process', code: 'KeyY', keyCode: 229, shiftKey: true }))).toBe('pass')
   })

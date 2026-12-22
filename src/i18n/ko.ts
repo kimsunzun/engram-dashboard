@@ -236,6 +236,7 @@ export const ko = {
     queuedRemove: '목록에서 빼기',
     queuedMore: '외 {count}개',
     queuedListLabel: '보내기 대기 중인 입력', // Off-screen name (aria-label) — the list has no header line.
+    sendCommand: '메시지 보내기',
     toolGroupSetExpanded: '도구 묶음 펼치기·접기',
     toolGroupSearch: '검색 {count}',
     toolGroupRead: '읽기 {count}',

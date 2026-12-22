@@ -138,7 +138,7 @@ describe('every default row names a registered command', () => {
     __resetDefaultKeybindingsForTest()
     vi.resetModules()
     // ADR-0064 §4: the manifest alone loads every owner module — the keymap's own rows (popup.close, rename.commit/cancel) and the
-    //   owners' rows (tab.next, referenceGraph.activateNode/focusNode) included.
+    //   owners' rows (tab.next, chat.send, agent.interrupt, referenceGraph.activateNode/focusNode) included.
     await import('../commands/contributions')
     const registry = await import('../commands/registry')
     const rows = await import('./rows')
@@ -152,6 +152,14 @@ describe('every default row names a registered command', () => {
     }
     expect(defaults.some(r => r.key === 'enter' && r.area === 'referenceGraph' && r.command === 'referenceGraph.activateNode')).toBe(true)
     expect(defaults.some(r => r.key === 'space' && r.area === 'referenceGraph' && r.command === 'referenceGraph.focusNode')).toBe(true)
+    const chatRows = defaults.filter(r => r.area === 'chat' || r.area === 'chat > textInput').map(r => [r.area, r.key, r.command])
+    expect(chatRows.sort()).toEqual([
+      ['chat > textInput', 'alt+enter', 'chat.send'],
+      ['chat > textInput', 'ctrl+enter', 'chat.send'],
+      ['chat > textInput', 'enter', 'chat.send'],
+      ['chat > textInput', 'meta+enter', 'chat.send'],
+      ['chat', 'escape', 'agent.interrupt'],
+    ])
     for (const row of defaults) {
       if (row.command !== null) expect(registry.getCommand(row.command), row.command).toBeDefined()
     }

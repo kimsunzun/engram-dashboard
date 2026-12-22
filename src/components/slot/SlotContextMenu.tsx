@@ -207,7 +207,7 @@ export default function SlotContextMenu({ x, y, items, ctx, onClose, keybindings
       role="menu"
       tabIndex={-1}
       // ADR-0526: the keymap's `popup` area marker (`src/keymap/areas.ts`) — Esc in the menu runs its `popup.close` row. ADR-0237: also
-      //   keeps the chat area's Esc from interrupting the turn while the menu is up (`interruptKey.ts`).
+      //   keeps the chat area's Esc from interrupting the turn while the menu is up (`agent.interrupt`'s `when`, `agentCommands.ts`).
       data-engram-overlay="1"
       style={{
         position: 'fixed',

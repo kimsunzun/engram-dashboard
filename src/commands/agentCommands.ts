@@ -8,10 +8,12 @@ import { t } from '../i18n'
 import type { AgentProfile, AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { AREA, POPUP_SELECTOR } from '../keymap/areas'
+import { registerDefaultKeybindings } from '../keymap/rows'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
 import { matchDeclaredSpelling } from './enumArg'
-import { register } from './registry'
+import { register, type KeyContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
 // ★ADR-0078★: the render mode (Terminal=xterm PTY / StreamJson=headless NDJSON→RichSlot) is fixed at creation time and
@@ -140,6 +142,20 @@ function isTurnNotOpenRefusal(err: unknown): boolean {
   return message !== null && /^unsupported: \w+::interrupt \(no turn to interrupt\)$/.test(message)
 }
 
+/**
+ * ADR-0237 · ADR-0244: may this key interrupt? Not while a popup is open in this window (Esc is its key), and not on a repeat — a held
+ * Esc whose first press closed a menu must not go on to interrupt. In the chat of the agent to interrupt, only while the chat root says
+ * its turn can be interrupted now (`data-rich-interruptible`, `RichSlot.tsx` — read at key time). Anywhere else — outside a chat, or in
+ * the chat of another agent than the one a user row pins — nothing here tells that agent's state, so the key runs and a refusal is
+ * reported as for any key run.
+ */
+function keyMayInterrupt(ctx: KeyContext): boolean {
+  if (ctx.repeat || document.querySelector(POPUP_SELECTOR) !== null) return false
+  const chat = ctx.target?.closest('[data-rich-interruptible]')
+  if (!chat || chat.getAttribute('data-agent-id') !== ctx.args.agentId) return true
+  return chat.getAttribute('data-rich-interruptible') === '1'
+}
+
 register({
   id: 'agent.cancelQueuedInput',
   title: () => t('agent.cancelQueuedInput'),
@@ -168,6 +184,7 @@ register({
   title: () => t('agent.interrupt'),
   category: 'agent',
   requires: ['agentId'],
+  when: keyMayInterrupt,
   quietKeyFailures: isTurnNotOpenRefusal,
   // ★Do not attach `help`★ — same reason as `agent.cancelQueuedInput` above (the daemon answers the same name on the bus).
   // ADR-0237: the chat area's Esc and the LLM shake the same handle. `requested` = the interrupt was sent — whether the turn actually stopped is told by the turn-end
@@ -199,6 +216,9 @@ register({
     return { outcome: 'requested' }
   },
 })
+
+// ADR-0237 U6: Esc anywhere in a chat area — the input box and the conversation body.
+registerDefaultKeybindings([{ key: 'escape', area: AREA.chat, command: 'agent.interrupt' }])
 
 register({
   id: 'agentlist.createAgent',
