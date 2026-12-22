@@ -12,6 +12,10 @@ The rules are in `../../CLAUDE.md` 「브랜치·커밋」. This document is the
   for r in $(git for-each-ref --format='%(refname)' refs/heads refs/remotes); do MSYS_NO_PATHCONV=1 git show "$r:docs/process/step-log.md" 2>/dev/null | grep -oE '^## S[0-9]+'; done | tr -dc '0-9\n' | sort -n | tail -1
   ```
 - Once you have it, commit and push the new work folder's `README.md` right away to claim it (git does not carry empty folders).
+- A new tracking number (`T-<n>`) follows the same rule: after `git fetch`, the largest one in `docs/tracking.md` · `docs/tracking-archive.md` across all refs + 1. If two branches still collide at a merge, master's item keeps the number.
+  ```bash
+  git grep -hoE '\bT-[0-9]+' $(git for-each-ref --format='%(refname)' refs/heads refs/remotes) -- docs/tracking.md docs/tracking-archive.md | tr -dc '0-9\n' | sort -n | tail -1
+  ```
 - Step numbers inside a topic (`S<n>.<m>`, stage names) continue from that topic's `README.md` TRD list and its `S<n>:` commit titles — not from the step-log.
 - Small commits on a miscellany branch (`v<다음 릴리스>/chore/misc`) do not get a new number — use the number that branch has been using, and for a newly cut miscellany branch use the largest number at that time (until `docs/tracking.md` T-69 decides).
 - When work that was going on in a miscellany branch grows into a topic, split it off into its own branch at that point and get a number.
