@@ -1049,8 +1049,8 @@ mod tests {
         assert!(naming.is_empty(), "{naming:?}");
     }
 
-    /// The daemon and the CLI are built into and copied from the `release-dist` cargo output and the shell from
-    /// `$TargetRel`, each exe checked in its own folder; the daemon must hold `RELEASE_MARKER` — the script reads the value
+    /// The daemon, the CLI and the tray launcher are built into and copied from the `release-dist` cargo output and the shell
+    /// from `$TargetRel`, each exe checked in its own folder; the daemon must hold `RELEASE_MARKER` — the script reads the value
     /// from this file — on the build output and on the release copy, so a checkout daemon never ships.
     // ADR-0516
     #[test]
@@ -1060,7 +1060,7 @@ mod tests {
         let squashed = squashed_release_script();
         for step in [
             "$ReleaseDistDir=Join-Path$TargetDir'release-dist'",
-            "$ExeSourceDirs=@{'engram-dashboard.exe'=$TargetRel;'engram-dashboard-daemon.exe'=$ReleaseDistRel;'engram.exe'=$ReleaseDistRel}",
+            "$ExeSourceDirs=@{'engram-dashboard.exe'=$TargetRel;'engram-dashboard-daemon.exe'=$ReleaseDistRel;'engram.exe'=$ReleaseDistRel;'engram-tray.exe'=$ReleaseDistRel}",
             "--target-dir$ReleaseDistDir`-pengram-dashboard-cli--binengram",
             "--target-dir$ReleaseDistDir`-pengram-dashboard-agent--binruntime-bundle",
             "foreach($exein$ExpectedExes){$p=Join-Path$ExeSourceDirs[$exe]$exe",
