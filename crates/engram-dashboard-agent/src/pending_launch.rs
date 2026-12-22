@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use engram_dashboard_base::sync;
 
+use crate::manager::LaunchOrigin;
 use crate::profile::{ProfileRegistry, SpawnMode};
 use crate::runtime::snapshot::RuntimeKey;
 use crate::types::{AgentId, AgentInfo, AgentStatus, Capabilities, RuntimeRef};
@@ -34,6 +35,8 @@ pub(crate) struct PendingLaunch {
     pub(crate) epoch: u32,
     pub(crate) key: RuntimeKey,
     pub(crate) mode: SpawnMode,
+    /// Who asked for the launch — its open answers no caller, so it keeps a screen launch's block rows as the direct path does.
+    pub(crate) origin: LaunchOrigin,
     pub(crate) phase: Phase,
     pub(crate) created: Instant,
     /// The row's material, fixed at entry.
@@ -177,6 +180,7 @@ mod tests {
             epoch,
             key: RuntimeKey::new("p", "a").unwrap(),
             mode: SpawnMode::Fresh,
+            origin: LaunchOrigin::Other,
             phase: Phase::Waiting,
             created: Instant::now(),
             cwd: "C:/work/x".into(),

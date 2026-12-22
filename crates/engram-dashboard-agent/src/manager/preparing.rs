@@ -16,12 +16,13 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use super::{
-    launch_budget, profile_vanished_mid_spawn, AgentManager, Entry, HeldLaunch, OpenFailure,
-    ReservationHolder, SpawnOutcome, SpawnReservation, RESTORE_STAGGER,
+    launch_budget, profile_vanished_mid_spawn, AgentManager, Entry, HeldLaunch, LaunchNotices,
+    LaunchOrigin, NoticeDelivery, OpenFailure, ReservationHolder, SpawnOutcome, SpawnReservation,
+    RESTORE_STAGGER,
 };
 use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::failure::AgentFailureKind;
-use crate::launch::escape_controls;
+use crate::launch::{escape_controls, BlockReason};
 use crate::pending_launch::{named, row_of, PendingLaunch, PendingState, PendingTable, Phase};
 use crate::profile::{AgentProfile, RestoreOutcome, SpawnMode};
 use crate::runtime::snapshot::{EntryState, RuntimeKey};
@@ -145,6 +146,7 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
+        origin: LaunchOrigin,
         key: RuntimeKey,
         call: &CallCtx,
     ) -> Result<AgentInfo, PtyError> {
@@ -184,6 +186,7 @@ impl AgentManager {
                 epoch,
                 key,
                 mode,
+                origin,
                 phase: Phase::Waiting,
                 created: Instant::now(),
                 // The registry's working folder, not the caller's copy — the registration keeps the roster's
@@ -311,6 +314,20 @@ impl AgentManager {
         opener: Option<u64>,
         reason: &str,
     ) {
+        self.settle_pending_refusal(id, epoch, opener, reason, None);
+    }
+
+    /// [`AgentManager::settle_pending_failure`] that also writes `refusal`, when given, as the agent's kept refusal rows
+    ///   ([`AgentProfile::last_refusal`]) in the same section as the failure record — a screen launch's block.
+    // ADR-0172
+    fn settle_pending_refusal(
+        &self,
+        id: AgentId,
+        epoch: u32,
+        opener: Option<u64>,
+        reason: &str,
+        refusal: Option<Vec<BlockReason>>,
+    ) {
         let reason = failure_reason(reason);
         let settled = {
             let mut state = self.pending_launches.lock();
@@ -327,6 +344,10 @@ impl AgentManager {
                         Some(AgentFailureKind::RuntimeFailed),
                         Some(reason.clone()),
                     );
+                    // A block refuses before any incarnation — no epoch to compare, as the direct path records it.
+                    if let Some(rows) = refusal {
+                        self.profiles.set_last_refusal(id, None, rows);
+                    }
                     Ok(entry)
                 }
             }
@@ -666,11 +687,11 @@ impl AgentManager {
                     state
                         .entries
                         .get(&id)
-                        .map(|entry| (entry.key.clone(), entry.mode))
+                        .map(|entry| (entry.key.clone(), entry.mode, entry.origin))
                 })
                 .flatten()
         };
-        let Some((key, mode)) = opening else {
+        let Some((key, mode, origin)) = opening else {
             return;
         };
         let (epoch, ticket) = (open.epoch, Some(open.ticket));
@@ -727,47 +748,77 @@ impl AgentManager {
             // The publication section settled the entry and logged why.
             Err(OpenFailure::Withheld(_)) => {}
             Err(OpenFailure::Failed(e)) => {
-                self.settle_pending_failure(id, epoch, ticket, &e.to_string())
+                // ADR-0172: a screen launch's block keeps its launch-only rows, as `activate_through` keeps them — the block
+                //   window and the tree read them, since no reply carries this refusal.
+                let refusal = match (&e, origin) {
+                    (PtyError::LaunchBlocked(blocked), LaunchOrigin::Screen) => {
+                        Some(blocked.launch_only.clone())
+                    }
+                    _ => None,
+                };
+                self.settle_pending_refusal(id, epoch, ticket, &e.to_string(), refusal)
             }
             // The verdicts record and log their outcome themselves; the opener has no caller to answer.
             Ok((SpawnOutcome::Started(info), Some(watch), launched)) => {
                 let epoch = info.epoch;
-                let ready = match mode {
-                    SpawnMode::Fresh => self
-                        .settle_fresh_link(&profile, &info, &watch, launched)
-                        .is_ok(),
-                    SpawnMode::Resume => matches!(
-                        self.resume_verdict(&harness, &profile, info, Some(&watch), launched)
-                            .0,
-                        RestoreOutcome::Resumed
-                    ),
+                let (ready, started, launched) = match mode {
+                    SpawnMode::Fresh => {
+                        match self.settle_fresh_link(&profile, &info, &watch, launched) {
+                            Ok((outcome, launched)) => (true, outcome.into_info(), launched),
+                            Err(_) => (false, None, None),
+                        }
+                    }
+                    SpawnMode::Resume => {
+                        let (outcome, started, launched) =
+                            self.resume_verdict(&harness, &profile, info, Some(&watch), launched);
+                        match outcome {
+                            RestoreOutcome::Resumed => (true, started, launched),
+                            RestoreOutcome::Started => (false, started, launched),
+                            _ => (false, None, None),
+                        }
+                    }
                 };
                 if ready {
                     self.clear_runtime_failure(id, epoch);
                 }
+                if let Some(started) = started {
+                    self.deliver_unreplied(started, launched);
+                }
             }
             // A launch without a connection axis (the profile switched to terminal mode while waiting) has no link verdict and
             //   records as the ordinary no-link launch of its mode does.
-            Ok((SpawnOutcome::Started(info), None, _)) => match mode {
-                // ADR-0202: its start is its success — the record clears as the ordinary start clears it
-                //   (`note_spawn_result`); the opener announces it, as no caller does.
-                SpawnMode::Fresh => {
-                    if self
-                        .profiles
-                        .set_last_failure(id, Some(info.epoch), None, None)
-                    {
-                        self.status_sink.profiles_changed(self.profiles.list());
+            Ok((SpawnOutcome::Started(info), None, launched)) => {
+                match mode {
+                    // ADR-0202: its start is its success — the record clears as the ordinary start clears it
+                    //   (`note_spawn_result`); the opener announces it, as no caller does.
+                    SpawnMode::Fresh => {
+                        if self
+                            .profiles
+                            .set_last_failure(id, Some(info.epoch), None, None)
+                        {
+                            self.status_sink.profiles_changed(self.profiles.list());
+                        }
                     }
+                    // Its success is the early-exit window the ordinary resume waits for (`resume_verdict`), which this open
+                    //   does not run — only the runtime-preparation failure is cleared.
+                    SpawnMode::Resume => self.clear_runtime_failure(id, info.epoch),
                 }
-                // Its success is the early-exit window the ordinary resume waits for (`resume_verdict`), which this open does
-                //   not run — only the runtime-preparation failure is cleared.
-                SpawnMode::Resume => self.clear_runtime_failure(id, info.epoch),
-            },
+                self.deliver_unreplied(info, launched);
+            }
             // The launch body answers `Started` only.
             Ok(_) => {}
         }
         #[cfg(test)]
         self.pending_point(PendingPoint::OpenEnded);
+    }
+
+    /// The notices of an open that ran after its caller was answered (`Preparing`) go through the delivery as a caller that does
+    ///   not show them: no reply carries them, so nothing is recorded — the next launch whose reply carries them shows the set —
+    ///   and a set handed out earlier for acknowledgement is out of date. They were logged where they arose (`prelaunch`, the
+    ///   run notices), as a boot restore's are; the screen's ⚠ rows read the agent's omissions from `agent.rosterSummary`.
+    // ADR-0491
+    fn deliver_unreplied(&self, info: AgentInfo, launched: Option<LaunchNotices>) {
+        let _ = self.deliver_notices(info, launched, NoticeDelivery::Withheld);
     }
 
     /// ★A pending launch's open that stands clears a `RuntimeFailed` record★ (every failure

@@ -1746,7 +1746,7 @@ impl AgentManager {
         mode: SpawnMode,
     ) -> Result<SpawnOutcome, PtyError> {
         let harness = self.resolve_harness(profile, &launch_budget())?;
-        self.spawn_agent_watching_link(&harness, profile, mode, Entry::Caller)
+        self.spawn_agent_watching_link(&harness, profile, mode, Entry::Caller, LaunchOrigin::Other)
             .map(|(o, _, _)| o)
     }
 
@@ -1774,6 +1774,7 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
+        origin: LaunchOrigin,
     ) -> Result<(SpawnOutcome, Option<LinkWatch>, Option<LaunchNotices>), PtyError> {
         // ADR-0441: `harness` is the one the activation entry resolved — every harness call of this launch goes to it, within
         //   that activation's launch budget.
@@ -1840,7 +1841,8 @@ impl AgentManager {
             match self.acp_preflight(harness, profile)? {
                 AcpGate::Ready(adapter) => adapter,
                 AcpGate::Prepare(key) => {
-                    let row = self.enter_pending(harness, profile, mode, entry, key, &call)?;
+                    let row =
+                        self.enter_pending(harness, profile, mode, entry, origin, key, &call)?;
                     // The entry stands with no reservation — its open takes one again.
                     drop(reservation);
                     return Ok((SpawnOutcome::Preparing(row), None, None));
@@ -2381,7 +2383,7 @@ impl AgentManager {
         entry: Entry<'_>,
         call: &CallCtx,
     ) -> Result<Activated, PtyError> {
-        let activated = self.activate_entry(profile, mode, delivery, entry, call);
+        let activated = self.activate_entry(profile, mode, delivery, origin, entry, call);
         if let (LaunchOrigin::Screen, Err(PtyError::LaunchBlocked(blocked))) = (origin, &activated)
         {
             // A block refuses before any incarnation — no epoch to compare.
@@ -2405,12 +2407,14 @@ impl AgentManager {
         self.activate_through(profile, mode, delivery, origin, Entry::Caller, call)
     }
 
-    /// The activation body under [`AgentManager::activate_through`] — the entry and the launch budget it was handed.
+    /// The activation body under [`AgentManager::activate_through`] — the entry and the launch budget it was handed; `origin` goes
+    ///   with a launch that waits for its runtime adapter, whose open has no caller to answer.
     fn activate_entry(
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
         delivery: NoticeDelivery,
+        origin: LaunchOrigin,
         entry: Entry<'_>,
         call: &CallCtx,
     ) -> Result<Activated, PtyError> {
@@ -2460,7 +2464,7 @@ impl AgentManager {
         let harness = self.resolve_for_activation(profile, call)?;
         if mode == SpawnMode::Fresh {
             // ★The record is made inside it — writing here would make two clearing points★ (only the place that saw the outcome knows what happened; as the Resume branch leaving it to `resume_no_fallback`).
-            let outcome = self.spawn_fresh_settled(&harness, profile, entry);
+            let outcome = self.spawn_fresh_settled(&harness, profile, entry, origin);
             // If moot, return the session someone else launched (is launching); if not on the roster yet, look once more.
             // ★The text when still missing is not "a nonexistent agent"★: the profile exists and **another request is launching it**; `NotFound` would
             //   misidentify the cause to the caller and the LLM.
@@ -2483,7 +2487,8 @@ impl AgentManager {
 
         // A refusal before launch (save · launch block · preparation race) is returned in its original form — the same answer as the
         //   Fresh branch's `?` (ADR-0291 R17 · ADR-0334).
-        let (outcome, spawned, launched) = self.resume_no_fallback(&harness, profile, entry)?;
+        let (outcome, spawned, launched) =
+            self.resume_no_fallback(&harness, profile, entry, origin)?;
         match outcome {
             // Success and failure were already recorded inside `resume_no_fallback` (the only place knowing what happened); recording here would make two
             //   clearing points.
@@ -2794,8 +2799,10 @@ impl AgentManager {
         harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
+        origin: LaunchOrigin,
     ) -> Result<(SpawnOutcome, Option<LaunchNotices>), PtyError> {
-        let attempt = self.spawn_agent_watching_link(harness, profile, SpawnMode::Fresh, entry);
+        let attempt =
+            self.spawn_agent_watching_link(harness, profile, SpawnMode::Fresh, entry, origin);
         let (result, watch, launched) = match attempt {
             Ok((outcome, watch, launched)) => (Ok(outcome), watch, launched),
             Err(e) => (Err(e), None, None),
@@ -3105,7 +3112,8 @@ impl AgentManager {
             // ADR-0172: boot restore follows the same discipline — clear if launched, record on the spot if failed.
             // ★The **same verb** as manual activation (ADR-0201/0202)★: a codex profile without a resume handle also lands here, and a refused `thread/start` would
             //   leave the unseen-outcome hole for **every profile** at once; per-entry decisions would let one fall behind.
-            let outcome = self.spawn_fresh_settled(&harness, profile, Entry::Internal);
+            let outcome =
+                self.spawn_fresh_settled(&harness, profile, Entry::Internal, LaunchOrigin::Other);
             return match outcome {
                 // ADR-0475: restored-pending — the launch opens once its runtime adapter is ready; `auto_restore` stays as it is.
                 Ok((SpawnOutcome::Preparing(_), _)) => RestoreOutcome::Preparing,
@@ -3118,7 +3126,7 @@ impl AgentManager {
         }
 
         // Boot restore answers no caller, so its launch notices are only logged — never recorded (ADR-0341).
-        match self.resume_no_fallback(&harness, profile, Entry::Internal) {
+        match self.resume_no_fallback(&harness, profile, Entry::Internal, LaunchOrigin::Other) {
             Ok((outcome, _, _)) => outcome,
             // A refusal before launch (the internal entry gets no save `Err`, only a launch block · preparation race · working-folder change) is folded into the restore report text.
             Err(refused) => RestoreOutcome::Failed {
@@ -3158,6 +3166,7 @@ impl AgentManager {
         harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
+        origin: LaunchOrigin,
     ) -> Result<(RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>), PtyError> {
         // ★A resume request without a handle **opens a new conversation** — consequence of D1 (「a stored id exists ⟺ there is a conversation to resume · no id → Fresh」)★. What reaches it is WS
         //   `SpawnProfile`'s explicit `resume: true` (it stays Resume even without a stored session). ★Handed entirely to the Fresh path, not launched as Resume with a changed report★: a stored-handle
@@ -3179,7 +3188,7 @@ impl AgentManager {
                 "resume requested but there is no stored handle — opening a new conversation (the outcome is reported as `Started`, not `Resumed`)"
             );
             // The record is made inside the new-conversation path — writing here again would make two clearing points.
-            return match self.spawn_fresh_settled(harness, profile, entry) {
+            return match self.spawn_fresh_settled(harness, profile, entry, origin) {
                 // ADR-0475: a launch waiting for its runtime adapter reports that, not a start.
                 Ok((SpawnOutcome::Preparing(info), _)) => {
                     Ok((RestoreOutcome::Preparing, Some(info), None))
@@ -3198,7 +3207,8 @@ impl AgentManager {
             };
         }
 
-        let attempt = self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry);
+        let attempt =
+            self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry, origin);
         let (outcome, watch, launched) = match attempt {
             // ADR-0172 · ADR-0386: lost to a working-folder change — nothing was tried, so nothing is recorded.
             Err(PtyError::WorkingFolderChanging) => return Err(PtyError::WorkingFolderChanging),
@@ -5747,7 +5757,8 @@ mod tests {
             manager.spawn_fresh_settled(
                 &manager.resolve_harness(&fresh, &launch_budget()).unwrap(),
                 &fresh,
-                Entry::Caller
+                Entry::Caller,
+                LaunchOrigin::Other
             ),
             Err(PtyError::WorkingFolderChanging)
         ));
@@ -5755,7 +5766,8 @@ mod tests {
             manager.resume_no_fallback(
                 &manager.resolve_harness(&resume, &launch_budget()).unwrap(),
                 &resume,
-                Entry::Caller
+                Entry::Caller,
+                LaunchOrigin::Other
             ),
             Err(PtyError::WorkingFolderChanging)
         ));
@@ -5891,36 +5903,34 @@ mod tests {
             "manual activation does not carry the caller entry into the activation body: {activate}"
         );
         assert!(
-            activate.contains("self.spawn_fresh_settled(&harness,profile,entry)"),
+            activate.contains("self.spawn_fresh_settled(&harness,profile,entry,origin)"),
             "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the received entry: {activate}"
         );
 
-        let restore = production
-            .split("fn restore_one(")
-            .nth(1)
-            .expect("`restore_one` body")
-            .split("fn resume_no_fallback(")
-            .next()
-            .expect("up to the next function");
+        let restore = squashed_production_body("fn restore_one(", "fn resume_no_fallback(");
         assert!(
-            restore.contains("self.spawn_fresh_settled(&harness, profile, Entry::Internal)"),
+            restore.contains(
+                "self.spawn_fresh_settled(&harness,profile,Entry::Internal,LaunchOrigin::Other)"
+            ),
             "the non-resume branch of boot restore went back to a verb that does not run the decision, or does not carry the internal entry: {restore}"
         );
 
         // ★The two entries pass **different entry values** to **the same verb** (ADR-0291 E3)★ — per-entry launch copies would bring back 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
         assert!(
-            activate.contains(".resume_no_fallback(&harness,profile,entry)"),
+            activate.contains(".resume_no_fallback(&harness,profile,entry,origin)"),
             "the resume branch of manual activation does not carry the received entry: {activate}"
         );
         assert!(
-            restore.contains(".resume_no_fallback(&harness, profile, Entry::Internal)"),
+            restore.contains(
+                ".resume_no_fallback(&harness,profile,Entry::Internal,LaunchOrigin::Other)"
+            ),
             "the resume branch of boot restore does not carry the internal entry: {restore}"
         );
         let spawn_agent =
             squashed_production_body("pub fn spawn_agent(", "fn spawn_agent_watching_link(");
         assert!(
             spawn_agent
-                .contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::Caller)"),
+                .contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::Caller,LaunchOrigin::Other)"),
             "the instant creation entry does not carry the caller entry: {spawn_agent}"
         );
         for (name, body) in [
@@ -5953,15 +5963,16 @@ mod tests {
         // The two verbs pass the received value as is, and the shared body uses that value to choose the entry of ① registration · ③ clearing.
         let fresh = squashed_production_body("fn spawn_fresh_settled(", "fn spawn_session(");
         assert!(
-            fresh
-                .contains("self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry)"),
+            fresh.contains(
+                "self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry,origin)"
+            ),
             "the Fresh verb does not pass the received entry: {fresh}"
         );
         let resume =
             squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
         for call in [
-            "self.spawn_fresh_settled(harness,profile,entry)",
-            "self.spawn_agent_watching_link(harness,profile,SpawnMode::Resume,entry)",
+            "self.spawn_fresh_settled(harness,profile,entry,origin)",
+            "self.spawn_agent_watching_link(harness,profile,SpawnMode::Resume,entry,origin)",
         ] {
             assert!(
                 resume.contains(call),

@@ -20,9 +20,12 @@ use crate::acp::{ChatLaunch, LaunchRoles};
 use crate::backend::{AgentHarness, CallCtx, HarnessCallError, TransportShape};
 use crate::failure::AgentFailureKind;
 use crate::harness_lookup::{HarnessHandle, HarnessListing, HarnessLookup, HarnessUnavailable};
-use crate::launch::LaunchArtifacts;
+use crate::launch::{
+    BlockReason, LaunchArtifacts, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan,
+    LaunchPorts, NoopLaunchKits, Notice, PrepareError, Reason,
+};
 use crate::manager::preparing::{PendingPoint, PREPARING_INPUT_REFUSAL, STORE_STOPPED};
-use crate::manager::{AgentManager, SpawnOutcome};
+use crate::manager::{AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
 use crate::pending_launch::Phase;
 use crate::persistence::FileProfileStore;
 use crate::profile::{
@@ -959,6 +962,25 @@ fn preparing_manager_with(
     status: Arc<dyn StatusSink>,
     control: Arc<dyn ControlChannel>,
 ) -> Arc<AgentManager> {
+    preparing_manager_on(
+        profiles,
+        harness,
+        runtime,
+        status,
+        control,
+        LaunchPorts::noop(),
+    )
+}
+
+/// [`preparing_manager_with`] over launch materials of the test's.
+fn preparing_manager_on(
+    profiles: Arc<ProfileRegistry>,
+    harness: &Arc<AcpHarness>,
+    runtime: &Arc<ScriptedRuntime>,
+    status: Arc<dyn StatusSink>,
+    control: Arc<dyn ControlChannel>,
+    launch: LaunchPorts,
+) -> Arc<AgentManager> {
     let tracker = Arc::new(SessionTracker::new(
         TrackerConfig {
             enabled: false,
@@ -970,10 +992,209 @@ fn preparing_manager_with(
         AgentManager::new_with_control(status, profiles, tracker, control)
             .with_harnesses(Arc::new(OneHarness(harness.clone())))
             .with_runtime(runtime.clone())
+            .with_launch_ports(launch)
             .with_pending_rescan(NO_RESCAN),
     );
     manager.start_preparing();
     manager
+}
+
+/// Launch materials of the notice and block tests: the no-material plan carrying one notice, or — once `block` is set — a
+///   block whose launch-only row is the working folder's.
+#[derive(Default)]
+struct NoticeKits {
+    block: AtomicBool,
+}
+
+/// The block [`NoticeKits`] answers once armed.
+fn kits_block() -> LaunchBlocked {
+    let row = BlockReason::Broken {
+        item: "working-folder:C:/w".into(),
+        via: Vec::new(),
+        reason: Reason {
+            code: "codex-working-folder-unsafe".into(),
+            args: json!({ "cwd": "C:/w" }),
+            line: None,
+        },
+    };
+    LaunchBlocked {
+        reasons: vec![row.clone()],
+        launch_only: vec![row],
+    }
+}
+
+impl LaunchKitSource for NoticeKits {
+    fn check(&self, profile: &AgentProfile) -> Result<LaunchPlan, LaunchBlocked> {
+        if self.block.load(Ordering::SeqCst) {
+            return Err(kits_block());
+        }
+        let mut plan = NoopLaunchKits.check(profile)?;
+        plan.notices.push(Notice {
+            code: "folder-listing-partial".into(),
+            args: json!({ "folder": "D:/big" }),
+            line: None,
+        });
+        Ok(plan)
+    }
+
+    fn prepare(
+        &self,
+        plan: LaunchPlan,
+        id: AgentId,
+        epoch: u32,
+    ) -> Result<LaunchKit, PrepareError> {
+        NoopLaunchKits.prepare(plan, id, epoch)
+    }
+
+    fn release(&self, id: AgentId, epoch: u32) {
+        NoopLaunchKits.release(id, epoch)
+    }
+}
+
+/// [`preparing_manager_on`] over [`NoticeKits`].
+fn notice_manager(
+    dir: &Scratch,
+    harness: &Arc<AcpHarness>,
+    runtime: &Arc<ScriptedRuntime>,
+    status: Arc<dyn StatusSink>,
+    kits: &Arc<NoticeKits>,
+) -> Arc<AgentManager> {
+    preparing_manager_on(
+        profiles_in(dir),
+        harness,
+        runtime,
+        status,
+        Arc::new(NoopControlChannel),
+        LaunchPorts {
+            kits: kits.clone(),
+            ..LaunchPorts::noop()
+        },
+    )
+}
+
+/// ADR-0491: the notices of a launch that opens after its caller was answered `Preparing` go through the delivery as withheld — no
+///   reply carried them, so nothing is recorded and the set an earlier launch handed out for acknowledgement is out of date; the
+///   next launch whose reply carries them shows them again.
+#[test]
+fn a_launch_that_opens_after_preparing_withholds_its_notices_and_drops_an_older_token() {
+    let dir = Scratch::new();
+    fresh_script(&dir, None).write_to(&dir.path("script.json"));
+    let k = key("test-adapter");
+    let harness = AcpHarness::new(&dir, Some(k.clone()));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let kits = Arc::new(NoticeKits::default());
+    let manager = notice_manager(&dir, &harness, &runtime, Arc::new(NoopStatus), &kits);
+    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let id = profile.id;
+    let screen = || {
+        manager.activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::OnAcknowledgement,
+            LaunchOrigin::Screen,
+        )
+    };
+
+    runtime.set(&k, Ok(adapter(&dir)));
+    let first = screen().expect("a ready adapter starts at once");
+    assert_eq!(first.notices.len(), 1);
+    let token = first
+        .notice_token
+        .clone()
+        .expect("a changed set is handed out for acknowledgement");
+    stop(&manager, id);
+
+    runtime.set(&k, Err(EntryState::Queued));
+    let waiting = screen().expect("the launch enters its preparing phase");
+    assert!(preparing_of(&waiting.info).is_some());
+    assert!(waiting.notices.is_empty() && waiting.notice_token.is_none());
+    let (ended_tx, ended) = mpsc::channel();
+    let ended_tx = Mutex::new(ended_tx);
+    manager.on_pending_point(Arc::new(move |point| {
+        if point == PendingPoint::OpenEnded {
+            let _ = ended_tx.lock().unwrap().send(());
+        }
+    }));
+    runtime.set(&k, Ok(adapter(&dir)));
+    runtime.push();
+    ended.recv_timeout(GUARD).expect("the open never ended");
+    assert_eq!(manager.agent_epoch(id), Some(waiting.info.epoch));
+    assert!(
+        !manager.pending_notices.lock().unwrap().contains_key(&id),
+        "the earlier launch's token still records its set"
+    );
+    assert!(!manager.notices_shown(id, &token));
+    assert_eq!(
+        manager.profiles.get(id).unwrap().notice_fingerprint,
+        None,
+        "a set no reply carried was recorded as shown"
+    );
+    stop(&manager, id);
+
+    let again = screen().expect("a ready adapter starts at once");
+    assert_eq!(
+        again.notices.len(),
+        1,
+        "the set nobody saw is not shown again"
+    );
+    assert!(again.notice_token.is_some());
+    stop(&manager, id);
+}
+
+/// ADR-0172 · ADR-0497: a launch that opens after `Preparing` and meets a launch block fails with the block's reason; a screen
+///   launch keeps the block's launch-only rows for the block window and the tree, as the direct path keeps them, and a launch
+///   another caller asked for keeps none.
+#[test]
+fn a_block_after_preparing_keeps_a_screen_launchs_rows_and_fails_the_launch() {
+    for (origin, kept) in [(LaunchOrigin::Screen, true), (LaunchOrigin::Other, false)] {
+        let dir = Scratch::new();
+        fresh_script(&dir, None).write_to(&dir.path("script.json"));
+        let k = key("test-adapter");
+        let harness = AcpHarness::new(&dir, Some(k.clone()));
+        let runtime = Arc::new(ScriptedRuntime::default());
+        let kits = Arc::new(NoticeKits::default());
+        let status = Arc::new(Recorded::default());
+        let manager = notice_manager(&dir, &harness, &runtime, status.clone(), &kits);
+        let profile = profile(&dir, AgentOutputFormat::StreamJson);
+        let id = profile.id;
+        let waiting = manager
+            .activate_profile_reporting(
+                &profile,
+                SpawnMode::Fresh,
+                NoticeDelivery::OnAcknowledgement,
+                origin,
+            )
+            .expect("the launch enters its preparing phase");
+        assert!(preparing_of(&waiting.info).is_some());
+
+        kits.block.store(true, Ordering::SeqCst);
+        runtime.set(&k, Ok(adapter(&dir)));
+        runtime.push();
+        assert!(
+            wait_until(GUARD, || status.failed(id)),
+            "the blocked open never failed the launch ({origin:?})"
+        );
+        let stored = manager.profiles.get(id).unwrap();
+        assert_eq!(stored.last_failure, Some(AgentFailureKind::RuntimeFailed));
+        assert!(
+            stored
+                .last_failure_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("launch blocked")),
+            "{:?}",
+            stored.last_failure_reason
+        );
+        let expected = if kept {
+            kits_block().launch_only
+        } else {
+            Vec::new()
+        };
+        assert_eq!(stored.last_refusal, expected, "{origin:?}");
+        assert!(
+            harness.given().is_empty(),
+            "a blocked launch built its chat launch"
+        );
+    }
 }
 
 /// ★A launch whose adapter is still being installed waits as a preparing row and opens with that row's epoch once the adapter is
