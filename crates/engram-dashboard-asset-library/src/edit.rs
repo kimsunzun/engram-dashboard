@@ -2186,37 +2186,6 @@ impl Judged<'_> {
         }
     }
 
-    /// What a resolution of the draft with `target` appended to `list` as a common entry reads; `None` = `list` holds no
-    /// preset or skill, so the candidate is never blocked.
-    fn appended(&self, list: ListName, target: AssetRef) -> Option<Snapshot> {
-        let mut doc = self.doc.clone();
-        let listed = match list {
-            ListName::Presets => &mut doc.presets,
-            ListName::Skills => &mut doc.skills,
-            // ADR-0524 d5: only a preset closes a cycle and only a preset or a skill brings a skill.
-            _ => return None,
-        };
-        listed.push(PresetItem {
-            target,
-            backend: None,
-            line: 0,
-            origin: None,
-        });
-        let draft = Draft {
-            at: key(self.preset),
-            kind: ItemKind::Preset,
-            content: ItemContent::Preset {
-                doc,
-                rev: String::new(),
-            },
-        };
-        let catalog = CatalogLookup {
-            catalog: &self.state.catalog,
-            mounts: &self.state.mounts,
-        };
-        Some(Snapshot::take([&self.target()], &draft.over(&catalog)))
-    }
-
     /// The path `path` as a candidate: its kind as the draft's lookup holds it, judged in its kind's list.
     fn candidate(&self, path: &str) -> Candidate {
         let found = AssetRef::parse(path)
@@ -2225,23 +2194,63 @@ impl Judged<'_> {
                 Looked::Present(view) => Some((target, view.kind.clone())),
                 Looked::Missing | Looked::Unreadable(_) => None,
             });
-        let snapshot = found.as_ref().and_then(|(target, kind)| {
-            list_of(kind).and_then(|list| self.appended(list, target.clone()))
-        });
+        let entry = found
+            .as_ref()
+            .and_then(|(target, kind)| list_of(kind).map(|list| (list, target.clone())));
         Candidate {
             path: path.to_owned(),
             kind: found.map(|(_, kind)| kind),
-            snapshot,
+            entry,
         }
+    }
+
+    /// What a resolution of the draft with `doc` as its lists reads.
+    fn snapshot_with(&self, doc: PresetDoc) -> Snapshot {
+        let draft = preset_draft(key(self.preset), doc);
+        let catalog = CatalogLookup {
+            catalog: &self.state.catalog,
+            mounts: &self.state.mounts,
+        };
+        Snapshot::take([&self.target()], &draft.over(&catalog))
     }
 }
 
-/// One candidate as the read lock leaves it: what its verdict names, and what its resolution reads (`None` = it is
-/// never blocked).
+/// Appends `target` to `doc`'s `list` as a common entry — `false` = `list` holds no preset or skill: nothing is appended
+/// and the candidate is never blocked.
+fn append_candidate(doc: &mut PresetDoc, list: ListName, target: AssetRef) -> bool {
+    let listed = match list {
+        ListName::Presets => &mut doc.presets,
+        ListName::Skills => &mut doc.skills,
+        // ADR-0524 d5: only a preset closes a cycle and only a preset or a skill brings a skill.
+        _ => return false,
+    };
+    listed.push(PresetItem {
+        target,
+        backend: None,
+        line: 0,
+        origin: None,
+    });
+    true
+}
+
+/// The edited preset as a draft with `doc` as its lists — no bytes stand behind it, so its `rev` is never answered.
+fn preset_draft(at: PathKey, doc: PresetDoc) -> Draft {
+    Draft {
+        at,
+        kind: ItemKind::Preset,
+        content: ItemContent::Preset {
+            doc,
+            rev: String::new(),
+        },
+    }
+}
+
+/// One candidate as the read lock leaves it: what its verdict names, and the entry its resolution appends to the draft
+/// (`None` = it is never blocked).
 struct Candidate {
     path: String,
     kind: Option<ItemKind>,
-    snapshot: Option<Snapshot>,
+    entry: Option<(ListName, AssetRef)>,
 }
 
 /// The candidates of one check, taken under the read lock ([`plan_candidates`]) and judged after it is released
@@ -2250,9 +2259,37 @@ struct CandidatePlan {
     target: Target,
     /// What the draft alone reads — its blocking rows block no candidate.
     base: Snapshot,
+    /// What every candidate's resolution reads — taken once, through the draft with all of them appended.
+    shared: Snapshot,
+    /// The draft's own lists and key, each candidate's entry appended at its judgment.
+    doc: PresetDoc,
+    at: PathKey,
     candidates: Vec<Candidate>,
     /// A section answers only the blocked candidates; paths answer one verdict each, in order.
     only_blocked: bool,
+}
+
+/// One candidate's draft over the snapshot the candidates share: the draft's key answers the candidate's lists (with the
+/// file the snapshot took for it), every other item the snapshot. The draft with all candidates appended reaches every item
+/// the draft with one of them reaches, so this answers what that draft's own snapshot would.
+struct CandidateLookup<'a> {
+    draft: &'a Draft,
+    shared: &'a Snapshot,
+}
+
+impl Lookup for CandidateLookup<'_> {
+    fn item(&self, r: &AssetRef) -> Looked<'_> {
+        match (r, self.shared.item(r)) {
+            (AssetRef::Library(path), Looked::Present(view)) if key(path) == self.draft.at => {
+                Looked::Present(ItemView {
+                    kind: &self.draft.kind,
+                    content: &self.draft.content,
+                    file: view.file,
+                })
+            }
+            (_, looked) => looked,
+        }
+    }
 }
 
 /// What the candidates' verdicts read (ADR-0524 d5). Each candidate is judged alone: blocked when the draft's resolution with
@@ -2265,26 +2302,36 @@ struct CandidatePlan {
 // ADR-0524: a faster judgment must be pinned equal to this one on a fixture catalog by a test.
 // ADR-0441: only lookups here — the resolutions, with their registry questions and harness calls, run in `judge`.
 fn plan_candidates(asked: &CheckCandidates, judged: &Judged<'_>) -> CandidatePlan {
-    let candidates = match asked {
+    let mut candidates: Vec<Candidate> = match asked {
         CheckCandidates::Section(list) => judged
             .state
             .catalog
             .items()
             .filter(|item| list_of(&item.kind) == Some(*list))
-            .filter_map(|item| {
-                let snapshot = judged.appended(*list, AssetRef::Library(item.path.clone()))?;
-                Some(Candidate {
-                    path: item.path.as_str().to_owned(),
-                    kind: Some(item.kind.clone()),
-                    snapshot: Some(snapshot),
-                })
+            .map(|item| Candidate {
+                path: item.path.as_str().to_owned(),
+                kind: Some(item.kind.clone()),
+                entry: Some((*list, AssetRef::Library(item.path.clone()))),
             })
             .collect(),
         CheckCandidates::Paths(paths) => paths.iter().map(|path| judged.candidate(path)).collect(),
     };
+    let mut all = judged.doc.clone();
+    for candidate in &mut candidates {
+        let appended = candidate
+            .entry
+            .as_ref()
+            .is_some_and(|(list, target)| append_candidate(&mut all, *list, target.clone()));
+        if !appended {
+            candidate.entry = None;
+        }
+    }
     let target = judged.target();
     CandidatePlan {
         base: Snapshot::take([&target], judged.lookup),
+        shared: judged.snapshot_with(all),
+        doc: judged.doc.clone(),
+        at: key(judged.preset),
         target,
         candidates,
         only_blocked: matches!(asked, CheckCandidates::Section(_)),
@@ -2304,15 +2351,21 @@ impl CandidatePlan {
             &ctx,
         );
         let resolve =
-            |snapshot: &Snapshot| resolve_asked(&self.target, &asked, snapshot, backends, &ctx);
+            |lookup: &dyn Lookup| resolve_asked(&self.target, &asked, lookup, backends, &ctx);
         let base = resolve(&self.base);
         let known: HashSet<Blocking> = blocking(&base).into_iter().map(|(row, _)| row).collect();
         let only_blocked = self.only_blocked;
         self.candidates
             .into_iter()
             .filter_map(|candidate| {
-                let blocked = candidate.snapshot.as_ref().and_then(|snapshot| {
-                    let resolution = resolve(snapshot);
+                let blocked = candidate.entry.and_then(|(list, target)| {
+                    let mut doc = self.doc.clone();
+                    append_candidate(&mut doc, list, target);
+                    let draft = preset_draft(self.at.clone(), doc);
+                    let resolution = resolve(&CandidateLookup {
+                        draft: &draft,
+                        shared: &self.shared,
+                    });
                     blocking(&resolution)
                         .into_iter()
                         .find(|(row, _)| !known.contains(row))
