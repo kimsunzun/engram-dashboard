@@ -6,7 +6,7 @@
 //   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls. A failed write shows under
-//   the button (failure reporting rule a).
+//   the button (failure reporting rule a); one with no answer says the setting may have changed, and the value is read again.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -17,6 +17,7 @@ import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart, samePath } from '../../lib/libraryPath'
+import { isNoAnswer } from '../../lib/refusalCode'
 import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
@@ -56,7 +57,8 @@ export default function NewAgentPresetPicker() {
 function Picker() {
   useLanguage()
   const [value, setValue] = useState<Value>({ status: 'loading' })
-  const [failure, setFailure] = useState<string | null>(null)
+  /** What came of the last write: why it was refused, or `noAnswer`; `null` = it went through. */
+  const [failure, setFailure] = useState<{ why: string } | 'noAnswer' | null>(null)
   const [anchor, setAnchor] = useState<Rect | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
 
@@ -95,7 +97,18 @@ function Picker() {
     agentClient
       .busCommand('agent.setNewAgentPreset', { preset })
       .then(answer => setValue({ status: 'ready', preset: chosen(answer) }))
-      .catch((e: unknown) => setFailure(failureText(e)))
+      .catch((e: unknown) => {
+        if (!isNoAnswer(e)) {
+          setFailure({ why: failureText(e) })
+          return
+        }
+        setFailure('noAnswer')
+        // A failed read keeps the value shown: the line above already says it may be out of date.
+        agentClient.busCommand('agent.newAgentPreset', {}).then(
+          answer => setValue({ status: 'ready', preset: chosen(answer) }),
+          (again: unknown) => console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after no answer failed: ${escapeControls(String(again))}`),
+        )
+      })
   }
   const current = value.status === 'ready' ? value.preset : undefined
 
@@ -121,7 +134,7 @@ function Picker() {
       ) : null}
       {failure !== null ? (
         <div role="alert" style={FAILURE}>
-          {t('presetEditorC.pickerSetFailed', { why: failure })}
+          {failure === 'noAnswer' ? t('pcLink.noAnswerSwitch') : t('presetEditorC.pickerSetFailed', { why: failure.why })}
         </div>
       ) : null}
       {anchor !== null ? <Popup anchor={anchor} current={current} buttonRef={buttonRef} onChoose={choose} onClose={close} /> : null}

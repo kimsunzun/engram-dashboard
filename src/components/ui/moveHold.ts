@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 
 import { MODAL_GUARD_MS } from './Modal'
+import { followsModal } from './modalStack'
 
 /** When something last moved the buttons that say yes (`performance.now()`) — read at click time (module head). */
 export type MoveClock = { last: number }
@@ -31,6 +32,18 @@ export function useHold(key: string, clock?: MoveClock): boolean {
     return () => clearTimeout(timer)
   }, [revision])
   return settled !== revision
+}
+
+/**
+ * Whether the dialog of the caller shows a question a press meant for another one could answer unread (the second click of a double
+ * click), so its acting buttons must be held: it came up over a modal of this window or within [`MODAL_GUARD_MS`] after one closed,
+ * it is on top again (the caller calls the returned function from its `onTopAgain`), or `question` — what it asks now, never an
+ * earlier value again — changed since it came up. A dialog that comes up on its own follows nothing.
+ */
+export function useFollowsModal(question?: string | number): [follows: boolean, again: () => void] {
+  const [opened] = useState(() => ({ question, follows: followsModal(MODAL_GUARD_MS) }))
+  const [covered, setCovered] = useState(false)
+  return [opened.follows || covered || question !== opened.question, () => setCovered(true)]
 }
 
 /**

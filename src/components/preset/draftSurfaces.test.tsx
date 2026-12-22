@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
@@ -6,7 +6,10 @@ import '../../commands/slotCommands'
 import '../../commands/tabCommands'
 import { run, runAsHuman } from '../../commands/registry'
 import { askedLeave, register as registerPanel } from '../../slots/settings/leaveCheck'
+import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { useViewStore, type CachedView } from '../../store/viewStore'
+import { SHOW_AFTER_MS } from '../ui/daemonWait'
+import { MODAL_GUARD_MS } from '../ui/Modal'
 import { beforeClosing, closeAsking, resetDraftQuestionForTest, tabCanvas } from './draftClose'
 import DraftQuestionHost from './DraftQuestionHost'
 import { sendDraftMap, useUnsavedTabs } from './draftViews'
@@ -24,6 +27,22 @@ const lists = (skills: string[]): DraftLists => ({
   settings: [],
   folders: [],
 })
+
+/** Runs every timer due within `ms` and the work after it. */
+const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+
+/** Runs what is due now until `check` passes. The clock is the test's: only `advance` ends a dialog's hold. */
+async function waitFor(check: () => void): Promise<void> {
+  for (let turn = 0; ; turn++) {
+    try {
+      check()
+      return
+    } catch (e) {
+      if (turn === 50) throw e
+    }
+    await advance(0)
+  }
+}
 
 let shell: FakeDraftShell
 const started: PresetDraftBinding[] = []
@@ -45,8 +64,10 @@ async function edit(binding: PresetDraftBinding) {
 }
 
 const dialog = () => screen.queryByRole('alertdialog')
+const isOff = (testId: string) => screen.getByTestId(testId).getAttribute('aria-disabled') === 'true'
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   shell = installFakeDraftShell()
   shell.put('d', P, entryArgs(lists(['team/a', 'team/b'])))
   shell.put('d', Q, entryArgs(lists(['team/c'])))
@@ -58,6 +79,7 @@ afterEach(() => {
   resetDraftQuestionForTest()
   removeFakeDraftShell()
   document.body.innerHTML = ''
+  vi.useRealTimers()
 })
 
 describe('the close question (ADR-0338 decision 10)', () => {
@@ -122,6 +144,7 @@ describe('the close question (ADR-0338 decision 10)', () => {
     shell.save = async () => {
       throw new Error('link lost')
     }
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure'),
@@ -152,6 +175,7 @@ describe('the close question (ADR-0338 decision 10)', () => {
     shell.refuseNext('draft_write', 'invalid-argument', 'too many items', 2)
     a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
     await waitFor(() => expect(a.binding.getState().failure).toBe('too many items'))
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: too many items'))
     expect(shell.callsOf('draft_save')).toHaveLength(1)
@@ -160,6 +184,7 @@ describe('the close question (ADR-0338 decision 10)', () => {
     const lists = shownLists(a.binding.getState().view)!
     shell.entry('d', P)!.current = entryArgs(lists)
     shell.entry('d', P)!.baseline = entryArgs(lists)
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
     await expect(go).resolves.toBe(true)
   })
@@ -209,10 +234,32 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
     fireEvent.click(screen.getByTestId('quit-held-confirm'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: the save may not have completed — save again to be sure'))
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(dialog()).toBeNull())
     expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
     expect(shell.callsOf('draft_quit_cancel')).toEqual([])
+  })
+
+  it('a double click on an answer does not answer the next held draft: its acting buttons are held', async () => {
+    const a = await view(P)
+    const b = await view(Q)
+    await edit(a.binding)
+    await edit(b.binding)
+    shell.quitHeld = { hold: 7, drafts: [P, Q].map(path => ({ daemon_id: 'd', path, saving: false })) }
+    render(<QuitHeldQuestion />)
+    await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
+    expect(isOff('quit-held-alternative')).toBe(false)
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to q?'))
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
+    expect(b.binding.dirty).toBe(true)
+    await advance(MODAL_GUARD_MS)
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await waitFor(() => expect(dialog()).toBeNull())
+    expect(shell.callsOf('draft_revert')).toHaveLength(2)
   })
 
   it('[Cancel] ends that hold by its id — the question goes once the shell answered; a cancel that did not reach it stays with why', async () => {
@@ -280,10 +327,11 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
     await act(async () => finish('r2'))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Saved, but the changes made during the save are not saved yet'))
+    await advance(MODAL_GUARD_MS)
     // The shell mirrors a revert to the window that sent it only when it holds a second view: the answer goes to this one.
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(dialog()).toBeNull())
-    expect(a.dirty).toBe(false)
+    await waitFor(() => expect(a.dirty).toBe(false))
     expect(reread).toHaveBeenCalledTimes(1)
   })
 
@@ -348,6 +396,7 @@ describe('the close gestures', () => {
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
       await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to q?'))
       expect(controlWindow).not.toHaveBeenCalled()
+      await advance(MODAL_GUARD_MS)
       fireEvent.click(screen.getByTestId('draft-close-confirm'))
       await human
       expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
@@ -415,6 +464,7 @@ describe('the close gestures', () => {
       await waitFor(() => expect(askedLeave()).not.toBeNull())
       act(() => askedLeave()!.settle(true))
       await waitFor(() => expect(dialog()).not.toBeNull())
+      await advance(MODAL_GUARD_MS)
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
       await third
       expect(controlWindow).toHaveBeenCalledWith('w-1', 'close', false, 'user')
@@ -464,5 +514,223 @@ describe('the close gestures', () => {
     }
     render(<Dots />)
     await waitFor(() => expect(screen.getByTestId('dots').textContent).toBe('t1'))
+  })
+})
+
+describe('one question after another, and the wait of an answer', () => {
+  function slot(element: HTMLElement, slotId: string): void {
+    const frame = document.createElement('div')
+    frame.setAttribute('data-slot-id', slotId)
+    document.body.append(frame)
+    frame.append(element)
+  }
+
+  /** A settings panel in slot `ps1` with an unsaved edit. */
+  const settingsPanel = () =>
+    registerPanel('ps1', {
+      hasPendingEdits: () => true,
+      patch: () => ({ port: '1' }),
+      inFlight: () => [],
+      save: async () => ({ outcome: 'ok' }),
+    })
+
+  /** A slot `s1` showing the dirty draft p, a save that waits for `finish`, and the person's close of it answered [Save]. */
+  async function closeWithSaveOut() {
+    render(<DraftQuestionHost />)
+    const closeSlot = vi.fn(async () => {})
+    useViewStore.setState({ closeSlot })
+    const a = await view(P)
+    await edit(a.binding)
+    slot(a.element, 's1')
+    let finish: (rev: string) => void = () => {}
+    let fail: (e: Error) => void = () => {}
+    shell.save = () =>
+      new Promise((resolve, reject) => {
+        finish = resolve
+        fail = reject
+      })
+    const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' }) as Promise<unknown>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('draft-close-confirm'))
+    await waitFor(() => expect(shell.callsOf('draft_save')).toHaveLength(1))
+    return { ...a, closeSlot, closing, finish: (rev: string) => finish(rev), fail: (e: Error) => fail(e) }
+  }
+
+  it('a double click on [Discard] of the leave prompt does not answer the draft question after it — click or Enter — until the hold is over', async () => {
+    render(
+      <>
+        <LeavePrompt label="main" />
+        <DraftQuestionHost />
+      </>,
+    )
+    const closeSlot = vi.fn(async () => {})
+    useViewStore.setState({ closeSlot })
+    const a = await view(P)
+    await edit(a.binding)
+    slot(a.element, 'ps1')
+    const unregister = settingsPanel()
+    try {
+      const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 'ps1' }) as Promise<unknown>
+      await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
+      fireEvent.click(screen.getByTestId('leave-prompt-discard'))
+      await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
+      expect([isOff('draft-close-alternative'), isOff('draft-close-confirm'), isOff('draft-close-cancel')]).toEqual([true, true, false])
+      fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      fireEvent.keyDown(screen.getByTestId('draft-close-confirm'), { key: 'Enter' })
+      await advance(MODAL_GUARD_MS - 1)
+      fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      await advance(0)
+      expect(shell.callsOf('draft_revert')).toEqual([])
+      expect(shell.callsOf('draft_save')).toEqual([])
+      expect(closeSlot).not.toHaveBeenCalled()
+      await advance(1)
+      fireEvent.click(screen.getByTestId('draft-close-alternative'))
+      await closing
+      expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
+      expect(closeSlot).toHaveBeenCalledTimes(1)
+    } finally {
+      unregister()
+    }
+  })
+
+  it('a double click on an answer does not answer the next draft of the same close', async () => {
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    const b = await view(Q)
+    await edit(a.binding)
+    await edit(b.binding)
+    const go = beforeClosing('window') as Promise<boolean>
+    await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to q?'))
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    fireEvent.keyDown(screen.getByTestId('draft-close-confirm'), { key: 'Enter' })
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
+    expect(shell.callsOf('draft_save')).toEqual([])
+    await advance(MODAL_GUARD_MS)
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await expect(go).resolves.toBe(true)
+    expect(b.binding.dirty).toBe(false)
+  })
+
+  it('a question that comes up on its own is not held', async () => {
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    await edit(a.binding)
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    expect([isOff('draft-close-alternative'), isOff('draft-close-confirm')]).toEqual([false, false])
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await expect(go).resolves.toBe(true)
+  })
+
+  it('the question stays up while [Save] is out — "Saving…" after 1 s, the way out reads Close — and a second close or settings leave of a person does nothing; the LLM closes at once', async () => {
+    const moveSlotToWindow = vi.fn(async () => {})
+    const setSlotContent = vi.fn(async () => {})
+    useViewStore.setState({
+      moveSlotToWindow,
+      setSlotContent,
+      layouts: { v1: { layout: { type: 'slot', id: 'ps1', content: { type: 'settings', tab: 'pc_link' } } } as unknown as CachedView },
+    } as never)
+    const unregister = settingsPanel()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { closing, closeSlot, finish } = await closeWithSaveOut()
+      expect(dialog()).not.toBeNull()
+      expect([isOff('draft-close-alternative'), isOff('draft-close-confirm')]).toEqual([true, true])
+      expect(screen.getByTestId('draft-close-cancel').textContent).toBe('Close')
+      expect(screen.getByTestId('draft-close-confirm').textContent).toBe('Save')
+      await advance(SHOW_AFTER_MS)
+      expect(screen.getByTestId('draft-close-confirm').textContent).toBe('Saving…')
+
+      await runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+      await runAsHuman('slot.close', { viewId: 'v1', slotId: 'ps1' })
+      await runAsHuman('slot.empty', { viewId: 'v1', slotId: 'ps1' })
+      await runAsHuman('slot.popout', { viewId: 'v1', slotId: 'ps1' })
+      await runAsHuman('layout.setSlotContent', { viewId: 'v1', slotId: 'ps1', content: { type: 'empty' } })
+      const direct = vi.fn()
+      await closeAsking(null, direct)
+      expect(direct).not.toHaveBeenCalled()
+      expect(askedLeave()).toBeNull()
+      expect([closeSlot, moveSlotToWindow, setSlotContent].map(f => f.mock.calls.length)).toEqual([0, 0, 0])
+      expect(shell.callsOf('draft_save')).toHaveLength(1)
+
+      await run('slot.close', { viewId: 'v1', slotId: 'other' })
+      expect(closeSlot.mock.calls).toEqual([['v1', 'other']])
+
+      finish('r2')
+      await closing
+      expect(closeSlot.mock.calls).toEqual([
+        ['v1', 'other'],
+        ['v1', 's1'],
+      ])
+      await waitFor(() => expect(dialog()).toBeNull())
+    } finally {
+      askedLeave()?.settle(false)
+      unregister()
+      useViewStore.setState({ layouts: {} })
+    }
+  })
+
+  it('a save that fails says why in the same dialog, its acting buttons held again, and the slot stays', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { closing, closeSlot, fail } = await closeWithSaveOut()
+    const shown = dialog()
+    fail(new Error('link lost'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Last save failed'))
+    expect(dialog()).toBe(shown)
+    expect(screen.getByTestId('draft-close-cancel').textContent).toBe('Cancel')
+    // The second click of a double click on [Save].
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([])
+    expect(closeSlot).not.toHaveBeenCalled()
+    await advance(MODAL_GUARD_MS)
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await closing
+    expect(closeSlot).toHaveBeenCalledTimes(1)
+  })
+
+  it('[Close] while the save is out gives the close up: a save that then fails brings no question back', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { binding, closing, closeSlot, fail } = await closeWithSaveOut()
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await closing
+    fail(new Error('link lost'))
+    await waitFor(() => expect(binding.getState().saveFailure).not.toBeNull())
+    await advance(0)
+    expect(dialog()).toBeNull()
+    expect(closeSlot).not.toHaveBeenCalled()
+  })
+
+  it('[Close] while the save is out gives the close up: the slot stays though the save goes through, and the next close runs', async () => {
+    const { binding, closing, closeSlot, finish } = await closeWithSaveOut()
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await closing
+    await waitFor(() => expect(dialog()).toBeNull())
+    finish('r2')
+    await waitFor(() => expect(binding.dirty).toBe(false))
+    await advance(0)
+    expect(closeSlot).not.toHaveBeenCalled()
+    expect(dialog()).toBeNull()
+    await runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    expect(closeSlot).toHaveBeenCalledTimes(1)
+  })
+
+  it('while [Don\'t save] is out the question stays up and does not say "Saving…"', async () => {
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    await edit(a.binding)
+    const release = shell.holdAnswer('draft_revert')
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await advance(SHOW_AFTER_MS)
+    expect(isOff('draft-close-alternative')).toBe(true)
+    expect(screen.getByTestId('draft-close-confirm').textContent).toBe('Save')
+    expect(screen.getByTestId('draft-close-alternative').querySelector('svg')).not.toBeNull()
+    release()
+    await expect(go).resolves.toBe(true)
   })
 })

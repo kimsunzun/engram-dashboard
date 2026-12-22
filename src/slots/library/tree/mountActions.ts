@@ -9,6 +9,7 @@ import type { LibraryRefreshOk, LibraryRestoreDeletedDefaultsOk } from '../../..
 import { agentClient } from '../../../api/clientFactory'
 import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
+import { isNoAnswer } from '../../../lib/refusalCode'
 import { invalidateLibrary } from '../libraryQueries'
 
 /** The library refusal word (`args.code` of the bus refusal — `mount-name-taken` …); `null` for any other failure. */
@@ -55,6 +56,11 @@ export function mountFailureText(e: unknown): string {
     default:
       return t('libraryTree.failed', { err: failureOf(e) })
   }
+}
+
+/** [`mountFailureText`] of a command that changes the library: one that got no answer may have been carried out. */
+export function mountChangeFailureText(e: unknown): string {
+  return isNoAnswer(e) ? t('pcLink.noAnswerChange') : mountFailureText(e)
 }
 
 // The shell's local OS refusal (the folder picker) is a plain `{code, args}` object, not an Error.

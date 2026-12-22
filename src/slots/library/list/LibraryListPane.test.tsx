@@ -17,7 +17,7 @@ vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
   showInReferenceGraph: (target: unknown) => graph.show(target),
 }))
 
-import { BusCommandError } from '../../../api/agentClient'
+import { BusCommandError, OutcomeUnknownError } from '../../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { LIBRARY_COMMANDS } from '../../../commands/keybindings'
 import { __resetRegistryForTest, CommandFailure, getCommand } from '../../../commands/registry'
@@ -620,6 +620,21 @@ describe('LibraryListPane — New and Refresh (PRD R17)', () => {
     openNewMenu()
     fireEvent.click(menuItem('preset'))
     expect((await screen.findByRole('alert')).textContent).toContain('Could not create New preset.yaml: CONFLICT: no write')
+  })
+
+  it('a New that got no answer says it may have been made, not "Could not create"', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      throw new OutcomeUnknownError('connection lost')
+    })
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    openNewMenu()
+    fireEvent.click(menuItem('preset'))
+    const line = (await screen.findByRole('alert')).textContent
+    expect(line).toContain('The change may or may not have been made — check the list.')
+    expect(line).not.toContain('Could not create')
   })
 
   it('"hooks.json" is last, left out at a mount\'s top, and makes no name field', async () => {
@@ -1288,6 +1303,22 @@ describe('LibraryListPane — review round 2', () => {
     expect(actions.navigate).not.toHaveBeenCalled()
     expect(actions.select.mock.calls.some(([paths]) => paths.includes('m/sub/New markdown.md'))).toBe(false)
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  })
+
+  it('a rename that got no answer keeps the field with what was typed and says the name may have been changed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    answering(name => {
+      if (name === 'library.rename') throw new OutcomeUnknownError('connection lost')
+      return undefined
+    })
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    newFrom(body(), 'preset')
+    const field = await screen.findByRole('textbox', { name: 'Name' })
+    fireEvent.change(field, { target: { value: 'team.yaml' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toBe('Engram did not answer in time. The name may have been changed.')
+    expect((screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('team.yaml')
   })
 
   it('the rename after New carries the generation the item was made under; a refusal shows in the field with what was typed', async () => {

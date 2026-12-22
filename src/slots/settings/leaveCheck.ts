@@ -51,6 +51,7 @@ export interface AskedLeave {
 
 const registrations = new Map<string, Registration>()
 let asked: AskedLeave | null = null
+let blocked = false
 let lastId = 0
 const listeners = new Set<() => void>()
 
@@ -91,15 +92,26 @@ export function askedLeave(): AskedLeave | null {
 }
 
 /**
+ * Until the returned function is called every `confirmLeave` answers `false`: a person's close of this window is being asked about
+ * elsewhere (the preset draft questions, `components/preset/draftClose.ts`), and one close runs at a time. One holder at a time.
+ */
+export function blockLeaves(): () => void {
+  blocked = true
+  return () => {
+    blocked = false
+  }
+}
+
+/**
  * Whether a person's leave of `slots` may run: at once `true` when none of them holds a registration with a run open or a pending edit;
  * otherwise the leave is asked (`LeavePrompt`) and this resolves with its answer. ★Resolves, never rejects★ — Cancel is `false`, so a
  * caller that only logs rejections (`fireAndForget`) logs nothing for it. One leave is asked at a time: another one while it is open
- * resolves `false` (logged), whatever its slots hold.
+ * resolves `false` (logged), whatever its slots hold — and so does every leave while [`blockLeaves`] holds.
  */
 export function confirmLeave(slots: readonly string[]): Promise<boolean> {
   // Before the clean check: while a prompt is open no other leave runs, not even of a clean slot.
-  if (asked !== null) {
-    console.warn('[leaveCheck] confirmLeave: a leave is already being asked — this one does not run')
+  if (asked !== null || blocked) {
+    console.warn('[leaveCheck] confirmLeave: a leave or close is already being asked — this one does not run')
     return Promise.resolve(false)
   }
   const listed = new Set(slots)

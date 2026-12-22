@@ -26,7 +26,8 @@ export default defineConfig({
     css: { include: [/index\.css/, /libraryList\.css/, /editorRow\.css/, /fileLines\.css/] },
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     // ADR-0432: every test file starts in English (the source language); a test that needs Korean sets it.
-    setupFiles: ['./src/i18n/vitest.setup.ts'],
+    // The other one forgets, after each test, that a modal of that test just closed.
+    setupFiles: ['./src/i18n/vitest.setup.ts', './src/components/ui/vitest.setup.ts'],
     globals: false,
   },
 })

@@ -34,7 +34,7 @@ globalThis.IntersectionObserver = class {
   disconnect() {}
 } as unknown as typeof IntersectionObserver
 
-import { BusCommandError } from '../../api/agentClient'
+import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import type { AgentPresetsOk, LibraryListOk, PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { __resetRegistryForTest } from '../../commands/registry'
@@ -365,6 +365,16 @@ describe('attach — "+" and "⇐" (agent.attachPreset)', () => {
     expect(statusText()).toContain('Not attached: the library folder team cannot be read')
     expect(calls('agent.presets')).toHaveLength(2)
     expect(shownPresets()).toEqual(['built-in/presets/default.yaml', A, B])
+  })
+
+  it('an attach that got no answer says it may have been made — not "Not attached" — and the agent is read again', async () => {
+    shell.selection = [[2, ['team/c.yaml'], ['preset']]]
+    answer('agent.attachPreset', new OutcomeUnknownError('connection lost'))
+    await mount()
+    fireEvent.click(within(head()).getByRole('button', { name: 'Add selected preset' }))
+    await advance()
+    expect(statusText()).toEqual(['Engram did not answer in time. The change may or may not have been made — check the list.'])
+    expect(calls('agent.presets')).toHaveLength(2)
   })
 
   it('a stale root generation reads the library status again too', async () => {

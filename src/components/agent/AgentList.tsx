@@ -26,6 +26,7 @@ import { isMenuKey } from '../../lib/contextMenuKey'
 import { handOverLaunch, loggable } from '../../lib/launchFeedback'
 import { blockReasonParts, blockReasonText } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
+import { isNoAnswer } from '../../lib/refusalCode'
 import { useAgentStore } from '../../store/agentStore'
 import { currentViewId, selectView, useViewStore } from '../../store/viewStore'
 import { refreshProfiles } from '../../store/eventBus'
@@ -642,22 +643,21 @@ export default function AgentList() {
     }))
   const duplicate = (agentId: string) => {
     const reread = () => refreshProfiles().catch(e => console.error(`[refreshProfiles] after agent.duplicate agent=${agentId}`, e))
-    const timedOut = (e: unknown) => e instanceof BusCommandError && e.code === 'TIMEOUT'
     rowRequest(
       agentId,
       'agent.duplicate',
       // The copy is made once the command answers; the profile re-read after it runs on its own — its failure is only logged,
-      //   so a made copy never reads "Duplicate failed" (which would invite a second one). An answer past the deadline
-      //   (`TIMEOUT`) leaves the outcome open: the copy may still be made, so the row says so and the list is re-read.
+      //   so a made copy never reads "Duplicate failed" (which would invite a second one). No answer (past the deadline, the
+      //   connection lost) leaves the outcome open: the copy may still be made, so the row says so and the list is re-read.
       () =>
         agentClient.busCommand('agent.duplicate', { target: agentId }).then(
           () => void reread(),
           (e: unknown) => {
-            if (timedOut(e)) void reread()
+            if (isNoAnswer(e)) void reread()
             throw e
           },
         ),
-      e => (timedOut(e) ? { key: 'agentTree.duplicateMayFinish' } : { key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
+      e => (isNoAnswer(e) ? { key: 'agentTree.duplicateMayFinish' } : { key: 'agentTree.duplicateFailed', err: errorText(e), cause: causeOf(e) }),
     )
   }
 

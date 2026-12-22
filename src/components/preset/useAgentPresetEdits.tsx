@@ -19,7 +19,7 @@ import type { AgentPresetsOk } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
 import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
-import { reasonCode } from '../../lib/refusalCode'
+import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { invalidateLibrary, putAgentPresetsView, refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { installLibraryViewStore, refreshLibraryViewStates } from '../../slots/library/libraryViewStore'
 import { useConfirm } from '../ui/ConfirmDialog'
@@ -230,7 +230,8 @@ export function useAgentPresetEdits({
 
   /**
    * Queues one edit after the ones before it. Its answer is put into the cache; a failure reads the agent (and, after a stale root
-   * generation, the library status) again and resolves its `failLine` — written on the editor's line too unless `quiet`. `press`
+   * generation, the library status) again and resolves its `failLine` — or, once the edit was sent and got no answer, that it may
+   * have been made — written on the editor's line too unless `quiet`. `press`
    * false = a press that moves nothing (`reorder` judges it), which leaves the lines as they are.
    */
   const send = <T,>(step: Step<T>, failLine: (e: unknown) => string, quiet = false, press = true): Promise<Sent<T>> => {
@@ -239,12 +240,14 @@ export function useAgentPresetEdits({
       let view = now.current
       // No view yet: no control that queues an edit is drawn before the first read.
       if (view === undefined) return { ok: false, line: null }
+      let sent = false
       try {
         if (stale.current) {
           view = await agentClient.busCommand('agent.presets', { target: agentId })
           stale.current = false
           take(view)
         }
+        sent = true
         const done = await step(view)
         if ('skip' in done) {
           if (done.skip !== null) {
@@ -257,7 +260,7 @@ export function useAgentPresetEdits({
         take(done.view)
         return { ok: true, value: done.value }
       } catch (e) {
-        const line = failLine(e)
+        const line = sent && isNoAnswer(e) ? t('pcLink.noAnswerChange') : failLine(e)
         if (!quiet) say(line)
         void (reasonCode(e) === 'root-generation-stale' ? invalidateLibrary() : refreshAgentPresets(agentId))
         return { ok: false, line }

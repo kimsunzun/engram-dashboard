@@ -10,12 +10,15 @@
 // ★On the shared modal★ (`Modal.tsx`, guard off — ADR-0484): Esc cancels and a press on the backdrop does nothing (ADR-0518); the
 //   default button has the focus when the dialog opens; Enter answers the focused button, or the default one when the focus is on no
 //   button.
-// ★`waiting`★: a host that keeps the dialog open while the confirmed act waits gives the act's lock group. Meanwhile the acting buttons
+// ★`waiting`★: a host that keeps the dialog open while the act of an answer waits gives the act's lock group. Meanwhile the acting buttons
 //   are off, Cancel says Close — it only closes the dialog, the act goes on — and is the only way out: Esc, and Enter anywhere but on
 //   it, do nothing, so a stray key cannot hide the act's outcome. `notice` = that outcome, shown while the dialog stays open.
 // ★`hold`★: the acting buttons (confirm, alternative) are held for MODAL_GUARD_MS after the dialog appears, after anything moves it
 //   (`useGeometry`, the window brought to the front included) and after it is on top again (`moveHold.ts`), so a double click on what
 //   opened it cannot land on them. Cancel is never held.
+// ★A dialog that follows another is held without `hold`★ (`moveHold.ts` `useFollowsModal`): one that comes up right after, or over,
+//   another modal of this window, one on top again, and a mounted one whose `question` changed — the second click of a double click
+//   on the answer before must not answer it unread. A dialog that comes up on its own is not held.
 // ★Focus return on close stays with the host★ that opened it, as for every modal.
 // ★Screen-only★: a confirmation is a prompt to the person and has no bus command of its own.
 // ★Style = variables only (theme-compliant)★.
@@ -27,7 +30,7 @@ import { hideConfirm, isConfirmHidden, type ConfirmId } from '../../api/confirmH
 import { t } from '../../i18n'
 import { WaitLabel, type DaemonWait } from './daemonWait'
 import { Modal, MODAL_GUARD_MS } from './Modal'
-import { useGeometry, useHold, type MoveClock } from './moveHold'
+import { useFollowsModal, useGeometry, useHold, type MoveClock } from './moveHold'
 
 /** How the person answered: the confirm button, the optional alternative, or Cancel (Esc included). */
 export type ConfirmAnswer = 'confirm' | 'alternative' | 'cancel'
@@ -47,6 +50,8 @@ interface ConfirmBase {
   danger?: boolean
   /** Holds the acting buttons after the dialog appears, moves or is on top again (head). */
   hold?: boolean
+  /** For a host that keeps the dialog mounted over several questions: what it asks now, a new value each time (head). */
+  question?: string | number
 }
 
 /** The alternative can be the default only when there is an alternative button. */
@@ -70,8 +75,9 @@ export type ConfirmOptions = ConfirmBase &
     | {
         hideId?: undefined
         /**
-         * The lock group the confirmed act waits on (head), held by the host so its outcome outlives the dialog; the confirm button says
-         * `busyLabel` once the wait shows.
+         * The lock group the act of an answer waits on (head), held by the host so its outcome outlives the dialog; the confirm button
+         * says `busyLabel` once the wait shows. A run of the alternative is tagged `'alternative'`: that button then shows the spinner
+         * beside its own label instead.
          */
         waiting: { wait: DaemonWait; busyLabel: string }
       }
@@ -89,6 +95,7 @@ export function ConfirmDialog({
   defaultAnswer = 'cancel',
   hideId,
   hold = false,
+  question,
   waiting,
   onAnswer,
 }: ConfirmOptions & { onAnswer: (answer: ConfirmAnswer) => void }) {
@@ -101,7 +108,9 @@ export function ConfirmDialog({
   const scroller = useRef<HTMLDivElement>(null)
   const geometry = useGeometry(box, scroller, moveClock)
   const [onTop, setOnTop] = useState(0)
-  const held = useHold(`open|${geometry}|${onTop}`, moveClock) && hold
+  const [follows, followsAgain] = useFollowsModal(question)
+  const holds = hold || follows
+  const held = useHold(`open|${question ?? ''}|${geometry}|${onTop}`, moveClock) && holds
   const [hideChecked, setHideChecked] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveFailed, setSaveFailed] = useState<string | null>(null)
@@ -118,7 +127,7 @@ export function ConfirmDialog({
   const answer = (choice: ConfirmAnswer) => {
     if (saving || (busy && choice !== 'cancel')) return
     // Checked at press time too: a move stamps the clock before React re-renders the held look.
-    if (choice !== 'cancel' && hold && (held || performance.now() - moveClock.last < MODAL_GUARD_MS)) return
+    if (choice !== 'cancel' && holds && (held || performance.now() - moveClock.last < MODAL_GUARD_MS)) return
     if (choice !== 'confirm' || hideId === undefined || !hideChecked) {
       onAnswer(choice)
       return
@@ -137,6 +146,7 @@ export function ConfirmDialog({
       },
     )
   }
+  const alternativeWaits = waiting?.wait.tag === 'alternative'
   const button = (choice: ConfirmAnswer, label: ReactNode) => (
     <DialogButton
       key={choice}
@@ -166,6 +176,7 @@ export function ConfirmDialog({
       onTopAgain={() => {
         moveClock.last = performance.now()
         setOnTop(n => n + 1)
+        followsAgain()
       }}
       onKeyDown={e => {
         if (e.key !== 'Enter') return
@@ -211,8 +222,15 @@ export function ConfirmDialog({
         )}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
           {button('cancel', busy ? t('confirm.close') : (cancelLabel ?? t('confirm.cancel')))}
-          {alternativeLabel !== undefined && button('alternative', alternativeLabel)}
-          {button('confirm', waiting ? <WaitLabel wait={waiting.wait} label={confirmLabel} busyLabel={waiting.busyLabel} /> : confirmLabel)}
+          {alternativeLabel !== undefined &&
+            button(
+              'alternative',
+              waiting && alternativeWaits ? <WaitLabel wait={waiting.wait} label={alternativeLabel} busyLabel={alternativeLabel} /> : alternativeLabel,
+            )}
+          {button(
+            'confirm',
+            waiting && !alternativeWaits ? <WaitLabel wait={waiting.wait} label={confirmLabel} busyLabel={waiting.busyLabel} /> : confirmLabel,
+          )}
         </div>
       </div>
     </Modal>

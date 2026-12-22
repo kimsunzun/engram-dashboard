@@ -228,6 +228,55 @@ describe('the move hold', () => {
   })
 })
 
+describe('a dialog that follows another, without hold', () => {
+  const Question = (props: { testId: string; question?: string }) => (
+    <ConfirmDialog title={props.testId} confirmLabel="Yes" alternativeLabel="No" defaultAnswer="confirm" onAnswer={answered} {...props} />
+  )
+  const actingOff = (id: string) => [isOff(screen.getByTestId(`${id}-confirm`)), isOff(screen.getByTestId(`${id}-alternative`))]
+
+  it('holds the acting buttons when a modal closed less than MODAL_GUARD_MS before — Cancel answers — and not after that', async () => {
+    render(<Question testId="a" />)
+    expect(actingOff('a')).toEqual([false, false])
+    cleanup()
+    await advance(MODAL_GUARD_MS - 1)
+    render(<Question testId="b" />)
+    expect(actingOff('b')).toEqual([true, true])
+    fireEvent.click(screen.getByTestId('b-alternative'))
+    fireEvent.keyDown(screen.getByTestId('b-confirm'), { key: 'Enter' })
+    expect(answered).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('b-cancel'))
+    expect(answered.mock.calls).toEqual([['cancel']])
+    cleanup()
+    await advance(MODAL_GUARD_MS)
+    render(<Question testId="c" />)
+    expect(actingOff('c')).toEqual([false, false])
+  })
+
+  it('holds them when the dialog over it closes, and when its question changes', async () => {
+    const both = (over: boolean, question: string) => (
+      <>
+        <Question testId="a" question={question} />
+        {over && <Question testId="b" />}
+      </>
+    )
+    const { rerender } = render(both(false, '1'))
+    rerender(both(true, '1'))
+    await advance(MODAL_GUARD_MS)
+    expect(actingOff('a')).toEqual([false, false])
+    rerender(both(false, '1'))
+    expect(actingOff('a')).toEqual([true, true])
+    await advance(MODAL_GUARD_MS)
+    expect(actingOff('a')).toEqual([false, false])
+    rerender(both(false, '2'))
+    expect(actingOff('a')).toEqual([true, true])
+    fireEvent.click(screen.getByTestId('a-alternative'))
+    expect(answered).not.toHaveBeenCalled()
+    await advance(MODAL_GUARD_MS)
+    fireEvent.click(screen.getByTestId('a-alternative'))
+    expect(answered.mock.calls).toEqual([['alternative']])
+  })
+})
+
 describe('the wait of the confirmed act', () => {
   let settle!: () => void
   /** A host that keeps the dialog open while the confirmed act waits, as the PC connection tab does. */
@@ -383,11 +432,13 @@ describe('"Do not ask me again"', () => {
     warn.mockRestore()
   })
 
-  it('writes nothing when the box is left unchecked, or when the answer is cancel or the alternative', () => {
+  it('writes nothing when the box is left unchecked, or when the answer is cancel or the alternative', async () => {
     render(<Host hideId="mount-remove" />)
     fireEvent.click(screen.getByTestId('c-confirm'))
     cleanup()
     for (const choice of ['cancel', 'alternative'] as const) {
+      // Past the hold of a dialog that follows the one before.
+      await advance(MODAL_GUARD_MS)
       render(<Host hideId="mount-remove" alternativeLabel="Other" />)
       fireEvent.click(screen.getByTestId('c-hide'))
       fireEvent.click(screen.getByTestId(`c-${choice}`))
@@ -507,6 +558,10 @@ describe('useConfirm', () => {
     await expect(first).resolves.toBe('cancel')
     expect(screen.getByRole('alertdialog', { name: 'Second?' })).toBeTruthy()
     expect((screen.getByTestId('c-hide') as HTMLInputElement).checked).toBe(false)
+    // It took the place of the first: held, as after any dialog of this window.
+    fireEvent.click(screen.getByTestId('c-confirm'))
+    expect(screen.getByRole('alertdialog', { name: 'Second?' })).toBeTruthy()
+    await advance(MODAL_GUARD_MS)
     fireEvent.click(screen.getByTestId('c-confirm'))
     await expect(second).resolves.toBe('confirm')
     expect(settingsHides()).toEqual([])

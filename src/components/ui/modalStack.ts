@@ -7,6 +7,8 @@
 //   which undoes every mark taken before, so it ends on top and interactive.
 // A modal that is on top again because the one above it closed is told so (`onTopAgain`) — it was inert meanwhile, so what it does
 //   when it appears (a hold, where the focus goes) may need doing again.
+// ★It also knows whether a modal is open or has just closed★ (`followsModal`) — the one place that does, so a dialog that comes up
+//   right after another holds its acting buttons with no flag passed along by the callers (`moveHold.ts` `useFollowsModal`).
 
 import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 
@@ -14,6 +16,8 @@ const stack: HTMLElement[] = []
 const topAgain = new Map<HTMLElement, () => void>()
 let applied: { marked: Element[]; observer: MutationObserver } | null = null
 const openListeners = new Set<() => void>()
+/** When a modal of this window last closed (`performance.now()`). */
+let closedAt = -Infinity
 
 function publishOpen(): void {
   for (const listener of openListeners) listener()
@@ -32,6 +36,16 @@ function modalOpen(): boolean {
 // ADR-0503 d3: a launch-notice popup under an open modal does not count as displayed (`LaunchNoticePopup.tsx`).
 export function useModalOpen(): boolean {
   return useSyncExternalStore(subscribeOpen, modalOpen)
+}
+
+/** Whether a modal is open in this window now, or one closed less than `withinMs` ago. */
+export function followsModal(withinMs: number): boolean {
+  return stack.length > 0 || performance.now() - closedAt < withinMs
+}
+
+/** Tests only: forget when a modal last closed — one test's cleanup is not a dialog the next test's follows. */
+export function resetModalCloseForTest(): void {
+  closedAt = -Infinity
 }
 
 function isModal(node: Node): boolean {
@@ -79,6 +93,7 @@ export function useModalLayer(ref: RefObject<HTMLElement | null>, onTopAgain?: (
       const wasTop = stack[stack.length - 1] === overlay
       stack.splice(stack.indexOf(overlay), 1)
       topAgain.delete(overlay)
+      closedAt = performance.now()
       apply()
       publishOpen()
       const top = stack[stack.length - 1]

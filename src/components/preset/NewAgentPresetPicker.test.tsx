@@ -15,7 +15,7 @@ vi.mock('../../api/clientFactory', () => ({
   },
 }))
 
-import { BusCommandError } from '../../api/agentClient'
+import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
@@ -190,6 +190,29 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(screen.getByRole('alert').textContent).toBe('Not changed: the preset is no longer there (moved, renamed or deleted)')
     expect(button().textContent).toContain('Default (built-in)')
+  })
+
+  it('a write that got no answer says the setting may have changed — not "Not changed" — and reads the value again; a failed read keeps it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setAnswer = () => {
+      value = new Error('link down')
+      throw new OutcomeUnknownError('connection lost')
+    }
+    await mount()
+    const chooseNone = async () => {
+      fireEvent.click(button())
+      fireEvent.click(pinned('None'))
+      await advance()
+    }
+    await chooseNone()
+    expect(screen.getAllByRole('alert').map(a => a.textContent)).toEqual(['Engram did not answer in time. The setting may have been changed.'])
+    expect(button().textContent).toContain('Default (built-in)')
+    setAnswer = () => {
+      value = { preset: null, set: true }
+      throw new OutcomeUnknownError('connection lost')
+    }
+    await chooseNone()
+    expect(button().textContent).toContain('None')
   })
 
   it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {

@@ -42,7 +42,7 @@ globalThis.IntersectionObserver = class {
   disconnect() {}
 } as unknown as typeof IntersectionObserver
 
-import { BusCommandError } from '../../api/agentClient'
+import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { AgentPresetsOk, PresetGetOk, ProblemRow } from '../../api/busTypes'
 import { __resetRegistryForTest, register } from '../../commands/registry'
 import { setLanguage } from '../../i18n'
@@ -427,6 +427,15 @@ describe('AgentPresetsSlot — the working folder', () => {
     fireEvent.keyDown(folderInput(), { key: 'Enter' })
     await advance()
     expect(within(area('WorkingFolder')).getByRole('alert').textContent).toBe(words)
+  })
+
+  it('a change that got no answer says it may have been made, not "Not changed"', async () => {
+    answer('agent.setWorkspace', new OutcomeUnknownError('connection lost'))
+    await mount()
+    fireEvent.change(folderInput(), { target: { value: 'D:/next' } })
+    fireEvent.keyDown(folderInput(), { key: 'Enter' })
+    await advance()
+    expect(within(area('WorkingFolder')).getByRole('alert').textContent).toBe('Engram did not answer in time. The setting may have been changed.')
   })
 })
 

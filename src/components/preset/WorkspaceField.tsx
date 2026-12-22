@@ -14,7 +14,7 @@ import { pickFolder } from '../../api/localOs'
 import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
-import { reasonCode } from '../../lib/refusalCode'
+import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { failureText } from './presetWords'
 
@@ -51,7 +51,7 @@ function whyText(why: unknown): string {
     : escapeControls(String(why ?? ''))
 }
 
-/** Why `agent.setWorkspace` did not change the folder, worded from the refusal's code + args. */
+/** Why `agent.setWorkspace` did not change the folder, worded from the refusal's code + args — or, with no answer, that it may have. */
 export function refusalText(e: unknown): string {
   const code = reasonCode(e)
   const args = (e instanceof BusCommandError ? e.args?.args : null) as Record<string, unknown> | null | undefined
@@ -63,6 +63,7 @@ export function refusalText(e: unknown): string {
       ? t('agentPresets.folderTimedOut', { path })
       : t('agentPresets.folderNotFound', { path, why: whyText(why) })
   }
+  if (isNoAnswer(e)) return t('pcLink.noAnswerSwitch')
   return t('agentPresets.setFailed', { why: failureText(e) })
 }
 

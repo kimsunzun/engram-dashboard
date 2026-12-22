@@ -38,7 +38,7 @@ import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart, pathKey, samePath } from '../../lib/libraryPath'
-import { reasonCode } from '../../lib/refusalCode'
+import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { usePresetCandidates } from '../../slots/library/libraryQueries'
 import { useLibrarySelection } from '../../slots/library/libraryViewStore'
@@ -628,7 +628,9 @@ export function usePresetAdding({
       if (drafts !== null) parts.push(t('presetDrafts.notFollowed', { why: drafts }))
       setResult({ warn: answer.skipped.length > 0 || Boolean(answer.stopped) || drafts !== null, text: parts.join(' · ') })
     } catch (e) {
-      setResult({ warn: true, text: t('presetEditorC.relinkFailed', { why: refusalText(e) }) })
+      // With no mounts read the relink was never sent.
+      const sent = (await generation).ok
+      setResult({ warn: true, text: sent && isNoAnswer(e) ? t('pcLink.noAnswerChange') : t('presetEditorC.relinkFailed', { why: refusalText(e) }) })
     }
   }
 

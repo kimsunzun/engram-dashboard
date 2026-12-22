@@ -39,7 +39,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }))
 
-import { BusCommandError } from '../../api/agentClient'
+import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import type { LibraryListOk, LibraryRelinkOk, PresetGetOk } from '../../api/busTypes'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
@@ -724,6 +724,24 @@ describe('[Relink] — replace a not-found item', () => {
     await advance()
     expect(calls('library.relink')).toEqual([])
     expect(screen.getByRole('status').textContent).toBe('Not relinked: link down')
+  })
+
+  it('a relink that got no answer says it may have been made; one never sent, its mounts unread, says "Not relinked"', async () => {
+    const relink = async () => {
+      await mount({ start: lists({ instructions: [entry('team/old/rules.md')] }) })
+      fireEvent.click(screen.getByRole('button', { name: 'Relink team/old/rules.md' }))
+      await advance(SEARCH_DELAY_MS)
+      await advance()
+      fireEvent.click(option('rules.md'))
+      await advance()
+      return screen.getByRole('status').textContent
+    }
+    listRows = [searchRow('team/new/rules.md', 'Instruction')]
+    answers.set('library.relink', new OutcomeUnknownError('connection lost'))
+    expect(await relink()).toBe('Engram did not answer in time. The change may or may not have been made — check the list.')
+    cleanup()
+    answers.set('library.status', new OutcomeUnknownError('connection lost'))
+    expect(await relink()).toBe('Not relinked: connection lost')
   })
 
   it('places the re-read of the old folder could not read are named', async () => {

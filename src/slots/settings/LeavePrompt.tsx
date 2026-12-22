@@ -6,6 +6,8 @@
 // ★[Save] checks before it sends★: two panels holding different values for one field send nothing; otherwise each panel saves the patch
 //   the check read, one after another, and the action runs once all succeed. [Cancel] stops the saves not yet sent; a sent one ends on
 //   its card. The press is held (`useHold`) while what it sends turns a method on, like the card's own [Save].
+// ★A prompt that follows another dialog of this window★, and the conflict answer in place of the question, hold [Save] and [Discard]
+//   the same way (`useFollowsModal`): the second click of a double click on the answer before must not answer it unread.
 // ★A leave that stops★ (a refused or unanswered run it waited for, or save it sent): the prompt stays with the first failure — panel
 //   order, then admission order — and only [Cancel]; the layout tab holding that panel becomes active.
 // ★On close the focus returns to the leave control★ that held it when the leave was asked, as `PcDialogHost` does.
@@ -17,6 +19,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useDaemonWait, WaitLabel, WaitSpinner, type RunResult } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
+import { useFollowsModal } from '../../components/ui/moveHold'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { tabSlotIds, useViewStore } from '../../store/viewStore'
@@ -97,6 +100,7 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
   const scroller = useRef<HTMLDivElement>(null)
   const geometry = useGeometry(box, scroller, moveClock)
   const [onTop, setOnTop] = useState(0)
+  const [follows, followsAgain] = useFollowsModal(phase.kind === 'conflict' ? 'conflict' : 'ask')
   const held = useHold(`${phase.kind}|${geometry}|${onTop}`, moveClock)
 
   const stop = (failures: { slotId: string; result: RunResult }[]) => {
@@ -206,6 +210,7 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
       onTopAgain={() => {
         moveClock.last = performance.now()
         setOnTop(n => n + 1)
+        followsAgain()
       }}
     >
       <div ref={box}>
@@ -217,16 +222,21 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
           <MoveClockContext.Provider value={moveClock}>
             <Btn
               testId="leave-prompt-save"
-              guarded={turnsOn}
-              off={phase.kind !== 'ask' || wait.waiting || (turnsOn && held)}
+              guarded={turnsOn || follows}
+              off={phase.kind !== 'ask' || wait.waiting || ((turnsOn || follows) && held)}
               onClick={save}
             >
               <WaitLabel wait={wait} label={t('peers.save')} busyLabel={t('pcLink.saving')} />
             </Btn>
+            <Btn
+              testId="leave-prompt-discard"
+              guarded={follows}
+              off={!asking || wait.waiting || (follows && held)}
+              onClick={() => leave.settle(true)}
+            >
+              {t('pcLink.discard')}
+            </Btn>
           </MoveClockContext.Provider>
-          <Btn testId="leave-prompt-discard" off={!asking || wait.waiting} onClick={() => leave.settle(true)}>
-            {t('pcLink.discard')}
-          </Btn>
           <PlainButton buttonRef={cancelButton} testId="leave-prompt-cancel" onClick={cancel}>
             {t('peers.cancel')}
           </PlainButton>

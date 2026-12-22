@@ -19,6 +19,7 @@ import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { isMenuKey } from '../../../lib/contextMenuKey'
 import { pathKey } from '../../../lib/libraryPath'
+import { isNoAnswer } from '../../../lib/refusalCode'
 import { useUnsavedKeys, watchDrafts } from '../../../components/preset/draftSummary'
 import type { LibrarySortColumn } from '../libraryActions'
 import { invalidateLibrary, useLibraryFolders, useLibraryList } from '../libraryQueries'
@@ -390,11 +391,14 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     const flow: NameFlow = { folder: startedIn, phase: 'creating' }
     nameFlow.current = flow
     const pinned = known !== undefined ? Promise.resolve(known) : agentClient.busCommand('library.status', {}).then(s => s.root_generation)
+    let sending = false
     pinned
       .then(async generation => {
         // Ended while the status was read: nothing is made.
         if (nameFlow.current !== flow) return
+        sending = true
         const path = await createNewItem(target, kind, taken, generation)
+        sending = false
         knownKinds.current.set(path, kind.selectionKind)
         // The folder too: the list's move may be drawn before the effect that ends the flow has run.
         if (nameFlow.current !== flow || folderNow.current !== startedIn) return invalidateLibrary()
@@ -417,7 +421,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       })
       .catch((e: unknown) => {
         if (nameFlow.current === flow) nameFlow.current = null
-        fail('library.new', err => t('libraryList.createFailed', { name: kind.defaultName, err }))(e)
+        fail('library.new', err => (sending && isNoAnswer(e) ? t('pcLink.noAnswerChange') : t('libraryList.createFailed', { name: kind.defaultName, err })))(e)
       })
   }
 
@@ -457,7 +461,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       .catch((e: unknown) => {
         console.error(`[LibraryListPane] library.rename failed: ${String(e)}`)
         const err = e instanceof Error ? e.message : String(e)
-        const text = t('libraryList.renameFailed', { name: edit.item.name, err })
+        const text = isNoAnswer(e) ? t('pcLink.noAnswerName') : t('libraryList.renameFailed', { name: edit.item.name, err })
         if (flow !== null && nameFlow.current === flow && folderNow.current === parentFolder(path)) {
           flow.phase = 'editing'
           setEditing({ ...edit, draft: name, error: text })
@@ -503,7 +507,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       .then(() => invalidateLibrary())
       .catch((e: unknown) => {
         console.error(`[LibraryListPane] library.restoreDefault failed: ${String(e)}`)
-        setNotice(t('libraryList.restoreDefaultFailed', { name: item.name, err: e instanceof Error ? e.message : String(e) }))
+        setNotice(isNoAnswer(e) ? t('pcLink.noAnswerChange') : t('libraryList.restoreDefaultFailed', { name: item.name, err: e instanceof Error ? e.message : String(e) }))
       })
   }
   const restoreDeleted = () => {
@@ -516,7 +520,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       },
       (e: unknown) => {
         console.error(`[LibraryListPane] library.restoreDeletedDefaults failed: ${String(e)}`)
-        setNotice(t('libraryList.restoreDeletedFailed', { err: e instanceof Error ? e.message : String(e) }))
+        setNotice(isNoAnswer(e) ? t('pcLink.noAnswerChange') : t('libraryList.restoreDeletedFailed', { err: e instanceof Error ? e.message : String(e) }))
       },
     )
   }

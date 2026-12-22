@@ -8,6 +8,7 @@ vi.mock('../../../api/libraryScreenCommand', () => ({
 
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { entryArgs, type DraftLists } from '../../../components/preset/presetDraft'
+import { resetModalCloseForTest } from '../../../components/ui/modalStack'
 import UnsavedDrafts from './UnsavedDrafts'
 
 const lists = (skills: string[]): DraftLists => ({
@@ -110,6 +111,8 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     expect(screen.queryByTestId('drafts-discard-all-hide')).toBeNull()
     fireEvent.click(screen.getByTestId('drafts-discard-all-cancel'))
     expect(shell.callsOf('draft_discard_all')).toEqual([])
+    // The next press comes a while later: its question does not follow the one cancelled.
+    resetModalCloseForTest()
     fireEvent.click(within(popover()).getByRole('button', { name: 'Discard All' }))
     fireEvent.click(await screen.findByTestId('drafts-discard-all-confirm'))
     await waitFor(() => expect(shell.callsOf('draft_discard_all')).toEqual([{ daemonId: 'd' }]))

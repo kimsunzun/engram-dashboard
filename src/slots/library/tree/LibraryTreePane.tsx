@@ -28,6 +28,7 @@ import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
 import {
   addMount,
+  mountChangeFailureText,
   mountFailureText,
   refreshLibrary,
   relocateMount,
@@ -77,7 +78,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
   const hasUserMount = mounts.some(m => !m.builtin)
 
   const shown = (done: Promise<unknown>) => {
-    done.catch((e: unknown) => setAlert({ text: mountFailureText(e) }))
+    done.catch((e: unknown) => setAlert({ text: mountChangeFailureText(e) }))
   }
 
   const refresh = (folder: string | null) => {
@@ -106,7 +107,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
         const notice = restoreDeletedNotice(answer)
         if (notice !== null) setAlert(notice)
       },
-      (e: unknown) => setAlert({ text: mountFailureText(e) }),
+      (e: unknown) => setAlert({ text: mountChangeFailureText(e) }),
     )
   }
 
@@ -173,7 +174,7 @@ export default function LibraryTreePane({ number, view, status, actions }: Libra
       if (outcome.kind === 'stopped') setAlert({ text: t('libraryMount.renameStopped', { why: outcome.why }) })
       return outcome.kind !== 'cancelled'
     } catch (e) {
-      throw new Error(mountFailureText(e))
+      throw new Error(mountChangeFailureText(e))
     }
   }
 

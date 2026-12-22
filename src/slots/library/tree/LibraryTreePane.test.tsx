@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LibraryStatusOk } from '../../../api/busTypes'
 import { BusCommandError } from '../../../api/agentClient'
 import { CommandFailure } from '../../../commands/registry'
+import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { resetModalCloseForTest } from '../../../components/ui/modalStack'
 
 // ── The shell: the folder picker ──
 const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null) }))
@@ -119,6 +121,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearLibraryQueriesForTest()
+  vi.useRealTimers()
 })
 
 describe('LibraryTreePane — mounts and their states (PRD R8 · R43)', () => {
@@ -388,6 +391,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     fireEvent.click(screen.getByTestId('library-mount-remove-cancel'))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(busCalls('library.removeMount')).toEqual([])
+    // The next press comes a while later: its question does not follow the one cancelled.
+    resetModalCloseForTest()
     fireEvent.contextMenu(row('team'))
     fireEvent.click(menuItem('remove')!)
     fireEvent.click(await screen.findByTestId('library-mount-remove-confirm'))
@@ -474,14 +479,23 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     const name = await screen.findByTestId('library-mount-rename-name-name')
     expect((name as HTMLInputElement).value).toBe('team')
     fireEvent.change(name, { target: { value: 'crew' } })
+    // The plan comes up over the name prompt just answered: its [Rename] is held, so the clock is the test's from here.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
     fireEvent.click(screen.getByTestId('library-mount-rename-name-confirm'))
-    const planBody = await screen.findByTestId('library-mount-rename-plan')
+    await advance(0)
+    const planBody = screen.getByTestId('library-mount-rename-plan')
     expect(planBody.textContent).toContain('team/p.yaml')
     expect(planBody.textContent).toContain('(in a git working tree)')
     expect(planBody.textContent).toContain('Agents re-pointed: alice')
     expect(screen.getByText("Rename 'team' to 'crew'?")).toBeTruthy()
     fireEvent.click(screen.getByTestId('library-mount-rename-confirm'))
-    await waitFor(() => expect(screen.queryByTestId('library-mount-rename-name-overlay')).toBeNull())
+    await advance(0)
+    expect(busCalls('library.renameMount')).toEqual([{ mount: 'team', to: 'crew' }])
+    await advance(MODAL_GUARD_MS)
+    fireEvent.click(screen.getByTestId('library-mount-rename-confirm'))
+    await advance(0)
+    expect(screen.queryByTestId('library-mount-rename-name-overlay')).toBeNull()
     expect(busCalls('library.renameMount')).toEqual([
       { mount: 'team', to: 'crew' },
       { mount: 'team', to: 'crew', yes: true, root_generation: 4, plan_digest: 'dg' },

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BusCommandError } from '../../../api/agentClient'
+import { BusCommandError, OutcomeUnknownError } from '../../../api/agentClient'
 
 const daemon = vi.hoisted(() => ({
   busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
@@ -11,7 +11,7 @@ vi.mock('../../../api/clientFactory', () => ({
 }))
 vi.mock('../libraryQueries', () => ({ invalidateLibrary: () => daemon.invalidate() }))
 
-import { addMount, mountFailureText, refreshLibrary, renameMount, renamePlanOf, type RenameAsk } from './mountActions'
+import { addMount, mountChangeFailureText, mountFailureText, refreshLibrary, renameMount, renamePlanOf, type RenameAsk } from './mountActions'
 
 function refusal(code: string, word: string, args: Record<string, unknown> = {}): BusCommandError {
   return new BusCommandError({ code, message: `${word}`, args: { code: word, args } })
@@ -48,6 +48,15 @@ describe('mountFailureText — the wording of a mount refusal', () => {
     expect(mountFailureText(new Error('link down'))).toBe('That did not work: link down')
     expect(mountFailureText(refusal('CONFLICT', 'something-new'))).toBe('That did not work: CONFLICT: something-new')
     expect(mountFailureText({ code: 'picker-failed', args: {} })).toBe('That did not work: picker-failed')
+  })
+})
+
+describe('mountChangeFailureText — a change that did not answer', () => {
+  it('says the change may have been made when no answer came, and words a refusal as a refusal', () => {
+    const mayHave = 'Engram did not answer in time. The change may or may not have been made — check the list.'
+    expect(mountChangeFailureText(new OutcomeUnknownError('connection lost'))).toBe(mayHave)
+    expect(mountChangeFailureText(new BusCommandError({ code: 'TIMEOUT', message: 'late' }))).toBe(mayHave)
+    expect(mountChangeFailureText(refusal('CONFLICT', 'mount-name-taken', { name: 'team' }))).toBe('The name team is already used.')
   })
 })
 

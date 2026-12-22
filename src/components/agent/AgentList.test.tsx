@@ -94,7 +94,7 @@ import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { OVERLAY_SELECTOR } from '../slot/interruptKey'
 import type { AgentInfo, AgentProfile, Capabilities } from '../../api/types'
-import { BusCommandError, LaunchRefusedError } from '../../api/agentClient'
+import { BusCommandError, CommandDeadlineError, LaunchRefusedError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LayoutNode } from '../../api/layoutTypes'
 import { blockReasonText, launchNoticeText } from '../../lib/launchText'
 import { CommandFailure, run, runAsHuman } from '../../commands/registry'
@@ -1882,10 +1882,14 @@ describe('agent tree polish (S25 edition 1)', () => {
     vi.mocked(console.error).mockRestore()
   })
 
-  it('Duplicate answered TIMEOUT says it may still finish and re-reads the profile list', async () => {
+  it.each([
+    ['answered TIMEOUT', new BusCommandError({ code: 'TIMEOUT', message: 'no outcome came back before the deadline' })],
+    ['whose connection dropped after the send', new OutcomeUnknownError('connection lost')],
+    ['past its deadline', new CommandDeadlineError('agent.duplicate', 10_000)],
+  ])('Duplicate %s says it may still finish and re-reads the profile list', async (_name, noAnswer) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     clientMock.busCommand.mockImplementation(async (name: string) => {
-      if (name === 'agent.duplicate') throw new BusCommandError({ code: 'TIMEOUT', message: 'no outcome came back before the deadline' })
+      if (name === 'agent.duplicate') throw noAnswer
       return { agents: [] }
     })
     useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })

@@ -75,6 +75,7 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.engram.t
 import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import DraftQuestionHost from '../preset/DraftQuestionHost'
 import { resetDraftQuestionForTest } from '../preset/draftClose'
+import { resetModalCloseForTest } from '../ui/modalStack'
 import { entryArgs } from '../preset/presetDraft'
 import { PresetDraftBinding } from '../preset/presetDraftBinding'
 import '../../commands/tabCommands' // Registration of `window.close`, which 0-tab self-close calls (in production it is the contributions of `App.tsx`)
@@ -1306,6 +1307,8 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       // Cancel gives the focus back to the tab ✕ that asked.
       expect(document.activeElement).toBe(screen.getAllByTestId('tab-close')[0])
       expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
+      // The next press comes a while later: its prompt does not follow the one cancelled.
+      resetModalCloseForTest()
       fireEvent.click(screen.getAllByTestId('tab-close')[0])
       await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
       fireEvent.click(screen.getByTestId('leave-prompt-discard'))
@@ -1361,6 +1364,8 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       })
       try {
         await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
+        // The next press comes a while later: its question does not follow the one cancelled.
+        resetModalCloseForTest()
         fireEvent.click(closeOf('v1'))
         await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
         expect(screen.queryByTestId('draft-close-overlay')).toBeNull()
@@ -1373,6 +1378,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       } finally {
         unregister()
       }
+      resetModalCloseForTest()
       fireEvent.click(closeOf('v1'))
       await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
