@@ -146,7 +146,7 @@ export function ListRow({
         title={section === 'folders' ? name : entry.path}
         folder={section === 'folders'}
         depth={depth}
-        // Piece D: the ⋮⋮ handle on the editor's own rows of an orderable section, and the backend tag chip (instructions · skills ·
+        // Piece D: the ⋮⋮ handle on the editor's own rows of an orderable section, and the harness tag chip (instructions · skills ·
         //   hooks) — it opens only on an editable row.
         handle={view.orderable && index !== null && REORDER_SECTIONS.has(section) ? <ReorderHandle section={section} index={index} /> : undefined}
         tag={

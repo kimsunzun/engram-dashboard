@@ -1074,7 +1074,7 @@ export const en = {
     reorderHandle: 'Drag to reorder (Alt+↑ / Alt+↓)',
     tagCommon: 'Common',
     tagLabel: 'Backend tag of {name}: {tag}',
-    tagsFailed: 'The backend tags could not be read: {why}',
+    tagsFailed: 'The harness tags could not be read: {why}',
   },
   graphLinks: {
     graph: 'Graph', // The Graph button's label at the right end of the library detail pane header (icon + label).

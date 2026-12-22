@@ -63,11 +63,11 @@ use crate::usage::UsageVendorKey;
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
-    //   an unknown id keeps the old refusal wording), `agent.spawn` gained it (required with `cwd` — ADR-0448) and the
-    //   mode for `cwd`, `agent.newProgram` was added, and `harness.list` rows gained `source` · `selectable` ·
-    //   `selectable_why` with `plugin` · `folder` optional. The same unreleased generation renames the LLM surface
-    //   (ADR-0448, no alias): `backend` → `harness` and `output_format` → `mode` in every argument and reply field,
-    //   `preset.setBackend` → `preset.setHarness`, and the codes `backend-tag-*` → `harness-tag-*`.
+    //   an unknown id keeps the old refusal wording), `agent.spawn` gained it (required with `cwd` — ADR-0448) and the mode
+    //   for `cwd`, `agent.newProgram` was added, and `harness.list` rows gained `source` · `selectable` · `selectable_why`
+    //   with `plugin` · `folder` optional. The same unreleased generation renames the LLM surface (ADR-0448, no alias):
+    //   `backend` → `harness` and `output_format` → `mode` in every argument and reply field, `preset.setBackend` →
+    //   `preset.setHarness`, `preset.backendTags` → `preset.harnessTags`, and the codes `backend-tag-*` → `harness-tag-*`.
     // v9 (2026-11-01): the old presets (working-folder bookmarks) were removed — `agent.new` lost its `preset` field
     //   and `cwd` became required (`NOT_FOUND` left its advertised errors), and the `agent.list` answer lost
     //   `store.presets` (TRD S25-preset-library §5-2 1). The same unreleased generation: the `agent.spawn` answer

@@ -188,7 +188,7 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
     await mount()
     fireEvent.click(chip('zeta', 'codex'))
     await advance()
-    expect(menuRows()).toEqual(['The backend tags could not be read: connection lost'])
+    expect(menuRows()).toEqual(['The harness tags could not be read: connection lost'])
     expect(screen.getByRole('menuitem').getAttribute('aria-disabled')).toBe('true')
   })
 

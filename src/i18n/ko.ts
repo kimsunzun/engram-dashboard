@@ -1005,7 +1005,7 @@ export const ko = {
     reorderHandle: '끌어서 순서 바꾸기 (Alt+↑ / Alt+↓)',
     tagCommon: '공통',
     tagLabel: '{name}의 백엔드 표시: {tag}',
-    tagsFailed: '백엔드 표시 목록을 읽지 못했습니다: {why}',
+    tagsFailed: '하네스 태그 목록을 읽지 못했습니다: {why}',
   },
   graphLinks: {
     graph: '그래프',

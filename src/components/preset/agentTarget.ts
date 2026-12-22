@@ -1,7 +1,7 @@
 // The agent target's rows from its daemon reads (`agent.presets` · `agent.launchBlocks`), as pure functions: which launch-check
 //   rows are about the agent itself, which rows a codex terminal agent leaves out (SD19), which rows the agent does not load on
 //   purpose (SD24), and a folder entry's mark from its stat in `folders`. Nothing here judges a file — every verdict is the
-//   daemon's; the dim compares a row's backend tag with the agent's backend word as spelled, and a settings row's field names
+//   daemon's; the dim compares a row's harness tag with the agent's harness as spelled, and a settings row's field names
 //   (`preset.get` `fields`) with it ignoring ASCII case, as the daemon's `settings_check_for` does (no daemon field says which
 //   rows an agent leaves out — step 7 hand-over).
 

@@ -26,10 +26,10 @@ export type DraftSection = EntrySection | 'folders'
 /** The sections in the order the editor draws them (PRD R22: hooks after skills). */
 export const DRAFT_SECTIONS: readonly DraftSection[] = ['presets', 'instructions', 'skills', 'hooks', 'settings', 'folders']
 
-/** The sections whose entries carry a backend tag (`preset.save` refuses a tag on presets, settings and folders). */
+/** The sections whose entries carry a harness tag (`preset.save` refuses a tag on presets, settings and folders). */
 export const TAGGED_SECTIONS: ReadonlySet<DraftSection> = new Set(['instructions', 'skills', 'hooks'])
 
-/** One row of a list: a library path (or a folder for `folders`) and its backend tag — `null` = every backend. */
+/** One row of a list: a library path (or a folder for `folders`) and its harness tag — `null` = every harness. */
 export interface DraftEntry {
   path: string
   backend: string | null
