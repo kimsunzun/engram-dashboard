@@ -1,6 +1,6 @@
 # New third-party plugins: active on install or opt-in? (2026-12-04)
 
-- Status: medium · cross-family reviewed (FIX applied) · topic of S52 plugin trust gate (T-165, ADR-0452 context). Decision: pending (user).
+- Status: medium · cross-family reviewed (FIX applied) · topic of S52 plugin trust gate (T-255, ADR-0452 context). Decision: pending (user).
 - Question: when a new third-party plugin appears (UI install or a folder dropped by hand), is it active at once or off until the user enables it; which is dominant?
 
 ## Bottom line (after cross-family review — Codex gpt-6.2-sol high, FIX applied)

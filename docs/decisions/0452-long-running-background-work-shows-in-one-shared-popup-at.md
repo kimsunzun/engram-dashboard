@@ -27,6 +27,6 @@ From S52.3b the built-in claude/codex harnesses run as a wasm plugin. On a PC's 
 Conventions checked 2026-12-04: Unreal Editor shows shader compilation as a bottom-right box while the editor stays usable (UE forums); JetBrains shows background progress in the status bar with a task list on click and blocks only index-dependent features (JetBrains help); VS Code shows "Activating Extensions" in the status bar and attaches actions such as "Restart Extension Host" to notifications. Unreal's box cannot be closed (a forum thread asks how to remove it), so a close button is added. Compile time of the real built-in plugin is not measured yet (S52.3b chunk 7); with the wasmtime cache the box should be rare after the first run.
 
 ## Consequences / invariants
-- A new frontend component and a daemon-side batch contract (wire + bus query) — designed in its own TRD before code (CLAUDE.md development order). Tracked in `docs/tracking.md` T-164.
+- A new frontend component and a daemon-side batch contract (wire + bus query) — designed in its own TRD before code (CLAUDE.md development order). Tracked in `docs/tracking.md` T-254.
 - Producers report progress only through the shared contract; no feature-specific loading popups.
 - Closing never cancels work.

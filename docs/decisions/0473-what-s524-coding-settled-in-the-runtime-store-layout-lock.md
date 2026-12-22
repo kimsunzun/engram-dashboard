@@ -1,7 +1,7 @@
 # ADR-0473: What S52.4 coding settled in the runtime store - layout, lock checks, GC gate and cancel
 
 - Status: Accepted (2026-12-08, basis: S52.4 chunks 1–6, each through deep review (Claude lead + risk-axis + Codex) and QA; the commits f2fedb83, e5616063, 07bd6fd7, e6a5b690, 1b51f970, d232ac25 carry the details)
-- Related: Amends ADR-0469 (Store layout) · ADR-0472 (built-ins ship in the installer) · ADR-0453 (trusted plugins) · `docs/tracking.md` T-166, T-167, T-168, T-170 (held review classes)
+- Related: Amends ADR-0469 (Store layout) · ADR-0472 (built-ins ship in the installer) · ADR-0453 (trusted plugins) · `docs/tracking.md` T-256, T-257, T-258, T-260 (held review classes)
 
 ## Context
 ADR-0469 recorded the store's design before coding and said chunk 7 would amend it with what coding settled. Six chunks changed or sharpened several points: the store layout, which lock entries are accepted, when GC may run, what diagnostics may show, and what `cancel()` guarantees.
@@ -23,8 +23,8 @@ ADR-0469 recorded the store's design before coding and said chunk 7 would amend 
 - Echoing URLs or npm output in diagnostics, redacted — redaction findings repeated each round; showing only validated labels closed the class. (review)
 
 ## Rationale
-Every point above came out of a review finding that repeated until the class was closed (S52.4 plan §8, chunk commit messages). Classes that repeated without closing are held, not decided: T-166 (names the OS cannot create), T-167 (diagnostics text, cancel inside dependency I/O), T-168 (POSIX npm tree end, reader lifetime), T-170 (link-check TOCTOU; a store panic leaves the store dead).
+Every point above came out of a review finding that repeated until the class was closed (S52.4 plan §8, chunk commit messages). Classes that repeated without closing are held, not decided: T-256 (names the OS cannot create), T-257 (diagnostics text, cancel inside dependency I/O), T-258 (POSIX npm tree end, reader lifetime), T-260 (link-check TOCTOU; a store panic leaves the store dead).
 
 ## Consequences / invariants
 - A new lock key, phase or diagnostic must keep the allow-list and label-only rules (`runtime/lock.rs`, `runtime/npm.rs`).
-- S52.5 must treat a store worker or notifier panic as a dead store (T-170) and restart snapshot revisions from 0 per daemon process.
+- S52.5 must treat a store worker or notifier panic as a dead store (T-260) and restart snapshot revisions from 0 per daemon process.

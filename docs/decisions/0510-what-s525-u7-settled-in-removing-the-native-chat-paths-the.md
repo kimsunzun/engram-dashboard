@@ -24,4 +24,4 @@ The removal changed no runtime path the reviewers could trace (ACP chat, PTY ter
 
 ## Consequences / invariants
 - A new test that needs a claude- or codex-shaped harness uses `StandInHarnesses`; it is never registered in production.
-- Every built-in claude/codex settings or launch question goes through the built-in plugin, which refuses calls past 4 at once (ADR-0439 fail-fast); a burst of settings calls can fail a launch check with `agent-harness-unavailable` (open for the user, docs/tracking.md T-172 item 20).
+- Every built-in claude/codex settings or launch question goes through the built-in plugin, which refuses calls past 4 at once (ADR-0439 fail-fast); a burst of settings calls can fail a launch check with `agent-harness-unavailable` (open for the user, docs/tracking.md T-262 item 20).

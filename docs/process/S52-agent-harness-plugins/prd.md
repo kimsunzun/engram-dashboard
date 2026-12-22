@@ -32,7 +32,7 @@ Non-goals (later steps, user 2026-12-02): module activation UI, plugin permissio
 - **R8** Terminal mode for claude and codex behaves as today.
 - **R9** A plain terminal program can be started in a slot (program, arguments, working folder) from the UI and from an LLM command.
 - **R10** ~~Existing agents in `agents.json` load after the update~~ — corrected 2026-12-03 by the TRD survey: v0.4.0's `agents.json` is already dropped (ADR-0314 decision 5) and the current `agent-profiles.json` is unreleased, so no migration (ADR-0398).
-- **R11** ~~The usage display lists the harnesses that report usage~~; what claude and codex show stays the same. — amended 2026-12-17 (user decision): S52 keeps the claude and codex usage display as before (AC5); listing the harnesses that report usage is deferred to tracking T-223 (`docs/tracking.md`), "when API-billed or Gemini harnesses are added".
+- **R11** ~~The usage display lists the harnesses that report usage~~; what claude and codex show stays the same. — amended 2026-12-17 (user decision): S52 keeps the claude and codex usage display as before (AC5); listing the harnesses that report usage is deferred to tracking T-263 (`docs/tracking.md`), "when API-billed or Gemini harnesses are added".
 - **R12** LLM control: list harnesses and module errors, and start agents by harness id, through the existing bus (no second surface).
 
 ## 4. Acceptance criteria
@@ -52,7 +52,7 @@ Non-goals (later steps, user 2026-12-02): module activation UI, plugin permissio
 ## 5. Decisions
 
 Decided 2026-12-03:
-- D1 → A, plus: the daemon (not the app) downloads and manages Node + adapters, prefetches them in the background when it starts, and reports progress to whoever is waiting (the slot in the UI, the reply of an LLM command); the daemon log keeps start, retry, failure and finish (user: 「그러면 되긴한데 딜레이 기간동안 유저는 버그라고 생각할텐데?」 → progress display; 「데몬만 뜨면 잠수함이란거지?」 → status to the caller and the log). Log level follow-up: T-160.
+- D1 → A, plus: the daemon (not the app) downloads and manages Node + adapters, prefetches them in the background when it starts, and reports progress to whoever is waiting (the slot in the UI, the reply of an LLM command); the daemon log keeps start, retry, failure and finish (user: 「그러면 되긴한데 딜레이 기간동안 유저는 버그라고 생각할텐데?」 → progress display; 「데몬만 뜨면 잠수함이란거지?」 → status to the caller and the log). Log level follow-up: T-250.
 - D2 → A, D3 → A, D4 → A (approved with the PRD, recommendations as written).
 - Structure briefing `spec-brief.html` (rounds 1–3): one host-side `PluginHarness` class with defaults from the manifest; a `.wasm` overrides only the functions it implements. The harness answers "how to run / what to send", the ACP bridge does all talking with the adapter.
 

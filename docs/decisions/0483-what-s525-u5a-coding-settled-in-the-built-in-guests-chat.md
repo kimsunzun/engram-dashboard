@@ -30,6 +30,6 @@ Each decision closed a review finding or a coder finding checked against the pin
 
 ## Consequences / invariants
 - U5b, before dropping `legacy`: give the npm `codex.cmd` route a CLI identity the sweep accepts (default: the guest follows the shim to the native `codex.exe` and sets `CODEX_PATH` to it, as the claude route does); align `settings::command_line_fits` for chat, which still counts the legacy `app-server` line; re-record the claude fixture `prompt-turn.jsonl` with the real `rate_limit_info` shape; check live the claude `_meta` options (`settings`, `plugins`, `extraArgs`, `additionalDirectories`, a full-path `executable`), the `CODEX_CONFIG` dotted keys, and codex reading `hooks.state` from `-c hooks=`.
-- Visible after U5b: a claude chat profile that repeats an extra flag is refused; a codex chat with skill roots is refused (decision pending with the user, `docs/tracking.md` T-172).
+- Visible after U5b: a claude chat profile that repeats an extra flag is refused; a codex chat with skill roots is refused (decision pending with the user, `docs/tracking.md` T-262).
 - Agent message text, thinking, tool titles and raw input are not masked by the link (unchanged by U5a).
 - The guest crate is a separate workspace: the qa mutation script cannot reach its lines.

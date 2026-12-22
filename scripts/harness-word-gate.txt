@@ -36,40 +36,40 @@ crates/engram-dashboard-agent/src/launch.rs@CODEX_RAW_HOOKS_TRUSTED · launch-no
 crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-notice · S52.5
 crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
 
-# ── the usage chain — until T-223 ────────────────────────────────────────────────────────────────────
-crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-223
-crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · T-223
-crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · T-223
-src-tauri/src/daemon_client/usage_interest.rs · usage-chain · T-223
-src-tauri/src/layout/types.rs:50-52 · usage-chain · T-223
-src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-223
-src-tauri/src/state/convert.rs:168-172 · usage-chain · T-223
-src-tauri/src/state/convert.rs:697-701 · usage-chain · T-223
-src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-223
-src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-223
-src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-223
-src-tauri/src/layout/commands.rs:636-637 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:2183 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:2191-2193 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:2959-2960 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:2968-2969 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:2971 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:2989-2990 · usage-chain · T-223
-src-tauri/src/layout/commands.rs:3001 · usage-chain · T-223
-src/api/types.ts@AgentBackendKind · usage-chain · T-223
-src/commands/usageCommands.ts · usage-chain · T-223
-src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-223
-src/commands/tabCommands.ts@USAGE_SHOW_FIELDS · usage-chain · T-223
-src/components/slot/UsageSlot.tsx · usage-chain · T-223
-src/components/slot/VendorIcon.tsx · usage-chain · T-223
-src/store/usageStore.ts · usage-chain · T-223
-src/store/viewStore.ts@UsageShows · usage-chain · T-223
-src/store/viewStore.ts:227-228 · usage-chain · T-223
-src/i18n/en.ts@vendorClaude · usage-chain · T-223
-src/i18n/en.ts@vendorCodex · usage-chain · T-223
-src/i18n/ko.ts@vendorClaude · usage-chain · T-223
-src/i18n/ko.ts@vendorCodex · usage-chain · T-223
-src/styles/theme.css:46-48 · usage-chain · T-223
+# ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
+crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263
+crates/engram-dashboard-protocol/src/domain.rs@enum AgentBackendKind · usage-chain · T-263
+crates/engram-dashboard-protocol/src/domain.rs@impl AgentBackendKind · usage-chain · T-263
+src-tauri/src/daemon_client/usage_interest.rs · usage-chain · T-263
+src-tauri/src/layout/types.rs:50-52 · usage-chain · T-263
+src-tauri/src/layout/tab_name.rs:58-59 · usage-chain · T-263
+src-tauri/src/state/convert.rs:168-172 · usage-chain · T-263
+src-tauri/src/state/convert.rs:697-701 · usage-chain · T-263
+src-tauri/src/commands/layout.rs@set_usage_slot · usage-chain · T-263
+src-tauri/src/layout/apply.rs@set_usage_slot · usage-chain · T-263
+src-tauri/src/layout/apply.rs@set_usage_slot_at · usage-chain · T-263
+src-tauri/src/layout/commands.rs:636-637 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2183 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2191-2193 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2959-2960 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2968-2969 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2971 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:2989-2990 · usage-chain · T-263
+src-tauri/src/layout/commands.rs:3001 · usage-chain · T-263
+src/api/types.ts@AgentBackendKind · usage-chain · T-263
+src/commands/usageCommands.ts · usage-chain · T-263
+src/commands/slotContentCommands.ts@slot.fill.usage · usage-chain · T-263
+src/commands/tabCommands.ts@USAGE_SHOW_FIELDS · usage-chain · T-263
+src/components/slot/UsageSlot.tsx · usage-chain · T-263
+src/components/slot/VendorIcon.tsx · usage-chain · T-263
+src/store/usageStore.ts · usage-chain · T-263
+src/store/viewStore.ts@UsageShows · usage-chain · T-263
+src/store/viewStore.ts:227-228 · usage-chain · T-263
+src/i18n/en.ts@vendorClaude · usage-chain · T-263
+src/i18n/en.ts@vendorCodex · usage-chain · T-263
+src/i18n/ko.ts@vendorClaude · usage-chain · T-263
+src/i18n/ko.ts@vendorCodex · usage-chain · T-263
+src/styles/theme.css:46-48 · usage-chain · T-263
 
 # ── the built-in harness ids no third-party plugin may claim (the daemon's reserved list) — permanent ────
 crates/engram-dashboard-daemon/src/harnesses.rs@RESERVED_IDS · reserved-id · permanent

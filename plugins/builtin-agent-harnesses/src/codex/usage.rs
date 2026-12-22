@@ -35,7 +35,7 @@ const GRACE_MS: u32 = 2_000;
 
 /// The ids of our two requests. Each `wait-for` looks for `"id":<n>` in a line — the reply to our request, which codex
 /// writes compactly; a server line with an id that starts with the same digits (`"id":10`) would end the wait early,
-/// and [`parse`] then waits on in the lines that follow (tracking T-163).
+/// and [`parse`] then waits on in the lines that follow (tracking T-253).
 const INITIALIZE_ID: i64 = 1;
 const READ_ID: i64 = 2;
 

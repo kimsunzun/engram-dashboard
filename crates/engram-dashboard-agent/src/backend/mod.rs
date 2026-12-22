@@ -222,7 +222,7 @@ pub fn no_turn_signals(_event: &OutputEvent) -> Option<TurnSignal> {
 /// ★A new key must be an `AgentBackendKind` wire word★ — daemon `usage_service::book::wire_vendor` drops any other with a warning; the shell
 ///   `SlotContent::Usage` `show_*` fields, `usage_interest::interest_from_layout` and TS `SHOW_FIELD` (`usageCommands.ts`) must gain it too.
 ///
-/// ★Kept apart from the harness registry until the usage wire is rewritten (T-223)★ (it keeps `AgentBackendKind`); each key equals
+/// ★Kept apart from the harness registry until the usage wire is rewritten (T-263)★ (it keeps `AgentBackendKind`); each key equals
 ///   the vendor key the built-in plugin's prober reports (plugin-host `tests/builtin.rs`). Keys are distinct (a test measures it).
 // ADR-0004
 // ADR-0246

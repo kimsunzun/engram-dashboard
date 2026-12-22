@@ -105,7 +105,7 @@ legacy = "claude-stream-json"                 # S52.3–S52.4 only: the old chat
 - `AgentCommand` → `AgentLaunch`: `Harness { harness: String, mode: Terminal | Chat, extra_args }` or `Program { program, args }` (the plain terminal program, R9 — not a harness). In chat mode `extra_args` go to the adapter's CLI arguments where the adapter supports them (stage TRD).
 - `agent-profiles.json` keeps `schema_version` 1 with the new shape (unreleased, ADR-0398); an existing dev file is copied aside as corrupt on first save — the dev roster starts empty once.
 - Wire: `AgentSpawnCommand` / `AgentBackendKind` become harness-id strings checked against the registry; `AgentStatus::Preparing` is added (§4.2); `PROTOCOL_VERSION` 9 → 10.
-- `SlotContent::Usage { show_claude, show_codex }` (in v0.4.0) stays as it is in S52: the usage list keyed by harness id, and its reader for the v0.4.0 flags, are deferred to tracking T-223 (user decision 2026-12-17, PRD R11 as amended).
+- `SlotContent::Usage { show_claude, show_codex }` (in v0.4.0) stays as it is in S52: the usage list keyed by harness id, and its reader for the v0.4.0 flags, are deferred to tracking T-263 (user decision 2026-12-17, PRD R11 as amended).
 
 ## 4. Runtime rules
 
@@ -121,7 +121,7 @@ legacy = "claude-stream-json"                 # S52.3–S52.4 only: the old chat
 - (S52.5 — moved from S52.4, ADR-0469 decision 7.) A chat agent created while its adapter is not ready is created and placed at once with `AgentStatus::Preparing`; the slot shows the runtime progress; the session opens when the runtime is ready — only if the agent is still `Preparing` with the same launch epoch (a stop or restart in between cancels that open). A failed download fails the agent with its reason, under the same epoch check (retry = restart the agent). The spawn command returns at once with the agent id, `preparing` and the runtime snapshot (adapter key, revision, progress) — the same key `runtime.status` answers for; no long wait, no duplicate on retry.
 - No network or a blocked host: the failure names the origin and a validated label (ADR-0473); an override folder (`override_dir` in `<data>/daemon/config/runtime.toml`) holding a copy of another machine's store serves an offline machine (ADR-0469 decision 6).
 
-### 4.3 Logging (T-160 aside)
+### 4.3 Logging (T-250 aside)
 Plugin load errors, traps, disabled plugins, download failures and retries at warn; scan summary and download start/finish at info.
 
 ### 4.4 Cancel and leftover sweep (AC4)
@@ -166,11 +166,11 @@ Plugin load errors, traps, disabled plugins, download failures and retries at wa
 - Mid-turn input stays in our queue until `TurnEnd` (per-item acks, ADR-0231); cancel per §4.4; permission requests → `permission-answer`, default the first allow option.
 - Removes: `chat.legacy` and the claude stream-json and codex app-server chat paths, `InputEncoder::ClaudeStreamJson`, the frontend claude `tool_result` parsing and uuid dedup. ADRs 0044/0045/0187/0189 are superseded or amended in this stage.
 - D3: try a `_meta` path for a changed priming on claude resume; otherwise new sessions only, shown to the user.
-- Handed over from S52.4: `s524-plan.md` §7 (the Preparing flow, the liveness predicate, terminal transitions, readiness = `usable()`, the GC in-use set, the spawn reply and progress view, codex `cli_env = "CODEX_PATH"`, the claude stdin delivery). Also: the adapters run the user's CLI only when the launch sets `CODEX_PATH` / `CLAUDE_CODE_EXECUTABLE` — the store omits the bundled CLI binaries, and codex-acp without `CODEX_PATH` fails `initialize` (real-host lane); after ADR-0472 the built-ins' wait shrinks to a local copy from S52.6, third-party adapters still download; a store worker or notifier panic leaves the store dead (T-170); snapshot revisions restart at 0 per daemon process.
+- Handed over from S52.4: `s524-plan.md` §7 (the Preparing flow, the liveness predicate, terminal transitions, readiness = `usable()`, the GC in-use set, the spawn reply and progress view, codex `cli_env = "CODEX_PATH"`, the claude stdin delivery). Also: the adapters run the user's CLI only when the launch sets `CODEX_PATH` / `CLAUDE_CODE_EXECUTABLE` — the store omits the bundled CLI binaries, and codex-acp without `CODEX_PATH` fails `initialize` (real-host lane); after ADR-0472 the built-ins' wait shrinks to a local copy from S52.6, third-party adapters still download; a store worker or notifier panic leaves the store dead (T-260); snapshot revisions restart at 0 per daemon process.
 - Done when: AC1–AC6, AC10 in the claude and codex live lanes rewritten for ACP; the slot shows runtime progress on a clean data folder (D1).
 
 ### S52.6 — packaging, docs
-- Implemented (2026-12-20) — stage TRD `trd-packaging.md` (ADR-0516); the usage list is deferred to tracking T-223.
+- Implemented (2026-12-20) — stage TRD `trd-packaging.md` (ADR-0516); the usage list is deferred to tracking T-263.
 
 ## 6. Test plan
 

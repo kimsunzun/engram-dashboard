@@ -19,6 +19,6 @@ ADR for the settled direction (done: ADR-0436, ADR-0437) → Windows spike + Cla
 ## TRDs
 
 - `trd.md` — parent TRD (stages S52.1–S52.6), v9 2026-12-03, review passed (deep; v9 delta full); S52.1, S52.2, S52.4 and S52.6 implemented
-- `trd-packaging.md` — stage TRD for S52.6 (the built-in runtime bundle, notices and docs), v6.3 · review passed · Implemented 2026-12-20 (release run by the user, T-228; the usage list deferred to T-223)
+- `trd-packaging.md` — stage TRD for S52.6 (the built-in runtime bundle, notices and docs), v6.3 · review passed · Implemented 2026-12-20 (release run by the user, T-266; the usage list deferred to T-263)
 - `trd-harness-id.md` — stage TRD for S52.3 (S52.3a ids and the port, S52.3b the built-in plugin), v4 2026-12-03, review passed (deep)
 - `trd-acp-bridge.md` — stage TRD for S52.5 (the ACP bridge and chat mode), v6 2026-12-08, review deep at the 5-round cap (Codex FIX held), user decision pending

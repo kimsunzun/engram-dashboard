@@ -1,6 +1,6 @@
 # ADR-0504: What S52.5 U6 settled in the Preparing flow: opener tickets, stop and delete order, the runtime failure record and the connection marker
 
-- Status: Accepted (2026-12-13, basis: S52.5 unit U6 code review — deep: Claude lead + Claude risk-axis (pending settlement concurrency and lifetime) PASS, Codex PASS after four fix rounds on U6a and three on U6b; one Codex finding held for the user (docs/tracking.md T-172 item 19))
+- Status: Accepted (2026-12-13, basis: S52.5 unit U6 code review — deep: Claude lead + Claude risk-axis (pending settlement concurrency and lifetime) PASS, Codex PASS after four fix rounds on U6a and three on U6b; one Codex finding held for the user (docs/tracking.md T-262 item 19))
 - Related: ADR-0475 · ADR-0202 · ADR-0005 · ADR-0006 · ADR-0172 · ADR-0148 · ADR-0149 · ADR-0501
 
 ## Context
@@ -23,12 +23,12 @@ U6 replaces the interim of ADR-0501 (a chat launch whose adapter runtime is not 
 - Answering an already-stopped agent only while no launch reservation is held — a cancelled opener keeps its reservation while it unwinds, so a second stop would lose its `Ok` (code). [code]
 - Clearing every failure kind on a pending Ready — a stale record of another kind is ADR-0202 evidence the pending path has no early-exit check for (review). [review]
 - A failure-panel branch in `LayoutLeaf` — when a slot kept its view the renderer is already mounted, so a leaf branch either unmounts it (losing the kept screen) or draws a second cover over the renderer's veil (code). [code]
-- `asleep (failed: <reason>)` as the `agent.list` state text (the TRD's wording) — consumers compare `state ==`; a separate field keeps them working. weak — held for the user (T-172 item 19). [code]
+- `asleep (failed: <reason>)` as the `agent.list` state text (the TRD's wording) — consumers compare `state ==`; a separate field keeps them working. weak — held for the user (T-262 item 19). [code]
 
 ## Rationale
 The races were found by reading (Claude risk-axis and Codex) and each fix has a deterministic test driven by `PendingPoint` hooks that fails when the fix is reverted (mutation-checked). QA results are in the unit's commit message.
 
 ## Consequences / invariants
 - Lock order gains pending → reservation table (`reserve_ordinary_launch`); the reservation table is never held while taking the pending lock (header of `pending_launch.rs`).
-- Settlement may wait behind a profile save while holding the pending lock (the profile mutex is held across the disk save); held for the user (T-172 item 19).
+- Settlement may wait behind a profile save while holding the pending lock (the profile mutex is held across the disk save); held for the user (T-262 item 19).
 - A link-less pending Resume skips the ordinary early-exit check, so an early exit there is not recorded as a launch failure.

@@ -1,6 +1,6 @@
 # ADR-0478: What S52.5 U2b coding settled in the ACP link core
 
-- Status: Accepted (2026-12-09, basis: S52.5 unit U2b code review — deep, Claude lead + Claude risk-axis (thread interleaving) + Codex, 5 fix rounds; Claude reviewers PASS, the transition-window and resource-policy classes held for the user (`docs/tracking.md` T-172 items 7–8); QA full regression, claude and codex lanes and a GUI live run PASS)
+- Status: Accepted (2026-12-09, basis: S52.5 unit U2b code review — deep, Claude lead + Claude risk-axis (thread interleaving) + Codex, 5 fix rounds; Claude reviewers PASS, the transition-window and resource-policy classes held for the user (`docs/tracking.md` T-262 items 7–8); QA full regression, claude and codex lanes and a GUI live run PASS)
 - Related: ADR-0475 (decisions 6, 7, 11–14) · ADR-0476 · ADR-0477 · ADR-0231 · ADR-0226 · ADR-0292
 
 ## Context
@@ -35,4 +35,4 @@ Each decision closed a review finding with a triggering interleaving or a measur
 - U2c builds permissions, restart and panic recovery on these phases and keeps them per generation; a restart must not look like "closed".
 - U3 plugs the sweep into `turn::barrier_before_next_prompt` (`Barrier::NoSweep` today).
 - U4 wires the manager to `acp::open` / `AgentTransport::start` and implements `McpAttachWatch`.
-- The held classes are in `docs/tracking.md` T-172.
+- The held classes are in `docs/tracking.md` T-262.

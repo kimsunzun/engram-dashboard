@@ -73,7 +73,7 @@ pub enum Trust {
     /// Every admitted plugin loads — test registries and tools.
     All,
     /// Only the built-in plugin loads; every other admitted plugin is `Disabled` ([`NOT_TRUSTED`]) from the scan on, so
-    /// none of its code ever runs. The daemon's scan until the user can trust a plugin (T-165).
+    /// none of its code ever runs. The daemon's scan until the user can trust a plugin (T-255).
     BuiltinOnly,
 }
 

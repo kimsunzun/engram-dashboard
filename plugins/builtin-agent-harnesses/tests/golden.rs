@@ -1180,7 +1180,7 @@ fn claude_usage_probe_spec_is_the_pinned_spec() {
 }
 
 /// The codex spec equals the pinned one, its wait-for texts included: `"id":1` / `"id":2` as the golden pins them
-/// (main's decision; a server line holding `"id":10`… would end a wait early — tracking T-163).
+/// (main's decision; a server line holding `"id":10`… would end a wait early — tracking T-253).
 #[test]
 fn codex_usage_probe_spec_is_the_pinned_spec() {
     let golden = read_fixture("usage-parse.json");

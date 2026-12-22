@@ -1,6 +1,6 @@
 # ADR-0480: What S52.5 U3 coding settled in the births record and the sweep
 
-- Status: Accepted (2026-12-09, basis: S52.5 unit U3 code review — deep, Claude lead + Claude risk-axis (kill correctness) + Codex, 4 fix rounds; Claude reviewers PASS, the sweep timing-edge class held for the user (`docs/tracking.md` T-172 item 12); QA full regression, the claude lane, the real-process Job lane and a GUI cancel scene PASS apart from the listed known failure)
+- Status: Accepted (2026-12-09, basis: S52.5 unit U3 code review — deep, Claude lead + Claude risk-axis (kill correctness) + Codex, 4 fix rounds; Claude reviewers PASS, the sweep timing-edge class held for the user (`docs/tracking.md` T-262 item 12); QA full regression, the claude lane, the real-process Job lane and a GUI cancel scene PASS apart from the listed known failure)
 - Related: ADR-0475 (decisions 14, 15) · ADR-0478 · ADR-0479 · ADR-0262 · ADR-0430
 
 ## Context
@@ -29,4 +29,4 @@ Each decision closed a review finding with a concrete process tree or timing. QA
 - U4 fills `ChatLaunch.roles` from the harness (adapter launches) so role exemption applies.
 - U7 moves the remaining record/listener tests from `leftover.rs` into `births.rs` when the claude path goes.
 - `crates/engram-dashboard-agent/src/acp/tests.rs` is on platform gate 4's test-branch list (per-test `#[cfg(windows)]`).
-- The held timing edges are in `docs/tracking.md` T-172 item 12.
+- The held timing edges are in `docs/tracking.md` T-262 item 12.

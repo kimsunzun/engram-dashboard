@@ -1,6 +1,6 @@
 # ADR-0479: What S52.5 U2c coding settled in permissions, link restart and panic recovery
 
-- Status: Accepted (2026-12-09, basis: S52.5 unit U2c code review — deep, Claude lead + Claude risk-axis (fault injection) + Codex, 2 fix rounds; Claude reviewers PASS, the restart-transition and resource-policy classes held for the user (`docs/tracking.md` T-172 items 10–11); QA full regression and the real-process Job lane PASS apart from the listed known failure)
+- Status: Accepted (2026-12-09, basis: S52.5 unit U2c code review — deep, Claude lead + Claude risk-axis (fault injection) + Codex, 2 fix rounds; Claude reviewers PASS, the restart-transition and resource-policy classes held for the user (`docs/tracking.md` T-262 items 10–11); QA full regression and the real-process Job lane PASS apart from the listed known failure)
 - Related: ADR-0475 (decisions 16–19) · ADR-0478 · ADR-0292 · ADR-0241 · ADR-0430
 
 ## Context
@@ -32,4 +32,4 @@ Each decision closed a review finding with a triggering interleaving. QA: full r
 - U3 plugs the sweep into `turn::barrier_before_next_prompt`, the 5 / 7 / 10 s escalation into the hold (calling `session::restart`), restart step 5 and the pinned CLI into `confirm_gone`.
 - U4 implements `LinkGuest` and `McpAttachWatch` (non-blocking) and wires the manager.
 - The POSIX confirmation (group ended + root reaped + pinned CLI exited) amends ADR-0430 in U7.
-- The held classes are in `docs/tracking.md` T-172.
+- The held classes are in `docs/tracking.md` T-262.

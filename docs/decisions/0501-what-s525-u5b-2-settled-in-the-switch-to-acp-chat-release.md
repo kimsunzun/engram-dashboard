@@ -1,6 +1,6 @@
 # ADR-0501: What S52.5 U5b-2 settled in the switch to ACP chat: release runtime files, codex streamed output and the cancel live check
 
-- Status: Accepted (2026-12-12, basis: S52.5 unit U5b-2 code review — deep for the switch (Claude lead + Claude risk-axis + Codex, Claude PASS), then full delta reviews of the QA fixes (Claude lead PASS; Codex closed the mapper findings over four rounds; Codex's test-harness findings repeated one class for two rounds and are held for the user, docs/tracking.md T-172 item 16); QA full regression, claude and codex lanes, acp_chat_live claude_ and codex_ (codex_ twice), two mutation checks and a release-build GUI run with claude and codex tool turns, cancel, restart-resume and mail PASS) · partly replaced by ADR-0516 (decision 2 release runtime source files)
+- Status: Accepted (2026-12-12, basis: S52.5 unit U5b-2 code review — deep for the switch (Claude lead + Claude risk-axis + Codex, Claude PASS), then full delta reviews of the QA fixes (Claude lead PASS; Codex closed the mapper findings over four rounds; Codex's test-harness findings repeated one class for two rounds and are held for the user, docs/tracking.md T-262 item 16); QA full regression, claude and codex lanes, acp_chat_live claude_ and codex_ (codex_ twice), two mutation checks and a release-build GUI run with claude and codex tool turns, cancel, restart-resume and mail PASS) · partly replaced by ADR-0516 (decision 2 release runtime source files)
 - Related: ADR-0475 · ADR-0476 · ADR-0483 · ADR-0488 · ADR-0038 · Amended by ADR-0516 (decision 2 release runtime source files)
 
 ## Context
@@ -13,7 +13,7 @@ U5b-2 is the switch ADR-0488 prepared: built-in claude and codex chat run over A
 4. **The cancel live check judges what it can see.** In `acp_chat_live.rs` / `tests/support/acp_live.rs`: the adapter root is searched only among the test process's own descendants; on a replacement, roots that are direct children of the test process created at or after the `acp: link restart` line are exempt with their subtree (nothing is exempt after a failed or abandoned restart); each process listing is stamped before and after it runs and the verdicts are pure functions (`Verdicts::observe`, `alive_in`) covered by deterministic tests; the 10 s deadline and all production timing are unchanged. Live runs share `%TEMP%\engram-acp-live\data` behind a cross-process `live-run.lock` (60-minute hang guard); a failure prints each survivor with ancestry and Job membership.
 
 ## Rejected alternatives
-- Declaring Zed's `_meta.terminal_output` capability to show output live — claude-agent-acp adds terminal meta to its Bash rendering only when that capability is declared, so the claude path would change (code: the pinned bundle's renderer and background modules). [code] Whether to show codex output live is open for the user (T-172 item 17).
+- Declaring Zed's `_meta.terminal_output` capability to show output live — claude-agent-acp adds terminal meta to its Bash rendering only when that capability is declared, so the claude path would change (code: the pinned bundle's renderer and background modules). [code] Whether to show codex output live is open for the user (T-262 item 17).
 - One `ToolOutput` per chunk — the replay ring would grow per chunk (review). [review]
 - A first-in-first-out list of 1,024 closed call ids — once it forgot a call, a late chunk reopened a buffer, so a tail replaced the head already shown and a split bearer's suffix reached the ring unmasked (Codex event sequences reachable with codex-acp 2.13.0). [review]
 - Drawing the partial buffer at the cancel's synthetic end — it publishes a prefix of a secret before the rest arrives (review). [review]
@@ -27,5 +27,5 @@ QA on the final code: workspace regression (7,946 passed before the replay chang
 ## Consequences / invariants
 - A new runtime adapter must add its two npm files to `$ExpectedPluginFiles`; the layout test fails until it does.
 - Codex output arriving after its prompt's final end (e.g. a background command that outlives the turn) is dropped.
-- A release spawns a chat agent only after the first-start runtime install finishes; a spawn during the install is refused with "still being installed" (observed in QA; open, T-172 item 18).
+- A release spawns a chat agent only after the first-start runtime install finishes; a spawn during the install is refused with "still being installed" (observed in QA; open, T-262 item 18).
 - The replacement path of the cancel sweep has not run live; only the deterministic harness tests cover it.

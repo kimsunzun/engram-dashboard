@@ -579,7 +579,7 @@ pub trait AgentHarness: Send + Sync {
 
     /// This harness's usage-limit prober. `Ok(None)` = it reports no usage. The daemon takes its usage probers from the
     ///   harness registry through this method; the usage wire still maps its vendor words through
-    ///   [`super::usage_vendor_keys`] until it is rewritten (T-223). The built-in ids' probers are the built-in plugin's.
+    ///   [`super::usage_vendor_keys`] until it is rewritten (T-263). The built-in ids' probers are the built-in plugin's.
     /// ★Default = none★.
     // ADR-0441
     fn usage_probe(&self, _ctx: &CallCtx) -> Result<Option<Arc<dyn UsageProbe>>, HarnessCallError> {

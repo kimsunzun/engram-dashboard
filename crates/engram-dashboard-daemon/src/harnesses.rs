@@ -74,7 +74,7 @@ pub const RESERVED_IDS: [&str; 3] = ["claude", "codex", PROGRAM_WORD];
 /// Reads every plugin manifest under `folders` — the built-in harness ids are reserved for the built-in plugin (another
 /// plugin claiming one is that plugin's error), and only the built-in plugin may load.
 // ADR-0441
-// ADR-0453: no third-party code runs, `overrides()` at load included, until the user can trust a plugin (T-165) —
+// ADR-0453: no third-party code runs, `overrides()` at load included, until the user can trust a plugin (T-255) —
 //   [`DaemonHarnesses::known`] refuses those harnesses on the same rule.
 fn scan_folders(folders: &PluginFolders) -> HarnessRegistry {
     HarnessRegistry::scan_reserving(folders, &RESERVED_IDS, Trust::BuiltinOnly)
@@ -153,7 +153,7 @@ impl HarnessLookup for DaemonHarnesses {
             Err(HarnessUnavailable::Unknown)
         } else if !self.0.is_builtin(&id) {
             // ADR-0453: a third-party plugin runs only after an explicit user act of trust, and the trust store does not
-            //   exist yet (T-165) — its harnesses stay listed and refused, the built-in plugin is always on.
+            //   exist yet (T-255) — its harnesses stay listed and refused, the built-in plugin is always on.
             Err(HarnessUnavailable::Untrusted)
         } else {
             Ok(())
@@ -248,7 +248,7 @@ impl LiveBearers for DaemonBearers {
 
 /// The policy a registry prober reports until the first query has found its harness's own prober: the cooldown both
 /// built-in probers use and the longer of their timeouts. A cell takes its cooldown when the usage service is built
-/// (before any module loads), so a harness prober's own cooldown applies only once the usage wire is rewritten (T-223);
+/// (before any module loads), so a harness prober's own cooldown applies only once the usage wire is rewritten (T-263);
 /// its timeout applies from the first query on ([`PortUsageProbe::query`]).
 pub(crate) const DEFAULT_USAGE_POLICY: UsagePolicy = UsagePolicy {
     cooldown: Duration::from_secs(900),

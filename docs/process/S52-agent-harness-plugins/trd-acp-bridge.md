@@ -9,7 +9,7 @@ S52.5 moves chat mode of every harness onto ACP v1 through one bridge in the age
 
 PRD coverage: R6, R7 (mail, priming, resume incl. terminal ↔ chat, cancel, per-turn tokens, live 5h/weekly for claude, one turn per queued input, full access), R12 (LLM surface for the new state); acceptance AC1–AC6 and AC10 in the claude and codex live lanes rewritten for ACP; D1 (the slot shows runtime progress on a clean data folder); D3 (priming changes on a resumed chat — §5.3).
 
-Not in S52.5: the usage list slot and packaging (S52.6); the installer copy of the built-in runtime (ADR-0472 — S52.6; until then dev daemons download, so the Preparing flow is exercised on every clean data folder); the shared background-work popup (ADR-0452, T-164 — runtime preparation becomes one of its producers when it lands, §11); trusting third-party plugins (ADR-0453 — untrusted plugins stay refused, so a third-party adapter download is reachable only through the `runtime-fixtures` test seam); ACP v2; the client `fs/*` and `terminal/*` APIs (ADR-0437); a context-window display; model selection.
+Not in S52.5: the usage list slot and packaging (S52.6); the installer copy of the built-in runtime (ADR-0472 — S52.6; until then dev daemons download, so the Preparing flow is exercised on every clean data folder); the shared background-work popup (ADR-0452, T-254 — runtime preparation becomes one of its producers when it lands, §11); trusting third-party plugins (ADR-0453 — untrusted plugins stay refused, so a third-party adapter download is reachable only through the `runtime-fixtures` test seam); ACP v2; the client `fs/*` and `terminal/*` APIs (ADR-0437); a context-window display; model selection.
 
 ## 2. Where the inputs and the code differ (facts, checked at f4b29786)
 
@@ -328,7 +328,7 @@ The pump is blocked on a stdout read, so a panic on `acp-worker`, `acp-hold` or 
   - `launch(key) -> Result<AdapterLaunch, EntryState>` — the store's `adapter_launch`;
   - `retry()` — `ensure(<the demand set prefetch used>)`: the daemon keeps that set in `RuntimeHandle` (the registry's full `runtime_demands()`, or the `runtime-fixtures` `demands_override` when the seam set it — `runtime_wiring.rs` `prefetch`), so a retry re-queues only `Failed` entries and drops nobody, under the test seam too;
   - `subscribe(listener)` — fed by the daemon's existing store listener as a fan-out (the store takes one listener, registered before the first `ensure`);
-  - `dead() -> Option<String>` — an unplanned end of the worker or the notifier (a panic, T-170), never a `cancel()`.
+  - `dead() -> Option<String>` — an unplanned end of the worker or the notifier (a panic, T-260), never a `cancel()`.
 - The daemon implements it over `RuntimeStore` + `HarnessRegistry`; assemblies without a store pass `NoRuntime` (every key `Unavailable("prefetch off")`, `dead() == None`).
 - U4 also lands `runtime_requirement` and the mode-aware `materialize` (§4.4), so U5's cutover runs on them. Between U5 and U6 a launch whose key is not usable fails at once with the store state (§15).
 
@@ -436,7 +436,7 @@ The precondition is pinned by a comment on `RuntimeStore::gc` and `RuntimeHandle
 
 ### 10.6 Failure, retry, dead store
 - `Failed` for the key (download, verify, npm, or `needs Node: <node reason>`) → every `Waiting` entry of that key is settled as a failure in the pending section of §10.1 (§10.4) with "<adapter key>: <reason> — start the agent again to retry". A later wake (`agent.spawn`, the slot's start) calls `retry()` (§10.1).
-- `dead()` (T-170, unplanned only) → every `Waiting` entry fails (§10.4) with "the runtime store stopped — restart the daemon"; new spawns that need a runtime fail the same way (§10.1).
+- `dead()` (T-260, unplanned only) → every `Waiting` entry fails (§10.4) with "the runtime store stopped — restart the daemon"; new spawns that need a runtime fail the same way (§10.1).
 - No timeout while `Queued`/`Downloading`/`Installing` (progress is shown; the user can stop) — fork F6.
 - Readiness is `usable()` only (Ready or Override).
 
@@ -452,7 +452,7 @@ Test: on a new connection, a push arrives before an older-revision reply from th
 - The agent store takes the pending row from the agent list like any agent (§10.2); a pending failure shows on the reserved node through `lastFailure`, which now also renders `last_failure_reason` (tree retry = the existing activation). Runtime pushes and `runtime.status` replies are stamped with the shell's connection generation and filtered like usage snapshots (`usageStore.ts` socket marker): a smaller marker is dropped, so a delayed reply from an old connection cannot win with a higher revision. `eventBus.ts` passes the status event's epoch on, and `onStatusChanged(id, status, epoch)` ignores an epoch that is not the listed agent's (§10.4). `protocolClient.observeRoster` does not attach a view to a pending row (§10.2).
 - `RichSlot`: a chat slot whose agent is `Preparing` shows a progress panel — adapter name, state word, bytes/total while downloading — from `runtime-changed` and `runtime.status` (re-ask on connect and every 5 s while not terminal, I14). The input box is disabled while preparing.
 - A pending failure is profile-backed, not runtime-snapshot-backed: `LayoutLeaf`'s "profile present, no live agent" branch shows, for a profile whose `last_failure` is `RuntimeFailed`, a failure panel with `last_failure_reason` and a start action — instead of the bare absence veil — whether or not the slot mounted before. So a window that connects after the failure (no prior mount) shows the reason. New strings in `en.ts` and `ko.ts` (ADR-0372).
-- ADR-0452: runtime preparation is long-running daemon work, so it becomes a producer of the shared popup when T-164 lands; the slot panel is a decision-7 surface (it reads the same `runtime.status` data and carries no download logic). Nothing in the shared contract changes here.
+- ADR-0452: runtime preparation is long-running daemon work, so it becomes a producer of the shared popup when T-254 lands; the slot panel is a decision-7 surface (it reads the same `runtime.status` data and carries no download logic). Nothing in the shared contract changes here.
 - `protocolClient`: `RuntimeChanged` gets a callback (today accepted and dropped), fed by the shell relay (§10.2).
 - Removed (U7): `StructuredTextView` claude `tool_result` absorption and its matching rules; the claude replay branch of `seenUserUuids` (the ADR-0231 queued-bubble use stays and now also serves the ACP live bubble's `uuid`); claude-only label handling found by rg in U7.
 - `ToolOutput` renders as the matching tool's OUT body (the place the claude `tool_result` absorption filled). Unchanged: `ToolCall` / `ToolResult` (incl. `Refused`) / `TextDelta` / `TurnEnd` / thinking renderers.

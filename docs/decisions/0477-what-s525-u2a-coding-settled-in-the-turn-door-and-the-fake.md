@@ -1,6 +1,6 @@
 # ADR-0477: What S52.5 U2a coding settled in the turn door and the fake ACP agent
 
-- Status: Accepted (2026-12-09, basis: S52.5 unit U2a code review — deep, Claude lead + Claude risk-axis (turn-door ordering) + Codex, 5 fix rounds; Claude reviewers PASS, the fake's record-redaction class held for the user (`docs/tracking.md` T-172); QA full regression + GUI live run PASS)
+- Status: Accepted (2026-12-09, basis: S52.5 unit U2a code review — deep, Claude lead + Claude risk-axis (turn-door ordering) + Codex, 5 fix rounds; Claude reviewers PASS, the fake's record-redaction class held for the user (`docs/tracking.md` T-262); QA full regression + GUI live run PASS)
 - Related: ADR-0475 (decisions 11 and 15) · ADR-0476 (decision 3) · ADR-0113 (turn doors; amended in U7)
 
 ## Context
@@ -27,4 +27,4 @@ Each decision closed a review finding with a triggering path or a measured fact 
 ## Consequences / invariants
 - U2b: call the door from `acp-hold` (handshake hold release, end fold) and update the `StatusSink::turn_ended` doc; keep draining the fake's stdout; expect stdout EOF to wait for the fake's children on Windows and stderr EOF to wait for plan children everywhere.
 - New fake capabilities extend the script format in `src/bin/fake_acp/main.rs` without breaking existing scripts.
-- The held record-redaction details are in `docs/tracking.md` T-172.
+- The held record-redaction details are in `docs/tracking.md` T-262.

@@ -1981,7 +1981,7 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
 
 /// Codex L6 — the claude L6 mounts on codex chat: the preset's skill (in mount B) gives the launch a skill root, which codex
 ///   chat has no channel for (codex-acp takes no extra skill roots), so the start is refused naming the material
-///   (`skill-roots`) — the default until the user decides otherwise (ADR-0483; `docs/tracking.md` T-172). No model turn.
+///   (`skill-roots`) — the default until the user decides otherwise (ADR-0483; `docs/tracking.md` T-262). No model turn.
 // ADR-0483
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real codex — no model turn"]

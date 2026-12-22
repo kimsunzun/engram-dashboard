@@ -115,7 +115,7 @@ pub(crate) struct Mapper {
     ///   announces each call so (`rawInput: {}`, the title "Terminal") and sends the real input and title in the next update;
     ///   a call is drawn once that update, or a status or content of it, arrives — or at the turn's end as it stands. A call
     ///   announced already running (codex-acp's read and search calls carry no input) is drawn at once.
-    // T-172
+    // T-262
     held: Vec<HeldCall>,
     /// The turn already ended for the UI ([`Self::synthetic_end`]) and no prompt was written since: a call announced now is
     ///   drawn at once, so nothing is held into the next turn.
@@ -1145,9 +1145,9 @@ mod tests {
         assert!(replay.tool_text.is_empty(), "{replay:?}");
     }
 
-    /// T-172: claude-agent-acp announces a call as `Terminal` with `rawInput: {}` and sends the command in the next update — the
+    /// T-262: claude-agent-acp announces a call as `Terminal` with `rawInput: {}` and sends the command in the next update — the
     ///   call is drawn with that title and input; the refused permission ends it as refused.
-    // T-172
+    // T-262
     #[test]
     fn a_refused_tool_call_is_drawn_with_its_real_input_and_ends_refused() {
         let replay = replay("claude/tool-refused.jsonl", InputTokens::AsSent);
@@ -1189,9 +1189,9 @@ mod tests {
         );
     }
 
-    /// T-172: a call held for its input is drawn when an update brings it, when the call progresses, or at the turn's end as
+    /// T-262: a call held for its input is drawn when an update brings it, when the call progresses, or at the turn's end as
     ///   it stands; a call announced with its input is drawn at once.
-    // T-172
+    // T-262
     #[test]
     fn a_call_announced_without_input_is_drawn_once_its_input_or_progress_arrives() {
         let announced = |id: &str| {
@@ -1282,7 +1282,7 @@ mod tests {
 
     /// R1: only a `pending` announcement without input is held (claude's shape); a call announced already running without
     ///   input — codex-acp's read and search calls — is drawn at once, so it shows while it runs.
-    // T-172
+    // T-262
     #[test]
     fn a_call_announced_running_without_input_is_drawn_at_once() {
         let read = update_of(

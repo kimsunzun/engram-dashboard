@@ -123,7 +123,7 @@ describe('harness-word gate — the exception list', () => {
       [
         '# a comment',
         'src/a.ts · display-table · permanent',
-        'src/b.ts:3-4 · usage-chain · T-223',
+        'src/b.ts:3-4 · usage-chain · T-263',
         'src/c.ts · convenience · permanent',
         'src/d.ts · native-harness · S52.6',
         'src/e.ts display-table permanent',
@@ -148,7 +148,7 @@ describe('harness-word gate — the exception list', () => {
       'src/a.ts': "const a = 'claude'\nconst b = 'codex'",
       'src/b.ts': 'const c = 1',
     }
-    const list = ['src/a.ts:1 · usage-chain · T-223', 'src/b.ts · display-table · permanent'].join('\n')
+    const list = ['src/a.ts:1 · usage-chain · T-263', 'src/b.ts · display-table · permanent'].join('\n')
     const { uncovered, covered, stale, errors } = gate(Object.keys(files), (rel) => files[rel], list)
     expect(errors).toEqual([])
     expect(covered.map((h) => h.line)).toEqual([1])
@@ -158,7 +158,7 @@ describe('harness-word gate — the exception list', () => {
 
   it('a symbol entry that names no item is an error', () => {
     const files: Record<string, string> = { 'src/a.ts': "const a = 'claude'" }
-    const { errors } = gate(Object.keys(files), (rel) => files[rel], 'src/a.ts@missing · usage-chain · T-223')
+    const { errors } = gate(Object.keys(files), (rel) => files[rel], 'src/a.ts@missing · usage-chain · T-263')
     expect(errors).toHaveLength(1)
   })
 })
@@ -410,7 +410,7 @@ describe('harness-word gate — entries and their resolution', () => {
       if (rel in files) return files[rel]
       throw new Error(`EACCES: ${rel}`)
     }
-    const { errors } = gate(Object.keys(files), read, 'src/gone.ts@thing · usage-chain · T-223\nsrc/a.ts:1 · usage-chain · T-223')
+    const { errors } = gate(Object.keys(files), read, 'src/gone.ts@thing · usage-chain · T-263\nsrc/a.ts:1 · usage-chain · T-263')
     expect(errors).toEqual(['exception list line 1: cannot read src/gone.ts: EACCES: src/gone.ts'])
   })
 })
@@ -445,7 +445,7 @@ describe('harness-word gate — the command line', () => {
 
   it('exits 0 when every occurrence is covered, 1 on an uncovered one, 2 on a bad argument, a missing list or a bad list line', () => {
     const src = { 'src/a.ts': "const a = 'claude'" }
-    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts:1 · usage-chain · T-223' }))).toBe(0)
+    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts:1 · usage-chain · T-263' }))).toBe(0)
     expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(1)
     expect(run(['--bogus'], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(2)
     expect(run([], repo(src))).toBe(2)
