@@ -1073,7 +1073,7 @@ export const en = {
   presetEditorD: {
     reorderHandle: 'Drag to reorder (Alt+↑ / Alt+↓)',
     tagCommon: 'Common',
-    tagLabel: 'Backend tag of {name}: {tag}',
+    tagLabel: 'Harness tag of {name}: {tag}',
     tagsFailed: 'The harness tags could not be read: {why}',
   },
   graphLinks: {

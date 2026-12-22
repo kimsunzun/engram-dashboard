@@ -189,7 +189,7 @@ describe('ReorderHandle — Alt+↑ / Alt+↓ on a focused row', () => {
 
   it('a key on an element inside the row (its tag chip) moves the row too', async () => {
     await mount()
-    const chip = within(row('h2')).getByRole('button', { name: 'Backend tag of h2: Common' })
+    const chip = within(row('h2')).getByRole('button', { name: 'Harness tag of h2: Common' })
     fireEvent.keyDown(chip, { key: 'ArrowUp', altKey: true })
     expect(names('Hooks')).toEqual(['h2', 'h1'])
   })

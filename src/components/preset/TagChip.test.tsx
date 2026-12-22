@@ -89,7 +89,7 @@ async function mount(props: Partial<PresetEditorProps> = {}) {
   await untilDrawn(advance)
 }
 
-const chip = (name: string, tag: string) => within(row(name)).getByRole('button', { name: `Backend tag of ${name}: ${tag}` })
+const chip = (name: string, tag: string) => within(row(name)).getByRole('button', { name: `Harness tag of ${name}: ${tag}` })
 const menuRows = () =>
   [...document.querySelectorAll('[data-tag-menu-item]')].map(r => `${r.getAttribute('aria-checked') === 'true' ? '✓' : ''}${(r.textContent ?? '').replace('✓', '').trim()}`)
 
@@ -195,7 +195,7 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
   it('presets and settings rows carry no chip', async () => {
     await mount()
     for (const name of ['inner.yaml', 's.yaml']) {
-      expect(within(row(name)).queryByRole('button', { name: /^Backend tag/ }), name).toBeNull()
+      expect(within(row(name)).queryByRole('button', { name: /^Harness tag/ }), name).toBeNull()
     }
   })
 
@@ -203,11 +203,11 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
     await mount()
     fireEvent.click(row('inner.yaml'))
     await advance()
-    expect(within(row('n.md')).queryByRole('button', { name: /^Backend tag/ })).toBeNull()
+    expect(within(row('n.md')).queryByRole('button', { name: /^Harness tag/ })).toBeNull()
     expect(row('n.md').textContent).toContain('claude')
     cleanup()
     await mount({ readOnly: true })
-    expect(screen.queryByRole('button', { name: /^Backend tag/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Harness tag/ })).toBeNull()
     expect(row('zeta').textContent).toContain('codex')
     expect(row('rules.md').textContent).not.toContain('Common')
   })
