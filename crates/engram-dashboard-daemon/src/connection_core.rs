@@ -6229,6 +6229,40 @@ mod tests {
         assert_eq!(attached, ["library/P.yaml"]);
     }
 
+    // A Program profile from the tree's create menu gets no preset from the setting, as on every other creation route.
+    #[tokio::test]
+    async fn create_profile_attaches_no_preset_to_a_program() {
+        let (core, _rx) = test_core();
+        core.manager
+            .try_set_new_agent_preset(engram_dashboard_agent::profile::NewAgentPreset::Path(
+                "library/P.yaml".into(),
+            ))
+            .unwrap();
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::CreateProfile {
+                name: "p".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                env: vec![],
+                auto_restore: false,
+                launch: Some(WireSpawnCommand::Program {
+                    program: "cmd.exe".into(),
+                    args: vec![],
+                }),
+                request_id: rid(),
+            },
+            &session,
+            &mock,
+        )
+        .await;
+        let created = core.manager.agent_snapshots();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].default_preset);
+        assert!(created[0].presets.is_empty(), "{:?}", created[0].presets);
+    }
+
     // FIX 5 · ADR-0520 decision 6: the tree's create menu asks the launch-material source too — the setting unset, a new
     //   agent gets no Default slot while the default preset is missing.
     #[tokio::test]

@@ -224,12 +224,16 @@ impl NewAgentPreset {
     /// Sets a new agent's attachments to this setting: [`DEFAULT_PRESET_PATH`] = the Default slot only — and nothing
     /// while the default preset is not there (`default_present` false — the creation-time judgement,
     /// [`crate::launch::LaunchKitSource::default_preset_present`]), a library path = that one preset with the Default slot
-    /// off, none = nothing.
+    /// off, none = nothing. A [`AgentLaunch::Program`] profile gets nothing whatever the setting — it launches no harness, so
+    /// no preset would load.
     // ADR-0490 decision 7: a user preset is an ordinary attached row and the Default flag stays false.
     // ADR-0520 decision 6: a new agent created while the default preset is missing gets no Default slot.
     pub fn apply_to(&self, profile: &mut AgentProfile, default_present: bool) {
         profile.presets.clear();
         profile.default_preset = false;
+        if matches!(profile.command, AgentLaunch::Program { .. }) {
+            return;
+        }
         match self.effective() {
             Some(DEFAULT_PRESET_PATH) => profile.default_preset = default_present,
             Some(path) => profile.presets.push(AttachedPreset {
@@ -4046,6 +4050,29 @@ mod tests {
             Some(false),
             "the value it already held is no change"
         );
+    }
+
+    /// A Program profile gets no preset from the setting, whatever it names — the same on every creation route, since each
+    /// applies the setting here.
+    #[test]
+    fn applying_the_setting_to_a_program_profile_attaches_nothing() {
+        for setting in [
+            NewAgentPreset::Unset,
+            NewAgentPreset::Path(DEFAULT_PRESET_PATH.into()),
+            NewAgentPreset::Path("team/P.yaml".into()),
+        ] {
+            let mut profile = sample();
+            profile.command = AgentLaunch::program("cmd.exe", Vec::new());
+            profile.presets.push(AttachedPreset {
+                path: "old/x.yaml".into(),
+            });
+            profile.default_preset = true;
+            setting.apply_to(&mut profile, true);
+            assert!(
+                !profile.default_preset && profile.presets.is_empty(),
+                "{setting:?}"
+            );
+        }
     }
 
     /// FIX 5 · ADR-0520 decision 6: the setting naming the default preset gives the Default slot only while the default
