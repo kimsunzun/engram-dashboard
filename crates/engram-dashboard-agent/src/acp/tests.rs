@@ -5520,7 +5520,7 @@ fn a_birth_under_an_exempt_parent_after_the_response_survives_the_kill_on_arriva
 
 /// A cancelled prompt that stays silent and, once `gate` opens, starts `late` (with `note` words — spared by the sweep's
 ///   kills when `spared`); the clock is moved through a clean kill point, escalation and 7 s check, the record is made full,
-///   and the gate opens at 8 s. Returns the harness, the late child, the gate that releases the cancelled prompt's response, the
+///   and the gate opens at 8 s, once the pass due then has ended. Returns the harness, the late child, the gate that releases the cancelled prompt's response, the
 ///   cancel's instant on the link clock and the spared kill count.
 #[cfg(windows)]
 fn a_birth_missed_at_eight_seconds(
@@ -5564,7 +5564,27 @@ fn a_birth_missed_at_eight_seconds(
     assert!(wait_until(GUARD, || h.turn(|s| s.turn.hold_checked())));
     // A full record from here: the birth at 8 s is neither recorded nor killed on arrival — only a pass finds it.
     current_watch(&h).fill_record();
+    let idle = Arc::new(AtomicUsize::new(0));
+    let count = idle.clone();
+    *sync::lock(&h.link.inner().seams.hold_tick_locked) = Some(Box::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
     h.clock.advance(Duration::from_secs(1));
+    let eight = link_now(&h.clock);
+    // A pass that lists the late child while it starts kills it before the fake can report it. The hold thread ticks idle
+    //   only between its steps, under the state lock, so an idle tick after the 8 s pass started comes after that pass.
+    let mut ticks = 0;
+    assert!(
+        wait_until(GUARD, || h.turn(|s| {
+            ticks = idle.load(Ordering::SeqCst);
+            s.turn.hold_patrolled_at().is_some_and(|at| at >= eight)
+        })),
+        "no pass started at 8 s"
+    );
+    assert!(
+        wait_until(GUARD, || idle.load(Ordering::SeqCst) > ticks),
+        "the pass at 8 s did not end"
+    );
     h.open_gate(&gate);
     let late = wait_spawned(&h, &["late"])["late"];
     (h, late, release, cancelled, kills)

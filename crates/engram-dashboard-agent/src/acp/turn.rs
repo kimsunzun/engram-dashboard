@@ -309,6 +309,11 @@ impl TurnState {
             .as_ref()
             .is_some_and(|h| h.escalation == Escalation::Proven)
     }
+
+    /// When the open hold's last pass before the cleanup deadline started, on the link's clock.
+    pub(super) fn hold_patrolled_at(&self) -> Option<Instant> {
+        self.hold.as_ref().and_then(|h| h.patrolled_at)
+    }
 }
 
 /// Work done after every lock is released: sink calls, the teardown and the log lines.
