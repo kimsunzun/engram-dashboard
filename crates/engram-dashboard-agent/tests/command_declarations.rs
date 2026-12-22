@@ -12,7 +12,7 @@ use engram_dashboard_agent::commands::{
     LibraryRelinkArgs, LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs,
     LibraryRenameMountArgs, LibraryRestoreArgs, LibraryRestoreDefaultArgs,
     LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs, LibrarySkillMembersArgs,
-    LibraryStatusArgs, PresetAddArgs, PresetHarnessTagsArgs, PresetCheckArgs, PresetGetArgs,
+    LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs, PresetHarnessTagsArgs,
     PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
     PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
     INPUT_AFFECTING, SHELL_ONLY,
