@@ -6,6 +6,7 @@ import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindin
 import { installKeybindings } from '../../commands/keybindings'
 // ADR-0505: registers `referenceGraph.activateNode` / `referenceGraph.focusNode` and their default rows.
 import '../../commands/referenceGraphCommands'
+import { setLanguage, t } from '../../i18n'
 import { node, sampleReply } from './testing/graphFixtures'
 
 // ── Fake agentClient: the slot's only way to the daemon ──
@@ -497,5 +498,32 @@ describe('ReferenceGraphSlot — node keys through the keymap', () => {
     await renderGraph()
     expect(fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), { key: 'f', code: 'KeyF' })).toBe(false)
     await waitFor(() => expect(focusChip()?.textContent).toContain('nested'))
+  })
+})
+
+describe('ReferenceGraphSlot — React Flow screen-reader texts', () => {
+  const desc = (kind: 'node' | 'edge') => document.querySelector(`[id^="react-flow__${kind}-desc-"]`)?.textContent
+
+  it("keep React Flow's English wording, then follow a switch to Korean", async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+    // React Flow 13.0.3's defaults (@xyflow/system defaultAriaLabelConfig), so English output is unchanged.
+    expect(desc('node')).toBe(
+      'Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.',
+    )
+    expect(desc('edge')).toBe('Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.')
+    try {
+      act(() => {
+        setLanguage('ko')
+      })
+      expect(desc('node')).toBe(t('referenceGraph.nodeDescription'))
+      expect(desc('edge')).toBe(t('referenceGraph.edgeDescription'))
+      expect(desc('node')).toMatch(/[\u{AC00}-\u{D7A3}]/u)
+    } finally {
+      act(() => {
+        setLanguage('en')
+      })
+    }
   })
 })

@@ -5,8 +5,8 @@
 //   bridge) refuses them, the bus never lists them, and the shell command table declares none of them — so an agent cannot relay one and
 //   have it arrive at the daemon as the human. The UI calls them through `runAsHuman` from its buttons. Agents have the daemon's own
 //   `peer.*` instead, where their trust changes only become requests a human approves.
-//   The UI's write actions that the daemon leaves open to agents (remove, an address edit) are human-only here too — an agent calls
-//   `peer.remove` / `peer.edit` itself; one rule for every UI write keeps the list short to check.
+//   The UI's write actions that the daemon leaves open to agents (remove, an address edit, ignore) are human-only here too — an agent
+//   calls `peer.remove` / `peer.edit` / `peer.ignore` itself; one rule for every UI write keeps the list short to check.
 // ★Reading stays open★: `peers.read` (peer.list) is what the tab does on mount — no trust change, so it is not human-only; it has no `help`
 //   either, because agents read `peer.list` directly (one query per area — `docs/reference/llm-command-conventions.md`).
 // ADR-0394
@@ -42,17 +42,13 @@ function optBool(args: CommandArgs | undefined, key: string, cmd: string): boole
   return v
 }
 
-/**
- * One human-only UI action: builds the daemon arguments, runs the command, hands the answer to `answered` (with the store's counters
- * from before the call), then reads the state again (the broadcast also comes).
- */
+/** One human-only UI action: builds the daemon arguments, runs the command, then reads the state again (the broadcast also comes). */
 function registerHumanOnly(
   id: string,
   title: () => string,
   daemon: PeerCommandName,
   requires: readonly string[],
   build: (args: CommandArgs | undefined) => Record<string, unknown>,
-  answered?: (answer: unknown, since: { broadcasts: number; drops: number }) => void,
 ): void {
   register({
     id,
@@ -61,28 +57,21 @@ function registerHumanOnly(
     humanOnly: PEER_HUMAN_ONLY,
     requires,
     run: async args => {
-      const daemonArgs = build(args)
-      const { broadcasts, drops } = usePeerStore.getState()
-      const answer = await agentClient.peerCommand(daemon, daemonArgs)
-      answered?.(answer, { broadcasts, drops })
+      const answer = await agentClient.peerCommand(daemon, build(args))
       void usePeerStore.getState().read()
       return answer
     },
   })
 }
 
-/** The `accept_new` row of a `peer.acceptNew` answer, or `null` when the answer has none in that shape (an older daemon). */
-function acceptNewOf(answer: unknown): { open: boolean; closes_in_s: number | null } | null {
-  const row = (answer as { accept_new?: unknown } | null)?.accept_new as { open?: unknown; closes_in_s?: unknown } | undefined
-  if (typeof row !== 'object' || row === null || typeof row.open !== 'boolean') return null
-  return { open: row.open, closes_in_s: typeof row.closes_in_s === 'number' ? row.closes_in_s : null }
-}
-
 register({
   id: 'peers.read',
   title: () => t('peers.refresh'),
   category: 'peers',
-  run: () => usePeerStore.getState().read(),
+  // Its answer stays empty: the read's result is for the UI's own callers.
+  run: async () => {
+    await usePeerStore.getState().read()
+  },
 })
 
 registerHumanOnly('peers.add', () => t('peers.add'), 'peer.add', ['id', 'name'], args => {
@@ -140,28 +129,14 @@ registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork
   return out
 })
 
-// ADR-0466: opens or closes the accept-new window. The daemon refuses an open while the peer link is not running (CONFLICT). The
-//   answer carries the window as it is now, which the store takes at once — a failed read after it must not leave the tab without
-//   [Stop allowing] for an open window.
-registerHumanOnly(
-  'peers.acceptNew',
-  () => t('pcLink.allowNew'),
-  'peer.acceptNew',
-  ['open'],
-  args => {
-    const open = optBool(args, 'open', 'peers.acceptNew')
-    if (open === undefined) throw new Error('[peers.acceptNew] open required')
-    return { open }
-  },
-  (answer, since) => {
-    const row = acceptNewOf(answer)
-    if (row !== null) usePeerStore.getState().acceptNewAnswered(row, since)
-  },
-)
-
 // Asks a listed PC's dialing to try now; no trust change — human-only here like every UI write (see the head).
 registerHumanOnly('peers.redial', () => t('pcLink.tryAgain'), 'peer.redial', ['id'], args => ({
   id: str(args, 'id', 'peers.redial'),
+}))
+
+// ADR-0506: a knock row's [Ignore] — the row goes and that PC adds none until the daemon restarts.
+registerHumanOnly('peers.ignore', () => t('pcLink.ignore'), 'peer.ignore', ['id'], args => ({
+  id: str(args, 'id', 'peers.ignore'),
 }))
 
 registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.regenerateKey', [], () => ({}))

@@ -120,6 +120,31 @@ pub(crate) enum PeerError {
     NotOffered(String),
     /// A write or OS call failed.
     Io(String),
+    /// The peer link is not running, so an action that needs it is refused.
+    NotRunning(NotRunning),
+}
+
+/// Why the peer link is not running — the words and the reason a caller reads differ by kind.
+// ADR-0519: Off only from the saved settings — the endpoint's own off state also covers status stops and restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotRunning {
+    /// The saved settings have "Connect with other PCs" or every connection method off.
+    Off,
+    /// Any other cause: no saved settings, the endpoint starting, restarting or failed, the peer state keeping the feature off, or its
+    ///   task gone (whatever the settings say).
+    Down,
+    /// The daemon is shutting down.
+    Stopping,
+}
+
+impl fmt::Display for NotRunning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Off => "the peer link is not running — \"Connect with other PCs\" or every connection method is off; nothing was done. Turn on the switch and a connection method (peer.setNetwork --enabled true and a method), then retry",
+            Self::Down => "the peer link is not running right now — nothing was done. It may be starting or restarting (then retry in a few seconds), its endpoint may have failed, the peer state may keep it off, or it stopped",
+            Self::Stopping => "the peer link has stopped (the daemon is shutting down) — nothing was changed",
+        })
+    }
 }
 
 impl fmt::Display for PeerError {
@@ -131,6 +156,7 @@ impl fmt::Display for PeerError {
             | Self::NotOffered(why)
             | Self::Io(why) => f.write_str(why),
             Self::NotFound(id) => write!(f, "no trusted PC has the ID {id}"),
+            Self::NotRunning(kind) => kind.fmt(f),
         }
     }
 }

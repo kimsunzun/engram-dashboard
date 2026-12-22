@@ -35,7 +35,6 @@ const STAND_INS: Record<string, unknown> = {
   expanded: true,
   groupKey: 'tool:stand-in',
   mode: 'terminal',
-  open: true,
 }
 const standIn = (name: string): unknown => (Object.prototype.hasOwnProperty.call(STAND_INS, name) ? STAND_INS[name] : 'stand-in')
 

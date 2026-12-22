@@ -100,7 +100,7 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
     try {
       await agentClient.refreshUsageLimits(vendor)
     } catch (err) {
-      // On a disconnect ProtocolClient refuses all pending requests — that refusal is the path that releases the wait here.
+      // On a disconnect ProtocolClient refuses this pending request at once (only a `peerCommand` still sending waits) — that refusal is the path that releases the wait here.
       console.warn(`[usageStore] refreshUsageLimits(${vendor}) failed:`, err)
     } finally {
       set(state => ({ pending: addPending(state.pending, vendor, -1) }))

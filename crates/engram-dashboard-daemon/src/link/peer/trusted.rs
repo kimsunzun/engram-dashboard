@@ -528,7 +528,10 @@ impl From<Helper> for String {
     }
 }
 
-/// A PC name: required, at most [`MAX_NAME_BYTES`], no `@`, no whitespace or control characters.
+/// A PC name: required, at most [`MAX_NAME_BYTES`] bytes, with no `@`, whitespace, control characters or invisible formatting
+///   characters ([`is_invisible`]).
+/// Mirrored by `src/slots/settings/pcLink/pcName.ts` (the PC connection tab checks a name before sending it); `pcName.test.ts` pins
+///   this function and `MAX_NAME_BYTES` — change both sides together.
 pub(crate) fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("a PC name is required".to_string());
@@ -552,6 +555,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), String> {
 ///   Default_Ignorable_Code_Point property (variation selectors, Hangul fillers, Mongolian free variation selectors …). Two names that
 ///   look the same could otherwise pass the uniqueness check. Ranges merged from Unicode 16.0 (`DerivedCoreProperties.txt` and Python
 ///   `unicodedata` 16.0).
+/// Mirrored by `src/slots/settings/pcLink/pcName.ts` (`INVISIBLE`); `pcName.test.ts` pins this function — change both sides together.
 pub(crate) fn is_invisible(c: char) -> bool {
     const INVISIBLE: &[(u32, u32)] = &[
         (0x00AD, 0x00AD),

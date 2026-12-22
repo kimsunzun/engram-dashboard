@@ -17,30 +17,40 @@
 //   allow).
 // An answer here or in ① consumes the request once at the daemon — the other place's late answer finds nothing.
 // ★A refusal outlives its row★: the daemon consumes the request before applying it, so a push can take the row away before the reply.
-//   The popup keeps the answered question up while its answer is on its way; if the answer then fails with the row gone, it stays with
-//   the refusal and its buttons off, and ✕ or Esc closes it without sending anything. Only failures stay: a success closes it with the
-//   row, so a success notice (moved fields, a new ID) goes with it. A row that left and is listed again (the daemon pushed the request
-//   again — after a dropped connection, say) is a new dialog: the answer in flight or refused is dropped, and the guard starts over.
-//   Known limit (raised to the user): a failed reply that comes before the push that removes the row shows its refusal until that
-//   push, which then closes the popup with it.
+//   The popup keeps the answered question up while its answer is on its way. A refused answer — or one answered `NOT_FOUND`, "no
+//   longer waiting" — stays with its line whenever its row goes, before or after the reply: while the row is listed the answers are
+//   on again; once it has gone they are off, and ✕ or Esc closes it without sending anything. A success closes it with the row, so a
+//   success notice (moved fields, a new ID) goes with it. A row that left and is listed again (the daemon pushed the request again —
+//   after a dropped connection, say) is a new dialog: the answer in flight or refused is dropped, and the guard starts over.
+// ★Each answer has a token★, taken when the answer's lock group admits it (a press while one waits takes none): a reply settles only
+//   the answer it belongs to, so the reply to an answer from before the dialog started over cannot end a newer one.
+// ★No answer is not a refusal★ (`components/ui/daemonWait.tsx`): the no-answer line shows and the answers come back on while the
+//   row is listed — a repeat to a question already answered is refused `NOT_FOUND`, said as "no longer waiting"; when the row goes,
+//   the popup goes with it.
 // ADR-0394
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
+import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { Modal } from '../../../components/ui/Modal'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
-import { Btn, muted, NoticeLine, Outside, RequestCard, useHumanAct } from './peerUi'
+import { Btn, muted, NoticeLine, Outside, RequestCard, useHumanAct, type AnswerTag, type Done, type Notice } from './peerUi'
 
 const NO_REQUESTS: PeerStateRequest[] = []
 
+/**
+ * The question this popup answered, from the admitted answer until its reply — kept after a refusal (head). `left` = its row went
+ * away meanwhile; `failed` = the refusal's line, `null` while the answer is on its way.
+ */
+type Answered = { request: PeerStateRequest; token: number; failed: Notice | null; left: boolean }
+
 export default function ApprovalPopup() {
   const requests = usePeerStore(s => s.state?.requests ?? NO_REQUESTS)
-  // The question this popup answered, from the answer until its reply — kept after a refusal that came with the row gone (head).
-  //   `left` = its row went away meanwhile.
-  const [answered, setAnswered] = useState<{ request: PeerStateRequest; left: boolean } | null>(null)
+  const [answered, setAnswered] = useState<Answered | null>(null)
+  const tokens = useRef(0)
   // Bumped when an answered row is listed again — part of the dialog's key, so that dialog starts over (head).
   const [generation, setGeneration] = useState(0)
   const listed = answered !== null && requests.some(r => r.request === answered.request.request)
@@ -65,18 +75,25 @@ export default function ApprovalPopup() {
     if (el instanceof HTMLElement && el !== document.body && el.isConnected && el.closest('[inert]') === null) el.focus()
   }, [open])
   if (!shown) return null
-  const settled = (request: PeerStateRequest, ok: boolean) => {
-    const listedNow = usePeerStore.getState().state?.requests.some(r => r.request === request.request) === true
-    setAnswered(a => (a?.request.request === request.request && (ok || listedNow) ? null : a))
+  const answer = (request: PeerStateRequest): number => {
+    tokens.current += 1
+    setAnswered({ request, token: tokens.current, failed: null, left: false })
+    return tokens.current
   }
+  const settled = (token: number, done: Done) =>
+    setAnswered(a => {
+      if (a?.token !== token) return a
+      return done.outcome === 'failed' || done.outcome === 'notFound' ? { ...a, failed: done.notice } : null
+    })
   // A new question is a new dialog: the guard and the focus start again.
   return (
     <PopupDialog
       key={`${shown.request}#${generation}`}
       request={shown}
       gone={gone}
+      failed={answered?.request.request === shown.request ? answered.failed : null}
       more={requests.filter(r => r.request !== shown.request).length}
-      onAnswer={request => setAnswered({ request, left: false })}
+      onAnswer={answer}
       onSettled={settled}
       onDismiss={() => setAnswered(null)}
     />
@@ -86,6 +103,7 @@ export default function ApprovalPopup() {
 function PopupDialog({
   request,
   gone,
+  failed,
   more,
   onAnswer,
   onSettled,
@@ -94,26 +112,41 @@ function PopupDialog({
   request: PeerStateRequest
   /** The row left after this popup answered it — only the outcome and ✕ (close) remain. */
   gone: boolean
+  /** The refusal of this question's last answer — kept by the popup, so a dialog shown again still says it. */
+  failed: Notice | null
   more: number
-  onAnswer: (request: PeerStateRequest) => void
-  onSettled: (request: PeerStateRequest, ok: boolean) => void
+  /** An answer was admitted — returns its token. */
+  onAnswer: (request: PeerStateRequest) => number
+  onSettled: (token: number, done: Done) => void
   onDismiss: () => void
 }) {
   // Re-rendered on a language switch, so the card's words follow it.
   useLanguage()
-  const { busy, notices, act } = useHumanAct<'popup'>()
+  // The answers and ✕ are one lock group.
+  const wait = useDaemonWait()
+  const { notices, act } = useHumanAct<'popup'>()
   const dialog = useRef<HTMLDivElement>(null)
   const titleId = useId()
   const descId = useId()
 
-  const answer = (command: string, args: Record<string, unknown>) => {
-    onAnswer(request)
-    void act('popup', command, args).then(done => onSettled(request, done.ok))
+  const answer = (command: string, args: Record<string, unknown>, tag: AnswerTag) => {
+    let token = 0
+    void act('popup', 'answer', command, args, {
+      wait,
+      tag,
+      noAnswer: 'pcLink.noAnswerAnswer',
+      notFound: 'pcLink.noLongerWaiting',
+      admitted: () => {
+        token = onAnswer(request)
+      },
+    }).then(done => {
+      if (done !== null) onSettled(token, done)
+    })
   }
   const deny = () => {
-    if (busy) return
+    if (wait.waiting) return
     if (gone) onDismiss()
-    else answer('peers.deny', { request: request.request })
+    else answer('peers.deny', { request: request.request }, 'no')
   }
   // The first Tab from the box lands on the plain no, a Shift+Tab on the button before it (wrapping); from a button the modal's trap
   //   takes over.
@@ -145,19 +178,20 @@ function PopupDialog({
           <h2 id={titleId} style={{ flex: 1, fontSize: 13, margin: '0 0 4px' }}>
             <Outside>{request.title}</Outside>
           </h2>
-          <Btn testId="approval-popup-close" ariaLabel={gone ? t('pcLink.close') : t('pcLink.popupClose')} off={busy} onClick={deny}>
+          <Btn testId="approval-popup-close" ariaLabel={gone ? t('pcLink.close') : t('pcLink.popupClose')} off={wait.waiting} onClick={deny}>
             ✕
           </Btn>
         </div>
         <RequestCard
           request={request}
           held={false}
-          busy={busy || gone}
+          wait={wait}
+          off={gone}
           asDialog
           headingId={descId}
-          answer={(_card, _verdict, command, args) => answer(command, args)}
+          answer={(_card, _verdict, command, args, tag) => answer(command, args, tag)}
         />
-        <NoticeLine notice={notices.popup} />
+        <NoticeLine notice={failed ?? notices.popup} />
         {more > 0 && (
           <div data-testid="approval-popup-more" style={{ ...muted, marginTop: 8 }}>
             {t('pcLink.moreWaiting', { count: String(more) })}

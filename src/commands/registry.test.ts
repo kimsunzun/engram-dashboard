@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { __resetRegistryForTest, getCommand, list, register, run, runAsHuman } from './registry'
+import { askedLeave, register as registerPanel, type Registration } from '../slots/settings/leaveCheck'
 
 beforeEach(() => {
   __resetRegistryForTest()
@@ -224,5 +225,79 @@ describe('key context', () => {
     register({ id: 'r.door', title: () => 'r', requires: ['view'], run: () => {} })
     ;(getCommand('r.door')!.requires as string[]).push('evil')
     expect(getCommand('r.door')!.requires).toEqual(['view'])
+  })
+})
+
+// ADR-0512: the in-page leave seam — `runAsHuman` asks it (through the real `confirmLeave`) for commands that declare `leaves`.
+describe('runAsHuman — the in-page leave seam (ADR-0512)', () => {
+  const dirty: Registration = {
+    hasPendingEdits: () => true,
+    patch: () => ({ relay: 'https://r' }),
+    inFlight: () => [],
+    save: async () => ({ outcome: 'ok' }),
+  }
+  let unregister: () => void = () => {}
+  beforeEach(() => {
+    unregister = registerPanel('s1', dirty)
+  })
+  afterEach(() => {
+    askedLeave()?.settle(false)
+    unregister()
+  })
+
+  it('a command without leaves runs and returns synchronously, as before', () => {
+    register({ id: 'plain', title: () => 'plain', run: () => 7 })
+    expect(runAsHuman('plain')).toBe(7)
+  })
+
+  it('a declaring command waits for the seam and runs with the arguments leaves resolved before it', async () => {
+    const ran = vi.fn((args?: Record<string, unknown>) => args?.target)
+    register({ id: 'leave', title: () => 'leave', leaves: () => ({ slots: ['s1'], args: { target: 'resolved' } }), run: ran })
+    const result = runAsHuman('leave', { target: 'given' })
+    expect(result).toBeInstanceOf(Promise)
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    expect(ran).not.toHaveBeenCalled()
+    askedLeave()!.settle(true)
+    await expect(result).resolves.toBe('resolved')
+    expect(ran).toHaveBeenCalledWith({ target: 'resolved' }, { human: true })
+  })
+
+  // ADR-0505: a key run of a leave command asks like a click, and the run still gets its key context.
+  it('a key run of a declaring command waits for the seam and keeps its key context', async () => {
+    const key = { key: 'ctrl+w', area: 'global', args: {}, target: null, areaElement: document, repeat: false }
+    const ran = vi.fn()
+    register({ id: 'leave', title: () => 'leave', leaves: () => ({ slots: ['s1'], args: { target: 'resolved' } }), run: ran })
+    const result = runAsHuman('leave', {}, key)
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    expect(ran).not.toHaveBeenCalled()
+    askedLeave()!.settle(true)
+    await result
+    expect(ran).toHaveBeenCalledExactlyOnceWith({ target: 'resolved' }, { human: true, key })
+  })
+
+  it('Cancel resolves undefined (not a rejection) and the command never runs', async () => {
+    const ran = vi.fn()
+    register({ id: 'leave', title: () => 'leave', leaves: args => ({ slots: ['s1'], args: args ?? {} }), run: ran })
+    const result = runAsHuman('leave', {})
+    await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
+    askedLeave()!.settle(false)
+    await expect(result).resolves.toBeUndefined()
+    expect(ran).not.toHaveBeenCalled()
+  })
+
+  it('leaves answering null runs the command with the arguments given, without asking', async () => {
+    const ran = vi.fn(() => 'done')
+    register({ id: 'leave', title: () => 'leave', leaves: () => null, run: ran })
+    await expect(runAsHuman('leave', { a: 1 }) as Promise<unknown>).resolves.toBe('done')
+    expect(ran).toHaveBeenCalledWith({ a: 1 }, { human: true })
+    expect(askedLeave()).toBeNull()
+  })
+
+  it('run (agents, the bus) never reads leaves and never asks', () => {
+    const leaves = vi.fn(() => ({ slots: ['s1'], args: {} }))
+    register({ id: 'leave', title: () => 'leave', leaves, run: () => 'ran' })
+    expect(run('leave', { a: 1 })).toBe('ran')
+    expect(leaves).not.toHaveBeenCalled()
+    expect(askedLeave()).toBeNull()
   })
 })

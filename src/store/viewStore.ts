@@ -32,6 +32,7 @@ import type {
   WindowControlAction,
   WindowControlOutcome,
 } from '../api/layoutTypes'
+import { slotIds } from '../components/layout/dock/dockedTree'
 import { isRenderMode, type RenderMode } from '../components/slot/renderMode'
 import { retryAsync } from '../util/retryInvoke'
 
@@ -314,6 +315,12 @@ export const useViewStore = create<ViewState>((set, get) => ({
 
 export function selectView(state: ViewState, viewId: string | null): CachedView | null {
   return viewId ? (state.layouts[viewId] ?? null) : null
+}
+
+/** The slot ids of tab `viewId` as this webview holds its layout — none before the layout arrives (then none of its slots is drawn here). */
+export function tabSlotIds(viewId: string): string[] {
+  const cached = useViewStore.getState().layouts[viewId]
+  return cached === undefined ? [] : slotIds(cached.layout)
 }
 
 // ── deciding which window this webview is (§3-3/§3-4, G7) ────────────────────────────────────────────────

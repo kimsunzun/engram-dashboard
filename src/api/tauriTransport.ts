@@ -20,9 +20,17 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
-import type { ConnectionState, UsageSnapshotPull } from './agentClient'
+import { OutcomeUnknownError, type ConnectionState, type UsageSnapshotPull } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
 import { decodeOutputFrame, decodeReplayMarker } from './wsFrame'
+
+/**
+ * The shell's rejection of a command that went out on the wire and got no reply before the link dropped — byte-identical to
+ * `SENT_OUTCOME_UNKNOWN` in `src-tauri/src/daemon_client/link/errors.rs` (a declared text contract; `tauriTransport.test.ts` pins it).
+ * Its sibling texts (not sent, not connected) stay plain failures: nothing reached the daemon.
+ */
+export const SHELL_SENT_OUTCOME_UNKNOWN =
+  'daemon disconnected — command sent, no reply received (outcome unknown; do not blindly retry side-effecting commands)'
 
 // Field names of the two usage payloads the shell gives the webview — no ts bindings (elements are protocol types), so matched by hand. Canonical =
 //   `src-tauri/src/commands/usage.rs` `UsageSnapshotReply` · `src-tauri/src/daemon_client/events.rs` `UsageLimitsUpdatedPayload`. A renamed field silently becomes `undefined` here.
@@ -464,14 +472,21 @@ export class TauriTransport implements Transport {
 // ProtocolClient passes an AgentCommand wire object; it is delivered to the Rust DaemonClient by invoke. Rust forward_daemon_command returns the daemon reply (AgentEvent) of a command with a request_id
 // as is, and that return is raised as a control InboundMessage so ProtocolClient.handleEvent breaks the pending. Commands without a request_id (Resize/Subscribe/Unsubscribe) return null — fire-and-forget.
 //
-// ★Returns a Promise★: ProtocolClient.sendCommand looks only at .catch (a successful return is ignored), so the reply is raised directly to onMessage and an invoke failure
-//   (disconnect/Rust Err/reply timeout) rejects, rejecting that pending (blocks a permanent hang).
+// ★Returns a Promise★: the reply is raised directly to onMessage before it resolves, and an invoke failure (disconnect/Rust Err/reply timeout) rejects,
+//   rejecting that pending (blocks a permanent hang). ProtocolClient.sendCommand reads the resolve only for a `peerCommand` entry (`sendCompleted`):
+//   before a drop it marks the send done, so a later drop refuses the entry at once; after a drop, resolved with no reply matched =
+//   it went out, outcome unknown.
   send(payload: unknown): void | Promise<void> {
-    return invoke<unknown>('forward_daemon_command', { cmd: payload }).then((reply) => {
-      if (reply != null && typeof reply === 'object') {
-        this.messageCb?.({ kind: 'control', event: reply as Record<string, unknown> })
-      }
-    })
+    return invoke<unknown>('forward_daemon_command', { cmd: payload }).then(
+      (reply) => {
+        if (reply != null && typeof reply === 'object') {
+          this.messageCb?.({ kind: 'control', event: reply as Record<string, unknown> })
+        }
+      },
+      (e: unknown) => {
+        throw e === SHELL_SENT_OUTCOME_UNKNOWN ? new OutcomeUnknownError(e, { bare: true }) : e
+      },
+    )
   }
 
   // ── view-driven replay request (ADR-0046 F2) ──────────────────────────────────────────

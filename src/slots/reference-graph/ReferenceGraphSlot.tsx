@@ -29,6 +29,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type AriaLabelConfig,
   type Viewport,
 } from '@xyflow/react'
 
@@ -342,6 +343,15 @@ function GraphView({ slotId }: { slotId: string }) {
 
   const visuals = useMemo(() => (graph === null ? null : deriveVisuals(graph, view)), [graph, view])
   const several = useMemo(() => (graph === null ? false : severalMounts(graph)), [graph])
+  // Only the texts React Flow renders here: with keyboard a11y on it shows the `keyboardDisabled` node description (its own
+  //   naming). The aria-live message needs a draggable node, and the minimap takes `ariaLabel` below.
+  const ariaLabels = useMemo<Partial<AriaLabelConfig>>(
+    () => ({
+      'node.a11yDescription.keyboardDisabled': t('referenceGraph.nodeDescription'),
+      'edge.a11yDescription.default': t('referenceGraph.edgeDescription'),
+    }),
+    [lang],
+  )
 
   const nodes = useMemo<GraphFlowNode[]>(() => {
     if (graph === null || visuals === null) return []
@@ -627,6 +637,7 @@ function GraphView({ slotId }: { slotId: string }) {
           deleteKeyCode={null}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
+          ariaLabelConfig={ariaLabels}
           // The attribution is a link; inside the app window a click would navigate the webview away from the app.
           proOptions={{ hideAttribution: true }}
         >
