@@ -27,6 +27,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         split_rects: [],
         ratio_min: 0.1,
         ratio_max: 0.9,
+        slot_generations: [],
         version: 1,
       }
     }
@@ -45,7 +46,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
 vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.engram.test' }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => undefined) }))
 
 // One agentClient for every surface — the connection band reads `connection*` and is driven by `emitBand`.
@@ -440,7 +440,14 @@ describe('Korean render shows no English table text', () => {
   // ADR-0462: the tab list with the coming-soon entries and the PC connection tab.
   it('SettingsSlot — the tab list and the PC connection tab', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
-    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(3)
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(4)
+    expectNoEnglish()
+  })
+
+  // ADR-0493: the Agents tab — the placeholder line and the confirmation reset (its value not received yet, so no "None hidden").
+  it('SettingsSlot — the Agents tab', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="agents" />)
+    expect(document.querySelector('[data-testid="settings-agents"]')).not.toBeNull()
     expectNoEnglish()
   })
 

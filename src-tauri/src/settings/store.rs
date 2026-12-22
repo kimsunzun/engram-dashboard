@@ -173,7 +173,9 @@ pub(super) fn load(files: &dyn SettingsFiles) -> (Overrides, Vec<LoadNote>) {
             continue;
         };
         let normalized = match raw.as_str() {
-            Some(text) => def.normalize(text),
+            Some(text) => def
+                .normalize(text)
+                .map_err(|refusal| refusal.message().to_string()),
             None => Err("not a string".to_string()),
         };
         match normalized {

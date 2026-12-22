@@ -2343,6 +2343,10 @@ mod tests {
                 .expect("no lock is held while the names sink runs");
             log.push(format!("names:{}", names_of(agents)));
         }
+        fn ask_roster(&self, _new_link: bool) -> Option<u64> {
+            None
+        }
+        fn roster(&self, _ask: u64, _names: &[(String, String)]) {}
     }
 
     // ADR-0426: `emit_broadcast` ends in a wildcard arm, so a missing relay compiles — this test is the guard. The

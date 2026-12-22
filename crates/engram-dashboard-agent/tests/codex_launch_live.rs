@@ -38,7 +38,7 @@ use engram_dashboard_agent::launch::{
     backend_word, HookTrust, LaunchArtifacts, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts,
     PrepareError, RawSetting, SkillRef, StdLaunchFs, CODEX_HOOKS_UNTRUSTED,
 };
-use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
+use engram_dashboard_agent::manager::{AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
@@ -537,9 +537,9 @@ fn one_turn(manager: &AgentManager, id: AgentId, events: &Events, prompt: &str) 
 fn shipped_priming() -> String {
     std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../builtin/instructions/priming.md"
+        "/../../defaults/instructions/priming.md"
     ))
-    .expect("read builtin/instructions/priming.md")
+    .expect("read defaults/instructions/priming.md")
 }
 
 // ── L1 · L2 · L3 — codex JSON: fresh, changed resume, unchanged resume ──────────────────────────
@@ -1396,7 +1396,12 @@ fn h_a_codex_json_hooks_are_trusted_as_written_on_start_and_resume() {
 
     let marks = log_marks();
     let started = manager
-        .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
+        .activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
         .expect("H-a start");
     assert_no_hook_verdict("H-a start", &started.notices);
     assert_eq!(
@@ -1432,7 +1437,12 @@ fn h_a_codex_json_hooks_are_trusted_as_written_on_start_and_resume() {
     let stored = profiles.get(id).expect("profile");
     let marks = log_marks();
     let resumed = manager
-        .activate_profile_reporting(&stored, SpawnMode::Resume, NoticeDelivery::Delivered)
+        .activate_profile_reporting(
+            &stored,
+            SpawnMode::Resume,
+            NoticeDelivery::Delivered,
+            LaunchOrigin::Other,
+        )
         .expect("H-a resume");
     assert_no_hook_verdict("H-a resume", &resumed.notices);
     assert_eq!(

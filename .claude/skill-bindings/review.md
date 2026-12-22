@@ -6,6 +6,10 @@
   - 대신: `doc`-stage reviews and reviews of reference (`docs/reference/**`) · promise-comment work default to light (1 lead reviewer · no Codex). Full only when the user raises it in words.
   - 이유: user decision 2026-12-01 「레퍼런스는 코덱스 리뷰 안받아도됨. 지금 하고 있는 문서 작업도 마찬가지」 (reference does not need a Codex review; the same for the document work now underway).
 
+- **「Security · data loss = … The normal-use test does not apply here — attacker input and rare timing count.」** (§3 output format — the must definition)
+  - 대신: a loss (an overwrite or disappearance by rare timing) that happens only when the user works on the same thing from two views (windows · slots) in turn, and that the user can notice as their own overlap, is not a must — write the scenario and raise it as `권장`; a design document records it as a known limit. A loss on the ordinary path, or one the user does not know about (written to another file · silently dropped), stays a must.
+  - 이유: user decision 2026-12-20 「유저가 인지하는 버그는 왠만하면 그냥 넘어가면될것같아. 지가 2개 들고 왔다갔다 저장하는데 날라갈 수 있다는건 당연 인지하겠지」 (bugs the user is aware of can mostly be passed over).
+
 ## Code invariants for the code stage
 
 Give every reviewer the same bundle.

@@ -1,8 +1,8 @@
 //! The OS rules for handling files — opening while denying others' writes (Windows share mode; unix an exclusive `flock`)
 //! and classifying that failure · the verdict
 //! and retry for a failure caused by someone holding the file briefly · folder sync · creating and walking directory
-//! links (`link`) · path keys and path comparison (`path_key`) · folder-path normalization and the Win32
-//! reserved-device-name test (`normalize`) · file identity (`identity`) · the network share a path is on
+//! links (`link`) · path keys and path comparison (`path_key`) · folder-path normalization, the plain spelling of a
+//! verbatim path and the Win32 reserved-device-name test (`normalize`) · file identity (`identity`) · the network share a path is on
 //! (`share_root`) · the kind of a path's root (`root_kind`) · a rename that never replaces (`rename` — `rename_no_replace`) · making what is below a folder
 //! removable without following links (`removable` — `make_removable` · `make_entry_removable` ·
 //! `make_entries_removable`) · a folder's modified time (`times` —
@@ -28,7 +28,7 @@ mod times;
 
 pub use identity::{file_identity, opened_identity, FileIdentity};
 pub use link::{link_dir, unlink_dir};
-pub use normalize::{is_reserved_device_name, normalize_folder, NotAbsolute};
+pub use normalize::{is_reserved_device_name, normalize_folder, plain_path, NotAbsolute};
 pub use path_key::{path_key, same_path, PathKey};
 pub use removable::{make_entries_removable, make_entry_removable, make_removable};
 pub use rename::rename_no_replace;

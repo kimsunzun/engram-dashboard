@@ -83,6 +83,15 @@
 /// It lands in [`crate::CommandSpec::deadline`] → the registration's `deadline` and the schema entry's `"deadline"`;
 /// the daemon sizes the seat by it and the CLI its wait. Leaving it out = `Ordinary`.
 ///
+/// ## 64-bit integer as a TS `number` — `#[ts_number]`
+///
+/// Put it on a `u64`·`Option<u64>` field of a struct declared in the block or of a return struct, **after** the doc
+/// comment. The TS binding types the field `number` (`number | null`) instead of ts-rs's default `bigint`, which a
+/// reader decoding the wire with `JSON.parse` never gets. **Only for values known below 2^53** (a file size): a JSON
+/// number holds an integer exactly only up to `Number.MAX_SAFE_INTEGER`, so the schema advertises `maximum`
+/// 9007199254740991 for the field — the Rust type stays `u64` and does not enforce it. Any other type, or an argument
+/// field, is a compile error.
+///
 /// ★Why `Option<Option<T>>` exists★: where `null` is an **active instruction** (e.g. detach the parent), plain `Option<T>` folds "not
 ///   given" and "given null" — one typo'd field silently runs as that instruction.
 /// The outer means **was it carried**, the inner **is there a value**; absence is bounced at deserialization.
@@ -222,6 +231,18 @@ macro_rules! __engram_declare {
     (@struct_def $name:ident [$($doc:literal)*] [$($out:tt)*] ,) => {
         $crate::__engram_declare!(@struct_def $name [$($doc)*] [$($out)*]);
     };
+    // `#[ts_number]` (doc above): ts-rs's `f64` stands in for the TS type only.
+    (@struct_def $name:ident [$($doc:literal)*] [$($out:tt)*]
+        $(#[doc = $fdoc:literal])* #[ts_number] $field:ident : Option < u64 > , $($rest:tt)*) => {
+        $crate::__engram_declare!(@struct_def $name [$($doc)*]
+            [$($out)* $(#[doc = $fdoc])* #[ts(optional = nullable, as = "Option<f64>")]
+             pub $field : Option<u64>,] $($rest)*);
+    };
+    (@struct_def $name:ident [$($doc:literal)*] [$($out:tt)*]
+        $(#[doc = $fdoc:literal])* #[ts_number] $field:ident : u64 , $($rest:tt)*) => {
+        $crate::__engram_declare!(@struct_def $name [$($doc)*]
+            [$($out)* $(#[doc = $fdoc])* #[ts(as = "f64")] pub $field : u64,] $($rest)*);
+    };
     // Outer Option = was it carried · inner = is there a value. `transmitted` tells the two apart.
     // ★Not attaching `#[serde(default)]` is this field's contract★ — with it, absence silently folds into the outer `None` and **passes
     //   deserialization**, leaving what the schema advertised as required to the handler's manual check.
@@ -288,6 +309,21 @@ macro_rules! __engram_declare {
     };
     (@obj [$($d:tt)*] $psep:literal $rsep:literal [$($props:tt)*] [$($req:tt)*] ,) => {
         $crate::__engram_declare!(@obj [$($d)*] $psep $rsep [$($props)*] [$($req)*])
+    };
+    // `#[ts_number]` (doc above): an integer up to `Number.MAX_SAFE_INTEGER`.
+    (@obj [$($d:tt)*] $psep:literal $rsep:literal [$($props:tt)*] [$($req:tt)*]
+        $(#[doc = $fdoc:literal])* #[ts_number] $field:ident : Option < u64 > , $($rest:tt)*) => {
+        $crate::__engram_declare!(@obj [$($d)*] "," $rsep
+            [$($props)* $psep, "\"", stringify!($field),
+             "\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":0,\"maximum\":9007199254740991},{\"type\":\"null\"}]}",]
+            [$($req)*] $($rest)*)
+    };
+    (@obj [$($d:tt)*] $psep:literal $rsep:literal [$($props:tt)*] [$($req:tt)*]
+        $(#[doc = $fdoc:literal])* #[ts_number] $field:ident : u64 , $($rest:tt)*) => {
+        $crate::__engram_declare!(@obj [$($d)*] "," ","
+            [$($props)* $psep, "\"", stringify!($field),
+             "\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":9007199254740991}",]
+            [$($req)* $rsep, "\"", stringify!($field), "\"",] $($rest)*)
     };
     (@obj [$($d:tt)*] $psep:literal $rsep:literal [$($props:tt)*] [$($req:tt)*]
         $(#[doc = $fdoc:literal])* $field:ident : Option < Option < $ty:ident >> , $($rest:tt)*) => {

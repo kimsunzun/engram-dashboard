@@ -15,7 +15,7 @@ via: string,
 backend?: string | null, 
 /**
  * What the launch check says of this reference: `not-found` · `wrong-kind` · `preset-cycle` ·
- * `builtin-in-library-preset` · `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
+ * `folder-path-relative` · `item-path-invalid`, or else the preset entry's own
  * line problem (`backend-tag-not-allowed` · `item-shape-invalid` · …).
  */
 problem?: ReasonRow | null, };

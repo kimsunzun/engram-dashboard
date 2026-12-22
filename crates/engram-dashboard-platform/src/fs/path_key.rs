@@ -9,6 +9,13 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PathKey(OsString);
 
+impl PathKey {
+    /// The folded spelling — for a stable name derived from the key (a digest); not an openable path.
+    pub fn as_os_str(&self) -> &std::ffi::OsStr {
+        &self.0
+    }
+}
+
 /// A key with only case folded — two paths whose spelling differs only in case get the same key. Other spelling differences are not
 /// folded, so to get the same key for the same file the caller picks the spelling first (separators · relative form · prefix).
 ///

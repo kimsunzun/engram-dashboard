@@ -815,7 +815,8 @@ mod tests {
                 from: "/team/a.yaml".into(),
                 to: "/team/b.yaml".into(),
             }])
-            .unwrap();
+            .unwrap()
+            .agents;
         changed.sort_unstable();
         let mut expected = vec![original.id, copy.id];
         expected.sort_unstable();

@@ -19,7 +19,7 @@
 //!
 //! ## Flags (test-only knobs — not production switches)
 //! - `--builtin-dir <dir>` — the built-in folder the launch reads (absolute as is, relative under the repo root).
-//!   Unset = the repo `builtin\`. A priming variant is a separately copied folder with its own
+//!   Unset = the repo `defaults\`. A priming variant is a separately copied folder with its own
 //!   `instructions\priming.md` (ADR-0370); a no-priming run = a copy with an empty priming file. The library reads
 //!   the folder once, when the service is built, so a variant is fixed for the run.
 //! - `--model <name>` — default sonnet.
@@ -34,7 +34,7 @@
 //! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built).
 //! - `SETUP-FAIL` exit 1 — an argument error (before any spawn) · a launch that would not carry the built-in priming:
 //!   a blocked launch check, any `builtin-unavailable` notice (a missing or unreadable priming file, or a partial
-//!   `--builtin-dir` that would launch unprimed or without its settings — ADR-0361 stand-ins), or a plan without the
+//!   `--builtin-dir` that would launch unprimed or without its settings — ADR-0361), or a plan without the
 //!   priming · `claude --version` not exiting within `CLAUDE_PROBE_DEADLINE` (the CLI is there but misbehaves) · an
 //!   agent that did not start while the claude CLI is there (a launch-kit prepare, store or folder failure)
 //!   · an A/B output subscription failure · a failed B task turn · A or B process death · a refused seed ACK. An empty
@@ -86,8 +86,7 @@ use engram_dashboard_agent::types::{
     OutputSink, SinkError, SinkId, StatusSink, CLI_EXE_NAME,
 };
 
-use engram_dashboard_asset_library::builtin::file_of;
-use engram_dashboard_asset_library::path::BuiltinId;
+use engram_dashboard_asset_library::path::WellKnown;
 use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand, SendContract};
 use engram_dashboard_daemon::control::mcp_server::{
     start_mcp_server_with_help, CommandTableSlot, ManagerSlot, MessagingSlot, RosterBroadcastSlot,
@@ -122,7 +121,7 @@ const TASK_PROMPT_B: &str =
 /// ★Seed A→B (ADR-0092 — a natural teammate question, not a mechanical "use tool X")★: an ordinary collaboration
 ///   question in which A asks B for status, so that handing the answer back to A is the natural reaction. How to send
 ///   (tool / CLI) is taught by the **priming variant**, not the body (default = the repo
-///   `builtin\instructions\priming.md`, which teaches only eg_send since ADR-0126 decision 1).
+///   `defaults\instructions\priming.md`, which teaches only eg_send since ADR-0126 decision 1).
 const SEED_A_TO_B: &str =
     "Can you share the status of the auth module? If you're stuck anywhere on the login path, tell me what you need too.";
 
@@ -189,9 +188,9 @@ fn under_root(value: &str, repo_root: &Path) -> PathBuf {
     }
 }
 
-/// The built-in folder of this run: `--builtin-dir` resolved by [`under_root`], unset = the repo `builtin\`.
+/// The built-in folder of this run: `--builtin-dir` resolved by [`under_root`], unset = the repo `defaults\`.
 fn resolve_builtin_dir(selector: Option<&str>, repo_root: &Path) -> PathBuf {
-    under_root(selector.unwrap_or("builtin"), repo_root)
+    under_root(selector.unwrap_or("defaults"), repo_root)
 }
 
 /// What the run's library service starts with: `library.json` read from `<data_dir>\state` (none there — the root stays
@@ -200,26 +199,30 @@ fn resolve_builtin_dir(selector: Option<&str>, repo_root: &Path) -> PathBuf {
 fn library_start(data_dir: &Path) -> LibraryStart {
     LibraryStart {
         config: engram_dashboard_asset_library::config::load(&data_dir.join("state")),
+        shipped_digests: Default::default(),
         default_root: data_dir.join("default_library"),
         daemon_id: uuid::Uuid::new_v4().to_string(),
         root_generation_base: engram_dashboard_daemon::root_generation_base(),
     }
 }
 
-/// The priming file under `builtin_dir` — the file the library reads it from.
+/// The priming file under `builtin_dir` — the well-known priming's path inside the built-in mount, the file a launch
+/// reads it from.
 fn priming_file(builtin_dir: &Path) -> PathBuf {
-    file_of(BuiltinId::Priming)
+    WellKnown::Priming
+        .spelling()
         .split('/')
+        .skip(1)
         .fold(builtin_dir.to_path_buf(), |dir, part| dir.join(part))
 }
 
 /// Whether the launch materials of `profiles` carry the built-in priming, checked before anything is spawned — `Err`
 /// = why the run cannot pass as a primed one (a SETUP-FAIL reason).
 ///
-/// `Err` when `kits` blocks any of `profiles`; when a plan carries a `builtin-unavailable` notice (a built-in the
-/// library stood in for — ADR-0361: a missing or unreadable priming file, a missing default preset or settings); or
-/// when a plan is not real or does not include the priming (a default preset that does not list `engram/priming`
-/// tells nothing). An empty priming file passes.
+/// `Err` when `kits` blocks any of `profiles`; when a plan carries a `builtin-unavailable` notice (a well-known
+/// built-in path that cannot be used — ADR-0361: a missing or unreadable priming file, a missing default preset or
+/// settings); or when a plan is not real or does not include the priming (a default preset that does not list
+/// `built-in/instructions/priming.md` tells nothing). An empty priming file passes.
 fn check_builtin(kits: &dyn LaunchKitSource, profiles: &[&AgentProfile]) -> Result<(), String> {
     for profile in profiles {
         let plan = kits
@@ -558,9 +561,11 @@ async fn run() -> i32 {
     let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
         profile_dir.clone(),
     ))));
+    // The harness mounts the built-in folder itself — no copy, so no shipped originals apart from it.
     let library = Arc::new(build_library_service(
         profiles.clone(),
         Some(builtin_dir.clone()),
+        None,
         data_dir.join("launch"),
         LibraryHost::process(),
         library_start(&data_dir),
@@ -573,8 +578,17 @@ async fn run() -> i32 {
         return setup_fail(&format!("{reason} (case={case_label})"));
     }
     let priming_path = priming_file(&builtin_dir);
-    // The text the launches merge in — read once, by the service, when it was built.
-    let priming_text = library.builtin_priming_text().to_owned();
+    // The text the launches merge in — the file each launch reads (ADR-0520 decision 2).
+    let priming_text = match std::fs::read_to_string(&priming_path) {
+        Ok(text) => text,
+        Err(e) => {
+            remove_dirs(&dirs);
+            return setup_fail(&format!(
+                "the priming {} could not be read: {e} (case={case_label})",
+                priming_path.display()
+            ));
+        }
+    };
     eprintln!(
         "[roundtrip] priming = {} (case={case_label})",
         priming_path.display()
@@ -1435,7 +1449,7 @@ mod tests {
     #[test]
     fn resolve_builtin_dir_unset_is_the_repo_builtin() {
         let root = PathBuf::from(if cfg!(windows) { "C:\\repo" } else { "/repo" });
-        assert_eq!(resolve_builtin_dir(None, &root), root.join("builtin"));
+        assert_eq!(resolve_builtin_dir(None, &root), root.join("defaults"));
     }
 
     #[test]
@@ -1482,7 +1496,7 @@ mod tests {
     }
 
     fn repo_builtin() -> PathBuf {
-        repo_root_from_manifest().join("builtin")
+        repo_root_from_manifest().join("defaults")
     }
 
     /// A built-in folder under `root` holding the repo built-ins named in `copied` and the priming text `priming`
@@ -1510,6 +1524,7 @@ mod tests {
         build_library_service(
             profiles,
             Some(builtin_dir.to_path_buf()),
+            None,
             root.join("launch"),
             LibraryHost {
                 home: Some(root.join("home")),
@@ -1533,7 +1548,25 @@ mod tests {
         check_with(&root.0, &library).expect("the repo builtin passes");
         let shipped = std::fs::read_to_string(priming_file(&repo_builtin()))
             .expect("read the shipped priming");
-        assert_eq!(library.builtin_priming_text(), shipped);
+        assert!(!shipped.trim().is_empty());
+        let alice = agent_profile(NAME_A, "sonnet", &root.0.join("ws"));
+        let plan = library.check(&alice).expect("checked");
+        let kit = library.prepare(plan, alice.id, 1).expect("prepared");
+        let merged = kit
+            .instructions_file
+            .as_deref()
+            .map(std::fs::read_to_string)
+            .transpose()
+            .expect("read the merged instructions");
+        library.release(alice.id, 1);
+        assert_eq!(
+            merged,
+            Some(engram_dashboard_asset_library::launch::merge_instructions(
+                Some(&shipped),
+                &[]
+            )),
+            "the launch carries the shipped priming text"
+        );
     }
 
     #[test]
@@ -1548,7 +1581,7 @@ mod tests {
             .err()
             .expect("a missing priming fails");
         assert!(err.contains(BUILTIN_UNAVAILABLE), "{err}");
-        assert!(err.contains("engram/priming"), "{err}");
+        assert!(err.contains("built-in/instructions/priming.md"), "{err}");
     }
 
     #[test]
@@ -1563,7 +1596,7 @@ mod tests {
             .err()
             .expect("a stood-in default preset fails");
         assert!(err.contains(BUILTIN_UNAVAILABLE), "{err}");
-        assert!(err.contains("engram/default"), "{err}");
+        assert!(err.contains("built-in/presets/default.yaml"), "{err}");
     }
 
     #[test]
@@ -1577,7 +1610,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("presets")).expect("create presets");
         std::fs::write(
             dir.join("presets").join("default.yaml"),
-            "kind: preset\nversion: 1\nsettings:\n  - engram/settings/default\n",
+            "kind: preset\nversion: 1\nsettings:\n  - built-in/settings/default.yaml\n",
         )
         .expect("write the preset");
         let err = check_with(&root.0, &library_over(&root.0, &dir))
@@ -1596,7 +1629,7 @@ mod tests {
         );
         let library = library_over(&root.0, &dir);
         check_with(&root.0, &library).expect("an empty priming passes");
-        assert_eq!(library.builtin_priming_text(), "");
+        assert_eq!(std::fs::read_to_string(priming_file(&dir)).unwrap(), "");
     }
 
     /// A launch-kit source whose every check is refused.
@@ -1606,6 +1639,7 @@ mod tests {
         fn check(&self, _profile: &AgentProfile) -> Result<LaunchPlan, LaunchBlocked> {
             Err(LaunchBlocked {
                 reasons: Vec::new(),
+                launch_only: Vec::new(),
             })
         }
         fn prepare(

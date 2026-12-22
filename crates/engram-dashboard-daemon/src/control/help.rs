@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn the_priming_pointer_names_help_entries_that_actually_render() {
         let _env = env_guard();
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let pointer = format!("{CLI_EXE_NAME} help");
         assert!(
@@ -695,7 +695,7 @@ mod tests {
     fn no_help_screen_and_not_the_priming_names_the_shell_only_command() {
         let _env = env_guard();
         let source = HelpSource::new(repo_root());
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let screens = HelpTopic::ALL
             .iter()
@@ -723,7 +723,7 @@ mod tests {
     fn no_help_text_offers_an_agent_daemon_stop() {
         let _env = env_guard();
         let source = HelpSource::new(repo_root());
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let agent = screen_of(&source, Some(CLI_GROUP_AGENT));
         for words in [
@@ -750,7 +750,7 @@ mod tests {
     fn the_root_line_and_the_priming_pointer_name_the_library_file_operations() {
         let _env = env_guard();
         let root = screen_of(&HelpSource::new(repo_root()), None);
-        let priming = std::fs::read_to_string(repo_root().join("builtin/instructions/priming.md"))
+        let priming = std::fs::read_to_string(repo_root().join("defaults/instructions/priming.md"))
             .expect("the priming file exists");
         let entry = format!("{CLI_EXE_NAME} help {HELP_TOPIC_LIBRARY} ");
         for text in [&root, &priming] {
@@ -850,8 +850,8 @@ mod tests {
             .collect();
         assert_eq!(
             names.len(),
-            31,
-            "19 library, 8 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
+            36,
+            "23 library, 9 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
         );
         for name in SHELL_ONLY {
             assert!(
@@ -860,11 +860,9 @@ mod tests {
             );
         }
         for name in names {
-            // A whole word — `agent.presets` must not pass on the strength of `agent.presetsX`.
-            let line = format!("{CLI_EXE_NAME} {name}");
             assert!(
-                library.contains(&format!("{line} ")) || library.contains(&format!("{line}\n")),
-                "{name} by its full name on the library screen: {library}"
+                starts_a_line(&library, name),
+                "{name} by its full name at the start of a usage line on the library screen: {library}"
             );
         }
 
@@ -889,6 +887,9 @@ mod tests {
             "status done · skipped · conflict · failed",
             "--yes true --detach_refs true --plan_digest",
             "the outcome is unknown and the command may still be running — do not repeat it",
+            "delete, restore, restoreDefault or restoreDeletedDefaults, the outcome is unknown",
+            "library.restore that row with --keep_both true gets the edit back",
+            "a move or rename that takes no SKILL.md or hooks.json offers no --detach_refs form",
             "Emptying the trash and deleting for good are done by the user in the library screen.",
         ] {
             assert!(
@@ -909,6 +910,8 @@ mod tests {
             "agent.duplicate --target",
             "check agent.list before calling again",
             "does not stop the start: it is left out and named in notices",
+            // ADR-0520 decision 6
+            "a new agent gets no Default slot",
             pointer.as_str(),
         ] {
             assert!(
@@ -916,10 +919,34 @@ mod tests {
                 "the agent screen teaches `{taught}`: {agent}"
             );
         }
+        // ADR-0490 · TRD 11a (7): the new agent commands have their own usage lines.
+        for name in [
+            "agent.newAgentPreset",
+            "agent.setNewAgentPreset",
+            "agent.rosterSummary",
+            "agent.launchBlocks",
+        ] {
+            assert!(
+                starts_a_line(&agent, name),
+                "{name} by its full name at the start of a usage line on the agent screen: {agent}"
+            );
+        }
+    }
+
+    /// Whether `screen` has a usage line starting with `{CLI_EXE_NAME} {name}` as a whole word — `agent.presets` must
+    /// not pass on the strength of `agent.presetsX`, nor on a usage run into the end of the line before it.
+    fn starts_a_line(screen: &str, name: &str) -> bool {
+        let usage = format!("{CLI_EXE_NAME} {name}");
+        screen.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix(&usage)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
     }
 
     /// The library screen teaches the mounts as a caller needs them: paths start with a mount name, the built-in is
-    /// `engram/…` (never the refused `engram:/…` as a usable spelling), the top holds only the mounts, and
+    /// `built-in/…` (never the refused `engram:/…` as a usable spelling, nor `engram/…` — ADR-0489) and editable but
+    /// reserved as a mount (ADR-0520), the top holds only the mounts, a row's `writable`, the well-known-path plan, and
     /// `library.status` and the four mount commands by name. For a rename it teaches the two calls — the first answers
     /// `mount-rename-unconfirmed` with the plan in `args.args`, the repeat carries `--yes true`, `root_generation`
     /// and `plan_digest` —, what the plan keys mean (`git`, `unread` with `paths` null, `agents`, whole-file
@@ -927,11 +954,13 @@ mod tests {
     /// (ADR-0407), `mount-unusable`, the repeat that saves after `library-config-write-failed`, and reading
     /// `library.status` after a timeout. The `--section` words are the lowercase preset-file keys (ADR-0400 decision
     /// 22), `hooks` among them, and so are the `--kinds` words with `Hook` · `HookFile` and the save rule that omitted
-    /// hooks stay (ADR-0420).
+    /// hooks stay (ADR-0420). The detail reads teach `--text true`, the 64 KB cut and the skill listing's pages
+    /// (ADR-0492).
     // ADR-0400
     // ADR-0405
     // ADR-0407
     // ADR-0420
+    // ADR-0492
     #[test]
     fn the_library_screen_teaches_the_mounts_and_the_two_step_rename() {
         let _env = env_guard();
@@ -953,10 +982,21 @@ mod tests {
             "starting with its mount's name",
             "The top holds only the mounts",
             "virtual-root-read-only",
-            "engram/default",
-            "engram/priming",
-            "engram/settings/default",
+            "built-in/presets/default.yaml",
+            "built-in/instructions/priming.md",
+            "built-in/settings/default.yaml",
             "the old spelling engram:/… is refused",
+            "writable true = Engram may write into it",
+            "CONFLICT mount-reserved",
+            "well-known-unconfirmed",
+            "library.restoreDefault --path <built-in file>",
+            "library.restoreDeletedDefaults",
+            "no-shipped-original",
+            "default_state (edited · same; null = Engram does not ship it)",
+            "deleted_defaults",
+            "--kind <Markdown|Settings|Preset|Hook>",
+            "Hook: --name hooks.json in a folder below a mount's top; it holds {\"hooks\": {}}",
+            "a folder holding SKILL.md, or another name is INVALID_ARGUMENT item-path-invalid",
             "mount-rename-unconfirmed",
             "args.args carries plan, root_generation and plan_digest",
             "--yes true --root_generation <that root_generation> --plan_digest <that plan_digest>",
@@ -975,7 +1015,20 @@ mod tests {
             "After a timeout, read library.status before repeating",
             "--section <presets|instructions|skills|hooks|settings|folders>",
             "Instruction|Skill|SkillFile|Hook|HookFile|Settings|Preset",
-            "hooks or folders omitted = they stay",
+            "a list omitted stays as it is",
+            "stays at its index in a list given",
+            "library.read --path <path> [--text true]",
+            "text is at most 64 KB",
+            "problem_past_cut true = the line lies past the cut",
+            "library.skillMembers --folder <skill folder> [--cursor <cursor>]",
+            "call again with --cursor and the cursor it replied",
+            "a page may come back with no rows and partial true",
+            "holds more than 500 entries or lies more than 16 folders deep",
+            "checked_to_cap true = the text answered was checked over its first 16 MB only",
+            "false whenever text is null",
+            "names no library path can hold are not listed",
+            "library.skillMember --folder <skill folder> --path <path>",
+            "outside-skill-folder",
         ] {
             assert!(
                 library.contains(taught),
@@ -987,6 +1040,10 @@ mod tests {
             library.matches("engram:/").count(),
             1,
             "the refused built-in spelling is taught as usable: {library}"
+        );
+        assert!(
+            !library.contains("engram/"),
+            "the built-in is taught under its old name: {library}"
         );
         for (at, lead) in library.match_indices("--section <") {
             assert!(

@@ -6,10 +6,12 @@
 //   ★It is not "zero external dependencies"★: it returns lucide icon components as values, so that import is unavoidable (a change that came
 //   when ADR-0168 replaced character glyphs with icons). JSX is not put here (the drawing side = AgentList).
 //
-// ★A row has only one symbol (ADR-0173)★: even when axes grow (status · last failure), symbols are not placed side by side but
-//   swapped. That decision is in the one `isFailureBlocked`, and the symbol · color · hover all follow it.
+// ★A row has only one symbol (ADR-0173)★: even when axes grow (status · last failure · roster mark), symbols are not placed side by
+//   side but swapped. The last-failure decision is in the one `isFailureBlocked`, the roster mark in `rosterMarks.rowMark`, and the
+//   symbol · color · hover all follow them. The one exception: a running codex-terminal row also shows the omission ⚠ beside
+//   its status glyph (`beside` from `rosterMarks.rowMark`, drawn by AgentList — ADR-0503 d1).
 
-import { Ban, Circle, Loader, Square, X, type LucideIcon } from 'lucide-react'
+import { Ban, Circle, Loader, RefreshCw, Square, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 
 import type { AgentFailureKind } from '../../api/types'
 
@@ -23,9 +25,9 @@ export type StatusGlyphIcon = {
    *
    * ★Do not delete or rename an existing token★: selectors hang on this string, so a rename is silent destruction.
    *   **Only growing is safe** — `blocked` grew that way (the last failure axis of ADR-0173),
-   *   and `pending` is next (the presentation layer below — while waiting for an answer).
+   *   then `pending` (the presentation layer below — while waiting for an answer), `starting` (the launch cue) and `warning` (the roster mark).
    */
-  shape: 'filled-circle' | 'square' | 'x' | 'circle' | 'blocked' | 'pending'
+  shape: 'filled-circle' | 'square' | 'x' | 'circle' | 'blocked' | 'pending' | 'starting' | 'warning'
 }
 
 /**
@@ -139,22 +141,33 @@ export function statusGlyphColor(status: string, lastFailure?: AgentFailureKind 
 /**
  * What this row is saying right now — **the decision order is the priority**.
  *
- * - `pending`  : a request made on this row is still running. The answer is unknown, so no status symbol is drawn.
+ * - `starting` : a launch of this row has waited past the cue delay — ⟳ "Starting…" (PRD OD8 · T-110).
+ * - `launching`: a launch of this row is in flight, still inside the cue delay — the row keeps its look from before the launch
+ *                (a reserved row's status with its roster mark; an answer sooner than the delay shows no cue — PRD OD8).
+ * - `pending`  : another request made on this row is still running. The answer is unknown, so no status symbol is drawn.
  * - `rejected` : the activation just made was **rejected**. Before the process is observed dead `status` may still be
  *                `Running` and the 「last failure」 record also arrives a beat later — we wait for neither.
- * - `settled`  : anything else — the status · last failure axes (`statusGlyphIcon` above) as is.
+ * - `settled`  : anything else — the status · last failure axes (`statusGlyphIcon` above) and the roster mark as is.
  */
-export type RowPhase = 'settled' | 'pending' | 'rejected'
+export type RowPhase = 'settled' | 'pending' | 'rejected' | 'launching' | 'starting'
+
+/** Where a launch of the row stands: inside the cue delay (`quiet`), past it (`shown`), or no launch (`null`). */
+export type LaunchCue = 'quiet' | 'shown' | null
 
 /**
  * ★`pending` beats `rejected`★: the rejection mark is the result of a *past* attempt, so if a new attempt is in flight
- *   on the same row, that new attempt is the current fact (on retry it must switch to the spinner at once).
+ *   on the same row, that new attempt is the current fact (on retry it must switch at once). A launch is such an attempt too.
  */
-export function rowPhase(inFlight: boolean, activationRejected: boolean): RowPhase {
+export function rowPhase(inFlight: boolean, activationRejected: boolean, launch: LaunchCue = null): RowPhase {
+  if (launch === 'shown') return 'starting'
+  if (launch === 'quiet') return 'launching'
   if (inFlight) return 'pending'
   if (activationRejected) return 'rejected'
   return 'settled'
 }
+
+/** A row's roster mark (`rosterMarks.ts`) — it takes the symbol's one place like the last failure does (ADR-0173). */
+export type RowMarkKind = 'blocked' | 'warning' | null
 
 /**
  * The symbol while waiting for an answer.
@@ -171,6 +184,18 @@ export function rowPhase(inFlight: boolean, activationRejected: boolean): RowPha
  */
 const PENDING_GLYPH: StatusGlyphIcon = { Icon: Loader, fill: 'none', shape: 'pending' }
 
+/** ⟳ "Starting…" — a launch past the cue delay (PRD OD8). Spokes stay for the other requests. */
+const STARTING_GLYPH: StatusGlyphIcon = { Icon: RefreshCw, fill: 'none', shape: 'starting' }
+
+/** ⚠ — the roster summary's `warning`: a launch would only skip rows or leave out what the backend cannot load. */
+const WARNING_GLYPH: StatusGlyphIcon = { Icon: TriangleAlert, fill: 'none', shape: 'warning' }
+
+/**
+ * The status a launching row is drawn with inside the cue delay — its status before the launch (activation is a reserved row's).
+ * Its live status may already read an optimistic `Running` there, which would draw green (the defect above).
+ */
+export const BEFORE_LAUNCH_STATUS = 'Reserved'
+
 /**
  * The symbol a row actually draws — the final choice with the presentation layer on top.
  *
@@ -181,11 +206,16 @@ export function rowGlyphIcon(
   phase: RowPhase,
   status: string,
   lastFailure?: AgentFailureKind | null,
+  mark: RowMarkKind = null,
 ): StatusGlyphIcon {
+  if (phase === 'starting') return STARTING_GLYPH
+  if (phase === 'launching') return rowGlyphIcon('settled', BEFORE_LAUNCH_STATUS, lastFailure, mark)
   if (phase === 'pending') return PENDING_GLYPH
   // ★Do not wait for the record★: the rejection is an answer this screen received directly, and the 「last failure」 is merely a copy of that fact
   //   coming back around through the backend. When the record arrives and it settles down to `settled`, the same prohibition mark comes out.
   if (phase === 'rejected') return BLOCKED_GLYPH
+  if (mark === 'blocked') return BLOCKED_GLYPH
+  if (mark === 'warning') return WARNING_GLYPH
   return statusGlyphIcon(status, lastFailure)
 }
 
@@ -199,8 +229,11 @@ export function rowGlyphColor(
   phase: RowPhase,
   status: string,
   lastFailure?: AgentFailureKind | null,
+  mark: RowMarkKind = null,
 ): string {
-  if (phase === 'pending') return 'var(--text-muted)'
-  if (phase === 'rejected') return 'var(--status-blocked)'
+  if (phase === 'launching') return rowGlyphColor('settled', BEFORE_LAUNCH_STATUS, lastFailure, mark)
+  if (phase === 'pending' || phase === 'starting') return 'var(--text-muted)'
+  if (phase === 'rejected' || mark === 'blocked') return 'var(--status-blocked)'
+  if (mark === 'warning') return 'var(--cue-warning)'
   return statusGlyphColor(status, lastFailure)
 }

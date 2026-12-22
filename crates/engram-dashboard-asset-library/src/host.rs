@@ -7,9 +7,10 @@
 //!   crate-local answer into agent's declared rows; it never calls a second body to rebuild an answer and never reads a
 //!   file back (ADR-0384).
 //! - **Spellings are parsed with the bodies' own rules** (`edit::lib_path` · `edit::parse_ref`) — here for `refresh` /
-//!   `list` / `read` and the preset `path` (`preset.get`: a library path or a built-in), by the body for `newFolder` /
-//!   `newFile` / `relink` and for the items and folders a preset command names: a `path` / `folder` / `parent` that is
-//!   not a library path refuses `InvalidArgument` · `item-path-invalid`, nothing done.
+//!   `list` / `read` / `skillMembers` / `skillMember` and the preset `path` (`preset.get`: a library path), by the
+//!   body for `newFolder` / `newFile` / `relink` and for the items and folders a preset command
+//!   names: a `path` / `folder` / `parent` that is not a library path refuses `InvalidArgument` · `item-path-invalid`,
+//!   nothing done.
 //! - **Refusals cross 1:1.** [`LibraryRefusal`] becomes agent's `PortRefusal` with the same class and reason (or the
 //!   same store error); agent picks the bus code (ADR-0379). `list`'s bare reason (`library-unavailable`) gets class
 //!   `Unavailable`.
@@ -33,36 +34,43 @@ use engram_dashboard_agent::backend::settings_check::{
     FolderLoad, FolderLoadKind, FolderLoadSet, FolderUnsure, UnsureWhy,
 };
 use engram_dashboard_agent::commands::{
-    self as declared, launch_notice_row, AgentFolderRow, AgentOutputFormat, CopyItemRow,
-    DeleteItemRow, EmptiedBundleRow, EmptiedRow, FolderLoadKindWord, FolderRow, GitTreeRow,
-    GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
-    LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind, LibraryListOk,
-    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
-    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreOk, LibraryStatusOk, ListFolderRow,
-    ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow, MovePairRow, PathReasonRow,
-    PointingRow, PresetAddOk, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
-    PresetSection, PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
-    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ReasonRow, RefreshErrorRow,
-    RelinkPairRow, RestoreItemRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
+    self as declared, launch_notice_row, new_agent_preset_row, AgentFolderRow, AgentOutputFormat,
+    CopyItemRow, DeleteItemRow, EmptiedBundleRow, EmptiedRow, FileTextRow, FolderLoadKindWord,
+    FolderRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk,
+    LibraryCopyOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind,
+    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibrarySkillMemberOk, LibrarySkillMembersOk,
+    LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow,
+    MovePairRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk, PresetCandidateRow,
+    PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection,
+    PresetSetBackendOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
+    PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow, RelinkPairRow,
+    RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
     TrashViewRow, UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
     problem_row, relink_stop_row, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer,
     GraphFocus, LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass,
-    PortRefusal, PresetDraftInput, PresetEntries, ReferenceGraphPortView, REMOVE_OUTCOME_REMOVED,
-    REMOVE_OUTCOME_SAVED_ONLY,
+    PortRefusal, PresetCandidates, PresetDraftInput, PresetEntries, ReferenceGraphPortView,
+    RosterSummaryPortRow, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED,
+    SEVERITY_NONE, SEVERITY_WARNING,
 };
 use engram_dashboard_agent::profile::{AgentOutputFormat as CoreOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
 
-use crate::agent_edit::{judge_new_presets_without_library, AgentPresetsView, NewPresets};
+use crate::agent_edit::{
+    judge_new_presets_without_library, AgentPresetsView, NewPresets, RosterSummary,
+};
 use crate::catalog::ItemKind;
 use crate::config::ConfigHealth;
 use crate::create::{NewFileKind, NAME_EXISTS};
+use crate::detail::{FileText, OpenTarget, SkillMembers};
 use crate::edit::{
-    lib_path, parse_ref, read_path, AddEntries, CheckAnswer, FolderPreview, NewItem, PartialEdit,
-    PresetDraft, PresetFolder, PresetRow, RemoveEntries, Skipped,
+    lib_path, parse_ref, read_path, AddEntries, CandidateVerdict, CheckAnswer, CheckCandidates,
+    FolderPreview, NewItem, PartialEdit, PresetDraft, PresetFolder, PresetRow, RemoveEntries,
+    Skipped,
 };
 use crate::folder::{slash_path, FolderStatus};
 use crate::format::ListName;
@@ -177,10 +185,33 @@ impl LibraryCommandHost for LibraryService {
             })
     }
 
-    fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
         let path = read_path(path).map_err(port)?;
-        LibraryService::read(self, &path)
+        LibraryService::read(self, &path, text)
             .map(read_view)
+            .map_err(port)
+    }
+
+    fn skill_members(
+        &self,
+        folder: &str,
+        cursor: Option<&str>,
+    ) -> Result<LibrarySkillMembersOk, PortRefusal> {
+        let folder = read_path(folder).map_err(port)?;
+        LibraryService::skill_members(self, &folder, cursor)
+            .map(skill_members_ok)
+            .map_err(port)
+    }
+
+    fn skill_member(&self, folder: &str, path: &str) -> Result<LibrarySkillMemberOk, PortRefusal> {
+        let folder = read_path(folder).map_err(port)?;
+        let path = read_path(path).map_err(port)?;
+        LibraryService::skill_member(self, &folder, &path)
+            .map(|(text, open)| LibrarySkillMemberOk {
+                path: path.as_str().to_owned(),
+                text: file_text_row(text),
+                open: open_target_row(open),
+            })
             .map_err(port)
     }
 
@@ -220,6 +251,7 @@ impl LibraryCommandHost for LibraryService {
             LibraryNewFileKind::Markdown => NewFileKind::Markdown,
             LibraryNewFileKind::Settings => NewFileKind::Settings,
             LibraryNewFileKind::Preset => NewFileKind::Preset,
+            LibraryNewFileKind::Hook => NewFileKind::Hook,
         };
         LibraryService::new_file(self, folder, name, kind, root_generation)
             .map(|path| path.as_str().to_owned())
@@ -251,9 +283,14 @@ impl LibraryCommandHost for LibraryService {
         &self,
         path: &str,
         draft: &PresetDraftInput,
+        candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal> {
         let preset = lib_path(path).map_err(port)?;
-        LibraryService::preset_check(self, &preset, &preset_draft(draft))
+        let candidates = candidates.map(|asked| match asked {
+            PresetCandidates::Section(section) => CheckCandidates::Section(list_name(*section)),
+            PresetCandidates::Paths(paths) => CheckCandidates::Paths(paths.clone()),
+        });
+        LibraryService::preset_check(self, &preset, &preset_draft(draft), candidates.as_ref())
             .map(check_ok)
             .map_err(port)
     }
@@ -316,14 +353,7 @@ impl LibraryCommandHost for LibraryService {
         root_generation: Option<u64>,
     ) -> Result<declared::PresetView, PortRefusal> {
         let preset = lib_path(path).map_err(port)?;
-        let section = match section {
-            PresetSection::Presets => ListName::Presets,
-            PresetSection::Instructions => ListName::Instructions,
-            PresetSection::Skills => ListName::Skills,
-            PresetSection::Hooks => ListName::Hooks,
-            PresetSection::Settings => ListName::Settings,
-            PresetSection::Folders => ListName::Folders,
-        };
+        let section = list_name(section);
         LibraryService::preset_reorder(self, &preset, section, order, base_rev, root_generation)
             .map(preset_view)
             .map_err(port)
@@ -387,6 +417,20 @@ impl LibraryCommandHost for LibraryService {
         LibraryService::agent_presets(self, agent)
             .map(agent_view)
             .map_err(port)
+    }
+
+    fn roster_summary(&self, agents: &[AgentId]) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Ok(LibraryService::roster_summary(self, agents)
+            .into_iter()
+            .map(roster_summary_row)
+            .collect())
+    }
+
+    fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+        let blocked = LibraryService::launch_blocks(self, agent).map_err(port)?;
+        Ok(blocked
+            .map(|blocked| blocked.reasons.into_iter().map(problem_row).collect())
+            .unwrap_or_default())
     }
 
     fn attach_preset(
@@ -537,6 +581,38 @@ impl LibraryCommandHost for LibraryService {
             .map_err(port)
     }
 
+    // ADR-0515 decision 4
+    fn restore_default(
+        &self,
+        path: &str,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        LibraryService::restore_default(self, path, root_generation)
+            .map(|answer| LibraryRestoreDefaultOk {
+                path: answer.path,
+                trashed: answer.trashed.map(address_row),
+                restored: answer.restored,
+            })
+            .map_err(port)
+    }
+
+    // ADR-0515 decision 4
+    fn restore_deleted_defaults(
+        &self,
+        root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+        LibraryService::restore_deleted_defaults(self, root_generation)
+            .map(|answer| LibraryRestoreDeletedDefaultsOk {
+                restored: answer.restored,
+                skipped: answer
+                    .skipped
+                    .into_iter()
+                    .map(|(path, reason)| path_reason(path, reason))
+                    .collect(),
+            })
+            .map_err(port)
+    }
+
     fn empty_trash(
         &self,
         bundles: &[ListedBundleArg],
@@ -572,7 +648,8 @@ const NAME_TAKEN_DURING_COPY: &str = "name-taken-during-copy";
 
 /// The `agent.new {presets}` judgement of an assembly that runs no library service (the daemon's `NoLibrary`): the
 /// attach rule with no catalog — a library preset refuses the whole call `Unavailable` · `library-unavailable`
-/// (`message` = `why`); `engram/default` and the other spellings are judged as the service judges them.
+/// (`message` = `why`); the default preset (the Default slot) and the other spellings are judged as the service
+/// judges them.
 // ADR-0386
 pub fn judge_new_presets_with_no_library(
     profile: &AgentProfile,
@@ -625,8 +702,11 @@ fn status_ok(status: LibraryStatus) -> LibraryStatusOk {
                     path: mount.folder.display().to_string(),
                     default: mount.default,
                     builtin: mount.builtin,
+                    // ADR-0520 decision 1: the built-in is written like a user mount; no mount is read-only.
+                    writable: true,
                     state: state.unwrap_or_default(),
                     state_why,
+                    deleted_defaults: mount.deleted_defaults.map(count),
                 }
             })
             .collect(),
@@ -754,8 +834,67 @@ fn read_view(answer: ReadAnswer) -> LibraryReadView {
         presets_indirect: answer.presets_indirect,
         agents_direct: answer.agents_direct,
         agents_indirect: answer.agents_indirect,
+        new_agent_preset: answer.new_agent_preset,
         excerpt: answer.excerpt,
         settings_fields: answer.settings_fields,
+        text: answer.text.map(file_text_row),
+        open: answer.open.and_then(open_target_row),
+    }
+}
+
+/// The schema's `maximum` of a `#[ts_number]` field: `Number.MAX_SAFE_INTEGER`, the largest integer a JSON number
+/// holds exactly.
+const TS_NUMBER_MAX: u64 = (1 << 53) - 1;
+
+/// `size` held at [`TS_NUMBER_MAX`], so a reply never leaves its `#[ts_number]` schema.
+fn ts_number_size(size: u64) -> u64 {
+    size.min(TS_NUMBER_MAX)
+}
+
+// ADR-0492 decision 5
+fn file_text_row(text: FileText) -> FileTextRow {
+    FileTextRow {
+        size: ts_number_size(text.size),
+        text: text.text,
+        truncated: text.truncated,
+        checked_to_cap: text.checked_to_cap,
+        problem: text.problem.map(reason_row),
+        problem_past_cut: text.problem_past_cut,
+    }
+}
+
+/// `None` = a path of it is not valid Unicode: a lossy spelling would name another file, so no open is answered.
+// ADR-0492 decision 2
+fn open_target_row(open: OpenTarget) -> Option<OpenTargetRow> {
+    Some(OpenTargetRow {
+        mount: open.mount,
+        mount_root: open.mount_root.to_str()?.to_owned(),
+        rel: open.rel,
+        target: open.target.to_str()?.to_owned(),
+    })
+}
+
+// ADR-0492 decision 6
+fn skill_members_ok(page: SkillMembers) -> LibrarySkillMembersOk {
+    LibrarySkillMembersOk {
+        folder: page.folder.as_str().to_owned(),
+        rows: page
+            .rows
+            .into_iter()
+            .map(|row| SkillMemberRow {
+                name: row.name,
+                path: row.path.as_str().to_owned(),
+                size: row.size.map(ts_number_size),
+                item: row.item,
+            })
+            .collect(),
+        cursor: page.cursor,
+        partial: page.partial,
+        unlisted: page
+            .unlisted
+            .iter()
+            .map(|path| path.as_str().to_owned())
+            .collect(),
     }
 }
 
@@ -818,6 +957,7 @@ fn relink_ok(answer: RelinkAnswer) -> LibraryRelinkOk {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row("library.relink", stop.path, port(stop.refusal))),
+        new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
 
@@ -839,6 +979,7 @@ fn rename_ok(answer: RenameAnswer) -> LibraryRenameMountOk {
             .stopped
             .map(|stop| relink_stop_row("library.renameMount", stop.path, port(stop.refusal))),
         pointing_row(answer.already_pointing),
+        answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     )
 }
 
@@ -953,6 +1094,7 @@ fn move_answer(command: &str, answer: MoveAnswer) -> MovePortAnswer {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row(command, stop.path, port(stop.refusal))),
+        new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
 
@@ -1018,6 +1160,7 @@ fn delete_answer(answer: DeleteAnswer) -> DeletePortAnswer {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row("library.delete", stop.path, port(stop.refusal))),
+        new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
 
@@ -1211,6 +1354,7 @@ fn entry_row(row: PresetRow) -> PresetEntryRow {
         backend: row.backend,
         line: row.line,
         state: row.state.map(reason_row),
+        fields: row.fields,
     }
 }
 
@@ -1287,6 +1431,48 @@ fn agent_view(view: AgentPresetsView) -> AgentPresetsPortView {
     }
 }
 
+/// An `agent.rosterSummary` row: `blocked` when a launch would refuse now or the last launch was refused, else `warning`
+/// when it would skip rows or its backend and mode leave something out, else `none`.
+// ADR-0387
+fn roster_summary_row(summary: RosterSummary) -> RosterSummaryPortRow {
+    let RosterSummary {
+        agent,
+        backend,
+        mode,
+        resolution,
+        omissions,
+        last_refusal,
+    } = summary;
+    let (reasons, skipped) = match &resolution {
+        Some(resolution) => (
+            resolution
+                .blocked()
+                .map(|blocked| blocked.reasons)
+                .unwrap_or_default(),
+            resolution.skipped(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let severity = if !reasons.is_empty() || !last_refusal.is_empty() {
+        SEVERITY_BLOCKED
+    } else if !skipped.is_empty() || !omissions.is_empty() {
+        SEVERITY_WARNING
+    } else {
+        SEVERITY_NONE
+    };
+    RosterSummaryPortRow {
+        agent_id: agent,
+        backend,
+        mode: declared_mode(mode),
+        takes_presets: resolution.is_some(),
+        severity: severity.to_owned(),
+        reasons: reasons.into_iter().map(problem_row).collect(),
+        skipped: skipped.into_iter().map(problem_row).collect(),
+        omissions: omissions.into_iter().map(launch_notice_row).collect(),
+        last_refusal: last_refusal.into_iter().map(problem_row).collect(),
+    }
+}
+
 fn agent_folder_row(folder: ResolvedFolder) -> AgentFolderRow {
     let (status, status_why) = status_words(folder.status);
     AgentFolderRow {
@@ -1319,6 +1505,32 @@ fn check_ok(answer: CheckAnswer) -> PresetCheckOk {
         folders: answer.folders.into_iter().map(folder_row).collect(),
         conflicts: answer.conflicts.into_iter().map(problem_row).collect(),
         problems: answer.problems.into_iter().map(problem_row).collect(),
+        candidates: answer.candidates.into_iter().map(candidate_row).collect(),
+    }
+}
+
+/// The preset file's list a declared section word names.
+fn list_name(section: PresetSection) -> ListName {
+    match section {
+        PresetSection::Presets => ListName::Presets,
+        PresetSection::Instructions => ListName::Instructions,
+        PresetSection::Skills => ListName::Skills,
+        PresetSection::Hooks => ListName::Hooks,
+        PresetSection::Settings => ListName::Settings,
+        PresetSection::Folders => ListName::Folders,
+    }
+}
+
+fn candidate_row(verdict: CandidateVerdict) -> PresetCandidateRow {
+    let (code, args) = match verdict.blocked {
+        Some(reason) => (Some(reason.code), reason.args),
+        None => (None, Value::Null),
+    };
+    PresetCandidateRow {
+        path: verdict.path,
+        kind: verdict.kind.as_ref().and_then(library_kind),
+        code,
+        args,
     }
 }
 
@@ -1333,11 +1545,11 @@ fn preset_draft(draft: &PresetDraftInput) -> PresetDraft {
             .collect()
     };
     PresetDraft {
-        presets: items(&draft.presets),
-        instructions: items(&draft.instructions),
-        skills: items(&draft.skills),
+        presets: draft.presets.as_deref().map(items),
+        instructions: draft.instructions.as_deref().map(items),
+        skills: draft.skills.as_deref().map(items),
         hooks: draft.hooks.as_deref().map(items),
-        settings: items(&draft.settings),
+        settings: draft.settings.as_deref().map(items),
         folders: draft.folders.clone(),
     }
 }
@@ -1439,6 +1651,7 @@ fn list_row(row: ListRow) -> declared::ListRow {
         state: row.state.map(reason_row),
         references: count(row.references),
         description: row.description,
+        default_state: row.default_state.map(|state| state.word().to_owned()),
     }
 }
 
@@ -1494,8 +1707,8 @@ mod tests {
 
     use engram_dashboard_agent::launch::BlockReason;
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore, Refusal,
-        StoreError,
+        AgentCommand, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
+        Refusal, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::{
         Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, WorkspaceLock,
@@ -1518,11 +1731,11 @@ mod tests {
     struct Fixed(Vec<AgentProfile>);
 
     impl ProfileStore for Fixed {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -1577,7 +1790,8 @@ mod tests {
             World::build(profiles, root, None)
         }
 
-        /// A world whose built-in folder holds `engram/default` as `default_preset` (the other built-ins stand in).
+        /// A world whose built-in mount holds the default preset (`built-in/presets/default.yaml`) as `default_preset`
+        /// (the other well-known paths missing).
         fn with_default_preset(profiles: Vec<AgentProfile>, default_preset: &str) -> World {
             World::build(profiles, true, Some(default_preset))
         }
@@ -1587,9 +1801,7 @@ mod tests {
             let base = dunce::canonicalize(temp.path()).unwrap();
             fs::create_dir_all(base.join("lib")).unwrap();
             if let Some(text) = default_preset {
-                let file = base.join("builtin").join(crate::builtin::file_of(
-                    crate::path::BuiltinId::DefaultPreset,
-                ));
+                let file = base.join("builtin").join("presets").join("default.yaml");
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, text).unwrap();
             }
@@ -1608,6 +1820,8 @@ mod tests {
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
                 builtin_dir: default_preset.map(|_| base.join("builtin")),
+                shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -1642,6 +1856,15 @@ mod tests {
 
         fn put(&self, rel: &str, text: &str) {
             let path = self.base.join("lib").join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        /// Writes `rel` (`/`-separated) in the built-in mount's folder.
+        fn put_builtin(&self, rel: &str, text: &str) {
+            let path = crate::mounts::MountPath::parse(rel)
+                .unwrap()
+                .to_path(&self.base.join("builtin"));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
@@ -1682,11 +1905,15 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             _: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<engram_dashboard_agent::profile_edit::Rewritten, ProfileEditError> {
             unreachable!("not an agent-preset command's call")
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+            unreachable!("not an agent-preset command's call")
+        }
+
+        fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
             unreachable!("not an agent-preset command's call")
         }
 
@@ -1711,18 +1938,6 @@ mod tests {
 
     const SKILL: &str = "---\nname: s1\ndescription: Says hello\n---\n";
 
-    /// The row of the built-in mount in a world with no built-in folder.
-    fn builtin_status_row() -> MountStatusRow {
-        MountStatusRow {
-            name: "engram".to_owned(),
-            path: String::new(),
-            default: false,
-            builtin: true,
-            state: "unreadable".to_owned(),
-            state_why: Some(crate::builtin::NO_FOLDER.to_owned()),
-        }
-    }
-
     /// `library.status` and the mount commands carry the bodies' answers field by field, in the declared words
     /// (ADR-0400 decision 7).
     #[test]
@@ -1735,14 +1950,16 @@ mod tests {
             path: w.base.join("lib").display().to_string(),
             default: false,
             builtin: false,
+            writable: true,
             state: "ok".to_owned(),
             state_why: None,
+            deleted_defaults: None,
         };
         assert_eq!(
             out,
             LibraryStatusOk {
                 daemon_id: "test-daemon".to_owned(),
-                mounts: vec![library.clone(), builtin_status_row()],
+                mounts: vec![library.clone()],
                 config: "ok".to_owned(),
                 config_why: None,
                 suggested_new: w.base.join("default-library").display().to_string(),
@@ -1767,7 +1984,7 @@ mod tests {
             path: other.display().to_string(),
             ..library.clone()
         };
-        assert_eq!(added.mounts, [library.clone(), team, builtin_status_row()]);
+        assert_eq!(added.mounts, [library.clone(), team]);
         assert_eq!(added.root_generation, w.svc.status().root_generation);
         assert_ne!(added.root_generation, body.root_generation);
 
@@ -1782,7 +1999,7 @@ mod tests {
                 }
             )
         );
-        assert_eq!(removed.mounts, [library.clone(), builtin_status_row()]);
+        assert_eq!(removed.mounts, [library.clone()]);
 
         let moved_to = w.base.join("lib2");
         let moved = w
@@ -1798,7 +2015,10 @@ mod tests {
     fn with_no_mount_the_status_lists_only_the_builtin() {
         let w = World::make(Vec::new(), false);
         let out = w.port().status().expect("status");
-        assert_eq!(out.mounts, [builtin_status_row()]);
+        assert!(
+            out.mounts.is_empty(),
+            "a world with no built-in folder has no built-in mount"
+        );
     }
 
     /// Every path argument that is not a library path refuses `InvalidArgument` · `item-path-invalid` with nothing
@@ -1807,16 +2027,16 @@ mod tests {
     fn every_path_argument_that_is_not_a_library_path_is_refused_item_path_invalid() {
         let w = World::new(Vec::new());
         let port = w.port();
-        let (_, old) = refused(port.read("engram:/default"));
+        let (_, old) = refused(port.read("engram:/default", false));
         assert!(
             old.args["why"]
                 .as_str()
                 .unwrap()
-                .contains("\"engram/default\""),
+                .contains("\"built-in/presets/default.yaml\""),
             "{old:?}"
         );
         let cases: Vec<(&str, (PortClass, Reason))> = vec![
-            ("read", refused(port.read("../x.md"))),
+            ("read", refused(port.read("../x.md", false))),
             ("read old built-in", (PortClass::InvalidArgument, old)),
             (
                 "list old built-in",
@@ -1877,19 +2097,11 @@ mod tests {
             )
         );
         let missing = || {
-            vec![
-                // No built-in folder in this world: the built-in mount is named too.
-                UnavailableMountRow {
-                    mount: "engram".to_owned(),
-                    state: "unreadable".to_owned(),
-                    why: crate::builtin::NO_FOLDER.to_owned(),
-                },
-                UnavailableMountRow {
-                    mount: "library".to_owned(),
-                    state: "missing".to_owned(),
-                    why: "missing".to_owned(),
-                },
-            ]
+            vec![UnavailableMountRow {
+                mount: "library".to_owned(),
+                state: "missing".to_owned(),
+                why: "missing".to_owned(),
+            }]
         };
         let folders = w.port().folders().expect("a partial answer");
         assert_eq!(
@@ -1908,7 +2120,7 @@ mod tests {
             .iter()
             .map(|row| row.path.as_str())
             .collect();
-        assert_eq!(paths, ["engram", "engram/settings", "library"]);
+        assert_eq!(paths, ["library"]);
         assert_eq!(folders.unavailable, missing());
         let found = w
             .port()
@@ -1917,9 +2129,9 @@ mod tests {
         assert!(found.rows.is_empty());
         assert_eq!(found.unavailable, missing());
         let top = w.port().list(None, None, &[]).expect("the mounts");
-        assert_eq!(top.folders[1].path, "library");
+        assert_eq!(top.folders[0].path, "library");
         assert_eq!(
-            (top.folders[1].state.as_deref(), top.unavailable.len()),
+            (top.folders[0].state.as_deref(), top.unavailable.len()),
             (Some("missing"), 0),
             "the virtual root carries the state on the mount's row"
         );
@@ -2160,16 +2372,27 @@ mod tests {
         );
     }
 
-    /// ADR-0400 decision 20: the built-in is the read-only mount `engram`, listed like any mount — its row at the
-    /// virtual root, its items (spelling, last name, kind, a stand-in's reason, the agents whose Default slot is on)
-    /// and its virtual folder `settings`, under the same query and kinds; a search of the whole tree finds them too.
+    /// ADR-0520 decision 1: the built-in mount is listed like any mount — its row at the virtual root, its folders and its
+    /// items (spelling, last name, kind, the default preset's references: the agents whose Default slot is on), under the
+    /// same query and kinds; a search of the whole tree finds them too.
     #[test]
     fn the_builtin_mount_lists_its_items_and_folder_like_any_mount_under_the_same_filters() {
-        let w = World::new(vec![
-            agent(&[], true),
-            agent(&[], true),
-            agent(&["library/p.yaml"], false),
-        ]);
+        let w = World::with_default_preset(
+            vec![
+                agent(&[], true),
+                agent(&[], true),
+                agent(&["library/p.yaml"], false),
+            ],
+            crate::defaults::fixtures::DEFAULT_PRESET,
+        );
+        w.put_builtin(
+            "instructions/priming.md",
+            crate::defaults::fixtures::PRIMING,
+        );
+        w.put_builtin(
+            "settings/default.yaml",
+            crate::defaults::fixtures::DEFAULT_SETTINGS,
+        );
         w.put("default-notes.md", "x");
         let top = w.list(None, None, &[]);
         let tops: Vec<(&str, Option<&str>)> = top
@@ -2177,52 +2400,51 @@ mod tests {
             .iter()
             .map(|row| (row.path.as_str(), row.state.as_deref()))
             .collect();
-        // ADR-0400 decision 20: with no built-in folder the mount row says so; its items stand in.
-        assert_eq!(
-            tops,
-            [("engram", Some("unreadable")), ("library", Some("ok"))]
-        );
+        assert_eq!(tops, [("built-in", Some("ok")), ("library", Some("ok"))]);
 
-        let engram = w.list(Some("engram"), None, &[]);
-        assert_eq!(paths(&engram.rows), ["engram/default", "engram/priming"]);
-        let row = &engram.rows[0];
-        assert_eq!(
-            (row.name.as_str(), row.kind.clone(), row.references),
-            ("default", Some(LibraryKind::Preset), 2)
-        );
-        let state = row.state.as_ref().expect("no built-in folder: a stand-in");
-        assert_eq!(
-            state.code,
-            engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE
-        );
-        assert_eq!(engram.rows[1].kind, Some(LibraryKind::Instruction));
-        let folders: Vec<(&str, Option<&str>)> = engram
+        let builtin = w.list(Some("built-in"), None, &[]);
+        assert!(builtin.rows.is_empty(), "{:?}", builtin.rows);
+        let folders: Vec<(&str, Option<&str>)> = builtin
             .folders
             .iter()
             .map(|row| (row.path.as_str(), row.state.as_deref()))
             .collect();
-        assert_eq!(folders, [("engram/settings", None)]);
-        let settings = w.list(Some("engram/settings"), None, &[]);
-        assert_eq!(paths(&settings.rows), ["engram/settings/default"]);
+        assert_eq!(
+            folders,
+            [
+                ("built-in/instructions", None),
+                ("built-in/presets", None),
+                ("built-in/settings", None)
+            ]
+        );
+        let presets = w.list(Some("built-in/presets"), None, &[]);
+        assert_eq!(paths(&presets.rows), ["built-in/presets/default.yaml"]);
+        let row = &presets.rows[0];
+        assert_eq!(
+            (row.name.as_str(), row.kind.clone(), row.references),
+            ("default.yaml", Some(LibraryKind::Preset), 2)
+        );
+        assert_eq!(row.state, None);
+        let settings = w.list(Some("built-in/settings"), None, &[]);
+        assert_eq!(paths(&settings.rows), ["built-in/settings/default.yaml"]);
         assert_eq!(settings.rows[0].kind, Some(LibraryKind::Settings));
-        assert!(settings.folders.is_empty());
 
-        let kept = w.list(Some("engram"), Some("DEF"), &[LibraryKind::Preset]);
-        assert_eq!(paths(&kept.rows), ["engram/default"]);
+        let kept = w.list(Some("built-in"), Some("DEF"), &[LibraryKind::Preset]);
+        assert_eq!(paths(&kept.rows), ["built-in/presets/default.yaml"]);
         assert!(kept.folders.is_empty(), "no folder lines with a query");
-        let by_kind = w.list(Some("engram"), None, &[LibraryKind::Instruction]);
-        assert_eq!(paths(&by_kind.rows), ["engram/priming"]);
-        assert!(w.list(Some("engram"), Some("zzz"), &[]).rows.is_empty());
+        let by_kind = w.list(Some("built-in"), Some("i"), &[LibraryKind::Instruction]);
+        assert_eq!(paths(&by_kind.rows), ["built-in/instructions/priming.md"]);
+        assert!(w.list(Some("built-in"), Some("zzz"), &[]).rows.is_empty());
         let whole = w.list(None, Some("default"), &[]);
         assert_eq!(
             paths(&whole.rows),
             [
-                "engram/default",
-                "engram/settings/default",
+                "built-in/presets/default.yaml",
+                "built-in/settings/default.yaml",
                 "library/default-notes.md"
             ]
         );
-        assert!(w.list(Some("engram/nope"), None, &[]).rows.is_empty());
+        assert!(w.list(Some("built-in/nope"), None, &[]).rows.is_empty());
     }
 
     /// `library.read` carries the body's answer field by field, agents by id.
@@ -2236,10 +2458,13 @@ mod tests {
             "p.yaml",
             "kind: preset\nversion: 1\ninstructions:\n  - library/rules/a.md\n",
         );
-        let view = w.port().read("library/rules/a.md").expect("read");
+        let view = w.port().read("library/rules/a.md", false).expect("read");
         let body = w
             .svc
-            .read(&crate::path::LibPath::parse("library/rules/a.md").unwrap())
+            .read(
+                &crate::path::LibPath::parse("library/rules/a.md").unwrap(),
+                false,
+            )
             .expect("body read");
         assert_eq!(view.absolute, body.absolute.display().to_string());
         assert_eq!(view.presets_direct, ["library/p.yaml"]);
@@ -2254,7 +2479,7 @@ mod tests {
         assert_eq!(view.row.references, 1);
         assert_eq!(view.row.description, body.row.description);
 
-        let (class, reason) = refused(w.port().read("library/rules/none.md"));
+        let (class, reason) = refused(w.port().read("library/rules/none.md", false));
         assert_eq!(
             (class, reason.code.as_str()),
             (PortClass::NotFound, crate::NOT_FOUND)
@@ -2325,8 +2550,16 @@ mod tests {
                 path: None,
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
+            new_agent_preset: Some(NewAgentPreset::Path("library/b/S.yaml".into())),
         };
         let out = relink_ok(answer);
+        assert_eq!(
+            out.new_agent_preset,
+            Some(declared::NewAgentPresetRow {
+                preset: Some("library/b/S.yaml".to_owned()),
+                set: true,
+            })
+        );
         assert_eq!(
             out.fixed,
             [RelinkPairRow {
@@ -2375,6 +2608,7 @@ mod tests {
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
             already_pointing: Pointing::default(),
+            new_agent_preset: None,
         };
         let stop = rename_ok(answer).stopped.expect("stopped");
         assert!(
@@ -2410,7 +2644,8 @@ mod tests {
             name: name.to_owned(),
             folder: PathBuf::from(format!("C:/{name}")),
             default: name == "a",
-            builtin: name == "engram",
+            builtin: name == "built-in",
+            deleted_defaults: None,
             state,
         };
         let status = |config: ConfigHealth| LibraryStatus {
@@ -2428,7 +2663,7 @@ mod tests {
                         why: "not a folder".to_owned(),
                     },
                 ),
-                row("engram", MountState::Ok),
+                row("built-in", MountState::Ok),
             ],
             config,
             suggested_new: PathBuf::from("C:/data/library"),
@@ -2437,7 +2672,7 @@ mod tests {
         let out = status_ok(status(ConfigHealth::ReadOnly {
             why: "newer".to_owned(),
         }));
-        let words: Vec<(&str, &str, bool, bool, &str, Option<&str>)> = out
+        let words: Vec<(&str, &str, bool, bool, bool, &str, Option<&str>)> = out
             .mounts
             .iter()
             .map(|row| {
@@ -2446,6 +2681,7 @@ mod tests {
                     row.path.as_str(),
                     row.default,
                     row.builtin,
+                    row.writable,
                     row.state.as_str(),
                     row.state_why.as_deref(),
                 )
@@ -2454,9 +2690,25 @@ mod tests {
         assert_eq!(
             words,
             [
-                ("a", "C:/a", true, false, "unreadable", Some("timed out")),
-                ("b", "C:/b", false, false, "missing", Some("not a folder")),
-                ("engram", "C:/engram", false, true, "ok", None),
+                (
+                    "a",
+                    "C:/a",
+                    true,
+                    false,
+                    true,
+                    "unreadable",
+                    Some("timed out")
+                ),
+                (
+                    "b",
+                    "C:/b",
+                    false,
+                    false,
+                    true,
+                    "missing",
+                    Some("not a folder")
+                ),
+                ("built-in", "C:/built-in", false, true, true, "ok", None),
             ]
         );
         assert_eq!(
@@ -2494,6 +2746,58 @@ mod tests {
         assert!(text.starts_with("kind: settings\n"), "{text}");
     }
 
+    /// `newFile {kind: Hook}` crosses to the body: `hooks.json` holding `{"hooks": {}}` makes its folder a hook, which
+    /// lists as `Hook`; another name, a mount's top and a skill folder refuse `item-path-invalid`, nothing written
+    /// (ADR-0420).
+    #[test]
+    fn the_hook_kind_crosses_to_the_body() {
+        let w = World::new(Vec::new());
+        w.put("notify/readme.md", "r");
+        w.put("review/SKILL.md", "skill");
+        let made = w
+            .port()
+            .new_file(
+                Some("library/notify"),
+                "hooks.json",
+                LibraryNewFileKind::Hook,
+                None,
+            )
+            .expect("hook");
+        assert_eq!(made, "library/notify/hooks.json");
+        let text =
+            fs::read_to_string(w.base.join("lib").join("notify").join("hooks.json")).unwrap();
+        assert_eq!(text, "{\"hooks\": {}}\n");
+        let hooks = w.list(Some("library"), None, &[LibraryKind::Hook]);
+        assert_eq!(paths(&hooks.rows), ["library/notify"]);
+
+        for (folder, name) in [
+            ("library/notify", "notify.json"),
+            ("library", "hooks.json"),
+            ("library/review", "hooks.json"),
+        ] {
+            let (class, reason) =
+                refused(
+                    w.port()
+                        .new_file(Some(folder), name, LibraryNewFileKind::Hook, None),
+                );
+            assert_eq!(
+                (class, reason.code.as_str()),
+                (
+                    PortClass::InvalidArgument,
+                    crate::format::read::ITEM_PATH_INVALID
+                ),
+                "{folder} {name}"
+            );
+        }
+        assert!(!w.base.join("lib").join("hooks.json").exists());
+        assert!(!w
+            .base
+            .join("lib")
+            .join("review")
+            .join("hooks.json")
+            .exists());
+    }
+
     /// `library.folders` answers every folder with the skill flag as the body set it.
     #[test]
     fn folders_carry_the_skill_flag() {
@@ -2509,8 +2813,6 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("engram", "engram", false),
-                ("engram/settings", "settings", false),
                 ("library", "library", false),
                 ("library/rules", "rules", false),
                 ("library/skills", "skills", false),
@@ -2562,11 +2864,11 @@ mod tests {
 
     fn empty_draft() -> PresetDraftInput {
         PresetDraftInput {
-            presets: Vec::new(),
-            instructions: Vec::new(),
-            skills: Vec::new(),
+            presets: Some(Vec::new()),
+            instructions: Some(Vec::new()),
+            skills: Some(Vec::new()),
             hooks: None,
-            settings: Vec::new(),
+            settings: Some(Vec::new()),
             folders: None,
         }
     }
@@ -2618,6 +2920,7 @@ mod tests {
                 backend: None,
                 line: 5,
                 state: None,
+                fields: None,
             }
         );
         let gone = &view.instructions[1];
@@ -2654,6 +2957,27 @@ mod tests {
         );
     }
 
+    /// A settings row says which backend fields its file has, in file order; a settings row whose file is not there and
+    /// a row of another list say nothing.
+    // ADR-0503 d5
+    #[test]
+    fn preset_get_names_the_backend_fields_of_a_settings_row() {
+        let w = World::new(Vec::new());
+        w.put("rules/a.md", "A");
+        w.put(
+            "s.yaml",
+            "kind: settings\nversion: 1\ncodex: {}\nclaude: {}\n",
+        );
+        w.put(
+            "p.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/rules/a.md\nsettings:\n  - library/s.yaml\n  - library/gone.yaml\n",
+        );
+        let view = w.port().preset_get("library/p.yaml").expect("view");
+        let fields: Vec<_> = view.settings.iter().map(|row| row.fields.clone()).collect();
+        assert_eq!(fields, [Some(strings(&["codex", "claude"])), None]);
+        assert_eq!(view.instructions[0].fields, None);
+    }
+
     /// Every preset `path` that is not a library path refuses `InvalidArgument` · `item-path-invalid` before any body
     /// runs; `preset.get` takes a built-in spelling.
     #[test]
@@ -2665,11 +2989,11 @@ mod tests {
             ("get", refused(port.preset_get("../p.yaml"))),
             (
                 "check",
-                refused(port.preset_check("/p.yaml", &empty_draft())),
+                refused(port.preset_check("/p.yaml", &empty_draft(), None)),
             ),
             (
                 "check built-in",
-                refused(port.preset_check("engram:/default", &empty_draft())),
+                refused(port.preset_check("engram:/default", &empty_draft(), None)),
             ),
             (
                 "add",
@@ -2699,79 +3023,55 @@ mod tests {
                 "{what}"
             );
         }
-        let builtin = port.preset_get("engram/default");
+        let builtin = port.preset_get("built-in/presets/default.yaml");
         assert!(
             !matches!(&builtin, Err(PortRefusal::Refused { reason, .. }) if reason.code == ITEM_PATH_INVALID),
             "{builtin:?}"
         );
     }
 
-    /// ADR-0400 decision 20: nothing is written into the built-in mount — a preset edit or check of a built-in or any
-    /// other path under `engram`, a create in it, a relink to or from it refuse `Conflict` · `mount-read-only`
-    /// `{mount, path}`, nothing done; a write whose target is `engram` alone is still the top of a mount (decision 5).
+    /// ADR-0520 decision 1: the built-in mount is written like a user mount — a preset edit of a built-in preset, a
+    /// create in it and a relink to a path in it go through; a write whose target is `built-in` alone is still the top
+    /// of a mount (ADR-0400 decision 5).
     #[test]
-    fn every_write_into_the_builtin_mount_refuses_mount_read_only() {
-        let (w, _) = preset_world();
+    fn writes_into_the_builtin_mount_go_through_as_in_a_user_mount() {
+        let w = World::with_default_preset(Vec::new(), "kind: preset\nversion: 1\n");
+        w.put(
+            "p.yaml",
+            "kind: preset\nversion: 1\ninstructions:\n  - library/old.md\n",
+        );
         let port = w.port();
-        let items = PresetEntries::Items(strings(&["library/rules/a.md"]));
-        let cases: Vec<(&str, (PortClass, Reason))> = vec![
-            (
-                "check",
-                refused(port.preset_check("engram/default", &empty_draft())),
-            ),
-            (
-                "save",
-                refused(port.preset_save("Engram/default", &empty_draft(), None, None)),
-            ),
-            (
-                "add",
-                refused(port.preset_add("engram/settings/x.yaml", &items, None, None, None)),
-            ),
-            (
-                "reorder",
-                refused(port.preset_reorder(
-                    "engram/default",
-                    PresetSection::Presets,
-                    &[],
-                    "r",
-                    None,
-                )),
-            ),
-            (
-                "newFolder",
-                refused(port.new_folder(Some("engram"), "x", None)),
-            ),
-            (
-                "newFile",
-                refused(port.new_file(
-                    Some("engram/settings"),
-                    "x",
-                    LibraryNewFileKind::Markdown,
-                    None,
-                )),
-            ),
-            (
-                "relink to",
-                refused(port.relink("library/p.yaml", "engram/priming", None)),
-            ),
-        ];
-        for (what, (class, reason)) in cases {
-            assert_eq!(
-                (class, reason.code.as_str(), &reason.args["mount"]),
-                (
-                    PortClass::Conflict,
-                    crate::MOUNT_READ_ONLY,
-                    &json!("engram")
-                ),
-                "{what}"
-            );
-        }
-        let (class, reason) = refused(port.preset_save("engram", &empty_draft(), None, None));
+        let added = port
+            .preset_add(
+                "built-in/presets/default.yaml",
+                &PresetEntries::Items(strings(&["library/p.yaml"])),
+                None,
+                None,
+                None,
+            )
+            .expect("add");
+        assert_eq!(added.applied, ["library/p.yaml"]);
+        assert!(
+            fs::read_to_string(w.base.join("builtin").join("presets").join("default.yaml"))
+                .unwrap()
+                .contains("library/p.yaml")
+        );
+        let folder = port
+            .new_folder(Some("built-in"), "notes", None)
+            .expect("newFolder");
+        assert_eq!(folder, "built-in/notes");
+        let file = port
+            .new_file(Some(&folder), "x", LibraryNewFileKind::Markdown, None)
+            .expect("newFile");
+        assert_eq!(file, "built-in/notes/x.md");
+        assert!(w.base.join("builtin").join("notes").join("x.md").is_file());
+        let relinked = port.relink("library/old.md", &file, None).expect("relink");
+        assert_eq!(relinked.written, ["library/p.yaml"]);
+        let (class, reason) = refused(port.preset_save("built-in", &empty_draft(), None, None));
         assert_eq!(
             (class, reason.code.as_str()),
             (PortClass::InvalidArgument, crate::VIRTUAL_ROOT_READ_ONLY)
         );
-        assert!(!w.base.join("engram").exists(), "nothing created");
     }
 
     /// `preset.add` items applies what it can and answers the skips with their full reason beside `item`, and the
@@ -2939,7 +3239,7 @@ mod tests {
         let (w, _) = preset_world();
         let before = fs::read(w.base.join("lib").join("p.yaml")).unwrap();
         let mut bad = empty_draft();
-        bad.skills = vec![arg("library/rules/a.md")];
+        bad.skills = Some(vec![arg("library/rules/a.md")]);
         let (class, reason) = refused(w.port().preset_save("library/p.yaml", &bad, None, None));
         assert_eq!(
             (class, reason.code.as_str()),
@@ -2948,7 +3248,7 @@ mod tests {
         assert_eq!(fs::read(w.base.join("lib").join("p.yaml")).unwrap(), before);
 
         let mut good = empty_draft();
-        good.instructions = vec![arg("library/rules/a.md")];
+        good.instructions = Some(vec![arg("library/rules/a.md")]);
         good.folders = Some(Vec::new());
         let view = w
             .port()
@@ -2965,10 +3265,10 @@ mod tests {
         let (w, folder) = preset_world();
         let before = fs::read(w.base.join("lib").join("p.yaml")).unwrap();
         let mut draft = empty_draft();
-        draft.skills = vec![arg("library/rules/a.md")];
+        draft.skills = Some(vec![arg("library/rules/a.md")]);
         let out = w
             .port()
-            .preset_check("library/p.yaml", &draft)
+            .preset_check("library/p.yaml", &draft, None)
             .expect("check");
         assert!(out.save_refuses);
         let mismatch = out
@@ -3039,10 +3339,10 @@ mod tests {
         assert_eq!(rows(&view), as_written);
 
         let mut omitted = empty_draft();
-        omitted.instructions = vec![arg("library/rules/r.md")];
+        omitted.instructions = Some(vec![arg("library/rules/r.md")]);
         let out = w
             .port()
-            .preset_check("library/p.yaml", &omitted)
+            .preset_check("library/p.yaml", &omitted, None)
             .expect("check");
         assert!(!out.save_refuses);
         let found: Vec<(&str, Option<&str>, &str)> = out
@@ -3074,7 +3374,7 @@ mod tests {
         wrong.hooks = Some(vec![arg("library/rules/r.md")]);
         let out = w
             .port()
-            .preset_check("library/p.yaml", &wrong)
+            .preset_check("library/p.yaml", &wrong, None)
             .expect("check");
         assert!(out.save_refuses);
         assert!(out
@@ -3241,7 +3541,7 @@ mod tests {
         }
     }
 
-    /// `preset.get engram/default` answers the built-in preset as asked: its spelling, the `rev` of the file it was
+    /// `preset.get built-in/presets/default.yaml` answers the built-in preset as asked: its spelling, the `rev` of the file it was
     /// read from, and how many agents have the Default slot on.
     #[test]
     fn preset_get_answers_the_builtin_default_preset() {
@@ -3254,8 +3554,11 @@ mod tests {
             ],
             text,
         );
-        let view = w.port().preset_get("engram/default").expect("view");
-        assert_eq!(view.path, "engram/default");
+        let view = w
+            .port()
+            .preset_get("built-in/presets/default.yaml")
+            .expect("view");
+        assert_eq!(view.path, "built-in/presets/default.yaml");
         assert_eq!(view.rev, crate::launch::sha256_hex(text.as_bytes()));
         assert_eq!(view.description.as_deref(), Some("built in"));
         assert_eq!(view.agents, 2);
@@ -3265,9 +3568,9 @@ mod tests {
         );
     }
 
-    /// ADR-0400 decision 20: `library.read` of a built-in answers its real file in the built-in folder as `absolute`,
-    /// its row and the agents whose Default slot is on; the mount's top and its virtual folder are no items; with no
-    /// built-in folder at all the mount cannot be read.
+    /// ADR-0520 decision 1: `library.read` of a built-in file answers its file in the built-in mount's folder as
+    /// `absolute`, its row and — the default preset — the agents whose Default slot is on; the mount's top and a folder
+    /// are no items; with no built-in mount a built-in path names no mount.
     #[test]
     fn read_answers_a_builtin_at_its_file_in_the_builtin_folder() {
         let (on, off) = (agent(&[], true), agent(&[], false));
@@ -3275,23 +3578,31 @@ mod tests {
             vec![on.clone(), off],
             "kind: preset\nversion: 1\ndescription: built in\n",
         );
-        for spelled in ["engram/default", "Engram/default"] {
-            let view = w.port().read(spelled).expect(spelled);
-            let file = w.base.join("builtin").join("presets").join("default.yaml");
-            assert_eq!(view.absolute, file.to_string_lossy(), "{spelled}");
-            assert_eq!(view.row.path, "engram/default");
-            assert_eq!(
-                (
-                    view.row.kind,
-                    view.row.description.as_str(),
-                    view.row.references
-                ),
-                (Some(LibraryKind::Preset), "built in", 1)
-            );
-            assert_eq!(view.agents_direct, [on.id]);
-            assert!(view.presets_direct.is_empty() && view.agents_indirect.is_empty());
-        }
-        let priming = w.port().read("engram/priming").expect("priming");
+        w.put_builtin(
+            "instructions/priming.md",
+            crate::defaults::fixtures::PRIMING,
+        );
+        let view = w
+            .port()
+            .read("built-in/presets/default.yaml", false)
+            .expect("the default preset");
+        let file = w.base.join("builtin").join("presets").join("default.yaml");
+        assert_eq!(view.absolute, file.to_string_lossy());
+        assert_eq!(view.row.path, "built-in/presets/default.yaml");
+        assert_eq!(
+            (
+                view.row.kind,
+                view.row.description.as_str(),
+                view.row.references
+            ),
+            (Some(LibraryKind::Preset), "built in", 1)
+        );
+        assert_eq!(view.agents_direct, [on.id]);
+        assert!(view.presets_direct.is_empty() && view.agents_indirect.is_empty());
+        let priming = w
+            .port()
+            .read("built-in/instructions/priming.md", false)
+            .expect("priming");
         assert_eq!(
             priming.absolute,
             w.base
@@ -3301,33 +3612,46 @@ mod tests {
                 .to_string_lossy()
         );
         assert_eq!(priming.row.kind, Some(LibraryKind::Instruction));
-        for folder in ["engram", "engram/settings", "engram/nope"] {
-            let (class, reason) = refused(w.port().read(folder));
+        for folder in [
+            "built-in",
+            "built-in/presets",
+            "built-in/nope",
+            "built-in/default",
+        ] {
+            let (class, reason) = refused(w.port().read(folder, false));
             assert_eq!(
                 (class, reason.code.as_str()),
                 (PortClass::NotFound, crate::NOT_FOUND),
                 "{folder}"
             );
         }
+        // ADR-0489: the old built-in spelling names an unregistered mount and reads absent like any.
+        for old in ["engram/default", "Engram/priming"] {
+            let (class, reason) = refused(w.port().read(old, false));
+            assert_eq!(
+                (class, reason.code.as_str()),
+                (PortClass::NotFound, crate::NOT_FOUND),
+                "{old}"
+            );
+        }
 
         let none = World::new(Vec::new());
-        let (class, reason) = refused(none.port().read("engram/default"));
+        let (class, reason) = refused(none.port().read("built-in/presets/default.yaml", false));
         assert_eq!(
-            (class, reason.code.as_str(), &reason.args["mount"]),
-            (
-                PortClass::Unavailable,
-                LIBRARY_UNAVAILABLE,
-                &json!("engram")
-            )
+            (class, reason.code.as_str()),
+            (PortClass::NotFound, crate::NOT_FOUND)
         );
     }
 
-    /// 10a hand-over: `preset.get engram/default` tells a built-in that stands in — here no built-in folder — as a
-    /// `builtin-unavailable` notice (ADR-0361 · ADR-0400 decision 20).
+    /// ADR-0361 · ADR-0520 decision 6: `preset.get` of the default preset tells each well-known path it lists that is
+    /// missing as a `builtin-unavailable` notice, never a block.
     #[test]
-    fn preset_get_of_a_builtin_that_stands_in_carries_its_notice() {
-        let w = World::new(Vec::new());
-        let view = w.port().preset_get("engram/default").expect("view");
+    fn preset_get_of_the_default_preset_tells_a_missing_well_known_path() {
+        let w = World::with_default_preset(Vec::new(), crate::defaults::fixtures::DEFAULT_PRESET);
+        let view = w
+            .port()
+            .preset_get("built-in/presets/default.yaml")
+            .expect("view");
         let notices: Vec<(&str, &serde_json::Value)> = view
             .notices
             .iter()
@@ -3335,12 +3659,19 @@ mod tests {
             .collect();
         assert_eq!(
             notices,
-            [(
-                engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
-                &json!({ "path": "engram/default", "why": "no built-in folder" })
-            )]
+            [
+                (
+                    engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
+                    &json!({ "path": "built-in/instructions/priming.md", "why": crate::NOT_FOUND })
+                ),
+                (
+                    engram_dashboard_agent::launch::BUILTIN_UNAVAILABLE,
+                    &json!({ "path": "built-in/settings/default.yaml", "why": crate::NOT_FOUND })
+                )
+            ]
         );
         assert!(!view.notices[0].text.is_empty());
+        assert!(view.problems.is_empty(), "{:?}", view.problems);
     }
 
     /// Each folder stat lands as its word, and only `unreadable` carries its reason.
@@ -3607,7 +3938,7 @@ mod tests {
             .port()
             .detach_preset(
                 id,
-                &strings(&["engram/default", "library/q.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/q.yaml"]),
                 true,
                 None,
             )
@@ -3655,11 +3986,12 @@ mod tests {
             (class, reason.code.as_str()),
             (PortClass::Conflict, crate::edit::REV_MISMATCH)
         );
-        let (class, reason) =
-            refused(
-                w.port()
-                    .detach_preset(id, &strings(&["engram/default"]), false, None),
-            );
+        let (class, reason) = refused(w.port().detach_preset(
+            id,
+            &strings(&["built-in/presets/default.yaml"]),
+            false,
+            None,
+        ));
         assert_eq!(
             (class, reason.code.as_str()),
             (
@@ -3683,7 +4015,11 @@ mod tests {
             .port()
             .judge_new_presets(
                 &new,
-                &strings(&["library/p.yaml", "library/rules/a.md", "engram/default"]),
+                &strings(&[
+                    "library/p.yaml",
+                    "library/rules/a.md",
+                    "built-in/presets/default.yaml",
+                ]),
                 Some(current),
             )
             .unwrap();
@@ -3704,9 +4040,9 @@ mod tests {
                         line: None,
                     },
                     SkippedRow {
-                        item: "engram/default".to_owned(),
+                        item: "built-in/presets/default.yaml".to_owned(),
                         code: crate::edit::ALREADY_PRESENT.to_owned(),
-                        args: json!({ "path": "engram/default" }),
+                        args: json!({ "path": "built-in/presets/default.yaml" }),
                         line: None,
                     },
                 ],
@@ -3726,7 +4062,7 @@ mod tests {
     }
 
     /// With no library service the judgement answers in port types: a library preset `Unavailable`
-    /// `library-unavailable` with the given reason; `engram/default` alone judged without it.
+    /// `library-unavailable` with the given reason; `built-in/presets/default.yaml` alone judged without it.
     #[test]
     fn the_judgement_with_no_library_answers_the_attach_rule_in_port_types() {
         let new = claude_agent(&[]);
@@ -3743,9 +4079,12 @@ mod tests {
                 json!({ "message": "none here" })
             )
         );
-        let judged =
-            judge_new_presets_with_no_library(&new, &strings(&["engram/default"]), "none here")
-                .unwrap();
+        let judged = judge_new_presets_with_no_library(
+            &new,
+            &strings(&["built-in/presets/default.yaml"]),
+            "none here",
+        )
+        .unwrap();
         assert_eq!(judged.attachments.presets, Vec::new());
         assert_eq!(judged.skipped.len(), 1);
         assert_eq!(judged.skipped[0].code, crate::edit::ALREADY_PRESENT);
@@ -3853,8 +4192,17 @@ mod tests {
                     ),
                 },
             }),
+            new_agent_preset: Some(NewAgentPreset::Path("team/P.yaml".into())),
         };
         let out = move_answer("library.move", answer);
+        // ADR-0490: the setting the move left, as `agent.newAgentPreset` answers it.
+        assert_eq!(
+            out.new_agent_preset,
+            Some(declared::NewAgentPresetRow {
+                preset: Some("team/P.yaml".to_owned()),
+                set: true,
+            })
+        );
         let row = |path: &str, status: &str, code: &str, args: Value| MoveItemRow {
             path: path.to_owned(),
             status: status.to_owned(),
@@ -4060,7 +4408,16 @@ mod tests {
                 path: None,
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
+            new_agent_preset: Some(NewAgentPreset::Unset),
         });
+        // ADR-0490: a detach's reset answers the default.
+        assert_eq!(
+            deleted.new_agent_preset,
+            Some(declared::NewAgentPresetRow {
+                preset: Some("built-in/presets/default.yaml".to_owned()),
+                set: false,
+            })
+        );
         assert_eq!(
             deleted.items,
             [
@@ -4722,7 +5079,7 @@ mod tests {
         assert_eq!(calls(&counter), 2, "a stale root generation");
     }
 
-    // The Default slot (`engram/default`) changes only by attaching or detaching it, so a detach of it is one of these.
+    // The Default slot (`built-in/presets/default.yaml`) changes only by attaching or detaching it, so a detach of it is one of these.
     #[test]
     fn an_agent_preset_edit_signals_once_the_default_slot_included_and_a_refused_one_not_at_all() {
         let profile = claude_agent(&["library/p.yaml"]);
@@ -4756,7 +5113,7 @@ mod tests {
         ));
         assert_eq!(calls(&counter), 2, "a stale base_rev");
         w.port()
-            .detach_preset(id, &strings(&["engram/default"]), true, None)
+            .detach_preset(id, &strings(&["built-in/presets/default.yaml"]), true, None)
             .unwrap();
         assert_eq!(calls(&counter), 3, "the Default slot detached");
         w.port()
@@ -4857,5 +5214,52 @@ mod tests {
             Some(1),
         ));
         assert_eq!(calls(&counter), 7, "a stale root generation");
+    }
+
+    /// A size past `Number.MAX_SAFE_INTEGER` is held at it in both `#[ts_number]` rows before they are serialized, so
+    /// a reply stays within its schema; a size up to it passes as it is.
+    #[test]
+    fn ts_number_sizes_past_the_json_safe_maximum_are_held_at_it() {
+        const MAX: u64 = 9_007_199_254_740_991;
+        let text_row = |size| {
+            file_text_row(FileText {
+                size,
+                text: None,
+                truncated: false,
+                checked_to_cap: false,
+                problem: None,
+                problem_past_cut: false,
+            })
+        };
+        for (size, held) in [(u64::MAX, MAX), (MAX + 1, MAX), (MAX, MAX), (7, 7)] {
+            let row = text_row(size);
+            assert_eq!(row.size, held, "{size}");
+            assert_eq!(serde_json::to_value(&row).unwrap()["size"], json!(held));
+        }
+        let lp = |text: &str| crate::path::LibPath::parse(text).unwrap();
+        let member = |name: &str, size| crate::detail::SkillMemberRow {
+            name: name.to_owned(),
+            path: lp(&format!("library/skill/{name}")),
+            size,
+            item: false,
+        };
+        let page = skill_members_ok(SkillMembers {
+            folder: lp("library/skill"),
+            rows: vec![
+                member("a.md", Some(u64::MAX)),
+                member("b.md", Some(MAX + 1)),
+                member("c.md", Some(7)),
+                member("d.md", None),
+            ],
+            cursor: None,
+            partial: false,
+            unlisted: Vec::new(),
+        });
+        let sizes: Vec<_> = page.rows.iter().map(|row| row.size).collect();
+        assert_eq!(sizes, [Some(MAX), Some(MAX), Some(7), None]);
+        assert_eq!(
+            serde_json::to_value(&page).unwrap()["rows"][0]["size"],
+            json!(MAX)
+        );
     }
 }

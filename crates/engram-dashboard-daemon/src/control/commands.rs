@@ -19,15 +19,16 @@ use engram_dashboard_agent::commands::{
     LibraryAddMountOk, LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk,
     LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
     LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
-    LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, PresetAddOk, PresetCheckOk,
-    PresetPreviewFolderOk, PresetSection, PresetSetBackendOk, PresetView, RefreshErrorRow,
-    RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
+    LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk,
+    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
+    PresetSetBackendOk, PresetView, ProblemRow, RefreshErrorRow, RosterChanged, TrashAddressRow,
+    UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::launch::{escape_controls, Reason};
 use engram_dashboard_agent::library_commands::{
     AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus, LibraryReadView,
-    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetDraftInput, PresetEntries,
-    ReferenceGraphPortView,
+    MovePortAnswer, NewAgentPresets, PortClass, PortRefusal, PresetCandidates, PresetDraftInput,
+    PresetEntries, ReferenceGraphPortView, RosterSummaryPortRow,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::AgentProfile;
@@ -271,7 +272,21 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<LibraryListOk, PortRefusal> {
         Self::refused()
     }
-    fn read(&self, _path: &str) -> Result<LibraryReadView, PortRefusal> {
+    fn read(&self, _path: &str, _text: bool) -> Result<LibraryReadView, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_members(
+        &self,
+        _folder: &str,
+        _cursor: Option<&str>,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+        Self::refused()
+    }
+    fn skill_member(
+        &self,
+        _folder: &str,
+        _path: &str,
+    ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
         Self::refused()
     }
     fn reference_graph(
@@ -313,6 +328,7 @@ impl LibraryCommandHost for NoLibrary {
         &self,
         _path: &str,
         _draft: &PresetDraftInput,
+        _candidates: Option<&PresetCandidates>,
     ) -> Result<PresetCheckOk, PortRefusal> {
         Self::refused()
     }
@@ -371,6 +387,15 @@ impl LibraryCommandHost for NoLibrary {
         Self::refused()
     }
     fn agent_presets(&self, _agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
+        Self::refused()
+    }
+    fn roster_summary(
+        &self,
+        _agents: &[AgentId],
+    ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+        Self::refused()
+    }
+    fn launch_blocks(&self, _agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
         Self::refused()
     }
     fn attach_preset(
@@ -461,6 +486,19 @@ impl LibraryCommandHost for NoLibrary {
         _keep_both: bool,
         _root_generation: Option<u64>,
     ) -> Result<LibraryRestoreOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_default(
+        &self,
+        _path: &str,
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+        Self::refused()
+    }
+    fn restore_deleted_defaults(
+        &self,
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
         Self::refused()
     }
     fn empty_trash(
@@ -730,7 +768,7 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+        AgentProfile, ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
     use engram_dashboard_agent::types::{
@@ -760,12 +798,12 @@ mod tests {
         saved: Mutex<Vec<AgentProfile>>,
     }
     impl ProfileStore for MemProfileStore {
-        fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
-            *self.saved.lock().expect("store poisoned") = profiles.to_vec();
+        fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
+            *self.saved.lock().expect("store poisoned") = profiles.profiles.clone();
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.saved.lock().expect("store poisoned").clone()
+        fn load(&self) -> StoredProfiles {
+            self.saved.lock().expect("store poisoned").clone().into()
         }
     }
 
@@ -828,21 +866,27 @@ mod tests {
     /// multi-word resolution (`agent.resolve` — ADR-0307) are outside `CLI_AGENT_VERBS`, called via the bus and generic calls (`engram <name> …`). A
     /// table name not in the list grew without deciding on a CLI verb, so this stops. `usage.*`, `library.*` and `preset.*` are not the `agent`
     /// family and never reach `/control/agent`; they, the four agent-preset commands, `agent.setWorkspace` and
-    /// `agent.duplicate` are reached by full name (ADR-0386) — except the shell-only `library.emptyTrash`, which only the
+    /// `agent.duplicate` are reached by full name (ADR-0386), as are the new-agent preset pair (ADR-0490) and the two
+    /// roster reads `agent.rosterSummary` · `agent.launchBlocks` — except the shell-only `library.emptyTrash`, which only the
     /// socket runs (ADR-0419).
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 40] = [
+        const BUS_ONLY: [&str; 50] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.listQueuedInputs",
+            "agent.newAgentPreset",
+            "agent.noticesShown",
             "agent.presets",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "library.addMount",
             "library.copy",
@@ -863,8 +907,13 @@ mod tests {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
+            "preset.backendTags",
             "preset.check",
             "preset.get",
             "preset.previewFolder",
@@ -1661,6 +1710,14 @@ mod tests {
             ("library.folders", json!({})),
             ("library.list", json!({})),
             ("library.read", json!({ "path": "a.md" })),
+            (
+                "library.skillMembers",
+                json!({ "folder": "team/skills/review" }),
+            ),
+            (
+                "library.skillMember",
+                json!({ "folder": "team/skills/review", "path": "team/skills/review/a.md" }),
+            ),
             ("library.newFolder", json!({ "name": "x" })),
             (
                 "library.newFile",
@@ -1737,7 +1794,7 @@ mod tests {
             ("agent.presets", json!({ "target": target })),
             (
                 "agent.attachPreset",
-                json!({ "target": target, "presets": ["engram/default"] }),
+                json!({ "target": target, "presets": ["built-in/presets/default.yaml"] }),
             ),
             (
                 "agent.detachPreset",
@@ -1760,8 +1817,9 @@ mod tests {
     }
 
     /// Without a library, `agent.new {presets}` applies the attach rule with no catalog: a library preset refuses the
-    /// whole call `CONFLICT` `library-unavailable` and creates nothing; `engram/default` alone creates the agent with
-    /// its skip, and a given `root_generation` is not compared (there is no root).
+    /// whole call `CONFLICT` `library-unavailable` and creates nothing; `built-in/presets/default.yaml` alone creates the agent with
+    /// the Default slot on — the list is judged over an agent with nothing attached (ADR-0490 decision 5) — and a given
+    /// `root_generation` is not compared (there is no root).
     // ADR-0386
     #[test]
     fn a_table_without_a_library_judges_new_agent_presets_by_the_attach_rule() {
@@ -1777,7 +1835,7 @@ mod tests {
         let err = call(
             &table,
             "agent.new",
-            json!({ "cwd": "C:/work/probe", "backend": "Claude", "presets": ["engram/default", "p.yaml"] }),
+            json!({ "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/presets/default.yaml", "p.yaml"] }),
         )
         .expect_err("a library preset with no library");
         assert_eq!(err.code(), ErrorCode::Conflict);
@@ -1791,19 +1849,15 @@ mod tests {
             &table,
             "agent.new",
             json!({
-                "cwd": "C:/work/probe", "backend": "Claude", "presets": ["engram/default"],
+                "cwd": "C:/work/probe", "backend": "Claude", "presets": ["built-in/presets/default.yaml"],
                 "root_generation": 123_456,
             }),
         )
         .expect("the Default slot alone needs no library");
-        assert_eq!(
-            created["skipped"],
-            json!([{
-                "item": "engram/default", "code": "already-present",
-                "args": { "path": "engram/default" }, "line": null,
-            }])
-        );
-        assert_eq!(manager.roster().len(), 1);
+        assert_eq!(created["skipped"], json!([]));
+        let roster = manager.agent_snapshots();
+        assert_eq!(roster.len(), 1);
+        assert!(roster[0].default_preset && roster[0].presets.is_empty());
     }
 
     /// Without a library, a refresh `folder` that is not a library path is still refused as the real service refuses
@@ -2211,8 +2265,22 @@ mod tests {
         ) -> Result<LibraryListOk, PortRefusal> {
             NoLibrary.list(folder, query, kinds)
         }
-        fn read(&self, path: &str) -> Result<LibraryReadView, PortRefusal> {
-            NoLibrary.read(path)
+        fn read(&self, path: &str, text: bool) -> Result<LibraryReadView, PortRefusal> {
+            NoLibrary.read(path, text)
+        }
+        fn skill_members(
+            &self,
+            folder: &str,
+            cursor: Option<&str>,
+        ) -> Result<engram_dashboard_agent::commands::LibrarySkillMembersOk, PortRefusal> {
+            NoLibrary.skill_members(folder, cursor)
+        }
+        fn skill_member(
+            &self,
+            folder: &str,
+            path: &str,
+        ) -> Result<engram_dashboard_agent::commands::LibrarySkillMemberOk, PortRefusal> {
+            NoLibrary.skill_member(folder, path)
         }
         fn reference_graph(
             &self,
@@ -2253,8 +2321,9 @@ mod tests {
             &self,
             path: &str,
             draft: &PresetDraftInput,
+            candidates: Option<&PresetCandidates>,
         ) -> Result<PresetCheckOk, PortRefusal> {
-            NoLibrary.preset_check(path, draft)
+            NoLibrary.preset_check(path, draft, candidates)
         }
         fn preset_add(
             &self,
@@ -2312,6 +2381,15 @@ mod tests {
         }
         fn agent_presets(&self, agent: AgentId) -> Result<AgentPresetsPortView, PortRefusal> {
             NoLibrary.agent_presets(agent)
+        }
+        fn roster_summary(
+            &self,
+            agents: &[AgentId],
+        ) -> Result<Vec<RosterSummaryPortRow>, PortRefusal> {
+            NoLibrary.roster_summary(agents)
+        }
+        fn launch_blocks(&self, agent: AgentId) -> Result<Vec<ProblemRow>, PortRefusal> {
+            NoLibrary.launch_blocks(agent)
         }
         fn attach_preset(
             &self,
@@ -2409,6 +2487,19 @@ mod tests {
             root_generation: Option<u64>,
         ) -> Result<LibraryRestoreOk, PortRefusal> {
             NoLibrary.restore(rows, keep_both, root_generation)
+        }
+        fn restore_default(
+            &self,
+            path: &str,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDefaultOk, PortRefusal> {
+            NoLibrary.restore_default(path, root_generation)
+        }
+        fn restore_deleted_defaults(
+            &self,
+            root_generation: Option<u64>,
+        ) -> Result<LibraryRestoreDeletedDefaultsOk, PortRefusal> {
+            NoLibrary.restore_deleted_defaults(root_generation)
         }
         fn empty_trash(
             &self,

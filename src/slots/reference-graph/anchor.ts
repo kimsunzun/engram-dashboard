@@ -12,14 +12,44 @@ export const MIN_ZOOM = 0.1
 export const MAX_ZOOM = 2
 /** A fit never zooms in past this, so fitting one or two nodes does not blow them up. */
 export const MAX_FIT_ZOOM = 1.25
-const FIT_PADDING = 0.12
+/** Margin around a fit, per side. A bare number is pixels to `getViewportForBounds` (it floors it), so 0.12 would be no margin. */
+const FIT_PADDING = '12%'
 
 export interface Size {
   width: number
   height: number
 }
 
-/** The viewport that fits `ids` (those with a position); null when none has one. */
+/**
+ * The minimap's box. The slot draws it at this size in React Flow's bottom-right panel (`MiniMap` in `ReferenceGraphSlot.tsx`),
+ * which sits `PANEL_MARGIN` in from the canvas edges (`.react-flow__panel { margin: 15px }` in `@xyflow/react`'s base.css) — a
+ * fit keeps that corner clear, so change the three together.
+ */
+export const MINIMAP_SIZE: Size = { width: 120, height: 80 }
+const PANEL_MARGIN = 15
+/** How far a reserving fit's drawn nodes may pass its area and still count as held — floating-point error only. */
+const HOLD_SLACK_PX = 0.001
+const MINIMAP_CORNER: Size = { width: MINIMAP_SIZE.width + PANEL_MARGIN, height: MINIMAP_SIZE.height + PANEL_MARGIN }
+
+interface Bounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Whether `bounds` drawn at `vp` reach into the minimap's corner of a canvas of `size`. */
+function reachesMinimap(bounds: Bounds, vp: Viewport, size: Size): boolean {
+  const right = (bounds.x + bounds.width) * vp.zoom + vp.x
+  const bottom = (bounds.y + bounds.height) * vp.zoom + vp.y
+  return right > size.width - MINIMAP_CORNER.width && bottom > size.height - MINIMAP_CORNER.height
+}
+
+/**
+ * The viewport that fits `ids` (those with a position); null when none has one. When the plain fit would put nodes under the
+ * minimap, they are fitted beside it or above it instead — whichever draws them larger. A reserving fit that cannot hold the nodes
+ * (the zoom floor reached) does not count: the plain fit is kept, as clipping is no better than a covered corner.
+ */
 export function fitViewport(ids: Iterable<string>, positions: Positions, size: Size): Viewport | null {
   let minX = Infinity
   let minY = Infinity
@@ -34,14 +64,22 @@ export function fitViewport(ids: Iterable<string>, positions: Positions, size: S
     maxY = Math.max(maxY, p.y + NODE_HEIGHT)
   }
   if (minX === Infinity) return null
-  return getViewportForBounds(
-    { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
-    size.width,
-    size.height,
-    MIN_ZOOM,
-    MAX_FIT_ZOOM,
-    FIT_PADDING,
-  )
+  const bounds: Bounds = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+  const fitIn = (area: Size) => getViewportForBounds(bounds, area.width, area.height, MIN_ZOOM, MAX_FIT_ZOOM, FIT_PADDING)
+  const whole = fitIn(size)
+  if (!reachesMinimap(bounds, whole, size)) return whole
+  const beside = { width: size.width - MINIMAP_CORNER.width, height: size.height }
+  const above = { width: size.width, height: size.height - MINIMAP_CORNER.height }
+  // A fit that exactly holds the nodes can compute a hair past its area (e.g. 411.00000000000006 of 411).
+  const holds = (area: Size, vp: Viewport) =>
+    bounds.width * vp.zoom <= area.width + HOLD_SLACK_PX && bounds.height * vp.zoom <= area.height + HOLD_SLACK_PX
+  const clear = [beside, above]
+    .filter(area => area.width > 0 && area.height > 0)
+    .map(area => ({ area, vp: fitIn(area) }))
+    .filter(({ area, vp }) => holds(area, vp))
+    .map(({ vp }) => vp)
+  if (clear.length === 0) return whole
+  return clear.reduce((best, vp) => (vp.zoom > best.zoom ? vp : best))
 }
 
 /** Equal up to float noise of an animated move (half a pixel, a thousandth of zoom); null equals nothing. */

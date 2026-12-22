@@ -4,6 +4,9 @@
 //!
 //! The delivery rule is the same 3 steps at every hop (`engram_dashboard_command::route` — ADR-0155 decision 3): is it in my table → is it in the registry → error. The shell's step 2 is the webview's part ([`ViewCommandPort`]) — a name not in the table goes down to that window, and if not there either, goes out as `UNKNOWN_COMMAND`.
 //!
+//! A second, direct entry into the same table: [`InboundReceiver::run_here`] — the library screen's invoke (`library_screen_command`)
+//! runs an allowlisted name with no envelope, no daemon and no `route`.
+//!
 //! ## Wiring
 //! The caller is the connection driver (`connection.rs` `accept_inbound`, for a daemon `CommandRequest`); the wire frames are `AgentEvent::CommandRequest` (daemon → shell) and `AgentCommand::CommandOutcome` (shell → daemon). The shell's own names go onto the daemon's roster on every connect (`connection.rs` `register_commands`, packet = [`registration_command`]). The sending side exists too — the daemon finds the owner in its registry and writes the envelope onto that connection (`engram_dashboard_daemon::command_delivery` · ADR-0154); a name not in the shell table goes one hop further down to the webview ([`ViewCommandPort`] · real = `crate::view_commands`).
 //!
@@ -18,8 +21,8 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use engram_dashboard_command::{
-    route, CommandDecl, CommandEnvelope, CommandError, CommandLink, CommandReply, CommandTable,
-    ErrorCode, InboundCommands, OwnerLookup, OwnerLookupSource, ReplySink,
+    route, CommandDecl, CommandEnvelope, CommandError, CommandFuture, CommandLink, CommandReply,
+    CommandTable, ErrorCode, InboundCommands, OwnerLookup, OwnerLookupSource, ReplySink,
 };
 use engram_dashboard_protocol::{AgentCommand, RequestId};
 
@@ -134,6 +137,15 @@ impl InboundReceiver {
 
     pub fn catalog_version(&self) -> u32 {
         self.catalog_version
+    }
+
+    /// Runs one name of the shell's own table here, with no envelope and no daemon hop — the webview's library screen invoke
+    /// (`crate::commands::library_view`) reaches the very handler a relayed bus call does (ADR-0081 decision 3). `None` = not in the
+    /// table. Unlike [`Self::accept`] it runs on the caller's task: the caller is not the connection loop. The bodies still run where
+    /// their handler puts them — a `blocking_handler` body on that task (a Tauri async worker), a targeted one on the blocking pool.
+    /// No panic net here, unlike `route`: the shell's panic hook ends the process first (ADR-0292).
+    pub fn run_here(&self, name: &str, mut args: serde_json::Value) -> Option<CommandFuture> {
+        self.hop.table.call(name, &mut args)
     }
 
     /// The single entry point the connection loop calls — receives the envelope and returns the reply through `deliver`. It does not take the correlation key as an argument: it takes `request_id` directly from the envelope and builds the reply slot, so the caller has no way to send another request's key (which would attach an answer to someone else's round trip). `deliver` is called exactly once — whether an answer was given (`send`) or the task vanished without one (the `Drop` of [`ReplySink`] emits an error reply), so the caller need not handle "the answer may not come". `deliver` runs on the apply task, not the driver's actor — it writes through a registry clone on the connection the request came on (`link::route::send_command_outcome`).

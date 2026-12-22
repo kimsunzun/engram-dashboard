@@ -42,6 +42,8 @@ const MCP_CONFIG_DIR: &str = "mcp-config";
 const USAGE_PROBE_DIR: &str = "usage-probe";
 const LAUNCH_DIR: &str = "launch";
 const LIBRARY_DIR: &str = "default_library";
+/// The built-in copy (ADR-0515 decision 2).
+const BUILTIN_COPY_DIR: &str = "built-in";
 
 /// The data folder [`default_data_root`] finds — the path only.
 pub fn default_data_dir() -> PathBuf {
@@ -168,14 +170,16 @@ fn install_root_of(exe: &Path) -> Option<PathBuf> {
     exe.parent().map(|p| p.to_path_buf())
 }
 
-/// The distribution's built-in asset folder (`engram/…` — the asset library's `builtin_dir` value):
-/// `<install root>\builtin`, on the same anchor as [`find_install_root`] — the repo root for a dev build, the exe's
-/// folder for a release (the release zip puts `builtin\` beside the exes). An install resource, not data, so
+/// The distribution's shipped originals of the built-in mount — what the built-in copy
+/// ([`DataLayout::builtin_copy_dir`]) is synced from at every start (the asset library's `defaults::sync`):
+/// `<install root>\defaults`, on the same anchor as [`find_install_root`] — the repo root for a dev build, the exe's
+/// folder for a release (the release zip puts `defaults\` beside the exes). An install resource, not data, so
 /// `ENGRAM_DATA_DIR` does not move it. `None` = the exe path cannot be read; whether the folder exists is not checked
-/// (the asset library stands in for what it cannot read).
+/// (the sync logs what it cannot read and starts anyway).
 // ADR-0092
 // ADR-0361
 // ADR-0368
+// ADR-0515
 // TRD S25 step-17
 pub fn find_builtin_dir() -> Option<PathBuf> {
     builtin_dir_of(&std::env::current_exe().ok()?)
@@ -188,7 +192,8 @@ fn builtin_dir_of(exe: &Path) -> Option<PathBuf> {
 /// The built-in folder's name under the install root — `scripts/build-release.ps1` ships a folder of this name beside
 /// the exes.
 // ADR-0368
-const BUILTIN_DIR: &str = "builtin";
+// ADR-0515
+const BUILTIN_DIR: &str = "defaults";
 
 fn find_workspace_root(start: &Path) -> Option<PathBuf> {
     let mut cur: Option<&Path> = if start.is_dir() {
@@ -272,6 +277,13 @@ impl DataLayout {
         // A relative data folder (a relative `ENGRAM_DATA_DIR`) is made absolute against the working folder, so a
         //   mount at the default place compares equal and the first start never publishes a relative folder.
         std::path::absolute(&place).unwrap_or(place)
+    }
+
+    /// The built-in copy — the folder of the asset library's mount `built-in`, synced from [`find_builtin_dir`] at every
+    /// start before the library service is made.
+    // ADR-0515 decision 2
+    pub fn builtin_copy_dir(&self) -> PathBuf {
+        self.root.join(BUILTIN_COPY_DIR)
     }
 
     pub fn daemon_state_dir(&self) -> PathBuf {
@@ -615,7 +627,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
 
         let got = builtin_dir_of(&deps.join("engram-dashboard-daemon.exe")).unwrap();
-        assert_eq!(got, root.join("builtin"));
+        assert_eq!(got, root.join("defaults"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -630,7 +642,7 @@ mod tests {
         let got = builtin_dir_of(&root.join("engram-dashboard-daemon.exe")).unwrap();
         assert_eq!(
             got,
-            root.join("builtin"),
+            root.join("defaults"),
             "no marker above — the exe's folder"
         );
 
@@ -640,7 +652,7 @@ mod tests {
     /// The release puts the built-in folder beside the exes under the name this daemon looks for
     /// (`$BuiltinDirName` in `scripts/build-release.ps1` = [`BUILTIN_DIR`]) — the direction no other test sees: the
     /// tests above pin the daemon side only, so renaming the script's folder alone stays green there, and the release
-    /// daemon then finds no built-in folder and every built-in stands in (ADR-0361).
+    /// daemon then finds no shipped folder to sync the built-in copy from (ADR-0361 · ADR-0515).
     // TRD S25 step-17
     #[test]
     fn the_release_ships_builtin_under_the_folder_name_the_daemon_reads() {
@@ -657,11 +669,20 @@ mod tests {
     }
 
     #[test]
+    fn the_builtin_copy_is_built_in_in_the_data_folder() {
+        let root = std::env::temp_dir().join("engram-data");
+        assert_eq!(
+            DataLayout::new(&root).builtin_copy_dir(),
+            root.join("built-in")
+        );
+    }
+
+    #[test]
     fn find_builtin_dir_hangs_off_the_install_root() {
         let got = find_builtin_dir().expect("current_exe is readable under test");
         assert_eq!(
             Some(got),
-            find_install_root().map(|root| root.join("builtin"))
+            find_install_root().map(|root| root.join("defaults"))
         );
     }
 

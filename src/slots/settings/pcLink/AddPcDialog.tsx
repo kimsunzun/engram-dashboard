@@ -47,7 +47,7 @@ import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { Modal } from '../../../components/ui/Modal'
-import { DialogField, PlainButton } from './ConfirmDialog'
+import { DialogField, PlainButton } from './dialogParts'
 import { pcNameError } from './pcName'
 import {
   Btn,

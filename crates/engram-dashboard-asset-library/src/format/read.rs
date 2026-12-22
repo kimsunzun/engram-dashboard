@@ -93,7 +93,8 @@ pub struct PresetDoc {
     pub settings: Vec<PresetItem>,
     /// Every string entry, also one whose path is not absolute (that one is a line problem too).
     pub folders: Vec<FolderRef>,
-    /// List entries the reader could not model — each is also a line problem. The writer keeps them.
+    /// List entries the reader could not model — each is also a line problem. The writer keeps them. In the order of
+    /// [`ListName::ALL`], index order inside each.
     pub unmodeled: Vec<Unmodeled>,
     /// Per-entry breakage that does not stop the read, in the order of [`ListName::ALL`], entry order inside each.
     pub line_problems: Vec<Reason>,
@@ -693,7 +694,7 @@ mod tests {
     use super::*;
     use crate::backends::fake::WordBackends;
     use crate::backends::AgentBackends;
-    use crate::path::{BuiltinId, LibPath};
+    use crate::path::LibPath;
 
     /// An absolute folder path: the Windows spelling where it is absolute, else a Unix one (no OS `cfg` in this crate).
     fn abs_folder() -> &'static str {
@@ -762,7 +763,7 @@ mod tests {
     fn a_whole_preset_reads_every_list_with_lines_and_origins() {
         let folder = abs_folder();
         let text = format!(
-            "kind: preset\nversion: 3\ndescription: team rules\npresets:\n- base.yaml\n- engram/default\n\
+            "kind: preset\nversion: 3\ndescription: team rules\npresets:\n- base.yaml\n- built-in/presets/default.yaml\n\
              instructions:\n- rules/a.md\n- path: rules/b.md\n  backend: codex\n  note: kept\nskills:\n- {{path: \
              skills/x, backend: Claude}}\nsettings:\n- settings/s.yaml\nfolders:\n- '{folder}'\nother: 1\n"
         );
@@ -773,12 +774,13 @@ mod tests {
             doc.presets,
             vec![
                 item("base.yaml", None, 5, 0),
-                item("engram/default", None, 6, 1)
+                item("built-in/presets/default.yaml", None, 6, 1)
             ]
         );
         assert_eq!(
             doc.presets[1].target,
-            AssetRef::BuiltIn(BuiltinId::DefaultPreset)
+            AssetRef::Library(LibPath::parse("built-in/presets/default.yaml").unwrap()),
+            "a built-in path is a library path (ADR-0520 decision 2)"
         );
         assert_eq!(
             doc.instructions,
@@ -1004,7 +1006,7 @@ mod tests {
     fn entries_the_reader_cannot_model_are_line_problems_and_unmodeled() {
         let text = preset(
             "instructions:\n- 7\n- true\n- ~\n- [a.md]\n- {backend: codex}\n- {path: 3}\n- {path: a.md, backend: 1}\n\
-             - {path: a.md, backend: null}\n- /abs.md\n- a\\b.md\n- engram/nope\n- ok.md\n",
+             - {path: a.md, backend: null}\n- /abs.md\n- a\\b.md\n- engram:/default\n- ok.md\n",
         );
         let doc = parse_preset(&text, &two()).unwrap();
         assert_eq!(doc.instructions, vec![item("ok.md", None, 15, 11)]);

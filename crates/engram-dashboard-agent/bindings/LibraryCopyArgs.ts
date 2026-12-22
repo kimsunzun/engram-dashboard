@@ -3,7 +3,7 @@ import type { LibraryOnConflict } from "./LibraryOnConflict";
 
 export type LibraryCopyArgs = { 
 /**
- * Library paths of the items to copy, or built-in items (`engram/…`).
+ * Library paths of the items to copy (the built-in mount's included).
  */
 paths: Array<string>, 
 /**

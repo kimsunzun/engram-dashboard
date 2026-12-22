@@ -50,8 +50,8 @@ pub use domain::{
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, OutputChunk,
-    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, StructuredEvent, SubscribeAction,
-    ToolCategory, ToolOutcome, TurnOutcome,
+    QueuedInputCancel, QueuedInputEvent, QueuedInputRow, SpawnDelivery, StructuredEvent,
+    SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
 };
 pub use peer::{
     PeerState, PeerStateAgent, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
@@ -119,8 +119,22 @@ pub use secret::Secret;
 ///   the request kinds `acceptNew` · `incoming` came in v11 and were removed again before any `v*` tag (ADR-0506) — not a reason: the
 ///   field was `#[serde(default)]` and an unknown field is dropped, and kinds are words, not enums.
 ///
+/// - v12: launch notices recorded by who saw them (ADR-0491) — `AgentCommand::SpawnByCwd.deliver_notices` becomes the mode
+///   `delivery` ([`SpawnDelivery`]), `Spawn` answers `Spawned` instead of `Ack`, `Spawned` gains `notice_token` · `notices_changed`,
+///   and the agent catalog gains `agent.noticesShown`. Silent both ways: an old daemon answers `Spawn` with `Ack`, sends no token
+///   and does not know the acknowledgement, so the screen shows nothing; a new daemon behind an old shell never hears an
+///   acknowledgement, so it shows the set on every launch.
+///
+/// - v13: a changed empty launch-notice set is recorded by the daemon at once and carries no `notice_token` (ADR-0503 d2). Silent
+///   with a v12 daemon: it still hands out a token for that set, which the new screen no longer sends back, so the empty set is
+///   never recorded and X → none → X does not show X again. No reader of v12 is kept (ADR-0398 — v12 never shipped).
+///
+/// - v14: `preset.save` keeps the entries it cannot model and takes each list as optional (ADR-0523), and the editor no longer asks
+///   before a save. Silent with a v13 daemon: it needs all four item lists, so a save that sends all four drops such an entry there with
+///   nothing loud, the confirm that used to warn being gone. (A save that omits a list is refused loudly by a v13 daemon.)
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
 /// and shows its dialogs in English, the documented default.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 14;

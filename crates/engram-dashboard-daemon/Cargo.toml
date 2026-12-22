@@ -49,7 +49,7 @@ required-features = ["test-harness"]
 
 # ★ADR-0092/0099 A→B→A round-trip (reply round-trip) measurement driver★: spawns two real primed claudes (A·B) and measures whether B calls the sending
 #   half (MCP eg_send) on its own and A accepts the reply. The agents launch through the launch materials over
-#   `--builtin-dir <dir>` (default the repo builtin/); a priming variant is a copied folder (ADR-0370). required-features keeps release builds from
+#   `--builtin-dir <dir>` (default the repo defaults/); a priming variant is a copied folder (ADR-0370). required-features keeps release builds from
 #   compiling it (experiment/verification only, same family as saturation-pilot).
 [[bin]]
 name = "roundtrip-smoke"
@@ -107,8 +107,9 @@ unicode-segmentation = "1"
 #   plugs it in as the manager's launch-kit source (`lib.rs` `build_library_service` · `build_daemon_wiring_with_store`),
 #   sweeps the launch folder at boot (`launch::sweep_launch_dir`), loads the root setting and runs the first start and
 #   boot scan, and plugs the manager as the profile-edit port (`plug_profile_edit`). The harness
-#   bin `roundtrip-smoke` builds its service through the same `build_library_service` over `--builtin-dir` and
-#   reads the loaded built-in priming (`builtin::file_of`, `LibraryService::builtin_priming_text` — ADR-0370).
+#   bin `roundtrip-smoke` builds its service through the same `build_library_service` over `--builtin-dir` (as the
+#   built-in mount's folder) and reads the priming file a launch reads (`path::WellKnown::Priming` — ADR-0370 ·
+#   ADR-0520).
 engram-dashboard-asset-library = { path = "../engram-dashboard-asset-library" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }

@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_agent::commands::{
-    create_and_start, created_but_not_started, AgentBackend, CreateRefused, NewAgent,
+    create_and_start, created_but_not_started, AgentBackend, CreateRefused, Created, NewAgent,
+    NewAgentAttach,
 };
 use engram_dashboard_agent::launch::{notice_row, Notice};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::manager::RenameOutcome as CoreRenameOutcome;
-use engram_dashboard_agent::manager::{Activated, NoticeDelivery};
+use engram_dashboard_agent::manager::{Activated, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
 use engram_dashboard_agent::profile::SpawnMode;
 use engram_dashboard_agent::profile::{Reparent, KEPT_CHILDREN_REFUSAL, KEPT_PARENT_REFUSAL};
@@ -61,8 +62,8 @@ use engram_dashboard_protocol::{
     QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
     QueuedInputRow as WireQueuedInputRow, RestartPolicy as WireRestartPolicy,
     RestoreOutcome as WireRestoreOutcome, RestoreReport, SessionCaps as WireSessionCaps,
-    SnapshotChunk as WireSnapshotChunk, StructuredEvent as WireStructuredEvent, SubscribeAction,
-    ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
+    SnapshotChunk as WireSnapshotChunk, SpawnDelivery, StructuredEvent as WireStructuredEvent,
+    SubscribeAction, ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
     TurnOutcome as WireTurnOutcome, PROTOCOL_VERSION,
 };
 
@@ -1000,14 +1001,29 @@ fn launch_blocked_args(e: &PtyError) -> Option<serde_json::Map<String, serde_jso
     }
 }
 
-/// `SpawnByCwd.deliver_notices` → the creation body's notice delivery: `true` = the sender shows the reply's notices
-/// to a reader, so the set may be marked as shown.
+/// `SpawnByCwd.delivery` → the creation body's notice delivery. No wildcard: a new wire mode must stop the build here.
 // ADR-0348
-fn delivery_for(deliver_notices: bool) -> NoticeDelivery {
-    if deliver_notices {
-        NoticeDelivery::Delivered
-    } else {
-        NoticeDelivery::Withheld
+// ADR-0491
+fn delivery_for(delivery: SpawnDelivery) -> NoticeDelivery {
+    match delivery {
+        SpawnDelivery::ReplyRecorded => NoticeDelivery::Delivered,
+        SpawnDelivery::PopupAcknowledged => NoticeDelivery::OnAcknowledgement,
+        SpawnDelivery::Withheld => NoticeDelivery::Withheld,
+    }
+}
+
+/// An activation's success as its `Spawned` reply — the notices, and the acknowledgement token and changed flag.
+// ADR-0491
+fn spawned_event(
+    request_id: engram_dashboard_protocol::RequestId,
+    activated: &Activated,
+) -> AgentEvent {
+    AgentEvent::Spawned {
+        request_id,
+        agent: agent_info_to_wire(&activated.info),
+        notices: notices_to_wire(&activated.notices),
+        notice_token: activated.notice_token.clone(),
+        notices_changed: activated.notices_changed,
     }
 }
 
@@ -1366,8 +1382,10 @@ impl ConnectionCore {
                 // ★Do not call `spawn_agent` directly — the activation entrance must be one★: it neither records nor clears the "last failure"
                 // (ADR-0172) and has no reactivation guard. Only difference from `SpawnProfile`: no mode derivation (always Fresh).
                 // ADR-0172
-                // The success is an `Ack`, which has no place for launch notices — so `activate_profile` (drops them,
-                //   records nothing). A launch block still answers with its reasons.
+                // A person's launch from the screen: the success is `Spawned` with the notices and, for a changed set,
+                //   the token the screen's popup acknowledges (`agent.noticesShown`) — only that records the set. A
+                //   launch block still answers with its reasons, and a person's launch keeps them.
+                // ADR-0491
                 // TRD S25 §5-2 16
                 match manager.agent_snapshot(profile_id) {
                     Some(profile) => {
@@ -1377,7 +1395,12 @@ impl ConnectionCore {
                         // the bus sibling is covered by `blocking_handler` (`agent::commands::make_table`).
                         let mgr = manager.clone();
                         let started = tokio::task::spawn_blocking(move || {
-                            mgr.activate_profile(&profile, SpawnMode::Fresh).map(|_| ())
+                            mgr.activate_profile_reporting(
+                                &profile,
+                                SpawnMode::Fresh,
+                                NoticeDelivery::OnAcknowledgement,
+                                LaunchOrigin::Screen,
+                            )
                         })
                         .await
                         .unwrap_or_else(|e| {
@@ -1388,7 +1411,11 @@ impl ConnectionCore {
                         // ★Push regardless of the outcome, even a store refusal★: an activation failure records that entry's "last failure" (ADR-0172 · ADR-0291 E2).
                         broadcast_profile_list(fanout, manager);
                         match started {
-                            Ok(()) => reply(sink, request_id, Ok(())),
+                            Ok(activated) => {
+                                let _ = sink.enqueue(Outbound::event(spawned_event(
+                                    request_id, &activated,
+                                )));
+                            }
                             Err(e) => {
                                 let _ = sink.enqueue(Outbound::event(activation_error(
                                     conn_id,
@@ -1593,7 +1620,7 @@ impl ConnectionCore {
                 cwd,
                 backend,
                 request_id,
-                deliver_notices,
+                delivery,
             } => {
                 let Some(kind) = backend else {
                     reply(sink, request_id, Err(MISSING_BACKEND.to_string()));
@@ -1624,20 +1651,25 @@ impl ConnectionCore {
                             name: None,
                             backend: declared,
                             policy,
-                            delivery: delivery_for(deliver_notices),
+                            delivery: delivery_for(delivery),
+                            origin: LaunchOrigin::Screen,
+                            attach: NewAgentAttach::Setting,
                         },
                     )
                 })
                 .await;
                 let event = match joined {
-                    Ok(Ok(Activated { info, notices })) => AgentEvent::Spawned {
-                        request_id,
-                        agent: agent_info_to_wire(&info),
-                        notices: notices_to_wire(&notices),
-                    },
+                    Ok(Ok(Created { activated, .. })) => spawned_event(request_id, &activated),
                     Ok(Err(CreateRefused::Policy { reason })) => AgentEvent::Error {
                         request_id: Some(request_id),
                         message: by_cwd_refusal(kind, reason),
+                        launch_blocked: None,
+                        created_agent_id: None,
+                    },
+                    // Not reached: this door attaches the setting and judges no list.
+                    Ok(Err(CreateRefused::Presets(refusal))) => AgentEvent::Error {
+                        request_id: Some(request_id),
+                        message: format!("the presets were refused: {refusal:?}"),
                         launch_blocked: None,
                         created_agent_id: None,
                     },
@@ -1708,7 +1740,34 @@ impl ConnectionCore {
                 );
                 // ★A version with a caller — if the store does not accept it, do not register and answer an error (no broadcast)★.
                 // ADR-0291 R17 (D3)
-                match manager.try_create_agent(profile) {
+                // ADR-0490: the tree's create menu is a creation path too — the setting applied is inserted only while
+                //   the registry still holds it (a rename or delete rewriting it rewrites the roster in the same lock), else
+                //   applied again.
+                // ADR-0520 decision 6: off the async worker — the default-preset check reads under the library lock, which a
+                //   write may hold; awaited, so the reply still follows the create.
+                let mgr = manager.clone();
+                let created = tokio::task::spawn_blocking(move || loop {
+                    let setting = mgr.new_agent_preset();
+                    let mut attached = profile.clone();
+                    setting.apply_to(&mut attached, mgr.default_preset_present());
+                    match mgr.try_create_agent_if(attached, |now| *now == setting) {
+                        Ok(Some(stored)) => break Ok(stored),
+                        Ok(None) => tracing::debug!(
+                            conn_id,
+                            "CreateProfile: the preset attached to new agents changed before the insert; applying it again"
+                        ),
+                        Err(e) => break Err(e),
+                    }
+                })
+                .await;
+                let created = match created {
+                    Ok(created) => created,
+                    Err(e) => {
+                        reply(sink, request_id, Err(format!("create task failed: {e}")));
+                        return DispatchFlow::Continue;
+                    }
+                };
+                match created {
                     Ok(stored) => {
                         let wire = profile_to_wire(&stored);
                         // Reply with one Created — no Ack (prevents a duplicate resolve).
@@ -1795,21 +1854,19 @@ impl ConnectionCore {
                             SpawnMode::Fresh
                         };
                         // Blocking pool — reason as in the `Spawn` branch. Fresh falls here too: a connection-declaring path waits for the outcome regardless of mode (ADR-0201).
-                        // `Withheld`: the reply carries the notices, but the webview does not show them yet, so this
-                        //   path must not mark the set as seen for the agent (a later delivering caller still gets it).
+                        // The screen shows the notices in its popup, and only its acknowledgement (`agent.noticesShown`)
+                        //   records the set — a reply lost with its window records nothing.
                         // ADR-0341
+                        // ADR-0491
                         // TRD S25 §5-2 16
-                        // TODO(TRD S25 §5-2 11): when the webview shows `Spawned.notices`, switch the WS activation
-                        //   paths to `Delivered` and make the webview's `SpawnByCwd` senders send
-                        //   `deliver_notices: true` — or "once per agent" breaks. (By-cwd already records through the
-                        //   one creation body — ADR-0348.)
                         let mgr = manager.clone();
                         let profile_for_task = profile.clone();
                         let started = tokio::task::spawn_blocking(move || {
                             mgr.activate_profile_reporting(
                                 &profile_for_task,
                                 mode,
-                                NoticeDelivery::Withheld,
+                                NoticeDelivery::OnAcknowledgement,
+                                LaunchOrigin::Screen,
                             )
                         })
                         .await
@@ -1824,11 +1881,9 @@ impl ConnectionCore {
                         //   Its pair is `core::agent::commands::{wake_existing, create_and_start}`.
                         match started {
                             Ok(activated) => {
-                                let _ = sink.enqueue(Outbound::event(AgentEvent::Spawned {
-                                    request_id,
-                                    agent: agent_info_to_wire(&activated.info),
-                                    notices: notices_to_wire(&activated.notices),
-                                }));
+                                let _ = sink.enqueue(Outbound::event(spawned_event(
+                                    request_id, &activated,
+                                )));
                             }
                             Err(e) => {
                                 let _ = sink.enqueue(Outbound::event(activation_error(
@@ -2658,7 +2713,7 @@ mod tests {
                 cwd: "C:/tmp".into(),
                 backend: None,
                 request_id: rid(),
-                deliver_notices: false,
+                delivery: SpawnDelivery::Withheld,
             },
             AgentCommand::RefreshUsageLimits {
                 vendor: WireBackendKind::Claude,
@@ -2819,6 +2874,36 @@ mod tests {
             assert!(
                 window.contains("spawn_blocking") && window.contains("mgr.as_ref()"),
                 "only the receiver has the pool-copy name and there is no handover — the name is right but it still runs on an async worker:\n{window}"
+            );
+        }
+    }
+
+    /// FIX 7 (round 2) · ADR-0520 decision 6: the default-preset check of a creation reads under the library lock, so it
+    /// is never called on an async worker — measured from the source, as the siblings above: each call site has the
+    /// blocking-pool handover within a few lines above and calls it on the pool copy (`mgr`).
+    #[test]
+    fn the_default_preset_check_runs_on_the_blocking_pool() {
+        let src = include_str!("connection_core.rs");
+        let production = src.split("mod tests {").next().expect("production section");
+        let lines: Vec<&str> = production.lines().collect();
+        let call_sites: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.contains("default_preset_present()") && !l.trim_start().starts_with("//")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            !call_sites.is_empty(),
+            "the check's call site is gone — this item's premise is stale"
+        );
+        for i in call_sites {
+            let window = lines[i.saturating_sub(6)..=i].join("\n");
+            assert!(
+                window.contains("spawn_blocking")
+                    && lines[i].contains("mgr.default_preset_present()"),
+                "the default-preset check runs on an async worker:\n{window}"
             );
         }
     }
@@ -3047,14 +3132,14 @@ mod tests {
         impl ProfileStore for MemStore {
             fn save(
                 &self,
-                p: &[engram_dashboard_agent::profile::AgentProfile],
+                p: &engram_dashboard_agent::profile::StoredProfiles,
             ) -> Result<(), StoreError> {
                 refused(&self.refusing)?;
-                *self.saved.lock().unwrap() = p.to_vec();
+                *self.saved.lock().unwrap() = p.profiles.clone();
                 Ok(())
             }
-            fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
-                self.saved.lock().unwrap().clone()
+            fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
+                self.saved.lock().unwrap().clone().into()
             }
             fn kept_agents(&self) -> Vec<engram_dashboard_agent::profile::KeptAgent> {
                 self.kept.clone()
@@ -5042,14 +5127,19 @@ mod tests {
                         "agent.detachPreset",
                         "agent.duplicate",
                         "agent.interrupt",
+                        "agent.launchBlocks",
                         "agent.list",
                         "agent.listQueuedInputs",
                         "agent.move",
                         "agent.new",
+                        "agent.newAgentPreset",
+                        "agent.noticesShown",
                         "agent.presets",
                         "agent.rename",
                         "agent.reorderPresets",
                         "agent.resolve",
+                        "agent.rosterSummary",
+                        "agent.setNewAgentPreset",
                         "agent.setWorkspace",
                         "agent.spawn",
                         "library.addMount",
@@ -5071,8 +5161,13 @@ mod tests {
                         "library.rename",
                         "library.renameMount",
                         "library.restore",
+                        "library.restoreDefault",
+                        "library.restoreDeletedDefaults",
+                        "library.skillMember",
+                        "library.skillMembers",
                         "library.status",
                         "preset.add",
+                        "preset.backendTags",
                         "preset.check",
                         "preset.get",
                         "preset.previewFolder",
@@ -5919,6 +6014,95 @@ mod tests {
         );
     }
 
+    // ADR-0490 decision 4: the tree's create menu (WS `CreateProfile`) is a creation path — the profile gets "Preset
+    //   attached to new agents" before it is registered.
+    #[tokio::test]
+    async fn create_profile_attaches_the_new_agent_preset() {
+        let (core, _rx) = test_core();
+        core.manager
+            .try_set_new_agent_preset(engram_dashboard_agent::profile::NewAgentPreset::Path(
+                "library/P.yaml".into(),
+            ))
+            .unwrap();
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::CreateProfile {
+                name: "p".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                extra_args: vec![],
+                env: vec![],
+                auto_restore: false,
+                output_format: WireAgentOutputFormat::Terminal,
+                backend: Some(WireBackendKind::Claude),
+                request_id: rid(),
+            },
+            &session,
+            &mock,
+        )
+        .await;
+        let created = core.manager.agent_snapshots();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].default_preset);
+        let attached: Vec<&str> = created[0].presets.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(attached, ["library/P.yaml"]);
+    }
+
+    // FIX 5 · ADR-0520 decision 6: the tree's create menu asks the launch-material source too — the setting unset, a new
+    //   agent gets no Default slot while the default preset is missing.
+    #[tokio::test]
+    async fn create_profile_gives_no_default_slot_while_the_default_preset_is_missing() {
+        use engram_dashboard_agent::launch::{
+            LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, NoopLaunchKits, PrepareError,
+        };
+
+        /// The Noop kits, but the default preset is missing.
+        struct NoDefaultPreset;
+
+        impl LaunchKitSource for NoDefaultPreset {
+            fn check(&self, profile: &CoreProfile) -> Result<LaunchPlan, LaunchBlocked> {
+                NoopLaunchKits.check(profile)
+            }
+            fn prepare(
+                &self,
+                plan: LaunchPlan,
+                id: AgentId,
+                epoch: u32,
+            ) -> Result<LaunchKit, PrepareError> {
+                NoopLaunchKits.prepare(plan, id, epoch)
+            }
+            fn release(&self, _id: AgentId, _epoch: u32) {}
+            fn default_preset_present(&self) -> bool {
+                false
+            }
+        }
+
+        let (core, _fanout) = test_core_with_kits(Arc::new(NoDefaultPreset));
+        let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+        let mock = MockOutboundSink::new(tx);
+        let session = ConnectionSession::new(1);
+        core.dispatch(
+            AgentCommand::CreateProfile {
+                name: "p".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                extra_args: vec![],
+                env: vec![],
+                auto_restore: false,
+                output_format: WireAgentOutputFormat::Terminal,
+                backend: Some(WireBackendKind::Claude),
+                request_id: rid(),
+            },
+            &session,
+            &mock,
+        )
+        .await;
+        let created = core.manager.agent_snapshots();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].default_preset);
+        assert!(created[0].presets.is_empty());
+    }
+
     // ── ADR-0044 M2: CreateProfile(output_format=StreamJson) ─────────────────────
     #[tokio::test]
     async fn create_profile_stream_json_stores_json_mode() {
@@ -6036,7 +6220,7 @@ mod tests {
                 cwd: missing_cwd(),
                 backend: None,
                 request_id: req,
-                deliver_notices: false,
+                delivery: SpawnDelivery::Withheld,
             },
             &session,
             &mock,
@@ -6164,7 +6348,7 @@ mod tests {
                     cwd: missing_cwd(),
                     backend: Some(kind),
                     request_id: req,
-                    deliver_notices: false,
+                    delivery: SpawnDelivery::Withheld,
                 },
                 &session,
                 &mock,
@@ -7472,7 +7656,7 @@ mod tests {
                 cwd: missing.to_string_lossy().into_owned(),
                 backend: Some(WireBackendKind::Claude),
                 request_id: rid(),
-                deliver_notices: false,
+                delivery: SpawnDelivery::Withheld,
             },
             &session,
             &mock,
@@ -8035,7 +8219,161 @@ mod tests {
                         line: Some(3),
                     },
                 }],
+                launch_only: Vec::new(),
             }
+        }
+
+        /// A `SpawnByCwd` delivery mode, mapped as the arm maps it (`delivery_for` — the arm text is pinned by
+        /// `the_by_cwd_arm_passes_the_sender_delivery_request_into_the_body`), drives the creation body's record:
+        /// `PopupAcknowledged` answers a token on the wire and records nothing until it comes back; `ReplyRecorded`
+        /// records with its reply and answers no token. A shell profile stands in for the backend — `SpawnByCwd` itself
+        /// builds a claude or codex command, which would start a real CLI here.
+        // ADR-0491
+        #[tokio::test]
+        async fn a_spawn_by_cwd_delivery_mode_drives_the_create_record() {
+            let notices = vec![Reason {
+                code: "plain".into(),
+                args: serde_json::json!({}),
+                line: None,
+            }];
+            let fingerprint = engram_dashboard_agent::launch::notice_fingerprint(&notices);
+            for delivery in [
+                SpawnDelivery::PopupAcknowledged,
+                SpawnDelivery::ReplyRecorded,
+            ] {
+                let (core, _fanout) = test_core_with_kits(Arc::new(NoticingKits(notices.clone())));
+                let profile = live_profile("noticed");
+                let id = profile.id;
+                let activated = core
+                    .manager
+                    .create_and_activate(
+                        &profile,
+                        delivery_for(delivery),
+                        LaunchOrigin::Screen,
+                        &|_| true,
+                    )
+                    .expect("created and started");
+                let req = rid();
+                let token = match spawned_event(req, &activated) {
+                    AgentEvent::Spawned {
+                        request_id,
+                        agent,
+                        notices: Some(rows),
+                        notice_token,
+                        notices_changed: true,
+                    } => {
+                        assert_eq!(request_id, req);
+                        assert_eq!(agent.id, id);
+                        assert_eq!(rows.len(), 1, "{rows:?}");
+                        notice_token
+                    }
+                    other => panic!("a Spawned with the notices expected: {other:?}"),
+                };
+                let recorded = || {
+                    core.manager
+                        .agent_snapshot(id)
+                        .expect("registered")
+                        .notice_fingerprint
+                };
+                match delivery {
+                    SpawnDelivery::PopupAcknowledged => {
+                        let token = token.expect("a popup-acknowledged reply has a token");
+                        assert_eq!(recorded(), None, "nothing before the acknowledgement");
+                        assert!(core.manager.notices_shown(id, &token));
+                        assert_eq!(recorded(), Some(fingerprint.clone()));
+                    }
+                    _ => {
+                        assert_eq!(
+                            token, None,
+                            "a reply-recorded reply has nothing to acknowledge"
+                        );
+                        assert_eq!(recorded(), Some(fingerprint.clone()), "the reply records");
+                    }
+                }
+                let _ = core.manager.kill_agent(id);
+            }
+        }
+
+        /// The acknowledgement through the bus command itself: `agent.noticesShown` on the daemon's own table records the
+        /// set a WS `Spawn` handed out, answers `recorded: true`, and a repeat answers `false`.
+        // ADR-0491
+        #[tokio::test]
+        async fn the_bus_acknowledgement_records_the_set_a_ws_spawn_handed_out() {
+            let notices = vec![Reason {
+                code: "plain".into(),
+                args: serde_json::json!({}),
+                line: None,
+            }];
+            let (core, _rx, _fanout) = test_core_on_stores(
+                CommandDeliveries::new(),
+                &|manager, multiview| {
+                    let slot = Arc::new(crate::control::mcp_server::CommandTableSlot::new());
+                    slot.set(Arc::new(crate::control::commands::make_daemon_table(
+                        manager.clone(),
+                        Arc::new(crate::control::mcp_server::RosterBroadcastSlot::new()),
+                        Arc::new(multiview.clone()),
+                        Arc::new(crate::control::commands::NoUsageLimits),
+                        Arc::new(crate::control::commands::NoLibrary),
+                    )));
+                    Arc::new(crate::control::commands::DaemonLocalCommands::new(slot))
+                },
+                Arc::default(),
+                Some(Arc::new(NoticingKits(notices.clone()))),
+                Vec::new(),
+            );
+            let stored = core
+                .manager
+                .try_create_agent(live_profile("noticed"))
+                .expect("register");
+            let events = dispatch_events(
+                &core,
+                AgentCommand::Spawn {
+                    profile_id: stored.id,
+                    request_id: rid(),
+                },
+            )
+            .await;
+            let token = match events.as_slice() {
+                [AgentEvent::Spawned {
+                    notice_token: Some(token),
+                    ..
+                }] => token.clone(),
+                other => panic!("one Spawned with a token expected: {other:?}"),
+            };
+
+            let (tx, _rx2) = tokio::sync::mpsc::channel::<frame_port::Frame>(16);
+            let mock = MockOutboundSink::new(tx);
+            let (session, mut inbox) = attached_with_inbox(&core, 2);
+            for expected in [true, false] {
+                let req = engram_dashboard_command::RequestId::new();
+                core.dispatch(
+                    bus_command_with(
+                        "agent.noticesShown",
+                        serde_json::json!({ "target": stored.id.to_string(), "token": token }),
+                        req,
+                    ),
+                    &session,
+                    &mock,
+                )
+                .await;
+                match next_frame_event(&mut inbox).await {
+                    AgentEvent::CommandReply { reply } => {
+                        let reply = reply_from_wire(&reply).expect("the reply unpacks");
+                        assert_eq!(reply.request_id, req);
+                        let ok = reply.outcome.expect("answered");
+                        assert_eq!(ok, serde_json::json!({ "recorded": expected }));
+                    }
+                    other => panic!("a reply must come: {other:?}"),
+                }
+            }
+            assert_eq!(
+                core.manager
+                    .agent_snapshot(stored.id)
+                    .expect("still registered")
+                    .notice_fingerprint,
+                Some(engram_dashboard_agent::launch::notice_fingerprint(&notices))
+            );
+            let _ = core.manager.kill_agent(stored.id);
         }
 
         async fn dispatch_events(core: &ConnectionCore, cmd: AgentCommand) -> Vec<AgentEvent> {
@@ -8078,7 +8416,7 @@ mod tests {
                         cwd: std::env::temp_dir().to_string_lossy().into_owned(),
                         backend: Some(WireBackendKind::Claude),
                         request_id: req,
-                        deliver_notices: false,
+                        delivery: SpawnDelivery::Withheld,
                     },
                 };
                 match dispatch_events(&core, cmd).await.as_slice() {
@@ -8180,7 +8518,7 @@ mod tests {
                 cwd: std::env::temp_dir().to_string_lossy().into_owned(),
                 backend: Some(WireBackendKind::Claude),
                 request_id: req,
-                deliver_notices: false,
+                delivery: SpawnDelivery::Withheld,
             }
         }
 
@@ -8253,10 +8591,21 @@ mod tests {
             assert!(broadcast_kinds(&fanout, before).is_empty(), "no announce");
         }
 
+        // ADR-0491
         #[test]
-        fn the_delivery_request_maps_to_the_notice_delivery() {
-            assert_eq!(delivery_for(true), NoticeDelivery::Delivered);
-            assert_eq!(delivery_for(false), NoticeDelivery::Withheld);
+        fn the_delivery_mode_maps_to_the_notice_delivery() {
+            assert_eq!(
+                delivery_for(SpawnDelivery::ReplyRecorded),
+                NoticeDelivery::Delivered
+            );
+            assert_eq!(
+                delivery_for(SpawnDelivery::PopupAcknowledged),
+                NoticeDelivery::OnAcknowledgement
+            );
+            assert_eq!(
+                delivery_for(SpawnDelivery::Withheld),
+                NoticeDelivery::Withheld
+            );
         }
 
         /// The production text up to the test module.
@@ -8282,16 +8631,14 @@ mod tests {
         }
 
         /// ★The arm passes the sender's request into the body★ — a literal `NoticeDelivery::` there would answer
-        /// every sender the same way (withheld never records the notices; delivered marks as shown a set the webview
-        /// does not show).
+        /// every sender the same way (withheld never records the notices; delivered marks as shown a set the screen's
+        /// popup has not shown; on-acknowledgement never records a bus caller's set).
         // ADR-0348 · TRD S25 step 20 (M13)
+        // ADR-0491
         #[test]
         fn the_by_cwd_arm_passes_the_sender_delivery_request_into_the_body() {
             let arm = by_cwd_arm_source();
-            assert!(
-                arm.contains("delivery: delivery_for(deliver_notices)"),
-                "{arm}"
-            );
+            assert!(arm.contains("delivery: delivery_for(delivery)"), "{arm}");
             assert!(!arm.contains("NoticeDelivery::"), "{arm}");
         }
 
@@ -8316,10 +8663,15 @@ mod tests {
             assert!(body.contains("created_agent_id: None"), "{body}");
         }
 
-        /// `SpawnProfile`'s success carries the launch notices as rows (absent when there are none) and leaves the
-        /// agent's notice fingerprint unrecorded — the webview shows no notices yet.
+        /// `SpawnProfile`'s success carries the launch notices as rows (absent when there are none), the changed flag
+        /// and a token, and records nothing by itself: the agent's fingerprint is written only when the token comes back.
+        /// A first launch's empty set has changed too (nothing was stored) but has nothing to show — it is recorded at
+        /// once, with no token.
+        // ADR-0491
+        // ADR-0503 d2
         #[tokio::test]
-        async fn a_ws_spawn_profile_success_carries_the_launch_notices_and_records_nothing() {
+        async fn a_ws_spawn_profile_success_carries_the_notices_and_a_token_and_records_only_on_the_acknowledgement(
+        ) {
             let notices = vec![
                 Reason {
                     code: "skipped-field".into(),
@@ -8340,6 +8692,7 @@ mod tests {
                 { "code": "plain", "args": {}, "text": notice_text(&notices[1]) }
             ]);
             for (kits, expected) in [(notices.clone(), Some(rows)), (Vec::new(), None)] {
+                let fingerprint = engram_dashboard_agent::launch::notice_fingerprint(&kits);
                 let (core, _fanout) = test_core_with_kits(Arc::new(NoticingKits(kits)));
                 let stored = core
                     .manager
@@ -8355,12 +8708,13 @@ mod tests {
                     },
                 )
                 .await;
-                let _ = core.manager.kill_agent(stored.id);
-                match events.as_slice() {
+                let token = match events.as_slice() {
                     [AgentEvent::Spawned {
                         request_id,
                         agent,
                         notices,
+                        notice_token,
+                        notices_changed: true,
                     }] => {
                         assert_eq!(*request_id, req);
                         assert_eq!(agent.id, stored.id);
@@ -8369,30 +8723,44 @@ mod tests {
                             expected,
                             "the notice rows"
                         );
+                        notice_token.clone()
                     }
-                    other => panic!("one Spawned expected: {other:?}"),
-                }
-                assert_eq!(
+                    other => panic!("one changed Spawned expected: {other:?}"),
+                };
+                let recorded = || {
                     core.manager
                         .agent_snapshot(stored.id)
                         .expect("still registered")
-                        .notice_fingerprint,
-                    None,
-                    "the WS records no notice fingerprint"
-                );
+                        .notice_fingerprint
+                };
+                if expected.is_none() {
+                    assert_eq!(token, None, "an empty set has nothing to acknowledge");
+                    assert_eq!(
+                        recorded(),
+                        Some(fingerprint),
+                        "an empty set is recorded at once"
+                    );
+                } else {
+                    let token = token.expect("a set with notices has a token");
+                    assert_eq!(recorded(), None, "the WS reply records nothing by itself");
+                    assert!(core.manager.notices_shown(stored.id, &token));
+                    assert_eq!(recorded(), Some(fingerprint), "the acknowledgement records");
+                }
+                let _ = core.manager.kill_agent(stored.id);
             }
         }
 
-        /// `Spawn` answers `Ack`, which carries no notices — so a success with notices leaves the fingerprint
-        /// unrecorded.
+        /// `Spawn` answers `Spawned` (not `Ack`) with the notices and a token, and records the set only when the
+        /// token comes back.
+        // ADR-0491
         #[tokio::test]
-        async fn a_ws_spawn_success_acks_and_records_no_notice_fingerprint() {
+        async fn a_ws_spawn_success_answers_spawned_and_records_only_on_the_acknowledgement() {
             let notices = vec![Reason {
                 code: "plain".into(),
                 args: serde_json::json!({}),
                 line: None,
             }];
-            let (core, _fanout) = test_core_with_kits(Arc::new(NoticingKits(notices)));
+            let (core, _fanout) = test_core_with_kits(Arc::new(NoticingKits(notices.clone())));
             let stored = core
                 .manager
                 .try_create_agent(live_profile("noticed"))
@@ -8407,20 +8775,35 @@ mod tests {
             )
             .await;
             let started = !core.manager.list_agents().is_empty();
-            let _ = core.manager.kill_agent(stored.id);
-            match events.as_slice() {
-                [AgentEvent::Ack { request_id }] => assert_eq!(*request_id, req),
-                other => panic!("one Ack expected: {other:?}"),
-            }
+            let token = match events.as_slice() {
+                [AgentEvent::Spawned {
+                    request_id,
+                    agent,
+                    notices: Some(rows),
+                    notice_token: Some(token),
+                    notices_changed: true,
+                }] => {
+                    assert_eq!(*request_id, req);
+                    assert_eq!(agent.id, stored.id);
+                    assert_eq!(rows.len(), 1, "{rows:?}");
+                    token.clone()
+                }
+                other => panic!("one Spawned with notices and a token expected: {other:?}"),
+            };
             assert!(started, "the agent started");
-            assert_eq!(
+            let recorded = || {
                 core.manager
                     .agent_snapshot(stored.id)
                     .expect("still registered")
-                    .notice_fingerprint,
-                None,
-                "the WS records no notice fingerprint"
+                    .notice_fingerprint
+            };
+            assert_eq!(recorded(), None, "the WS reply records nothing by itself");
+            assert!(core.manager.notices_shown(stored.id, &token));
+            assert_eq!(
+                recorded(),
+                Some(engram_dashboard_agent::launch::notice_fingerprint(&notices))
             );
+            let _ = core.manager.kill_agent(stored.id);
         }
     }
 }

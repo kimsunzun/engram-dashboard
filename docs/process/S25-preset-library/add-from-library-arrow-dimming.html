@@ -1,0 +1,109 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>⇐ 버튼 미리 막기</title>
+<style>
+/* Layout: one column — conclusion, scene, two outcomes side by side, why, table. Dark-first. */
+:root{--bg:#15171c;--panel:#1d2027;--line:#2e333d;--fg:#dde1e8;--mute:#9aa1ad;--accent:#5b9cff;--bad:#ff8f9c;--badbg:#3a1d23;--ok:#7fd3a0;color-scheme:dark;
+--sans:"Segoe UI","Malgun Gothic",system-ui,sans-serif}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--panel:#ffffff;--line:#d9dde4;--fg:#1d2128;--mute:#5d6572;--accent:#2563eb;--bad:#b4232f;--badbg:#fde8ea;--ok:#1f8a4c;color-scheme:light}}
+[hidden]{display:none!important}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--sans);padding-block:28px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:980px;margin:0 auto;display:grid;gap:28px}
+h1{font-size:22px;margin:0;text-wrap:balance}
+h2{font-size:16px;margin:0 0 10px}
+.lead{margin:6px 0 0;font-size:16px}
+.mute{color:var(--mute)}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+.slot{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden;min-width:0}
+.slot .tab{font-size:12px;color:var(--mute);padding:6px 10px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
+.slot .body{padding:10px 12px;display:grid;gap:4px}
+.item{padding:3px 8px;border-radius:4px;display:flex;justify-content:space-between;gap:8px}
+.item .k{font-size:12px;color:var(--mute)}
+.sel{background:color-mix(in srgb,var(--accent) 28%,transparent);outline:1px solid var(--accent)}
+.sec{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--mute);margin-top:6px}
+.btns{display:flex;gap:6px}
+.b{border:1px solid var(--accent);color:var(--accent);border-radius:4px;padding:0 7px;font-size:13px;line-height:20px;position:relative}
+.b.off{opacity:.35}
+.b.hot{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 35%,transparent)}
+.tip{position:absolute;right:0;top:26px;white-space:nowrap;background:var(--fg);color:var(--bg);font-size:12px;padding:3px 8px;border-radius:4px;z-index:2}
+.prob{background:var(--badbg);color:var(--bad);border-radius:6px;padding:5px 10px;font-size:13px}
+.badrow{color:var(--bad)}
+.cap{font-size:13px;color:var(--mute);margin-top:8px}
+.opt h2 .star{color:var(--accent)}
+.steps{margin:8px 0 0;padding-left:18px;font-size:14px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{color:var(--mute);font-weight:600}
+.tw{overflow-x:auto}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.box p{margin:0 0 8px}.box p:last-child{margin:0}
+figure{margin:0}
+svg{max-width:100%;height:auto;display:block}
+</style></head><body><main>
+
+<header>
+<h1>⇐ 버튼 미리 막기</h1>
+<p class="lead">다른 Library 칸에서 고른 preset을 ⇐로 넣으면 서로를 물고 도는 고리(순환)가 생길 때, <b>⇐ 버튼을 미리 흐리게 할지(A)</b>, <b>지금처럼 넣은 뒤 ⛔로 알릴지(B)</b> 고르는 질문입니다.</p>
+<p class="mute" style="margin:4px 0 0">⇐ 버튼은 지금 있습니다. 미리 흐리게 하는 건 2026-12-18에 정하셨지만(T-239 (4)) 아직 안 만들었습니다.</p>
+</header>
+
+<section>
+<h2>장면 — Library1에서 고르고, Library2 편집기에서 ⇐</h2>
+<div class="row">
+ <div class="slot"><div class="tab"><span>Library1</span><span>목록</span></div><div class="body">
+  <div class="item"><span>A</span><span class="k">preset</span></div>
+  <div class="item sel"><span>B</span><span class="k">preset · 안에 A 포함</span></div>
+  <div class="item"><span>C</span><span class="k">preset</span></div>
+ </div></div>
+ <div class="slot"><div class="tab"><span>Library2</span><span>편집 중: A</span></div><div class="body">
+  <div class="sec"><span>Instructions</span><span class="btns"><span class="b">+</span><span class="b off">⇐</span></span></div>
+  <div class="item"><span>rules.md</span></div>
+  <div class="sec"><span>Presets</span><span class="btns"><span class="b">+</span><span class="b hot">⇐</span></span></div>
+  <div class="item"><span>X</span></div>
+ </div></div>
+</div>
+<p class="cap">Library2 편집기의 ⇐는 <b>가장 최근에 건드린 다른 Library 칸</b>(여기선 Library1)에서 고른 것을 가져옵니다. 그 칸이 같은 창에 있든 떼어 낸 창에 있든 똑같습니다. B를 A에 넣으면 A → B → A 고리가 됩니다.</p>
+</section>
+
+<section>
+<h2>⇐에 마우스를 올리거나 누르면</h2>
+<div class="row">
+ <div class="opt">
+  <h2>A. 미리 막기 <span class="star">★ 추천 · 정하신 동작</span></h2>
+  <div class="slot"><div class="tab"><span>Library2</span><span>편집 중: A</span></div><div class="body">
+   <div class="sec"><span>Presets</span><span class="btns"><span class="b">+</span><span class="b off">⇐<span class="tip">넣으면 순환 (B → A)</span></span></span></div>
+   <div class="item" style="margin-top:22px"><span>X</span></div>
+  </div></div>
+  <p class="cap">⇐가 처음부터 흐리고, 이유가 툴팁으로 뜹니다. 눌러도 아무것도 안 들어갑니다. "+" 목록에서 B가 흐리게 보이는 것과 같은 방식입니다.</p>
+ </div>
+ <div class="opt">
+  <h2>B. 지금처럼 — 넣은 뒤 알림</h2>
+  <div class="slot"><div class="tab"><span>Library2</span><span>편집 중: A ●</span></div><div class="body">
+   <div class="prob">⛔ 순환 참조 — A → B → A</div>
+   <div class="sec"><span>Presets</span><span class="btns"><span class="b">+</span><span class="b">⇐</span></span></div>
+   <div class="item"><span>X</span></div>
+   <div class="item badrow"><span>⛔ B</span></div>
+  </div></div>
+  <p class="cap">⇐는 눌리고 B가 들어갑니다. 편집기 위 문제 목록과 B 줄에 ⛔가 뜨고, 사용자가 B를 지우면 끝납니다. 이 상태로는 실행이 막힙니다.</p>
+ </div>
+</div>
+</section>
+
+<section class="box">
+<h2>왜 질문이 됐나</h2>
+<p>A를 하려면 Library2 편집기가 <b>누르기 전에</b> Library1에서 정확히 무엇을 골랐는지 알아야 합니다. 지금 칸끼리 미리 주고받는 선택 정보에는 '프리셋을 골랐다' 같은 종류만 있고, 경로는 ⇐를 누를 때 따로 읽어 옵니다. 그래서 선택 정보에 경로를 함께 실어야 합니다.</p>
+<p>리뷰는 그다음의 드문 경우까지 짚었습니다. ⇐를 누르는 순간 Library1의 선택이 바뀌는 경우, 그 사이 daemon이 다시 켜진 경우 같은 것들입니다. <b>말씀하신 기준대로 이건 넘깁니다.</b> 이런 경우가 실제로 생겨도 결과는 B 그림과 같습니다(⛔가 뜨고 지우면 끝).</p>
+</section>
+
+<section>
+<h2>비교</h2>
+<div class="tw"><table>
+<tr><th></th><th>A. 미리 막기 ★</th><th>B. 지금처럼</th></tr>
+<tr><td>정하신 동작(T-239 (4))과</td><td>같음</td><td>다름 — "+" 목록만 미리 흐리고 ⇐는 아님</td></tr>
+<tr><td>할 일</td><td>선택 정보에 경로를 실음 + ⇐ 흐림·툴팁</td><td>없음 (지금 동작)</td></tr>
+<tr><td>드문 경우에 생기는 일</td><td>B와 같은 ⛔ 표시로 끝남</td><td>—</td></tr>
+</table></div>
+<p class="cap">같은 상황을 다른 앱들이 어떻게 하는지는 조사하지 않았습니다. A를 추천하는 근거는 정하신 동작을 그대로 지킨다는 것입니다.</p>
+</section>
+
+</main></body></html>

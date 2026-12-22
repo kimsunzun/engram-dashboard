@@ -54,7 +54,8 @@ pub const VIEW_REPLY_DEADLINE: Duration = Duration::from_secs(4);
 pub const VIEW_HOP_MARGIN: Duration = Duration::from_secs(3);
 
 /// The codes a webview failure may carry to the caller (`referenceGraph.show` passes on the daemon's `CONFLICT` /
-/// `NOT_FOUND` from resolving its target). Every one is advertised ([`ViewCommandHelp::to_catalog_item`]); any other
+/// `NOT_FOUND` from resolving its target, and the shell's own `CONFLICT` with `args.reason` `no-empty-slot` when it
+/// would open a viewer and main's visible tab has no empty area — ADR-0503 d7). Every one is advertised ([`ViewCommandHelp::to_catalog_item`]); any other
 /// code, or none, is `INTERNAL` ([`webview_failure`]).
 pub const WEBVIEW_ERROR_CODES: [ErrorCode; 2] = [ErrorCode::Conflict, ErrorCode::NotFound];
 
@@ -122,6 +123,12 @@ pub struct ViewCommandHelp {
     pub args: BTreeMap<String, ViewArgSchema>,
     #[serde(default)]
     pub required: Vec<String>,
+    /// The arguments that name an agent — the webview's `#[agent_ref]`: carried in the registration packet's
+    /// `CommandDecl::agent_args`, so the daemon turns a name there into an id before relaying (ADR-0308). Only declared
+    /// fields are kept ([`ViewCommandHelp::marked_agent_args`]). An in-window call never reaches the daemon and stays id-only.
+    // ADR-0503 d6
+    #[serde(rename = "agentArgs", default)]
+    pub agent_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,8 +199,27 @@ impl ReportOutcome {
     }
 }
 
-/// ADR-0156
-type Shapes = BTreeMap<String, String>;
+/// One advertised name's registration: the catalog item and the marked agent arguments (both go into its `CommandDecl`, so
+/// a change of either is a change of the advertisement).
+// ADR-0156 · ADR-0503 d6
+#[derive(Debug, Clone, PartialEq)]
+struct Shape {
+    help: String,
+    agent_args: Vec<String>,
+}
+
+impl Shape {
+    fn decl(&self, name: &str) -> CommandDecl {
+        CommandDecl {
+            name: name.to_string(),
+            help: self.help.clone(),
+            agent_args: self.agent_args.clone(),
+            deadline: engram_dashboard_command::DeadlineClass::Ordinary,
+        }
+    }
+}
+
+type Shapes = BTreeMap<String, Shape>;
 
 /// Per-window reports, kept as they are — do not merge. The advertised list and the envelope-receiving window must come from the same window: merged, a popout's report swaps the list while delivery keeps going to main, so the daemon advertises B and main runs A (an advertised name goes out as `UNKNOWN_COMMAND`, or a running name is not advertised). Every window uploads the same static `contributions` today, but no contract is laid on that coincidence.
 #[derive(Default)]
@@ -325,8 +351,11 @@ impl ViewCommandBridge {
                 refused.push(decl.name);
                 continue;
             }
-            let help = decl.help.to_catalog_item(&decl.name, effect);
-            next.insert(decl.name, help);
+            let shape = Shape {
+                help: decl.help.to_catalog_item(&decl.name, effect),
+                agent_args: decl.help.marked_agent_args(),
+            };
+            next.insert(decl.name, shape);
         }
 
         self.prune_dead();
@@ -340,13 +369,8 @@ impl ViewCommandBridge {
 
         let added = current
             .iter()
-            .filter(|(name, help)| previous.get(*name) != Some(help))
-            .map(|(name, help)| CommandDecl {
-                name: name.clone(),
-                help: help.clone(),
-                agent_args: Vec::new(),
-                deadline: engram_dashboard_command::DeadlineClass::Ordinary,
-            })
+            .filter(|(name, shape)| previous.get(*name) != Some(shape))
+            .map(|(name, shape)| shape.decl(name))
             .collect();
         let removed = previous
             .keys()
@@ -439,15 +463,8 @@ impl ViewCommandBridge {
     }
 }
 
-fn decls_of(map: &BTreeMap<String, String>) -> Vec<CommandDecl> {
-    map.iter()
-        .map(|(name, help)| CommandDecl {
-            name: name.clone(),
-            help: help.clone(),
-            agent_args: Vec::new(),
-            deadline: engram_dashboard_command::DeadlineClass::Ordinary,
-        })
-        .collect()
+fn decls_of(map: &Shapes) -> Vec<CommandDecl> {
+    map.iter().map(|(name, shape)| shape.decl(name)).collect()
 }
 
 impl ViewCommandHelp {
@@ -479,6 +496,18 @@ impl ViewCommandHelp {
         });
         // Serialization cannot fail (all JSON values); it still folds to an empty string rather than killing the packet — an empty `help` was dropped by the report filter, so reaching here means the contract is broken, and the log carries that signal.
         serde_json::to_string(&item).unwrap_or_default()
+    }
+
+    /// The marked agent arguments that are declared fields, in the order given, each once — a mark on no field would make
+    /// the daemon rewrite an argument the command does not take (as `required` keeps only declared fields).
+    fn marked_agent_args(&self) -> Vec<String> {
+        let mut marked: Vec<String> = Vec::new();
+        for field in &self.agent_args {
+            if self.args.contains_key(field) && !marked.contains(field) {
+                marked.push(field.clone());
+            }
+        }
+        marked
     }
 
     fn args_schema(&self) -> serde_json::Value {

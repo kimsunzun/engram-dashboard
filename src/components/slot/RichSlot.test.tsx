@@ -78,9 +78,6 @@ const dispatchMock = vi.hoisted(() => ({ fireAndForget: vi.fn() }))
 vi.mock('../../commands/dispatch', () => ({
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
 }))
-// The interrupt command module imports the folder dialog — these tests do not call that door.
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
-
 // ── agentStore stub — the slot queries agents and agentsLoaded for the absent decision. ──
 // agentsLoaded=false by default = "authoritative registry not received" → an empty list is not mistaken for absent (ADR-0148 guard).
 const agentStoreState = vi.hoisted(() => ({

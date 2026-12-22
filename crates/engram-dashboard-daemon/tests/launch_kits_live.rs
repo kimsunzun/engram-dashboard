@@ -1,4 +1,4 @@
-//! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `builtin\`,
+//! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `defaults\`,
 //! with real claude and codex (scenes L1–L7).
 //!
 //! ★Every scene is `#[ignore]`★ — the claude and codex lanes run them (`.claude/skill-bindings/qa.md`). L1, L2, L4,
@@ -33,7 +33,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
-use engram_dashboard_agent::manager::{AgentManager, NoticeDelivery};
+use engram_dashboard_agent::manager::{AgentManager, LaunchOrigin, NoticeDelivery};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
@@ -231,13 +231,13 @@ fn put(path: &Path, text: &str) {
 }
 
 fn repo_builtin() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults")
 }
 
-/// The built-in default preset's (`engram/default`) instructions file as a launch writes it: the shipped priming, merged on its own.
+/// The built-in default preset's (`built-in/presets/default.yaml`) instructions file as a launch writes it: the shipped priming, merged on its own.
 fn merged_priming() -> String {
     let priming = std::fs::read_to_string(repo_builtin().join("instructions/priming.md"))
-        .expect("read builtin/instructions/priming.md");
+        .expect("read defaults/instructions/priming.md");
     merge_instructions(Some(&priming), &[])
 }
 
@@ -306,6 +306,8 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
             daemon_id: Uuid::new_v4().to_string(),
             root_generation_base: 1,
             builtin_dir: Some(repo_builtin()),
+            shipped_dir: None,
+            shipped_digests: Default::default(),
             launch_root: root.join("launch"),
             home: Some(root.join("home")),
             env: Arc::new(|name| std::env::var(name).ok()),
@@ -374,7 +376,12 @@ impl Live {
         let profile = self.profiles.get(id).expect("the stored profile");
         let activated = self
             .manager
-            .activate_profile_reporting(&profile, SpawnMode::Fresh, NoticeDelivery::Delivered)
+            .activate_profile_reporting(
+                &profile,
+                SpawnMode::Fresh,
+                NoticeDelivery::Delivered,
+                LaunchOrigin::Other,
+            )
             .expect("activation");
         let events = Events::new();
         self.manager
@@ -578,7 +585,7 @@ fn assert_engram_tools(live: &Live, id: AgentId, events: &Events, scene: &str) {
     );
 }
 
-// ── L1 · L2 — claude: the `engram/default` materials, and the `allowedMcpServers` merge ─────────────────────
+// ── L1 · L2 — claude: the `built-in/presets/default.yaml` materials, and the `allowedMcpServers` merge ─────────────────────
 
 /// L1 — a fresh claude (stream-json) launch with real kits and no library root: the volatile folder holds the merged
 ///   priming as `instructions.md` and the merged built-in settings as `settings.json`; the command line loads them

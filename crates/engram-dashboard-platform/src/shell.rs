@@ -85,7 +85,7 @@ mod tests {
             assert!(!path_is_cli_safe(&path), "{c:?}");
         }
         assert!(path_is_cli_safe(Path::new(
-            "C:/base/builtin/instructions/priming.md"
+            "C:/base/defaults/instructions/priming.md"
         )));
         assert!(path_is_cli_safe(Path::new(
             r"C:\Users\a b\AppData\Local\engram\vol (1)\settings.json"

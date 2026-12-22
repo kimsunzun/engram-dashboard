@@ -2,12 +2,12 @@
 //
 // ★ADR-0064 slot menu contribution co-location★: knowledge of the tree (agent_list) content is gathered in this module (the common part is owned by '*').
 
-import { open } from '@tauri-apps/plugin-dialog'
-
 import { t } from '../i18n'
 import type { AgentProfile, AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
+import { pickFolder } from '../api/localOs'
+import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
 import { matchDeclaredSpelling } from './enumArg'
@@ -18,8 +18,7 @@ import { registerSlotMenu } from './slotMenu'
 //   immutable afterwards — the mode is picked in the pane "Create agent" submenu, which makes a reserved profile (an activation-time override
 //   was rejected: the activation row menu keeps a single "Activate"). Only registers a claude reserved (inactive) profile (does not spawn).
 async function createReserved(make: (cwd: string) => Promise<AgentProfile>) {
-  const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
-  const cwd = typeof picked === 'string' ? picked : null
+  const cwd = await pickFolder(t('dialog.pickAgentCwd'))
   if (!cwd) return // cancelled — no-op
   const profile = await make(cwd)
   // broadcast can be lost (ws queue full, ws.rs:145) and the subscription comes after layout init (eventBus.ts), so right after creation
@@ -85,7 +84,12 @@ register({
     //   split its vocabulary from the backend door with the same id (`agent.spawn` in `engram-dashboard-agent`) — that one is also pinned
     //   to claude for the same reason (the cwd arm of `verb_spawn` in `commands.rs`). The old reason (codex's trust modal blocks the LLM) died by measurement (this file's head comment).
     // ★The LLM path that makes codex is `agent.new`★ — backend and output_format are picked there together.
-    return agentClient.spawnAgent(cwd.trim(), 'claude')
+    // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}` —
+    //   the rows a person sees (failure-reporting rule e). A refusal is a `LaunchRefusedError` with `code` / `args`.
+    return handOverLaunchAnswer(null, agentClient.spawnAgent(cwd.trim(), 'claude')).then(({ agent, notices }) => ({
+      agent,
+      notices,
+    }))
   },
 })
 

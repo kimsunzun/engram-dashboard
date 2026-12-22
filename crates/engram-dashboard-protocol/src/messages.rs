@@ -122,13 +122,11 @@ pub enum AgentCommand {
         #[serde(default)]
         backend: Option<AgentBackendKind>,
         request_id: RequestId,
-        /// The sender shows the reply's `notices` to a reader, so the daemon may mark the set as shown for the new
-        /// agent (agent `NoticeDelivery::Delivered`). Absent = `false` = withheld: nothing is recorded, and the next
-        /// delivering activation still gets the set.
-        // ADR-0348 · TRD S25 step 20 (M13)
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        #[ts(as = "Option<bool>", optional)]
-        deliver_notices: bool,
+        /// Who records the reply's `notices` as shown for the new agent ([`SpawnDelivery`]). Absent = withheld.
+        // ADR-0348 · ADR-0491
+        #[serde(default, skip_serializing_if = "SpawnDelivery::is_withheld")]
+        #[ts(as = "Option<SpawnDelivery>", optional)]
+        delivery: SpawnDelivery,
     },
 
     /// The response is [`AgentEvent::ProfileList`] with request_id attached (dedicated reply).
@@ -591,7 +589,7 @@ pub enum AgentEvent {
         request_id: RequestId,
         profile: AgentProfile,
     },
-    /// SpawnByCwd/SpawnProfile response — the spawned AgentInfo with request_id attached.
+    /// The success of an activation (`Spawn` · `SpawnByCwd` · `SpawnProfile`) — the spawned AgentInfo with request_id attached.
     /// Separate from the existing AgentListUpdated broadcast (StatusSink pushes it to every connection, no request_id).
     Spawned {
         request_id: RequestId,
@@ -606,6 +604,24 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional, type = "Array<unknown>")]
         notices: Option<Vec<serde_json::Value>>,
+        /// Present only for a popup-acknowledged activation — `SpawnByCwd` with [`SpawnDelivery::PopupAcknowledged`], and
+        /// every `Spawn` and `SpawnProfile` — when this launch's notice set differs from the one the agent was last
+        /// recorded as shown and the set is not empty: the screen sends it back in `agent.noticesShown` once the set is
+        /// shown, and only then is it recorded. A changed empty set gets no token — it is recorded at once (ADR-0503 d2).
+        /// Opaque — compare nothing in it.
+        // ADR-0491
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        notice_token: Option<String>,
+        /// This launch's notice set differs from the one the agent was last recorded as shown — also when the set is
+        /// empty (X → none), which lists no notices — or this launch made a set of the agent handed out earlier with a
+        /// `notice_token` and not acknowledged yet out of date: that token no longer records it, and a screen still
+        /// holding the set unshown drops it. `false` when the activation launched nothing.
+        // ADR-0491
+        // ADR-0503 d2
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        notices_changed: bool,
     },
 
     /// [`AgentCommand::ListCommands`] response (dedicated reply, ADR-0155/0156) — request_id echo.
@@ -751,6 +767,28 @@ pub enum AgentEvent {
         #[ts(optional)]
         created_agent_id: Option<AgentId>,
     },
+}
+
+/// Who records an activation's launch notices as shown (notices once per agent) — [`AgentCommand::SpawnByCwd`]'s
+/// `delivery`; one string on the wire (`"ReplyRecorded"` etc.).
+// ADR-0341 · ADR-0491
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub enum SpawnDelivery {
+    /// The sender hands the reply's notices to its reader (the bus, the CLI): the daemon records the set with the reply.
+    ReplyRecorded,
+    /// The sender shows them in the screen's popup: the daemon records the set only when the screen acknowledges it
+    /// (`agent.noticesShown` with the reply's `notice_token`).
+    PopupAcknowledged,
+    /// The sender shows nothing: nothing is recorded, so the next showing activation still gets the set.
+    #[default]
+    Withheld,
+}
+
+impl SpawnDelivery {
+    pub fn is_withheld(&self) -> bool {
+        *self == SpawnDelivery::Withheld
+    }
 }
 
 /// Subscribe result branches (design §1-3).
@@ -1588,48 +1626,97 @@ mod tests {
         assert_eq!(serde_json::to_value(&event).unwrap(), json);
     }
 
+    /// The acknowledgement token and the changed flag ride `Spawned` next to the notices; absent = `None` / `false`,
+    /// so a success without them keeps the old bytes (`a_spawned_reply_without_notices_keeps_the_old_bytes`).
+    // ADR-0491
+    #[test]
+    fn a_spawned_reply_carries_the_notice_token_and_the_changed_flag_and_round_trips() {
+        let nil = "00000000-0000-0000-0000-000000000000";
+        let mut json: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"Spawned":{{"request_id":"{nil}","agent":{SPAWNED_AGENT_JSON}}}}}"#
+        ))
+        .unwrap();
+        json["Spawned"]["notice_token"] = serde_json::json!("t-1");
+        json["Spawned"]["notices_changed"] = serde_json::json!(true);
+        let event: AgentEvent = serde_json::from_value(json.clone()).unwrap();
+        let AgentEvent::Spawned {
+            notices,
+            notice_token,
+            notices_changed,
+            ..
+        } = &event
+        else {
+            panic!("Spawned expected: {event:?}");
+        };
+        assert_eq!(notices, &None, "a changed empty set lists no notices");
+        assert_eq!(notice_token.as_deref(), Some("t-1"));
+        assert!(notices_changed);
+        assert_eq!(serde_json::to_value(&event).unwrap(), json);
+
+        let old = format!(r#"{{"Spawned":{{"request_id":"{nil}","agent":{SPAWNED_AGENT_JSON}}}}}"#);
+        let AgentEvent::Spawned {
+            notice_token,
+            notices_changed,
+            ..
+        } = serde_json::from_str::<AgentEvent>(&old).unwrap()
+        else {
+            panic!("Spawned expected");
+        };
+        assert_eq!((notice_token, notices_changed), (None, false));
+    }
+
     // ── Create-and-start: delivery request · created-asleep id (TRD S25 step 20) ──
 
-    /// An old sender's create has no `deliver_notices` and reads as `false`; `false` keeps the old bytes.
+    /// A create without `delivery` reads as withheld, and withheld keeps the bytes without the key.
+    // ADR-0491
     #[test]
-    fn a_spawn_by_cwd_without_the_delivery_key_reads_as_false_and_keeps_the_old_bytes() {
+    fn a_spawn_by_cwd_without_the_delivery_key_reads_as_withheld_and_keeps_the_old_bytes() {
         let nil = "00000000-0000-0000-0000-000000000000";
         let old = format!(
             r#"{{"SpawnByCwd":{{"cwd":"C:/proj","backend":"claude","request_id":"{nil}"}}}}"#
         );
         let cmd: AgentCommand = serde_json::from_str(&old).expect("an old create decodes");
-        let AgentCommand::SpawnByCwd {
-            deliver_notices, ..
-        } = &cmd
-        else {
+        let AgentCommand::SpawnByCwd { delivery, .. } = &cmd else {
             panic!("SpawnByCwd expected: {cmd:?}");
         };
-        assert!(!deliver_notices);
+        assert_eq!(*delivery, SpawnDelivery::Withheld);
         assert_eq!(serde_json::to_string(&cmd).unwrap(), old);
     }
 
+    /// Each mode is one word on the wire and comes back as itself.
+    // ADR-0491
     #[test]
-    fn a_spawn_by_cwd_that_asks_for_delivery_round_trips() {
-        let cmd = AgentCommand::SpawnByCwd {
-            cwd: "C:/proj".into(),
-            backend: Some(AgentBackendKind::Codex),
-            request_id: RequestId(Uuid::nil()),
-            deliver_notices: true,
-        };
-        let json = serde_json::to_value(&cmd).unwrap();
-        assert_eq!(
-            json["SpawnByCwd"]["deliver_notices"],
-            serde_json::json!(true)
-        );
-        let back: AgentCommand = serde_json::from_value(json.clone()).unwrap();
+    fn a_spawn_by_cwd_delivery_mode_is_its_word_and_round_trips() {
+        for (delivery, word) in [
+            (SpawnDelivery::ReplyRecorded, "ReplyRecorded"),
+            (SpawnDelivery::PopupAcknowledged, "PopupAcknowledged"),
+        ] {
+            let cmd = AgentCommand::SpawnByCwd {
+                cwd: "C:/proj".into(),
+                backend: Some(AgentBackendKind::Codex),
+                request_id: RequestId(Uuid::nil()),
+                delivery,
+            };
+            let json = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(json["SpawnByCwd"]["delivery"], serde_json::json!(word));
+            let back: AgentCommand = serde_json::from_value(json.clone()).unwrap();
+            let AgentCommand::SpawnByCwd { delivery: read, .. } = &back else {
+                panic!("SpawnByCwd expected: {back:?}");
+            };
+            assert_eq!(*read, delivery);
+            assert_eq!(serde_json::to_value(&back).unwrap(), json);
+        }
+        let withheld: AgentCommand = serde_json::from_value(serde_json::json!({
+            "SpawnByCwd": { "cwd": "C:/proj", "request_id": Uuid::nil(), "delivery": "Withheld" }
+        }))
+        .expect("the explicit word reads too");
         assert!(matches!(
-            back,
+            withheld,
             AgentCommand::SpawnByCwd {
-                deliver_notices: true,
+                delivery: SpawnDelivery::Withheld,
                 ..
             }
         ));
-        assert_eq!(serde_json::to_value(&back).unwrap(), json);
     }
 
     /// An old daemon's failure has no `created_agent_id` and reads as "nothing created"; `None` keeps the old bytes.
@@ -1705,7 +1792,7 @@ mod tests {
         assert_eq!(launch_blocked, None);
     }
 
-    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry; the current version is 11). A daemon of this
+    /// ★The old preset wire does not decode — that is why v8 bumped the version★ (`PROTOCOL_VERSION`'s v8 entry). A daemon of this
     ///   version fails to parse an old shell's preset command; the version check cuts that pair before the handshake.
     #[test]
     fn the_retired_preset_wire_does_not_decode() {
@@ -1731,13 +1818,18 @@ mod tests {
     // ADR-0426: the signal carries nothing — an empty object under its key, decoded back to the same bytes; adding it
     //   bumped the version to 9 (the v9 line of `PROTOCOL_VERSION`).
     #[test]
-    fn library_changed_is_a_bare_event_that_round_trips_and_the_version_is_9() {
+    fn library_changed_is_a_bare_event_that_round_trips() {
         let json = serde_json::to_string(&AgentEvent::LibraryChanged {}).unwrap();
         assert_eq!(json, r#"{"LibraryChanged":{}}"#);
         let back: AgentEvent = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, AgentEvent::LibraryChanged {}));
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
-        assert_eq!(crate::PROTOCOL_VERSION, 11);
+    }
+
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v14, ADR-0523).
+    #[test]
+    fn the_protocol_version_is_the_last_listed_bump() {
+        assert_eq!(crate::PROTOCOL_VERSION, 14);
     }
 
     #[test]

@@ -932,7 +932,7 @@ mod tests {
     }
 
     /// ★The pinned Rust total of the codex terminal line with the shipped priming★ — what a plain agent's line costs
-    /// (`builtin/instructions/priming.md` merged alone, as asset-library `merge_instructions` merges it: the BOM and
+    /// (`defaults/instructions/priming.md` merged alone, as asset-library `merge_instructions` merges it: the BOM and
     /// the trailing line breaks dropped, one line break added; the `cwd` of the test above), and how many plain hooks
     /// of the test above fit after it on one event — help's terminal-mode limit says 「about 20 short hooks」
     /// (`prompts/engram-help.md` `## library`). A priming edit moves the total: update the pin, and the help line
@@ -948,9 +948,9 @@ mod tests {
         }
         let shipped = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../builtin/instructions/priming.md"
+            "/../../defaults/instructions/priming.md"
         ))
-        .expect("read builtin/instructions/priming.md");
+        .expect("read defaults/instructions/priming.md");
         let merged = format!(
             "{}\n",
             shipped

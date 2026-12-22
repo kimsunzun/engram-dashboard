@@ -15,6 +15,7 @@ import {
   BusCommandError,
   CommandDeadlineError,
   INPUT_LOCKED_REFUSAL,
+  LaunchRefusedError,
   OutcomeUnknownError,
   PEER_COMMAND_DEADLINE_MS,
   type ConnectionState,
@@ -178,11 +179,150 @@ describe('request_id pending matching', () => {
     expect(sent.cwd).toBe('C:/work')
     // The picked word must be carried in the envelope — otherwise the daemon refuses (no default).
     expect(sent.backend).toBe('codex')
-    // The webview does not show `Spawned.notices` yet, so it must not ask the daemon to record them as shown
-    // (ADR-0348 — absent = false; TRD S25 step 20 §7-1, step 11 turns it on).
+    // ADR-0491: the screen's popup records the set by acknowledging it — never the reply (a lost window would consume it).
+    expect(sent).toHaveProperty('delivery', 'PopupAcknowledged')
     expect(sent).not.toHaveProperty('deliver_notices')
     t.control({ Spawned: { request_id: sent.request_id, agent: { id: 'a1' } } })
-    expect(await p).toEqual({ id: 'a1' })
+    expect(await p).toEqual({ agent: { id: 'a1' }, notices: [], noticeToken: null, noticesChanged: false })
+  })
+
+  // ADR-0491 decision 3 · 4: both webview activations resolve the acknowledgement token and the changed flag with the answer.
+  it('Spawned carries notice_token and notices_changed to spawnAgent and spawnProfile — parsing a token-bearing answer, one without rows included (the daemon sends no token for an empty set, ADR-0503 d2)', async () => {
+    const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: …' }
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const byCwd = c.spawnAgent('C:/work', 'claude')
+    await Promise.resolve()
+    const cwdRid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+    t.control({ Spawned: { request_id: cwdRid, agent: { id: 'a1' }, notices: [row], notice_token: 'tok-1', notices_changed: true } })
+    expect(await byCwd).toEqual({ agent: { id: 'a1' }, notices: [row], noticeToken: 'tok-1', noticesChanged: true })
+    const byProfile = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const profileRid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Spawned: { request_id: profileRid, agent: { id: 'p1' }, notice_token: 'tok-2', notices_changed: true } })
+    expect(await byProfile).toEqual({ agent: { id: 'p1' }, notices: [], noticeToken: 'tok-2', noticesChanged: true })
+  })
+
+  it('a notice_token that is not a string is dropped with a warning — nothing to acknowledge', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Spawned: { request_id: rid, agent: { id: 'p1' }, notice_token: 7, notices_changed: 'yes' } })
+    expect(await p).toEqual({ agent: { id: 'p1' }, notices: [], noticeToken: null, noticesChanged: false })
+    expect(warn).toHaveBeenCalledWith('[launchReply] notice_token is not a string; dropped type=number')
+  })
+
+  // ADR-0348 · ADR-0491: the double-click path resolves the launch notices with the agent — a row that does not read is dropped.
+  it('spawnProfile resolves the agent and the readable launch notice rows of Spawned', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: 3, text: 'Notice: …' }
+    t.control({ Spawned: { request_id: rid, agent: { id: 'p1' }, notices: [row, { code: 7 }] } })
+    expect(await p).toEqual({ agent: { id: 'p1' }, notices: [row], noticeToken: null, noticesChanged: false })
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  // ADR-0348: the structured part of a refused activation survives as a typed rejection.
+  it('a refused activation with block reasons or a created-asleep agent rejects with LaunchRefusedError', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: ['team/p.yaml'], code: 'yaml-syntax', args: { message: 'bad' } }
+    const p = c.spawnAgent('C:/work', 'claude')
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+    t.control({
+      Error: { request_id: rid, message: 'launch refused', launch_blocked: { reasons: [reason] }, created_agent_id: 'a9' },
+    })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(LaunchRefusedError)
+    const refused = err as LaunchRefusedError
+    expect(refused.message).toBe('launch refused')
+    expect(refused.blocked).toEqual({ reasons: [reason] })
+    expect(refused.createdAgentId).toBe('a9')
+    // ADR-0491: the bus agent.spawn refusal's code and args — created and asleep = INTERNAL with the agent and the reasons.
+    expect(refused.code).toBe('INTERNAL')
+    expect(refused.args).toEqual({ reasons: [reason], agent_id: 'a9' })
+  })
+
+  it('a refusal without block reasons or a created agent stays a plain Error', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Error: { request_id: rid, message: 'NOT_FOUND: no such agent' } })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(LaunchRefusedError)
+    expect((err as Error).message).toBe('NOT_FOUND: no such agent')
+  })
+
+  // ADR-0348: either structured field alone makes the typed rejection, and the other stays empty.
+  it('a refusal with only block reasons, or only a created-asleep agent, rejects with LaunchRefusedError', async () => {
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    for (const [fields, blocked, created] of [
+      [{ launch_blocked: { reasons: [reason] } }, { reasons: [reason] }, null],
+      [{ created_agent_id: 'a9' }, null, 'a9'],
+    ] as const) {
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const p = c.spawnAgent('C:/work', 'claude')
+      await Promise.resolve()
+      const rid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+      t.control({ Error: { request_id: rid, message: 'launch refused', ...fields } })
+      const err = await p.then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(err).toBeInstanceOf(LaunchRefusedError)
+      expect((err as LaunchRefusedError).blocked).toEqual(blocked)
+      expect((err as LaunchRefusedError).createdAgentId).toBe(created)
+      // Nothing created = CONFLICT with the reasons; created asleep = INTERNAL with its id.
+      expect((err as LaunchRefusedError).code).toBe(created === null ? 'CONFLICT' : 'INTERNAL')
+      expect((err as LaunchRefusedError).args).toEqual(created === null ? { reasons: [reason] } : { agent_id: created })
+    }
+  })
+
+  // ADR-0348: a reason whose item, chain or conflict items do not read would break the block's wording, so it is dropped —
+  //   with one warning that carries no row content (args can hold a pass-through override).
+  it('a block reason whose item, via or items do not read is dropped with one warning; the rest stay', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const good = { kind: 'broken', item: 'team/p.yaml', via: ['team/p.yaml'], code: 'yaml-syntax', args: {} }
+    const secret = { arg: 'hooks.Stop=SECRET' }
+    const bad = [
+      { kind: 'broken', item: 42, code: 'codex-passthrough-hooks', args: secret },
+      { kind: 'broken', item: 'team/p.yaml', via: 'team/p.yaml', code: 'yaml-syntax', args: secret },
+      { kind: 'broken', item: 'team/p.yaml', via: [7], code: 'yaml-syntax', args: secret },
+      { kind: 'conflict', items: [{ item: 7, via: [] }], code: 'skill-name-conflict', args: secret },
+      { kind: 'conflict', items: [{ item: 'team/a', via: 'team/p.yaml' }], code: 'skill-name-conflict', args: secret },
+      { kind: 'conflict', items: 'team/a', code: 'skill-name-conflict', args: secret },
+    ]
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Error: { request_id: rid, message: 'launch refused', launch_blocked: { reasons: [good, ...bad] } } })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((err as LaunchRefusedError).blocked).toEqual({ reasons: [good] })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET')
   })
 
   it('killAgent → resolves void on Ack{request_id}', async () => {

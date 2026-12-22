@@ -75,6 +75,7 @@ use data_dir::{ensure_data_dir_writable, DataLayout};
 use engram_dashboard_agent::usage::{OsProbeSpawner, ProbeSpawner, UsageProbe};
 use engram_dashboard_asset_library::backends::AgentBackends;
 use engram_dashboard_asset_library::config::LibraryConfig;
+use engram_dashboard_asset_library::defaults::ShippedDigests;
 use engram_dashboard_asset_library::folder::{
     BoundedIo, LaunchWaits, StdFolderOps, ThreadSpawn, IO_LIMIT, LIST_CAP,
 };
@@ -261,8 +262,18 @@ fn build_daemon_wiring(
     //   could have its fresh folder removed.
     let launch_root = layout.launch_dir();
     engram_dashboard_asset_library::launch::sweep_launch_dir(&launch_root);
+    // ADR-0515: the built-in copy is synced before the service is made, which reads the copy as this sync left it. The
+    //   sync never blocks the start (ADR-0361 decision 2).
+    let builtin_copy = layout.builtin_copy_dir();
+    let shipped = data_dir::find_builtin_dir();
+    let shipped_digests = engram_dashboard_asset_library::defaults::sync(
+        shipped.as_deref(),
+        &builtin_copy,
+        &state_dir,
+    );
     let start = LibraryStart {
         config: engram_dashboard_asset_library::config::load(&state_dir),
+        shipped_digests,
         default_root: layout.default_library_root(),
         daemon_id: identity::load_or_create(&state_dir),
         root_generation_base: root_generation_base(),
@@ -277,7 +288,8 @@ fn build_daemon_wiring(
         },
         Some(LaunchInputs {
             launch_root,
-            builtin_dir: data_dir::find_builtin_dir(),
+            builtin_dir: Some(builtin_copy),
+            shipped_dir: shipped,
             start,
         }),
         control,
@@ -305,17 +317,22 @@ fn build_daemon_wiring(
 struct LaunchInputs {
     /// The volatile launch folder (`DataLayout::launch_dir`).
     launch_root: PathBuf,
-    /// The built-in assets folder (`data_dir::find_builtin_dir`); `None` = none could be found.
+    /// The built-in copy folder (`DataLayout::builtin_copy_dir`); `None` = there is none.
     builtin_dir: Option<PathBuf>,
+    /// The shipped originals (`data_dir::find_builtin_dir`); `None` = none known.
+    shipped_dir: Option<PathBuf>,
     start: LibraryStart,
 }
 
-/// The mount setting, the default place, the identity and the root generation base a library service starts with
-/// ([`LibraryValues::config`] · [`LibraryValues::default_root`] · [`LibraryValues::daemon_id`] ·
-/// [`LibraryValues::root_generation_base`]).
+/// The mount setting, the shipped digests, the default place, the identity and the root generation base a library service
+/// starts with ([`LibraryValues::config`] · [`LibraryValues::shipped_digests`] · [`LibraryValues::default_root`] ·
+/// [`LibraryValues::daemon_id`] · [`LibraryValues::root_generation_base`]).
 pub struct LibraryStart {
     /// `asset_library::config::load` over the daemon state folder — read before the service is built.
     pub config: LibraryConfig,
+    /// What `asset_library::defaults::sync` answered over the same state folder — the shipped files' digests; `None` =
+    /// not known (no shipped folder, or it could not be read).
+    pub shipped_digests: Option<ShippedDigests>,
     /// `DataLayout::default_library_root`.
     pub default_root: PathBuf,
     /// `identity::load_or_create`.
@@ -342,8 +359,9 @@ impl LibraryHost {
 }
 
 /// The library service the daemon launches through, over the production folder waits. `builtin_dir` = the built-in
-/// assets folder (`None` = there is none), `launch_root` = the volatile launch folder, `start` = the root setting read
-/// from `library.json` and the daemon identity. Building it does no disk work beyond the built-ins; the first-start
+/// mount's folder (`None` = there is none), `shipped_dir` = the shipped originals it is copied from, never a mount
+/// (`None` = none known), `launch_root` = the volatile launch folder, `start` = the root setting read
+/// from `library.json` and the daemon identity. Building it does no disk work; the first-start
 /// step is the caller's ([`build_daemon_wiring`]). The one builder for production wiring and the harness bin
 /// `roundtrip-smoke`, so the two cannot drift.
 // ADR-0311
@@ -354,6 +372,7 @@ impl LibraryHost {
 pub fn build_library_service(
     registry: Arc<ProfileRegistry>,
     builtin_dir: Option<PathBuf>,
+    shipped_dir: Option<PathBuf>,
     launch_root: PathBuf,
     host: LibraryHost,
     start: LibraryStart,
@@ -367,6 +386,8 @@ pub fn build_library_service(
             daemon_id: start.daemon_id,
             root_generation_base: start.root_generation_base,
             builtin_dir,
+            shipped_dir,
+            shipped_digests: start.shipped_digests,
             launch_root,
             home: host.home,
             env: host.env,
@@ -393,14 +414,14 @@ struct DirectoryRingingStore {
 impl ProfileStore for DirectoryRingingStore {
     fn save(
         &self,
-        profiles: &[engram_dashboard_agent::profile::AgentProfile],
+        stored: &engram_dashboard_agent::profile::StoredProfiles,
     ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
-        let saved = self.inner.save(profiles);
+        let saved = self.inner.save(stored);
         self.bell.ring();
         saved
     }
 
-    fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
+    fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
         self.inner.load()
     }
 
@@ -458,6 +479,7 @@ fn build_daemon_wiring_with_store(
             let library = Arc::new(build_library_service(
                 profiles,
                 inputs.builtin_dir,
+                inputs.shipped_dir,
                 inputs.launch_root,
                 LibraryHost::process(),
                 inputs.start,
@@ -1303,19 +1325,19 @@ async fn start_test_server_inner(
 #[cfg(feature = "test-support")]
 #[derive(Default)]
 struct MemProfileStore {
-    saved: std::sync::Mutex<Vec<engram_dashboard_agent::profile::AgentProfile>>,
+    saved: std::sync::Mutex<engram_dashboard_agent::profile::StoredProfiles>,
 }
 
 #[cfg(feature = "test-support")]
 impl ProfileStore for MemProfileStore {
     fn save(
         &self,
-        profiles: &[engram_dashboard_agent::profile::AgentProfile],
+        stored: &engram_dashboard_agent::profile::StoredProfiles,
     ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
-        *self.saved.lock().expect("mem store poisoned") = profiles.to_vec();
+        *self.saved.lock().expect("mem store poisoned") = stored.clone();
         Ok(())
     }
-    fn load(&self) -> Vec<engram_dashboard_agent::profile::AgentProfile> {
+    fn load(&self) -> engram_dashboard_agent::profile::StoredProfiles {
         self.saved.lock().expect("mem store poisoned").clone()
     }
 }
@@ -1334,14 +1356,14 @@ mod tests {
             inner: FileProfileStore::new(dir.clone()),
             bell: bell.clone(),
         };
-        assert!(store.save(&[]).is_ok());
+        assert!(store.save(&Default::default()).is_ok());
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(5), bell.rung())
                 .await
                 .is_ok(),
             "the save rang"
         );
-        assert!(store.load().is_empty());
+        assert!(store.load().profiles.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1396,7 +1418,12 @@ mod tests {
         registry.update_with(kid.id, |p| p.auto_restore = true);
         let saved = FileProfileStore::new(dir.clone()).load();
         assert_eq!(
-            saved.iter().find(|p| p.id == kid.id).unwrap().parent_id,
+            saved
+                .profiles
+                .iter()
+                .find(|p| p.id == kid.id)
+                .unwrap()
+                .parent_id,
             Some(future),
             "the save kept the link to the kept agent"
         );
@@ -1670,8 +1697,10 @@ mod tests {
 
     /// ★The production assembly plugs the real kits★ (WS tests run the Noop kits, so nothing else sees this): built
     /// over a temp data folder, it sweeps what an earlier daemon left in the launch folder, and the plugged service
-    /// launches a plain claude agent with the built-in default preset (`engram/default`) from the repo `builtin\` — a real plan whose merged instructions file,
-    /// in this launch's volatile folder, is the shipped priming. No process is spawned.
+    /// syncs the built-in copy from the repo `defaults\` into the data folder — every shipped file copied, the digest record
+    /// written with an entry each — and launches a plain claude agent with the default preset
+    /// (`built-in/presets/default.yaml`) from it — a real plan whose merged instructions file, in this launch's volatile
+    /// folder, is the shipped priming. No process is spawned.
     #[test]
     fn the_production_wiring_plugs_the_library_with_the_builtin_priming() {
         use engram_dashboard_agent::launch::LaunchKitSource;
@@ -1692,6 +1721,38 @@ mod tests {
             .clone()
             .expect("production plugs the library");
         wait_boot_scan(&library);
+        let shipped_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+        let mut shipped = Vec::new();
+        let mut folders = vec![std::path::PathBuf::new()];
+        while let Some(rel) = folders.pop() {
+            for entry in std::fs::read_dir(shipped_dir.join(&rel)).unwrap() {
+                let entry = entry.unwrap();
+                let rel = rel.join(entry.file_name());
+                match entry.file_type().unwrap().is_dir() {
+                    true => folders.push(rel),
+                    false => shipped.push(rel),
+                }
+            }
+        }
+        let copied: Vec<(std::path::PathBuf, bool)> = shipped
+            .iter()
+            .map(|rel| {
+                let copy = std::fs::read(layout.builtin_copy_dir().join(rel)).ok();
+                (
+                    rel.clone(),
+                    copy == Some(std::fs::read(shipped_dir.join(rel)).unwrap()),
+                )
+            })
+            .collect();
+        let record: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                layout
+                    .daemon_state_dir()
+                    .join(engram_dashboard_asset_library::defaults::DIGEST_RECORD_FILE),
+            )
+            .expect("the digest record is written"),
+        )
+        .unwrap();
 
         let profile = AgentProfile::new(
             "wired".into(),
@@ -1722,6 +1783,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
 
         assert!(leftover_gone, "the boot sweep did not run");
+        assert!(!shipped.is_empty());
+        assert!(copied.iter().all(|(_, same)| *same), "{copied:?}");
+        assert_eq!(
+            record["files"].as_object().map(|files| files.len()),
+            Some(shipped.len()),
+            "{record}"
+        );
         assert!(kit.plan.real && kit.plan.include_priming, "{:?}", kit.plan);
         assert_eq!(
             volatile,
@@ -1729,7 +1797,7 @@ mod tests {
         );
         let priming = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../builtin/instructions/priming.md"),
+                .join("../../defaults/instructions/priming.md"),
         )
         .unwrap();
         assert_eq!(
@@ -1803,6 +1871,7 @@ mod tests {
                 default: true,
                 builtin: false,
                 state: MountState::Ok,
+                deleted_defaults: None,
             })
         );
         assert_eq!(
@@ -1810,7 +1879,7 @@ mod tests {
                 .mounts
                 .last()
                 .map(|row| (row.name.as_str(), row.builtin)),
-            Some(("engram", true))
+            Some(("built-in", true))
         );
         assert_eq!(
             identity["daemon_id"].as_str(),
@@ -1863,8 +1932,12 @@ mod tests {
             .manager
             .agent_snapshot(created.id)
             .map(|p| p.default_preset);
-        let detached =
-            library.detach_preset(created.id, &["engram/default".to_owned()], true, None);
+        let detached = library.detach_preset(
+            created.id,
+            &["built-in/presets/default.yaml".to_owned()],
+            true,
+            None,
+        );
         let after = wiring
             .manager
             .agent_snapshot(created.id)
@@ -1916,7 +1989,7 @@ mod tests {
     #[test]
     fn the_production_manager_launches_through_the_kept_library_service() {
         use engram_dashboard_agent::launch::BlockReason;
-        use engram_dashboard_agent::manager::NoticeDelivery;
+        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
         use engram_dashboard_agent::profile::{
             AgentCommand, AgentOutputFormat, AgentProfile, AttachedPreset,
         };
@@ -1955,7 +2028,12 @@ mod tests {
 
         let without_mounts = wiring
             .manager
-            .create_and_activate(&profile(), NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile(),
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("the spawn fails on the working folder");
         let added = wiring.library.as_ref().map(|l| {
             l.add_mount("team", &team_root, false)
@@ -1964,7 +2042,12 @@ mod tests {
         });
         let refused = wiring
             .manager
-            .create_and_activate(&profile(), NoticeDelivery::Withheld)
+            .create_and_activate(
+                &profile(),
+                NoticeDelivery::Withheld,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
             .expect_err("the launch is refused");
         let listed = wiring.manager.list_agents().len();
         wiring.manager.shutdown_all();

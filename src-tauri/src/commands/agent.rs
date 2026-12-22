@@ -9,7 +9,9 @@ use engram_dashboard_protocol::{
 use tauri::State;
 use uuid::Uuid;
 
+use crate::daemon_client::protocol_state::CommandFailure;
 use crate::daemon_client::DaemonClient;
+use crate::launch_block::{launch_seen, LaunchBlockedReasons};
 use crate::output_channel::WindowChannelRegistry;
 
 fn parse_uuid(s: &str, what: &str) -> Result<Uuid, String> {
@@ -18,7 +20,8 @@ fn parse_uuid(s: &str, what: &str) -> Result<Uuid, String> {
 
 type CmdResult = Result<AgentEvent, String>;
 
-// Reply kind: the daemon `connection_core.rs` `Spawn{profile_id}` dispatch answers with Ack (only SpawnByCwd/SpawnProfile answer Spawned with AgentInfo).
+// Reply kind: the daemon answers `Spawn{profile_id}` with `Spawned` (ADR-0491). Nothing on the screen calls this invoke, so its
+//   notices and acknowledgement token are dropped and the set shows again on the next screen launch.
 #[tauri::command]
 pub async fn agent_spawn(
     client: State<'_, Arc<DaemonClient>>,
@@ -144,21 +147,26 @@ pub async fn request_replay(
 // - Without a request_id (Resize etc.) → fire-and-forget, `Ok(None)` (no reply to raise).
 // - The subscription set (Subscribe/Unsubscribe/UsageSubscribe) → blocked before that, `Ok(None)` (see the body comment below).
 // Return `Ok(Some(value))` = a control event (reply) to raise to the frontend, `Ok(None)` = nothing to raise.
+// The webview's activations are the screen's launches: their block reasons are kept per agent for the block window
+//   (`crate::launch_block`) — the only writer of that store. An LLM's or the CLI's launch never comes through here.
 #[tauri::command]
 pub async fn forward_daemon_command(
     client: tauri::State<'_, std::sync::Arc<DaemonClient>>,
+    reasons: tauri::State<'_, Arc<LaunchBlockedReasons>>,
     cmd: serde_json::Value,
 ) -> Result<Option<serde_json::Value>, String> {
-    forward_to_daemon(&client, cmd).await
+    forward_to_daemon(&client, cmd, Some(&reasons)).await
 }
 
 /// The refusal of a webview `StopDaemon` — the daemon is stopped only by the person (tray 「Stop daemon」 · Quit).
 pub(crate) const WEBVIEW_STOP_REFUSED: &str =
     "StopDaemon is refused: a page cannot stop the daemon — the person stops it from the tray (Stop daemon) or with Quit";
 
+/// `reasons` = the block-reason store an activation's reply is shown to (`None` = kept nowhere).
 pub(crate) async fn forward_to_daemon(
     client: &DaemonClient,
     cmd: serde_json::Value,
+    reasons: Option<&LaunchBlockedReasons>,
 ) -> Result<Option<serde_json::Value>, String> {
     let agent_cmd: engram_dashboard_protocol::AgentCommand =
         serde_json::from_value(cmd).map_err(|e| format!("failed to parse AgentCommand: {e}"))?;
@@ -195,23 +203,64 @@ pub(crate) async fn forward_to_daemon(
         return Ok(None);
     }
 
-    if crate::daemon_client::protocol_state::command_request_id(&agent_cmd).is_none() {
+    let Some(request_id) = crate::daemon_client::protocol_state::command_request_id(&agent_cmd)
+    else {
         client.send_fire_and_forget(agent_cmd);
         return Ok(None);
-    }
+    };
 
     // ★reply serialization★: the daemon reply (Ack/Spawned/…) is an externally-tagged AgentEvent, so serializing it gives
     //   the `{"Ack":{"request_id":…}}` shape as is — isomorphic to the wire shape the frontend handleEvent expects.
     // ★Disconnect handling★: if send_command returns Err (disconnected / no response received), that message is passed to the frontend so that
     //   the send().catch of ProtocolClient.sendCommand rejects the corresponding pending (blocks a permanent hang).
     //
+    // ★A refused activation goes up as the daemon's `Error` event★ when it carries block reasons or a created-asleep id,
+    //   so the webview's reply reader gets them as the direct WS carrier gives them (ADR-0348); folded to text they would
+    //   be lost. Every other failure stays the invoke failure with the same text.
+    //
     // A reply that never comes while the link stays up (the daemon drops one answer) is bounded by the transport's
-    //   request timeout — the shared 30 s, or the launch wait for `Spawn` · `SpawnByCwd` · `SpawnProfile` (ADR-0181 ·
-    //   ADR-0310 D15 ① · ADR-0369 · `daemon_client::connection::reply_deadline_of`), whose text is
+    //   request timeout — the shared 30 s, or the launch wait for a launch request (ADR-0181 · ADR-0310 D15 ① ·
+    //   ADR-0369 · ADR-0419 · `daemon_client::connection::reply_deadline_of`), whose text is
     //   `link::errors::reply_timeout_text`. No second timeout here. A command sent while the connection is live but not
     //   yet opened by the driver first waits for the open, bounded by the shared 30 s — so the worst case is that plus
     //   its reply deadline (the open gap is normally milliseconds).
-    let event = client.send_command(agent_cmd).await?;
+    // The mark is taken as the launch goes out, not before its wait for the connection to open: a refusal is checked against
+    //   the agent's starts seen since (`LaunchBlockedReasons::observe`), and a start seen during that wait is older than it.
+    let screen_launch = reasons
+        .filter(|_| {
+            matches!(
+                agent_cmd,
+                AgentCommand::Spawn { .. }
+                    | AgentCommand::SpawnProfile { .. }
+                    | AgentCommand::SpawnByCwd { .. }
+            )
+        })
+        .map(|store| (store, agent_cmd.clone()));
+    let mut sent = None;
+    let reply = client
+        .send_command_on_sent(agent_cmd, || {
+            sent = screen_launch.as_ref().map(|(store, _)| store.mark());
+        })
+        .await;
+    if let (Some((store, activation)), Some(sent)) = (screen_launch, sent) {
+        if let Some(seen) = launch_seen(&activation, &reply) {
+            store.observe(seen, sent);
+        }
+    }
+    let event = match reply {
+        Ok(event) => event,
+        Err(CommandFailure::Daemon {
+            message,
+            launch_blocked,
+            created_agent_id,
+        }) if launch_blocked.is_some() || created_agent_id.is_some() => AgentEvent::Error {
+            request_id: Some(request_id),
+            message,
+            launch_blocked,
+            created_agent_id,
+        },
+        Err(failure) => return Err(failure.to_string()),
+    };
     let value =
         serde_json::to_value(&event).map_err(|e| format!("failed to serialize reply: {e}"))?;
     Ok(Some(value))

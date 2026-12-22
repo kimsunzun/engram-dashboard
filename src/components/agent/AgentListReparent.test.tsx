@@ -6,7 +6,7 @@ import type { MoveHandler } from 'react-arborist'
 
 // ── clientFactory stub ──────────────────────────────────────────────────────────
 const clientMock = vi.hoisted(() => ({
-  spawnProfile: vi.fn(async () => ({ id: 'a' })),
+  spawnProfile: vi.fn(async () => ({ agent: { id: 'a' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
   deleteProfile: vi.fn(async () => undefined),
   renameProfile: vi.fn(async () => undefined),
@@ -19,6 +19,13 @@ vi.mock('../../api/clientFactory', () => ({
     deleteProfile: (...a: unknown[]) => clientMock.deleteProfile(...(a as [])),
     renameProfile: (...a: unknown[]) => clientMock.renameProfile(...(a as [])),
     reparentProfile: (...a: unknown[]) => clientMock.reparentProfile(...(a as [])),
+    // The roster summary the marks read (`useRosterSummary`) — no rows here.
+    busCommand: async () => ({ agents: [] }),
+    connectionState: 'connected',
+    onConnectionStateChange: () => () => {},
+    onLibraryChanged: () => () => {},
+    onAgentListUpdated: () => () => {},
+    onProfileListUpdated: () => () => {},
   },
   getAgentClient: vi.fn(),
 }))

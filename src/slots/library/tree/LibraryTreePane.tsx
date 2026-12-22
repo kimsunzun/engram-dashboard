@@ -1,0 +1,555 @@
+// The library slot's left pane: the head (`▾ Library n` — collapses the tree, shared by Library 1–4 as `library` — with "N unsaved ▾"
+//   (`UnsavedDrafts`), Add folder…, Refresh and 「…」 holding ☑ Show built-in, PRD R11 · SD40), then the mounts and the folders in them as one tree.
+// Rows: the user mounts in the daemon's order, then the built-in mount with its own icon and no separator, shown unless this number
+//   hides it (`show_builtin`, PRD R43); a mount that cannot be used stays, in the warning colour with ⚠, a short label and the
+//   reason as its tooltip (R8 — no grey). Pressing a row shows that folder (`libraryView.navigate`); opening or closing one writes
+//   the number's `expanded` (`libraryView.setLayout`). The shell's notice is the authority for both (`MountTree` keeps
+//   react-arborist's own open set to it). Renaming or removing the mount being shown moves the view with it.
+// Mount actions are the daemon's mount commands (`mountActions.ts`). Remove asks first through the shared confirmation (hide id
+//   `mount-remove`) — a ⚠ mount goes at once (SD2); the built-in mount has none of them. A failure shows in the line under the head.
+// A skill or hook folder's row menu adds "Show in reference graph" (`referenceGraph.show {item}`) in its own group before Refresh;
+//   a plain folder and a mount are no graph node, so theirs has none (PRD OD6, main's default Q10).
+// ADR-0428
+
+import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, FolderRoot, PackageOpen, RefreshCw, X } from 'lucide-react'
+import { Tree, type NodeApi, type NodeRendererProps, type TreeApi } from 'react-arborist'
+
+import { pickFolder } from '../../../api/localOs'
+import { graphFailureText, showInReferenceGraph } from '../../../commands/referenceGraphCommands'
+import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
+import { useConfirm } from '../../../components/ui/ConfirmDialog'
+import { t } from '../../../i18n'
+import { isMenuKey } from '../../../lib/contextMenuKey'
+import { kindIcon } from '../kindIcon'
+import { useLibraryFolders } from '../libraryQueries'
+import { useLibraryCollapse } from '../libraryViewStore'
+import { mountStateCue } from '../mountState'
+import type { LibraryPaneProps } from '../paneProps'
+import {
+  addMount,
+  mountChangeFailureText,
+  mountFailureText,
+  refreshLibrary,
+  relocateMount,
+  removeMount,
+  renameMount,
+  restoreDeletedDefaults,
+  restoreDeletedNotice,
+  type RenameAsk,
+} from './mountActions'
+import { MountNamePrompt } from './MountNamePrompt'
+import UnsavedDrafts from './UnsavedDrafts'
+import { RenamePlanBody } from './RenamePlanBody'
+import { buildTree, inMount, renamedPath, sameIds, withExpanded, type MountStatusRow, type TreeRow } from './treeModel'
+
+/** The `libraryView.setCollapse` id of the tree head — one open state for Library 1–4. */
+export const TREE_HEAD_COLLAPSE_ID = 'library'
+
+const ROW_HEIGHT = 24
+const INDENT = 14
+const ICON_BUTTON = 'rounded p-0.5 disabled:opacity-40 enabled:hover:bg-[var(--row-hover-bg)]'
+
+type Menu = { at: ContextMenuPlace; items: ContextMenuItem[] }
+type Prompt = { kind: 'add'; path: string } | { kind: 'rename'; mount: string }
+type Alert = { text: string; detail?: string }
+
+interface RowHandlers {
+  folder: string | null
+  onMenu: (e: ReactMouseEvent, row: TreeRow) => void
+}
+
+const RowContext = createContext<RowHandlers | null>(null)
+
+export default function LibraryTreePane({ number, view, status, actions }: LibraryPaneProps) {
+  const folders = useLibraryFolders()
+  const headOpen = useLibraryCollapse()[TREE_HEAD_COLLAPSE_ID] ?? true
+  const { ask, dialog } = useConfirm()
+  const [menu, setMenu] = useState<Menu | null>(null)
+  const [prompt, setPrompt] = useState<Prompt | null>(null)
+  const [alert, setAlert] = useState<Alert | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  // A rename or remove settles after the shell's notices may have moved the view on.
+  const viewRef = useRef(view)
+  viewRef.current = view
+
+  const mounts = status.data?.mounts ?? []
+  const rows = buildTree(mounts, folders.data?.folders ?? [], view.show_builtin)
+  const hasUserMount = mounts.some(m => !m.builtin)
+
+  const shown = (done: Promise<unknown>) => {
+    done.catch((e: unknown) => setAlert({ text: mountChangeFailureText(e) }))
+  }
+
+  const refresh = (folder: string | null) => {
+    setRefreshing(true)
+    setAlert(null)
+    refreshLibrary(folder)
+      .then(
+        answer => {
+          if (answer.errors.length > 0) {
+            setAlert({
+              text: t('libraryTree.refreshErrors', { count: String(answer.errors.length) }),
+              detail: answer.errors.map(e => (e.path ? `${e.path}: ${e.why}` : e.why)).join('\n'),
+            })
+          }
+        },
+        (e: unknown) => setAlert({ text: mountFailureText(e) }),
+      )
+      .finally(() => setRefreshing(false))
+  }
+
+  // ADR-0515 decision 4: what it did not copy back is told here, also when it copied others (`restoreDeletedNotice`).
+  const restoreDeleted = () => {
+    setAlert(null)
+    restoreDeletedDefaults().then(
+      answer => {
+        const notice = restoreDeletedNotice(answer)
+        if (notice !== null) setAlert(notice)
+      },
+      (e: unknown) => setAlert({ text: mountChangeFailureText(e) }),
+    )
+  }
+
+  const addFolder = () => {
+    setAlert(null)
+    shown(
+      pickFolder(t('libraryMount.pickAddTitle')).then(path => {
+        if (path !== null) setPrompt({ kind: 'add', path })
+      }),
+    )
+  }
+
+  const changeFolder = (mount: string) => {
+    setAlert(null)
+    shown(
+      pickFolder(t('libraryMount.pickChangeTitle', { name: mount })).then(path => (path === null ? undefined : relocateMount(mount, path))),
+    )
+  }
+
+  const remove = async (mount: MountStatusRow) => {
+    setAlert(null)
+    // PRD SD2: a mount that cannot be used goes without asking.
+    if (mount.state === 'ok') {
+      const answer = await ask({
+        testId: 'library-mount-remove',
+        title: t('libraryMount.removeTitle', { name: mount.name }),
+        body: t('libraryMount.removeBody'),
+        confirmLabel: t('libraryMount.removeConfirm'),
+        hideId: 'mount-remove',
+      })
+      if (answer !== 'confirm') return
+    }
+    await removeMount(mount.name)
+    const folder = viewRef.current.folder
+    if (folder !== null && inMount(folder, mount.name)) shown(actions.navigate(null))
+  }
+
+  // The view follows the renamed mount: the folder shown and the open folders under the old name move to the new one.
+  const followRename = (from: string, to: string) => {
+    const { folder, expanded } = viewRef.current
+    const moved = folder === null ? null : renamedPath(folder, from, to)
+    if (moved !== null) shown(actions.navigate(moved))
+    const open = expanded.map(id => renamedPath(id, from, to) ?? id)
+    if (open.some((id, i) => id !== expanded[i])) shown(actions.setLayout({ expanded: open }))
+  }
+
+  const confirmPlan = async (plan: RenameAsk) =>
+    (await ask({
+      testId: 'library-mount-rename',
+      title: t('libraryMount.planTitle', { from: plan.from, to: plan.to }),
+      body: <RenamePlanBody ask={plan} />,
+      confirmLabel: t('libraryMount.renameConfirm'),
+    })) === 'confirm'
+
+  const submitPrompt = async (open: Prompt, name: string): Promise<boolean> => {
+    try {
+      if (open.kind === 'add') {
+        await addMount(name, open.path)
+        return true
+      }
+      if (name === open.mount) return true
+      const outcome = await renameMount(open.mount, name, confirmPlan)
+      if (outcome.kind === 'renamed') followRename(open.mount, name)
+      if (outcome.kind === 'stopped') setAlert({ text: t('libraryMount.renameStopped', { why: outcome.why }) })
+      return outcome.kind !== 'cancelled'
+    } catch (e) {
+      throw new Error(mountChangeFailureText(e))
+    }
+  }
+
+  const rowMenu = (row: TreeRow): ContextMenuItem[] => {
+    const mount = row.mount
+    if (mount === null) {
+      const refreshRow: ContextMenuItem = { id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(row.id) }
+      if (!row.skill && !row.hook) return [refreshRow]
+      return [
+        { id: 'show-in-graph', label: t('graphLinks.showInGraph'), onSelect: () => showInGraph(row) },
+        { ...refreshRow, separatorBefore: true },
+      ]
+    }
+    if (mount.builtin) {
+      const hide: ContextMenuItem = { id: 'hide-builtin', label: t('libraryTree.hideBuiltin'), onSelect: () => shown(actions.setLayout({ show_builtin: false })) }
+      // ADR-0515 decision 4: offered while `library.status` counts shipped files missing from the copy.
+      if ((mount.deleted_defaults ?? 0) === 0) return [hide]
+      return [
+        { id: 'restore-deleted-defaults', label: t('libraryTree.restoreDeletedDefaults'), onSelect: restoreDeleted },
+        { ...hide, separatorBefore: true },
+      ]
+    }
+    const root: ContextMenuItem[] = [
+      { id: 'change-folder', label: t('libraryMount.changeFolder'), onSelect: () => changeFolder(mount.name) },
+      { id: 'remove', label: t('libraryMount.remove'), onSelect: () => shown(remove(mount)) },
+    ]
+    // The research order (`docs/research/tree-context-menu-order-2026-12-06.md`): a ⚠ mount keeps the root group only.
+    if (mount.state !== 'ok') return root
+    return [
+      ...root,
+      { id: 'rename', label: t('libraryMount.rename'), separatorBefore: true, onSelect: () => setPrompt({ kind: 'rename', mount: mount.name }) },
+      { id: 'refresh', label: t('libraryTree.refresh'), separatorBefore: true, onSelect: () => refresh(mount.name) },
+    ]
+  }
+
+  const showInGraph = (row: TreeRow) => {
+    setAlert(null)
+    const target = { item: row.id }
+    showInReferenceGraph(target).catch((e: unknown) =>
+      setAlert({ text: graphFailureText(target, row.name, e, err => (err instanceof Error ? err.message : String(err))) }),
+    )
+  }
+
+  const openRowMenu = (row: TreeRow, at: ContextMenuPlace) => setMenu({ at, items: rowMenu(row) })
+  const onRowContextMenu = (e: ReactMouseEvent, row: TreeRow) => {
+    e.preventDefault()
+    // The row menu wins over the slot's own menu.
+    e.stopPropagation()
+    openRowMenu(row, { x: e.clientX, y: e.clientY })
+  }
+
+  const title = t('slot.libraryTitle', { number: String(number) })
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-library-tree="">
+      <div
+        className="flex shrink-0 items-center gap-0.5"
+        onContextMenu={e => {
+          e.preventDefault()
+          e.stopPropagation()
+          setMenu({ at: { x: e.clientX, y: e.clientY }, items: [{ id: 'refresh', label: t('libraryTree.refresh'), onSelect: () => refresh(null) }] })
+        }}
+      >
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-0.5 rounded px-0.5 text-left hover:bg-[var(--row-hover-bg)]"
+          aria-label={t('libraryTree.head', { name: title })}
+          aria-expanded={headOpen}
+          onClick={() => shown(actions.setCollapse(TREE_HEAD_COLLAPSE_ID, !headOpen))}
+        >
+          {headOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          <span className="truncate">{title}</span>
+        </button>
+        <UnsavedDrafts daemonId={status.data?.daemon_id ?? null} />
+        <IconButton label={t('libraryTree.addFolder')} onClick={addFolder}>
+          <FolderPlus size={14} aria-hidden="true" />
+        </IconButton>
+        <IconButton label={t('libraryTree.refresh')} disabled={refreshing} onClick={() => refresh(null)}>
+          <RefreshCw size={14} aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label={t('libraryTree.more')}
+          onClick={e => {
+            const r = e.currentTarget.getBoundingClientRect()
+            // The button's rectangle, not a point: a point with no room below flips to just above itself, over the button.
+            setMenu({
+              at: { rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } },
+              items: [
+                {
+                  id: 'show-builtin',
+                  label: t('libraryTree.showBuiltin'),
+                  checked: view.show_builtin,
+                  onSelect: () => shown(actions.setLayout({ show_builtin: !view.show_builtin })),
+                },
+              ],
+            })
+          }}
+        >
+          <Ellipsis size={14} aria-hidden="true" />
+        </IconButton>
+      </div>
+      {alert !== null && (
+        // The detail (each path and why) is in the text itself, not a tooltip — a keyboard user reads it too, as in the list's notice.
+        // Bounded, with its own scroll a keyboard can reach (as the list's notice box): unbounded, many rows squeezed the tree below
+        //   it to no height in a short slot.
+        <div data-library-tree-alert="" tabIndex={0} className="max-h-[40%] shrink-0 overflow-y-auto">
+          <div role="alert" className="flex items-start gap-1 py-0.5" style={{ color: 'var(--cue-warning)' }}>
+            <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{alert.detail === undefined ? alert.text : `${alert.text}\n${alert.detail}`}</span>
+            <IconButton label={t('libraryTree.dismiss')} onClick={() => setAlert(null)}>
+              <X size={12} aria-hidden="true" />
+            </IconButton>
+          </div>
+        </div>
+      )}
+      {headOpen && (
+        <>
+          {status.error !== null && <p className="text-muted">{t('libraryTree.statusFailed', { err: status.error.message })}</p>}
+          {folders.error !== null && <p className="text-muted">{t('libraryTree.foldersFailed', { err: folders.error.message })}</p>}
+          {status.data !== undefined && !hasUserMount && (
+            <div className="flex shrink-0 flex-col items-start gap-1 py-1">
+              <span className="text-muted">{t('libraryTree.noFolders')}</span>
+              <button type="button" className="rounded px-1 hover:bg-[var(--row-hover-bg)]" style={{ border: '1px solid var(--border)' }} onClick={addFolder}>
+                {t('libraryTree.addFolder')}
+              </button>
+            </div>
+          )}
+          <RowContext.Provider value={{ folder: view.folder, onMenu: onRowContextMenu }}>
+            <MountTree
+              rows={rows}
+              folder={view.folder}
+              expanded={view.expanded}
+              onNavigate={id => shown(actions.navigate(id))}
+              onRowMenu={openRowMenu}
+              onExpanded={next => {
+                const write = actions.setLayout({ expanded: [...next] })
+                shown(write)
+                return write
+              }}
+            />
+          </RowContext.Provider>
+        </>
+      )}
+      {menu !== null && <ContextMenu {...menu.at} items={menu.items} markerPrefix="library-tree-menu" onClose={() => setMenu(null)} />}
+      {prompt !== null && (
+        <MountNamePrompt
+          testId={prompt.kind === 'add' ? 'library-mount-add' : 'library-mount-rename-name'}
+          title={prompt.kind === 'add' ? t('libraryMount.addTitle') : t('libraryMount.renameTitle', { name: prompt.mount })}
+          folder={prompt.kind === 'add' ? prompt.path : undefined}
+          initialName={prompt.kind === 'add' ? '' : prompt.mount}
+          confirmLabel={prompt.kind === 'add' ? t('libraryMount.addConfirm') : t('libraryMount.renameConfirm')}
+          onSubmit={name => submitPrompt(prompt, name)}
+          onClose={() => setPrompt(null)}
+        />
+      )}
+      {dialog}
+    </div>
+  )
+}
+
+function IconButton({
+  label,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string
+  disabled?: boolean
+  onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void
+  children: ReactNode
+}) {
+  return (
+    <button type="button" className={ICON_BUTTON} aria-label={label} title={label} disabled={disabled} onClick={onClick}>
+      {children}
+    </button>
+  )
+}
+
+/**
+ * The mounts and their folders. react-arborist keeps its own open set; it is brought to the target set after every render — the
+ * shell's `expanded`, or while this tree's own writes are on their way, the set they carry (`pending`: each toggle adds to it, so
+ * toggles before the notice — react-arborist opening a selected folder's parents included — all go out). Opening runs parent first
+ * across renders (react-arborist indexes a branch's children only once it drew it open), so a notice opening nested folders at once
+ * opens them all. A toggle that leaves the target as it is (this put-back itself) writes nothing.
+ */
+function MountTree({
+  rows,
+  folder,
+  expanded,
+  onNavigate,
+  onRowMenu,
+  onExpanded,
+}: {
+  rows: TreeRow[]
+  folder: string | null
+  expanded: readonly string[]
+  onNavigate: (id: string) => void
+  /** The Menu key or Shift+F10 on the focused row: its right-click menu, at `at`. */
+  onRowMenu: (row: TreeRow, at: ContextMenuPlace) => void
+  /** Writes the whole open set; rejects when the shell refused it. */
+  onExpanded: (next: readonly string[]) => Promise<void>
+}) {
+  const treeRef = useRef<TreeApi<TreeRow> | null>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  // react-window needs a pixel size; jsdom has no ResizeObserver, so the start size draws rows from the first render.
+  const [size, setSize] = useState({ width: 220, height: 400 })
+  // Bumped after a put-back that changed react-arborist's set, so the next level gets its turn.
+  const [, setPass] = useState(0)
+  const latest = useRef(expanded)
+  latest.current = expanded
+  const pending = useRef<readonly string[] | null>(null)
+  const writing = useRef(0)
+  const target = () => pending.current ?? latest.current
+
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(entries => {
+      const { width, height } = entries[0].contentRect
+      if (width > 0 && height > 0) setSize({ width: Math.floor(width), height: Math.floor(height) })
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // A notice ends the pending set once it carries it, or once none of this tree's writes is still on its way (another writer won).
+  const expandedKey = expanded.join('\n')
+  useEffect(() => {
+    const own = pending.current
+    if (own !== null && (sameIds(own, expanded) || writing.current === 0)) pending.current = null
+  }, [expandedKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const resync = () => {
+    const tree = treeRef.current
+    if (!tree) return
+    const want = new Set(target())
+    let changed = false
+    for (const [id, open] of Object.entries(tree.openState)) {
+      if (open && !want.has(id)) {
+        tree.close(id)
+        changed = true
+      }
+    }
+    for (const id of want) {
+      const node = tree.get(id)
+      if (node !== null && node.isInternal && !node.isOpen) {
+        node.open()
+        changed = true
+      }
+    }
+    if (changed) setPass(n => n + 1)
+  }
+  useEffect(resync)
+
+  const toggled = (id: string) => {
+    const tree = treeRef.current
+    if (!tree) return
+    const base = target()
+    const next = withExpanded(base, id, tree.isOpen(id))
+    if (next === base) return
+    pending.current = next
+    writing.current += 1
+    onExpanded(next).then(
+      () => {
+        writing.current -= 1
+        const own = pending.current
+        if (own !== null && writing.current === 0 && sameIds(own, latest.current)) pending.current = null
+      },
+      () => {
+        writing.current -= 1
+        pending.current = null
+        resync()
+      },
+    )
+  }
+
+  return (
+    <div
+      ref={boxRef}
+      className="min-h-0 flex-1"
+      onKeyDown={e => {
+        const focused = treeRef.current?.focusedNode
+        if (!focused) return
+        if (isMenuKey(e.key, e.shiftKey)) {
+          // Attached to the focused row's rectangle (under it, or above it clear of it); at the tree's top when that row is scrolled out
+          //   of the drawn window. The Menu key's contextmenu should land in the menu, which swallows it (`ContextMenu.tsx`) — read from
+          //   Chromium's code (sent on keyup) and the menu taking the focus in a requestAnimationFrame; unverified in WebView2 (QA, live).
+          const rowEl = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-library-tree-row]')].find(
+            r => r.dataset.libraryTreeRow === focused.id,
+          )
+          const box = (rowEl ?? e.currentTarget).getBoundingClientRect()
+          onRowMenu(focused.data, rowEl ? { rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } } : { x: box.left, y: box.top })
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+        // react-arborist's Enter renames and is off (no onRename); here it shows the focused folder.
+        if (e.key === 'Enter') onNavigate(focused.id)
+      }}
+    >
+      <Tree<TreeRow>
+        ref={treeRef}
+        data={rows}
+        idAccessor="id"
+        childrenAccessor="children"
+        width={size.width}
+        height={size.height}
+        rowHeight={ROW_HEIGHT}
+        indent={INDENT}
+        openByDefault={false}
+        initialOpenState={Object.fromEntries(expanded.map(id => [id, true]))}
+        selection={folder ?? undefined}
+        disableMultiSelection
+        disableEdit
+        disableDrag
+        disableDrop
+        onActivate={(node: NodeApi<TreeRow>) => onNavigate(node.id)}
+        onToggle={toggled}
+      >
+        {TreeRowView}
+      </Tree>
+    </div>
+  )
+}
+
+function rowIcon(row: TreeRow) {
+  if (row.mount) return row.mount.builtin ? PackageOpen : FolderRoot
+  return kindIcon(row.skill ? 'Skill' : row.hook ? 'Hook' : 'Folder')
+}
+
+function TreeRowView({ node, style, tree }: NodeRendererProps<TreeRow>) {
+  const handlers = useContext(RowContext)
+  const row = node.data
+  const selected = handlers?.folder === row.id
+  const cue = row.mount ? mountStateCue(row.mount.state, row.mount.state_why) : null
+  const Icon = rowIcon(row)
+  const Toggle = node.isOpen ? ChevronDown : ChevronRight
+  return (
+    <div
+      data-library-tree-row={row.id}
+      data-selected={selected ? 'true' : 'false'}
+      className="flex items-center gap-1 whitespace-nowrap hover:bg-[var(--row-hover-bg)]"
+      title={cue ? (cue.tooltip ?? undefined) : (row.mount?.path ?? undefined)}
+      style={{
+        ...style,
+        paddingLeft: node.level * INDENT,
+        // C11 · R10: the selection stays when the focus leaves the tree, drawn with the inactive fill.
+        ...(selected
+          ? { background: tree.hasFocus ? 'var(--row-selected-bg)' : 'var(--row-selected-inactive-bg)', fontWeight: 'var(--row-selected-font-weight)' }
+          : {}),
+        ...(node.isFocused && tree.hasFocus ? { outline: 'var(--row-focus-outline)', outlineOffset: -1 } : {}),
+        ...(cue ? { color: 'var(--cue-warning)' } : {}),
+        cursor: 'pointer',
+        userSelect: 'none',
+      }}
+      onContextMenu={e => handlers?.onMenu(e, row)}
+    >
+      <span
+        aria-hidden="true"
+        {...(node.isInternal ? { 'data-library-tree-toggle': '' } : {})}
+        className="flex w-3.5 shrink-0 justify-center"
+        onClick={e => {
+          if (!node.isInternal) return
+          e.stopPropagation()
+          node.toggle()
+        }}
+      >
+        {node.isInternal && <Toggle size={12} />}
+      </span>
+      <Icon size={14} aria-hidden="true" className="shrink-0" />
+      <span className="truncate">{row.name}</span>
+      {cue && (
+        <span className="shrink-0" data-library-mount-cue="">
+          ⚠ {cue.label}
+        </span>
+      )}
+    </div>
+  )
+}

@@ -104,7 +104,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 - Ask the app for the command list: `node scripts/cdp.mjs eval "window.__engramCmd.list().map(c=>c.id).sort()"`.
 - Run = `window.__engramCmd.run('<id>', { … })`.
-- Launch an agent = `run('agent.spawnInto', { cwd: '<folder under $QA_TMP>', backend: 'claude' | 'codex' })` → a new AgentId. Stop = `run('agent.kill', { agentId })`.
+- Launch an agent = `run('agent.spawnInto', { cwd: '<folder under $QA_TMP>', backend: 'claude' | 'codex' })` → `{ agent_id, notices }` (launch notice lines are in `notices`). Stop = `run('agent.kill', { agentId: <agent_id> })`.
 - Put an agent in a slot = `run('layout.setSlotContent', { viewId, slotId, content: { type: 'agent', agent_id } })` — `viewId` · `slotId` are `[data-view-id]` · `[data-slot-id]` in the DOM.
 - Read chat (JSON) agent output from that slot's DOM after putting the agent in the slot — if you subscribe through a view with no slot, it stops at `buffering`.
 - Terminal slot text = after `run('slot.domMode.enable', { slotId })`, that slot's `innerText` (plain text only · only in the calling window). Revert = `slot.domMode.disable`.
@@ -114,7 +114,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 ### Client escape hatch — `window.__ENGRAM_AGENT__`
 
 - One per window, and it exists in release builds too. Do profile work that the registry lacks here.
-- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…same arguments)` → a profile. `spawnProfile(id, resume)` · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…same arguments)` → a profile. `spawnProfile(id, resume)` (resolves `{agent, notices}` since S25 step 11 — read `.agent.id`, not `.id`) · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
 - `env` is an array of `[key, value]` pairs, not an object — pass `[]` if there is none.
 - If `outputFormat` is left out, it is `'Terminal'` — different from the registry path's default (`'StreamJson'`).
 - `window.__engram` (store snapshot) exists only in DEV builds.

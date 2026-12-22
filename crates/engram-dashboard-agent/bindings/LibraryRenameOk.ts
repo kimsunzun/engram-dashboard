@@ -3,7 +3,8 @@ import type { AgentRefRow } from "./AgentRefRow";
 import type { GitTreeRow } from "./GitTreeRow";
 import type { MoveItemRow } from "./MoveItemRow";
 import type { MovePairRow } from "./MovePairRow";
+import type { NewAgentPresetRow } from "./NewAgentPresetRow";
 import type { PathReasonRow } from "./PathReasonRow";
 import type { RelinkStopRow } from "./RelinkStopRow";
 
-export type LibraryRenameOk = { items: Array<MoveItemRow>, mapping: Array<MovePairRow>, detached: Array<string>, written: Array<string>, skipped: Array<PathReasonRow>, trees: Array<GitTreeRow>, agents: Array<AgentRefRow>, stopped?: RelinkStopRow | null, };
+export type LibraryRenameOk = { items: Array<MoveItemRow>, mapping: Array<MovePairRow>, detached: Array<string>, written: Array<string>, skipped: Array<PathReasonRow>, trees: Array<GitTreeRow>, agents: Array<AgentRefRow>, stopped?: RelinkStopRow | null, new_agent_preset?: NewAgentPresetRow | null, };

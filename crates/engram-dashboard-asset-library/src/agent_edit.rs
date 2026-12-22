@@ -9,11 +9,12 @@
 //!   holds only because every writer of an existing agent's attachments queues under the library write lock.
 //! - **The port cell must be filled.** An empty or dead cell refuses `Internal` · [`PROFILE_EDIT_UNAVAILABLE`] before
 //!   anything is read or written — never a silent no-op.
-//! - **An agent takes presets only**: a library preset, or `engram/default` for its Default slot.
+//! - **An agent takes presets only**: a library preset, or the default preset's path (`DEFAULT_PRESET_PATH` —
+//!   [`WellKnown::DefaultPreset`]) for its Default slot.
 //! - **Only an `attach` naming a library preset needs the library.** It refuses `Unavailable` · `library-unavailable`
 //!   when no first scan could be applied or the mounts are unknown (`library.json` unusable), and — with `mount` —
 //!   when a named preset's mount cannot be read (never walked this run, or not `Ok` when last seen, after a walk
-//!   again; ADR-0400 decision 19), nothing applied. `detach`, `reorder` and an `attach` of `engram/default` alone
+//!   again; ADR-0400 decision 19), nothing applied. `detach`, `reorder` and an `attach` of the default preset alone
 //!   judge nothing against the catalog and work with no mount; their answer view shows the rows resolution gives
 //!   under those mount states.
 //! - **Answers are built inside the change.** The answer view is resolved inside the change from the attachments as
@@ -22,7 +23,11 @@
 //!   attachments are resolved again under one read lock, so the view still equals `agent.presets` (ADR-0384).
 //! - **`agent.new {presets}` is judged, not edited.** The judgement is `attach`'s over the profile to be created
 //!   (outside the registry), under one read lock that also compares the root generation; it writes nothing and needs
-//!   no port — the caller creates the profile with the accepted list in one registry write (ADR-0386 decision 5).
+//!   no port — the caller creates the profile with the accepted list in one registry write (ADR-0386 decision 5). The
+//!   default preset listed while it is not there ([`LibraryService::default_preset_present`]) is skipped `not-found`:
+//!   a new agent gets no Default slot then (ADR-0520 decision 6); an existing agent's attach takes it as before.
+//! - **Known limit**: the default preset's presence is read from the catalog and the built-in mount's recorded state, so
+//!   a file put back (or removed) on disk counts only from the next scan of the built-in mount.
 //!
 //! ## Refusals every edit can answer
 //!
@@ -36,7 +41,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use engram_dashboard_agent::launch::{backend_word, BlockReason, Notice, Reason};
+use engram_dashboard_agent::launch::{backend_word, BlockReason, LaunchBlocked, Notice, Reason};
 use engram_dashboard_agent::profile::{AgentOutputFormat, AgentProfile, AttachedPreset};
 use engram_dashboard_agent::profile_edit::{
     Attachments, ProfileEditError, ProfileEditPort, WorkspaceLock,
@@ -44,17 +49,17 @@ use engram_dashboard_agent::profile_edit::{
 use engram_dashboard_agent::types::AgentId;
 use serde_json::json;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, ItemContent};
 use crate::config::ConfigHealth;
 use crate::edit::{
     list_of, parse_ref, skip, Skipped, ALREADY_PRESENT, REORDER_ORDER_MISMATCH, REV_MISMATCH,
 };
 use crate::format::read::WRONG_KIND;
 use crate::format::ListName;
-use crate::gate::NOT_FOUND;
+use crate::gate::{MountState, State, NOT_FOUND};
 use crate::launch::sha256_hex;
 use crate::mounts::{Mount, MountName, Mounts};
-use crate::path::{AssetRef, BuiltinId};
+use crate::path::{AssetRef, WellKnown};
 use crate::resolve::{
     ref_key, resolve, CatalogLookup, Looked, Lookup, MountStates, Problem, RefKey, Resolution,
     ResolvedFolder, TagRule, Target,
@@ -65,7 +70,7 @@ use crate::{
     RefusalClass,
 };
 
-/// The code of a `detach` of `engram/default` without `yes` while the agent's Default slot is on (`args` =
+/// The code of a `detach` of the default preset without `yes` while the agent's Default slot is on (`args` =
 /// `{agent}`).
 pub const DEFAULT_PRESET_DETACH: &str = "default-preset-detach";
 
@@ -78,7 +83,7 @@ pub const PROFILE_EDIT_UNAVAILABLE: &str = "profile-edit-unavailable";
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentPresetsView {
     pub agent: AgentId,
-    /// The Default slot (`engram/default`).
+    /// The Default slot (the default preset, [`WellKnown::DefaultPreset`]).
     pub default_preset: bool,
     /// The attached presets as the profile spells them, in attach order.
     pub presets: Vec<String>,
@@ -110,6 +115,25 @@ pub struct AgentAttach {
     pub applied: Vec<String>,
     pub skipped: Vec<Skipped>,
     pub view: AgentPresetsView,
+}
+
+/// One agent of `agent.rosterSummary`: its backend and mode, its presets resolved as a launch resolves them, what its
+/// backend and mode leave out of them, and the block its last launch was refused with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterSummary {
+    pub agent: AgentId,
+    pub backend: String,
+    pub mode: AgentOutputFormat,
+    /// `None` = its backend has no settings check: it takes no preset (B13).
+    pub resolution: Option<Resolution>,
+    /// The resolution's notices that name what this backend and mode leave out (the backend's omission codes — a
+    /// codex terminal agent's instructions and skills, hooks a mode does not load); other notices (`builtin-unavailable`)
+    /// are no omission.
+    pub omissions: Vec<Notice>,
+    /// The working-folder and command-line rows the agent's last screen launch was refused with
+    /// (`AgentProfile::last_refusal`) — checks the resolution does not run.
+    // ADR-0172
+    pub last_refusal: Vec<BlockReason>,
 }
 
 /// The `agent.new {presets}` judgement: the attachments to create the agent with, and what was skipped and why.
@@ -203,8 +227,57 @@ impl LibraryService {
         Ok(view_of(&profile, workspace_lock, resolution))
     }
 
+    /// `agent.rosterSummary`: each of `agents` the registry holds, resolved in one batch
+    /// ([`LibraryService::resolve_agents`] — the stats of the mounts they reach, folder entries and link probes outside
+    /// the library lock, on one read-computation budget). An id the registry no longer holds is left out. The
+    /// agent-level working-folder and command-line checks are the launch check's ([`LibraryService::launch_blocks`]).
+    pub fn roster_summary(&self, agents: &[AgentId]) -> Vec<RosterSummary> {
+        self.resolve_agents(agents)
+            .into_iter()
+            .filter_map(|(agent, resolution)| {
+                let profile = self.values.registry.get(agent)?;
+                let backend = backend_word(&profile.command);
+                let mode = output_format(&profile.command);
+                let omissions = match (&resolution, self.values.backends.for_word(&backend)) {
+                    (Some(resolution), Some(check)) => {
+                        let codes = check.notice_codes(mode);
+                        let omitting = [codes.omitted, codes.hooks_omitted];
+                        resolution
+                            .notices
+                            .iter()
+                            .filter(|notice| omitting.contains(&Some(notice.code.as_str())))
+                            .cloned()
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                Some(RosterSummary {
+                    agent,
+                    backend,
+                    mode,
+                    resolution,
+                    omissions,
+                    last_refusal: profile.last_refusal,
+                })
+            })
+            .collect()
+    }
+
+    /// `agent.launchBlocks`: the launch check of `agent` as a start runs it (`LaunchKitSource::check`'s body — the
+    /// working-folder and command-line checks included) on a read computation's budget, its block or `None`.
+    /// Prepares and starts nothing. An agent not in the registry refuses `NotFound` · `not-found`.
+    // ADR-0361
+    pub fn launch_blocks(&self, agent: AgentId) -> Result<Option<LaunchBlocked>, LibraryRefusal> {
+        let profile = self
+            .values
+            .registry
+            .get(agent)
+            .ok_or_else(|| agent_not_found(agent))?;
+        Ok(self.dry_check(&profile).err())
+    }
+
     /// Attaches `presets` to `agent` (partial apply): a library preset goes into the list right after the `after`
-    /// anchor in call order (no anchor in the list = at its end); `engram/default` turns the Default slot on. Each one
+    /// anchor in call order (no anchor in the list = at its end); the default preset turns the Default slot on. Each one
     /// that cannot be attached is skipped with a reason: not a reference (`item-path-invalid`), not in the catalog
     /// (`not-found`), not a preset (`wrong-kind`), already attached ([`ALREADY_PRESENT`], by catalog key). Naming a
     /// library preset with no first scan applied, or while the mounts are unknown (`library.json` unusable), refuses
@@ -223,7 +296,7 @@ impl LibraryService {
             root_generation,
             library,
             presets,
-            |profile, lookup| Ok(attach(profile, lookup, presets, after)),
+            |profile, lookup| Ok(attach(profile, lookup, presets, after, true)),
         )?;
         Ok(AgentAttach {
             applied,
@@ -232,12 +305,12 @@ impl LibraryService {
         })
     }
 
-    /// Detaches `presets` from `agent`: every attached entry with the same catalog key goes; `engram/default` turns
+    /// Detaches `presets` from `agent`: every attached entry with the same catalog key goes; the default preset turns
     /// the Default slot off. A spelling that is not a reference matches an attached entry by its exact text, so a
     /// stored entry that does not parse can be dropped. Idempotent for references (a repeated raw spelling refuses once its
     /// entry is gone) and not edition-checked. A spelling that is not a
     /// reference and matches no attached entry refuses the whole call `InvalidArgument` · `item-path-invalid`;
-    /// `engram/default` while the slot is on and `yes` is not given refuses `Conflict` · [`DEFAULT_PRESET_DETACH`].
+    /// the default preset while the slot is on and `yes` is not given refuses `Conflict` · [`DEFAULT_PRESET_DETACH`].
     /// Plus the refusals every edit can answer (module header).
     pub fn detach_preset(
         &self,
@@ -253,7 +326,7 @@ impl LibraryService {
         for preset in presets {
             match parse_ref(preset) {
                 Ok(target) => {
-                    default_named |= matches!(target, AssetRef::BuiltIn(BuiltinId::DefaultPreset));
+                    default_named |= is_default(&target);
                     keys.push(AttachedKey::Ref(ref_key(&target)));
                 }
                 Err(reason) => {
@@ -325,6 +398,13 @@ impl LibraryService {
         Ok(view)
     }
 
+    /// Whether the default preset is there for a new agent's Default slot — the creation-time judgement every creation
+    /// path shares (ADR-0520 decision 6): applying the setting through `LaunchKitSource::default_preset_present`, and
+    /// [`LibraryService::judge_new_presets`] for a list naming it. Waits for no scan.
+    pub fn default_preset_present(&self) -> bool {
+        self.gate.with_read(default_preset_present_in)
+    }
+
     /// The `agent.new {presets}` judgement: `presets` judged over `profile` — the profile to be created, not in the
     /// registry — exactly as [`LibraryService::attach_preset`] judges them (no anchor: in call order at the end), under
     /// one read lock. Nothing is written and no port is needed. Naming a library preset with no first scan applied, or
@@ -338,7 +418,8 @@ impl LibraryService {
         presets: &[String],
         root_generation: Option<u64>,
     ) -> Result<NewPresets, LibraryRefusal> {
-        // Only a library preset is looked up in the catalog, so only then is the first scan waited for.
+        // Only a library preset is waited for in the catalog; the default preset is judged without waiting
+        //   (`LibraryService::default_preset_present`).
         if names_library(presets) {
             self.refuse_unknown_mounts()?;
             self.first_scan_join()
@@ -354,9 +435,10 @@ impl LibraryService {
             let lookup = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
-            let (attachments, (_, skipped)) = attach(profile, &lookup, presets, None);
+            let default_present = default_preset_present_in(state);
+            let (attachments, (_, skipped)) =
+                attach(profile, &lookup, presets, None, default_present);
             // ADR-0400 decision 18: read in the lock that judged, so a change landing after it moves the number.
             let change = names_library(presets).then(|| self.gate.numbers().change);
             Ok(NewPresets {
@@ -487,11 +569,7 @@ impl LibraryService {
         before: &RootSeen,
         op: impl FnOnce(&AgentProfile, &CatalogLookup<'_>) -> Result<(Attachments, T), LibraryRefusal>,
     ) -> Result<(T, PendingAgentView), LibraryRefusal> {
-        let lookup = CatalogLookup {
-            catalog,
-            mounts,
-            builtins: &self.builtins,
-        };
+        let lookup = CatalogLookup { catalog, mounts };
         let profile = self
             .values
             .registry
@@ -559,7 +637,6 @@ impl LibraryService {
             let lookup = CatalogLookup {
                 catalog: &state.catalog,
                 mounts: &state.mounts,
-                builtins: &self.builtins,
             };
             let states = seen.states(&state.mounts, |name| state.seen(name));
             (
@@ -647,7 +724,9 @@ pub fn judge_new_presets_without_library(
     if names_library(presets) {
         return Err(LibraryRefusal::unavailable(why.to_owned()));
     }
-    let (attachments, (_, skipped)) = attach(profile, &NoCatalog, presets, None);
+    // No library service runs, so nothing judges the default preset: it is taken as asked, as the setting is with the
+    //   Noop kits (`LaunchKitSource::default_preset_present`).
+    let (attachments, (_, skipped)) = attach(profile, &NoCatalog, presets, None, true);
     Ok(NewPresets {
         attachments,
         skipped,
@@ -665,20 +744,54 @@ impl Lookup for NoCatalog {
     }
 }
 
-/// Whether `presets` name a library preset — the one case an attach needs the library for.
-fn names_library(presets: &[String]) -> bool {
-    presets
-        .iter()
-        .any(|preset| matches!(AssetRef::parse(preset), Ok(AssetRef::Library(_))))
+/// [`LibraryService::default_preset_present`] under the library lock `state`, from the built-in mount's recorded state:
+/// `false` = the built-in mount is usable and holds no readable preset at [`WellKnown::DefaultPreset`], or there is no
+/// built-in mount, or it was missing when last seen; `true` = it holds one, or whether it does is not known — the mount
+/// unreadable, not answering or not walked yet (before the first scan too): the agent keeps the slot, and its launch
+/// tells `builtin-unavailable` should the preset be missing then. No IO: a file put back or removed on disk counts from
+/// the next scan.
+// ADR-0520 decision 6
+fn default_preset_present_in(state: &State) -> bool {
+    let Some(builtin) = state.mounts.iter().find(|mount| mount.is_builtin()) else {
+        return false;
+    };
+    let seen = state.seen(&builtin.name);
+    if !seen.usable() {
+        return !matches!(seen.shown(), MountState::Missing { .. });
+    }
+    let lookup = CatalogLookup {
+        catalog: &state.catalog,
+        mounts: &state.mounts,
+    };
+    let target = AssetRef::Library(WellKnown::DefaultPreset.path());
+    matches!(
+        lookup.item(&target),
+        Looked::Present(view)
+            if *view.kind == WellKnown::DefaultPreset.kind()
+                && !matches!(view.content, ItemContent::Broken { .. })
+    )
 }
 
-/// The library presets `presets` name, as parsed.
+/// Whether `target` is the default preset — the Default slot's spelling, by catalog key.
+fn is_default(target: &AssetRef) -> bool {
+    let AssetRef::Library(path) = target;
+    WellKnown::of(path) == Some(WellKnown::DefaultPreset)
+}
+
+/// Whether `presets` name a library preset other than the default — the one case an attach needs the library for.
+fn names_library(presets: &[String]) -> bool {
+    library_paths(presets).next().is_some()
+}
+
+/// The library presets `presets` name, as parsed — the default preset (the Default slot) aside.
 fn library_paths(presets: &[String]) -> impl Iterator<Item = crate::path::LibPath> + '_ {
     presets
         .iter()
-        .filter_map(|preset| match AssetRef::parse(preset) {
-            Ok(AssetRef::Library(path)) => Some(path),
-            _ => None,
+        .filter_map(|preset| AssetRef::parse(preset).ok())
+        .filter(|target| !is_default(target))
+        .map(|target| {
+            let AssetRef::Library(path) = target;
+            path
         })
 }
 
@@ -696,12 +809,14 @@ fn refuse_unreadable_named_now(
 }
 
 /// The attachments `presets` make over `profile`, and what was applied and skipped (see
-/// [`LibraryService::attach_preset`]).
+/// [`LibraryService::attach_preset`]). `default_present` false = the default preset is not there for a new agent:
+/// listed, it is skipped `not-found` (ADR-0520 decision 6).
 fn attach(
     profile: &AgentProfile,
     lookup: &dyn Lookup,
     presets: &[String],
     after: Option<&str>,
+    default_present: bool,
 ) -> (Attachments, (Vec<String>, Vec<Skipped>)) {
     let mut next = Attachments {
         default_preset: profile.default_preset,
@@ -726,21 +841,16 @@ fn attach(
                 continue;
             }
         };
-        match &target {
-            AssetRef::BuiltIn(BuiltinId::DefaultPreset) => {
-                if next.default_preset {
-                    skipped.push(skip(preset, ALREADY_PRESENT, None));
-                } else {
-                    next.default_preset = true;
-                    applied.push(preset.clone());
-                }
-                continue;
+        if is_default(&target) {
+            if next.default_preset {
+                skipped.push(skip(preset, ALREADY_PRESENT, None));
+            } else if !default_present {
+                skipped.push(skip(preset, NOT_FOUND, None));
+            } else {
+                next.default_preset = true;
+                applied.push(preset.clone());
             }
-            AssetRef::BuiltIn(_) => {
-                skipped.push(skip(preset, WRONG_KIND, None));
-                continue;
-            }
-            AssetRef::Library(_) => {}
+            continue;
         }
         match lookup.item(&target) {
             Looked::Present(view) if list_of(view.kind) == Some(ListName::Presets) => {}
@@ -856,7 +966,7 @@ mod tests {
 
     use engram_dashboard_agent::commands::store_command_error;
     use engram_dashboard_agent::profile::{
-        AgentCommand, ProfileRegistry, ProfileStore, Refusal, StoreError,
+        AgentCommand, ProfileRegistry, ProfileStore, Refusal, StoreError, StoredProfiles,
     };
     use engram_dashboard_agent::profile_edit::PresetPathRename;
     use engram_dashboard_base::sync::lock;
@@ -961,11 +1071,11 @@ mod tests {
     struct Saves(Vec<AgentProfile>);
 
     impl ProfileStore for Saves {
-        fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+        fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
@@ -1019,11 +1129,15 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             _: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<engram_dashboard_agent::profile_edit::Rewritten, ProfileEditError> {
             unreachable!("not an agent-preset body's call")
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
+            unreachable!("not an agent-preset body's call")
+        }
+
+        fn reset_new_agent_preset(&self, _: &str) -> Result<bool, ProfileEditError> {
             unreachable!("not an agent-preset body's call")
         }
 
@@ -1094,6 +1208,21 @@ mod tests {
             )
         }
 
+        /// [`World::new`] with a built-in mount (`<temp>/builtin`) holding the shipped files' shape — the default preset
+        /// among them.
+        fn with_builtin(profiles: Vec<AgentProfile>) -> World {
+            World::make_full(
+                profiles,
+                |base, state| LibraryConfig::usable(state, MountPlace::Explicit(base.join("lib"))),
+                true,
+                true,
+                Arc::new(StdFolderOps),
+                IO_LIMIT,
+                Arc::new(ThreadSpawn),
+                true,
+            )
+        }
+
         /// [`World::make`] with the config built from the temp folder and the state folder, the folder ops, the read
         /// budget and the worker spawner given.
         fn make_with(
@@ -1105,9 +1234,31 @@ mod tests {
             limit: Duration,
             spawn: Arc<dyn Spawn>,
         ) -> World {
+            World::make_full(profiles, config, plugged, applies, ops, limit, spawn, false)
+        }
+
+        /// [`World::make_with`], with a built-in mount when `builtin` ([`World::with_builtin`]).
+        #[allow(clippy::too_many_arguments)]
+        fn make_full(
+            profiles: Vec<AgentProfile>,
+            config: impl FnOnce(&Path, &Path) -> LibraryConfig,
+            plugged: bool,
+            applies: bool,
+            ops: Arc<dyn FolderOps>,
+            limit: Duration,
+            spawn: Arc<dyn Spawn>,
+            builtin: bool,
+        ) -> World {
             let temp = tempfile::tempdir().unwrap();
             let base = dunce::canonicalize(temp.path()).unwrap();
             fs::create_dir_all(base.join("lib")).unwrap();
+            if builtin {
+                for (rel, text) in crate::defaults::fixtures::FILES {
+                    let path = base.join("builtin").join(rel);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, text).unwrap();
+                }
+            }
             let state = base.join("state");
             fs::create_dir_all(&state).unwrap();
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Saves(profiles))));
@@ -1119,7 +1270,9 @@ mod tests {
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
-                builtin_dir: None,
+                builtin_dir: builtin.then(|| base.join("builtin")),
+                shipped_dir: None,
+                shipped_digests: Default::default(),
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -1253,58 +1406,95 @@ mod tests {
         }
     }
 
-    /// Mounts `team` at `<base>\team` (slow to stat: past the 300 ms read budget) and then `library` at `<base>\lib`.
-    fn slow_team_world(profiles: Vec<AgentProfile>) -> World {
-        slow_team_world_counted(profiles).0
+    /// Mounts `team` at `<base>\team` and then `library` at `<base>\lib`.
+    fn team_and_lib(base: &Path, state: &Path) -> LibraryConfig {
+        let team = base.join("team");
+        fs::create_dir_all(&team).unwrap();
+        let mount = |name: &str, folder: PathBuf| MountSetting {
+            name: MountName::parse(name).unwrap(),
+            place: MountPlace::Explicit(folder),
+        };
+        LibraryConfig::mounted(
+            state,
+            vec![mount("team", team), mount("library", base.join("lib"))],
+        )
     }
 
-    /// The stat calls each folder got, by folder.
-    type StatCounts = Arc<Mutex<HashMap<PathBuf, usize>>>;
-
-    /// [`slow_team_world`] and the stat calls its folder ops got.
-    fn slow_team_world_counted(profiles: Vec<AgentProfile>) -> (World, StatCounts) {
+    /// Mounts as [`team_and_lib`], `team` slow to stat: past the 300 ms read budget.
+    fn slow_team_world(profiles: Vec<AgentProfile>) -> World {
         let slow = Arc::new(std::sync::OnceLock::<PathBuf>::new());
         let config = {
             let slow = Arc::clone(&slow);
             move |base: &Path, state: &Path| {
-                let team = base.join("team");
-                fs::create_dir_all(&team).unwrap();
-                let _ = slow.set(team.clone());
-                let mount = |name: &str, folder: PathBuf| MountSetting {
-                    name: MountName::parse(name).unwrap(),
-                    place: MountPlace::Explicit(folder),
-                };
-                LibraryConfig::mounted(
-                    state,
-                    vec![mount("team", team), mount("library", base.join("lib"))],
-                )
+                let _ = slow.set(base.join("team"));
+                team_and_lib(base, state)
             }
         };
-        let counts = StatCounts::default();
-        let ops = Arc::new(LateSlow(Arc::clone(&slow), Arc::clone(&counts)));
-        let world = World::make_with(
+        World::make_with(
             profiles,
             config,
             true,
             true,
-            ops,
+            Arc::new(LateSlow(slow)),
             Duration::from_millis(300),
             Arc::new(ThreadSpawn),
-        );
-        (world, counts)
+        )
     }
 
-    /// [`SlowStat`] over a folder named after the world is made, counting every stat call by folder.
-    struct LateSlow(Arc<std::sync::OnceLock<PathBuf>>, StatCounts);
+    /// [`SlowStat`] over a folder named after the world is made.
+    struct LateSlow(Arc<std::sync::OnceLock<PathBuf>>);
 
     impl FolderOps for LateSlow {
         fn stat(&self, p: &Path) -> FolderStatus {
-            *lock(&self.1).entry(p.to_path_buf()).or_default() += 1;
             let slow = SlowStat {
                 slow: self.0.get().cloned().unwrap_or_default(),
                 delay: Duration::from_secs(2),
             };
             slow.stat(p)
+        }
+        fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
+            StdFolderOps.list(p, cap)
+        }
+        fn canonical(&self, p: &Path) -> std::io::Result<PathBuf> {
+            StdFolderOps.canonical(p)
+        }
+        fn identity(
+            &self,
+            p: &Path,
+        ) -> std::io::Result<engram_dashboard_platform::fs::FileIdentity> {
+            StdFolderOps.identity(p)
+        }
+        fn read(&self, p: &Path, cap: u64) -> std::io::Result<String> {
+            StdFolderOps.read(p, cap)
+        }
+    }
+
+    /// The stat calls each folder got, by folder.
+    type StatCounts = Arc<Mutex<HashMap<PathBuf, usize>>>;
+
+    /// A world mounted as [`team_and_lib`] and the stat calls its folder ops got. Its bounded IO workers are settled
+    /// ([`SettledSpawn`]): each stat runs on the asking thread and answers whole — no read budget to miss under load.
+    fn counted_world(profiles: Vec<AgentProfile>) -> (World, StatCounts) {
+        let counts = StatCounts::default();
+        let world = World::make_with(
+            profiles,
+            team_and_lib,
+            true,
+            true,
+            Arc::new(CountedStat(Arc::clone(&counts))),
+            IO_LIMIT,
+            Arc::new(SettledSpawn),
+        );
+        (world, counts)
+    }
+
+    /// [`StdFolderOps`] counting every stat call by folder.
+    struct CountedStat(StatCounts);
+
+    impl FolderOps for CountedStat {
+        fn stat(&self, p: &Path) -> FolderStatus {
+            *lock(&self.0).entry(p.to_path_buf()).or_default() += 1;
+            StdFolderOps.stat(p)
         }
         fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
             StdFolderOps.list(p, cap)
@@ -1353,25 +1543,16 @@ mod tests {
     fn an_agent_edit_stats_only_the_mounts_its_view_names_and_answers_as_agent_presets() {
         let profile = claude(&["library/P.yaml"], false);
         let agent = profile.id;
-        let (w, counts) = slow_team_world_counted(vec![profile]);
+        let (w, counts) = counted_world(vec![profile]);
         w.library();
         // The first scan stats every mount; the edit itself must stat only the ones its view names.
         w.svc.first_scan_join().unwrap();
-        // A required ask joins a stat worker still in flight, so the first scan's stat workers must be gone — the slow
-        //   `team` one, and `lib`'s, which can stay in the map for an instant after it answered — then each stat of
-        //   the edit starts a worker of its own and is counted.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        // A required ask joins a stat in flight without running an op of its own, so none may be in flight here —
+        //   settled workers leave the in-flight map before their ask returns, so the joined scan left none.
         for folder in [w.base.join("team"), w.base.join("lib")] {
-            while w.svc.io.stat_in_flight(&folder) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the first scan's stat worker of {folder:?} never finished"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
+            assert!(!w.svc.io.stat_in_flight(&folder), "{folder:?}");
         }
         lock(&counts).clear();
-        let began = std::time::Instant::now();
         let edited = w
             .svc
             .attach_preset(agent, &strings(&["library/Q.yaml"]), None, None)
@@ -1388,11 +1569,6 @@ mod tests {
             "the mount no attachment names was stat'ed"
         );
         assert!(stats("lib") > 0, "the named mount was stat'ed");
-        assert!(
-            began.elapsed() < Duration::from_millis(1_500),
-            "the slow mount was not stat'ed: {:?}",
-            began.elapsed()
-        );
         assert_eq!(edited.applied, ["library/Q.yaml"]);
         let view = w.svc.agent_presets(agent).unwrap();
         assert_eq!(
@@ -1636,13 +1812,14 @@ mod tests {
 
     // ── an unknown mount list ───────────────────────────────────────────────────────────────────────────────
 
-    /// A world whose `library.json` holds `text`, read as a daemon start reads it.
+    /// A world whose `library.json` holds `text`, read as a daemon start reads it, with a built-in mount as every daemon
+    /// has.
     fn config_world(profiles: Vec<AgentProfile>, text: &'static str) -> World {
         let config = move |_: &Path, state: &Path| {
             fs::write(state.join(crate::config::LIBRARY_CONFIG_FILE), text).unwrap();
             crate::config::load(state)
         };
-        World::make_with(
+        World::make_full(
             profiles,
             config,
             true,
@@ -1650,6 +1827,7 @@ mod tests {
             Arc::new(StdFolderOps),
             IO_LIMIT,
             Arc::new(ThreadSpawn),
+            true,
         )
     }
 
@@ -1695,7 +1873,11 @@ mod tests {
             );
             let builtin = w
                 .svc
-                .judge_new_presets(&new_profile, &strings(&["engram/default"]), None)
+                .judge_new_presets(
+                    &new_profile,
+                    &strings(&["built-in/presets/default.yaml"]),
+                    None,
+                )
                 .unwrap();
             assert!(
                 builtin.attachments.default_preset,
@@ -1829,7 +2011,7 @@ mod tests {
             .svc
             .detach_preset(
                 agent,
-                &strings(&["engram/default", "library/P.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/P.yaml"]),
                 true,
                 None,
             )
@@ -1886,7 +2068,7 @@ mod tests {
 
         let stale = w.svc.detach_preset(
             agent,
-            &strings(&["engram/default"]),
+            &strings(&["built-in/presets/default.yaml"]),
             true,
             Some(current + 1),
         );
@@ -1898,7 +2080,12 @@ mod tests {
         assert!(w.port.writes().is_empty());
         assert!(w
             .svc
-            .detach_preset(agent, &strings(&["engram/default"]), true, Some(current))
+            .detach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                true,
+                Some(current)
+            )
             .is_ok());
     }
 
@@ -1917,14 +2104,14 @@ mod tests {
                 agent,
                 &strings(&[
                     "library/R.yaml",
-                    "engram/default",
+                    "built-in/presets/default.yaml",
                     "library/S.yaml",
                     "library/Q.yaml",
                     "library/rules/a.md",
-                    "engram/priming",
+                    "built-in/instructions/priming.md",
                     "library/M.yaml",
                     "../x.yaml",
-                    "engram/default",
+                    "built-in/presets/default.yaml",
                     "library/R.yaml",
                 ]),
                 Some("library/P.yaml"),
@@ -1939,17 +2126,21 @@ mod tests {
             .collect();
         assert_eq!(
             answer.applied,
-            strings(&["library/R.yaml", "engram/default", "library/S.yaml"])
+            strings(&[
+                "library/R.yaml",
+                "built-in/presets/default.yaml",
+                "library/S.yaml"
+            ])
         );
         assert_eq!(
             skips,
             [
                 ("library/Q.yaml", ALREADY_PRESENT),
                 ("library/rules/a.md", WRONG_KIND),
-                ("engram/priming", WRONG_KIND),
+                ("built-in/instructions/priming.md", NOT_FOUND),
                 ("library/M.yaml", NOT_FOUND),
                 ("../x.yaml", ITEM_PATH_INVALID),
-                ("engram/default", ALREADY_PRESENT),
+                ("built-in/presets/default.yaml", ALREADY_PRESENT),
                 ("library/R.yaml", ALREADY_PRESENT),
             ]
         );
@@ -2013,7 +2204,7 @@ mod tests {
 
         let without_yes = w.svc.detach_preset(
             agent,
-            &strings(&["library/P.yaml", "engram/default"]),
+            &strings(&["library/P.yaml", "built-in/presets/default.yaml"]),
             false,
             None,
         );
@@ -2031,14 +2222,19 @@ mod tests {
 
         let with_yes = w
             .svc
-            .detach_preset(agent, &strings(&["engram/default"]), true, None)
+            .detach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                true,
+                None,
+            )
             .unwrap();
         assert!(!with_yes.default_preset);
         let again = w
             .svc
             .detach_preset(
                 agent,
-                &strings(&["engram/default", "library/P.yaml"]),
+                &strings(&["built-in/presets/default.yaml", "library/P.yaml"]),
                 false,
                 None,
             )
@@ -2155,7 +2351,11 @@ mod tests {
         for order in [
             &["library/P.yaml", "library/Q.yaml"][..],
             &["library/P.yaml", "library/Q.yaml", "library/Q.yaml"],
-            &["library/P.yaml", "library/Q.yaml", "engram/default"],
+            &[
+                "library/P.yaml",
+                "library/Q.yaml",
+                "built-in/presets/default.yaml",
+            ],
         ] {
             let (class, reason) =
                 refused(w.svc.reorder_presets(agent, &strings(order), &rev, None));
@@ -2358,10 +2558,12 @@ mod tests {
         let missing = AgentId::new_v4();
         let answers = [
             code(w.svc.agent_presets(missing)),
-            code(
-                w.svc
-                    .attach_preset(missing, &strings(&["engram/default"]), None, None),
-            ),
+            code(w.svc.attach_preset(
+                missing,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None,
+            )),
             code(w.svc.reorder_presets(missing, &[], "x", None)),
         ];
         for answer in answers {
@@ -2373,10 +2575,12 @@ mod tests {
         let w = World::new(vec![profile]);
         *lock(&w.port.fail) = Some(ProfileEditError::NotFound(agent));
         assert_eq!(
-            code(
-                w.svc
-                    .attach_preset(agent, &strings(&["engram/default"]), None, None)
-            ),
+            code(w.svc.attach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None
+            )),
             (RefusalClass::NotFound, NOT_FOUND.to_owned())
         );
     }
@@ -2398,8 +2602,8 @@ mod tests {
                 .iter()
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
-            ["engram"],
-            "a valid empty mount list"
+            Vec::<&str>::new(),
+            "a valid empty mount list (no built-in folder in this world)"
         );
 
         let library = w
@@ -2416,7 +2620,12 @@ mod tests {
 
         let default = w
             .svc
-            .attach_preset(agent, &strings(&["engram/default"]), None, None)
+            .attach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None,
+            )
             .unwrap();
         let rev = default.view.base_rev.clone();
         let reorder = w
@@ -2433,7 +2642,7 @@ mod tests {
             .detach_preset(agent, &strings(&["library/Q.yaml"]), false, None)
             .unwrap();
 
-        assert_eq!(default.applied, strings(&["engram/default"]));
+        assert_eq!(default.applied, strings(&["built-in/presets/default.yaml"]));
         assert_eq!(
             reorder.presets,
             strings(&["library/Q.yaml", "library/P.yaml"])
@@ -2465,7 +2674,12 @@ mod tests {
 
         let detach = w
             .svc
-            .detach_preset(agent, &strings(&["engram/default"]), true, None)
+            .detach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                true,
+                None,
+            )
             .unwrap();
 
         assert!(
@@ -2585,9 +2799,9 @@ mod tests {
     fn the_new_agent_judgement_is_attachs_over_a_profile_outside_the_registry() {
         let presets = strings(&[
             "library/R.yaml",
-            "engram/default",
+            "built-in/presets/default.yaml",
             "library/rules/a.md",
-            "engram/priming",
+            "built-in/instructions/priming.md",
             "library/M.yaml",
             "../x.yaml",
             "library/S.yaml",
@@ -2616,6 +2830,86 @@ mod tests {
             judged.attachments,
             attached(true, &["library/R.yaml", "library/S.yaml"])
         );
+    }
+
+    // ADR-0490 decision 5: over a new agent with nothing attached, a populated list gives exactly what it names — the
+    //   Default slot only when `built-in/presets/default.yaml` is listed.
+    #[test]
+    fn a_populated_creation_list_gives_the_default_slot_only_when_it_lists_it() {
+        let w = World::with_builtin(Vec::new());
+        w.library();
+        let bare = claude(&[], false);
+
+        let without = w
+            .svc
+            .judge_new_presets(&bare, &strings(&["library/R.yaml"]), None)
+            .unwrap();
+        let with = w
+            .svc
+            .judge_new_presets(
+                &bare,
+                &strings(&["built-in/presets/default.yaml", "library/R.yaml"]),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(without.attachments, attached(false, &["library/R.yaml"]));
+        assert_eq!(with.attachments, attached(true, &["library/R.yaml"]));
+    }
+
+    // FIX 5 · ADR-0520 decision 6: a creation list naming the default preset while it is missing gives no Default slot —
+    //   the entry is skipped `not-found`; an existing agent's attach still takes it.
+    #[test]
+    fn a_creation_list_naming_the_default_preset_while_it_is_missing_gives_no_default_slot() {
+        let existing = claude(&[], false);
+        let agent = existing.id;
+        let w = World::new(vec![existing]);
+        w.library();
+        let listed = strings(&["built-in/presets/default.yaml", "library/R.yaml"]);
+
+        let judged = w
+            .svc
+            .judge_new_presets(&claude(&[], false), &listed, None)
+            .unwrap();
+
+        assert_eq!(judged.attachments, attached(false, &["library/R.yaml"]));
+        let codes: Vec<(&str, &str)> = judged
+            .skipped
+            .iter()
+            .map(|skipped| (skipped.item.as_str(), skipped.reason.code.as_str()))
+            .collect();
+        assert_eq!(codes, [("built-in/presets/default.yaml", NOT_FOUND)]);
+        let attach = w.svc.attach_preset(agent, &listed, None, None).unwrap();
+        assert!(attach.skipped.is_empty(), "{:?}", attach.skipped);
+        assert_eq!(w.attachments(agent), attached(true, &["library/R.yaml"]));
+    }
+
+    // FIX 5 · ADR-0520 decision 6: the creation-time judgement follows the built-in mount's recorded state — a usable
+    //   mount without a readable default preset, a missing mount or no built-in mount at all is `false`; a mount not
+    //   walked yet (before the first scan) is not known, `true`.
+    #[test]
+    fn the_default_preset_is_present_by_the_builtin_mounts_state_and_not_known_counts_as_present() {
+        let none = World::new(Vec::new());
+        none.svc.first_scan_join().unwrap();
+        assert!(!none.svc.default_preset_present(), "no built-in mount");
+
+        let w = World::with_builtin(Vec::new());
+        assert!(w.svc.default_preset_present(), "not walked yet");
+        w.svc.first_scan_join().unwrap();
+        assert!(w.svc.default_preset_present());
+        let file = w.base.join("builtin").join("presets").join("default.yaml");
+        fs::write(&file, "kind: preset\nversion: [\n").unwrap();
+        w.svc.refresh(None);
+        assert!(
+            !w.svc.default_preset_present(),
+            "a broken one serves no slot"
+        );
+        fs::remove_file(&file).unwrap();
+        w.svc.refresh(None);
+        assert!(!w.svc.default_preset_present(), "deleted");
+        fs::remove_dir_all(w.base.join("builtin")).unwrap();
+        w.svc.refresh(None);
+        assert!(!w.svc.default_preset_present(), "the mount missing");
     }
 
     // ADR-0386 decision 5 (user O3): a missing library.json whose first start has not published the default mount —
@@ -2673,17 +2967,22 @@ mod tests {
         }
         let default = w
             .svc
-            .attach_preset(agent, &strings(&["engram/default"]), None, None)
+            .attach_preset(
+                agent,
+                &strings(&["built-in/presets/default.yaml"]),
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(
             default.applied,
-            strings(&["engram/default"]),
+            strings(&["built-in/presets/default.yaml"]),
             "the built-in needs no mount"
         );
     }
 
     /// With a valid empty mount list, a library preset names no mount — absent, skipped `not-found` (ADR-0400 decision
-    /// 4) — while `engram/default` alone is judged without the library.
+    /// 4) — while `built-in/presets/default.yaml` alone is judged without the library.
     #[test]
     fn the_new_agent_judgement_with_no_mount_skips_a_library_preset_and_judges_the_default_alone() {
         let w = World::with_no_mount(Vec::new());
@@ -2705,7 +3004,14 @@ mod tests {
 
         let default = w
             .svc
-            .judge_new_presets(&new, &strings(&["engram/default", "engram/priming"]), None)
+            .judge_new_presets(
+                &new,
+                &strings(&[
+                    "built-in/presets/default.yaml",
+                    "built-in/instructions/priming.md",
+                ]),
+                None,
+            )
             .unwrap();
         assert_eq!(default.attachments, attached(true, &[]));
         let skips: Vec<(&str, &str)> = default
@@ -2716,8 +3022,8 @@ mod tests {
         assert_eq!(
             skips,
             [
-                ("engram/default", ALREADY_PRESENT),
-                ("engram/priming", WRONG_KIND)
+                ("built-in/presets/default.yaml", ALREADY_PRESENT),
+                ("built-in/instructions/priming.md", NOT_FOUND)
             ]
         );
     }
@@ -2746,10 +3052,11 @@ mod tests {
         );
         // Without a library preset too — the generation is compared whenever presets are judged.
         assert_eq!(
-            code(
-                w.svc
-                    .judge_new_presets(&new, &strings(&["engram/default"]), Some(current + 1))
-            ),
+            code(w.svc.judge_new_presets(
+                &new,
+                &strings(&["built-in/presets/default.yaml"]),
+                Some(current + 1)
+            )),
             (RefusalClass::Conflict, ROOT_GENERATION_STALE.to_owned())
         );
         let judged = w
@@ -2767,7 +3074,7 @@ mod tests {
 
         let (class, reason) = refused(judge_new_presets_without_library(
             &new,
-            &strings(&["engram/default", "library/R.yaml"]),
+            &strings(&["built-in/presets/default.yaml", "library/R.yaml"]),
             "no service",
         ));
         assert_eq!(
@@ -2778,7 +3085,7 @@ mod tests {
 
         let judged = judge_new_presets_without_library(
             &new,
-            &strings(&["engram/default", "../x.yaml"]),
+            &strings(&["built-in/presets/default.yaml", "../x.yaml"]),
             "no service",
         )
         .unwrap();

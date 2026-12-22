@@ -226,7 +226,8 @@ mod tests {
 
     use super::super::tests::{put_live_session, put_live_session_leased};
     use super::super::{
-        AgentManager, NoticeDelivery, ReservationHolder, SpawnOutcome, SpawnReservation,
+        AgentManager, LaunchOrigin, NoticeDelivery, ReservationHolder, SpawnOutcome,
+        SpawnReservation,
     };
     use super::PlanNotices;
     use crate::backend;
@@ -751,6 +752,7 @@ mod tests {
                     line: Some(1),
                 },
             }],
+            launch_only: Vec::new(),
         }
     }
 
@@ -1092,6 +1094,8 @@ mod tests {
             );
             assert_eq!(after.backend_session_id, p.backend_session_id, "{way:?}");
             assert_eq!(after.last_failure, Some(AgentFailureKind::Other), "{way:?}");
+            // TRD 11a (7): only a launch a person asked for from the screen keeps its refusal.
+            assert!(after.last_refusal.is_empty(), "{way:?}");
         }
     }
 
@@ -1527,7 +1531,12 @@ mod tests {
 
                 let err = rig
                     .manager
-                    .activate_profile_reporting(&p, way.mode(), NoticeDelivery::Delivered)
+                    .activate_profile_reporting(
+                        &p,
+                        way.mode(),
+                        NoticeDelivery::Delivered,
+                        LaunchOrigin::Other,
+                    )
                     .expect_err(what);
                 assert!(expected(&err), "{what} ({way:?}): {err}");
                 assert_eq!(

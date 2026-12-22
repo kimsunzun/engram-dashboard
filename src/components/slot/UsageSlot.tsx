@@ -23,7 +23,7 @@ import {
   useUsageVendor,
   type UsageVendorEntry,
 } from '../../store/usageStore'
-import { ANCHOR_GAP, clampMenuPosition } from './SlotContextMenu'
+import { ANCHOR_GAP, clampMenuPosition } from '../ui/floatingPlacement'
 import VendorIcon from './VendorIcon'
 import {
   STALE_AFTER_SECS,

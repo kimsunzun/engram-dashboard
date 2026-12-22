@@ -17,7 +17,16 @@
 // and the held amount is bounded only by the hold cap — on overflow it returns to the buffer phase and claims a full replay again (`holdLive`).
 
 import type { Band } from '../../src-tauri/bindings/Band'
-import { BusCommandError, CommandDeadlineError, OutcomeUnknownError, PEER_COMMAND_DEADLINE_MS } from './agentClient'
+import {
+  BusCommandError,
+  CommandDeadlineError,
+  LaunchRefusedError,
+  OutcomeUnknownError,
+  PEER_COMMAND_DEADLINE_MS,
+  readLaunchBlocked,
+  readLaunchNotices,
+  readNoticeToken,
+} from './agentClient'
 import type {
   AgentClient,
   BusCommands,
@@ -27,6 +36,7 @@ import type {
   QueuedInputListing,
   ReplayLiveInfo,
   PeerCommandName,
+  SpawnAnswer,
   UsageSnapshotPull,
   ViewOutputState,
   ViewPhase,
@@ -640,14 +650,42 @@ export class ProtocolClient implements AgentClient {
       this.resolvePending(c.request_id, c.profile)
       return
     }
+    // ADR-0348 · ADR-0491: an activation's answer carries its launch notices and the token that acknowledges them; the caller
+    //   hands them to the screen's consumer.
     if ('Spawned' in msg) {
-      const s = msg.Spawned as { request_id: string; agent: AgentInfo }
-      this.resolvePending(s.request_id, s.agent)
+      const s = msg.Spawned as {
+        request_id: string
+        agent: AgentInfo
+        notices?: unknown
+        notice_token?: unknown
+        notices_changed?: unknown
+      }
+      const answer: SpawnAnswer = {
+        agent: s.agent,
+        notices: readLaunchNotices(s.notices),
+        noticeToken: readNoticeToken(s.notice_token),
+        noticesChanged: s.notices_changed === true,
+      }
+      this.resolvePending(s.request_id, answer)
       return
     }
+    // ADR-0348: a refused activation's block reasons and created-asleep id ride the same `Error` — kept as a typed rejection.
     if ('Error' in msg) {
-      const e = msg.Error as { request_id?: string | null; message: string }
-      if (e.request_id) this.rejectPending(e.request_id, new Error(e.message))
+      const e = msg.Error as {
+        request_id?: string | null
+        message: string
+        launch_blocked?: unknown
+        created_agent_id?: unknown
+      }
+      const structured = e.launch_blocked != null || e.created_agent_id != null
+      const err = structured
+        ? new LaunchRefusedError(
+            e.message,
+            readLaunchBlocked(e.launch_blocked),
+            typeof e.created_agent_id === 'string' ? e.created_agent_id : null,
+          )
+        : new Error(e.message)
+      if (e.request_id) this.rejectPending(e.request_id, err)
       else console.warn('[ProtocolClient] backend error:', e.message)
       return
     }
@@ -921,8 +959,11 @@ export class ProtocolClient implements AgentClient {
    * Resending an activation of the same id before the answer arrives is forbidden too (two requests land together in the daemon's check/register window).
    * Canonical contract: 「the call contract of the activation set」 at the head of `AgentCommand` in `crates/engram-dashboard-protocol/src/messages.rs`.
    */
-  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<AgentInfo> {
-    return this.sendCommand<AgentInfo>((request_id) => ({ SpawnByCwd: { cwd, backend, request_id } }))
+  // ADR-0491: the screen's launch-notice popup records the set by acknowledging it (`agent.noticesShown`).
+  spawnAgent(cwd: string, backend: AgentBackendKind): Promise<SpawnAnswer> {
+    return this.sendCommand<SpawnAnswer>((request_id) => ({
+      SpawnByCwd: { cwd, backend, request_id, delivery: 'PopupAcknowledged' },
+    }))
   }
   killAgent(agentId: string): Promise<void> {
     return this.sendCommand<void>((request_id) => ({ Kill: { agent_id: agentId, request_id } }))
@@ -1015,8 +1056,8 @@ export class ProtocolClient implements AgentClient {
     }))
   }
   /** Use that agent id only after awaiting the answer — contract on `spawnAgent`'s doc. */
-  spawnProfile(agentId: string, resume: boolean): Promise<AgentInfo> {
-    return this.sendCommand<AgentInfo>((request_id) => ({
+  spawnProfile(agentId: string, resume: boolean): Promise<SpawnAnswer> {
+    return this.sendCommand<SpawnAnswer>((request_id) => ({
       SpawnProfile: { profile_id: agentId, resume, request_id },
     }))
   }

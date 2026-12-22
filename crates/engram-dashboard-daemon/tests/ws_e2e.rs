@@ -356,16 +356,22 @@ impl Client {
         panic!("timeout/close before AgentList arrived");
     }
 
-    /// Important: spawn_agent queues the agent_list_updated broadcast before the reply (Ack), so the conn_tx order is [list, Ack]; calling await_ack first would let the list slip by, so both are collected in one loop.
+    /// Important: spawn_agent queues the agent_list_updated broadcast before the reply (`Spawned` — ADR-0491), so the conn_tx order is [list, Spawned]; waiting for the reply first would let the list slip by, so both are collected in one loop.
     async fn await_spawn(&mut self, wanted: Uuid, req: RequestId) {
-        let mut saw_ack = false;
+        let mut saw_spawned = false;
         let mut saw_list = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while (!saw_ack || !saw_list) && std::time::Instant::now() < deadline {
+        while (!saw_spawned || !saw_list) && std::time::Instant::now() < deadline {
             match self.next().await {
-                Some(Incoming::Event(AgentEvent::Ack { request_id })) => {
-                    assert_eq!(request_id, req, "request_id echo of the Spawn Ack");
-                    saw_ack = true;
+                Some(Incoming::Event(AgentEvent::Spawned {
+                    request_id, agent, ..
+                })) => {
+                    assert_eq!(request_id, req, "request_id echo of the Spawn reply");
+                    assert_eq!(agent.id, wanted, "the reply names the spawned agent");
+                    saw_spawned = true;
+                }
+                Some(Incoming::Event(AgentEvent::Ack { request_id })) if request_id == req => {
+                    panic!("Spawn answers Spawned, not Ack (ADR-0491)")
                 }
                 Some(Incoming::Event(AgentEvent::AgentListUpdated { agents })) => {
                     if agents.iter().any(|a| a.id == wanted) {
@@ -382,8 +388,8 @@ impl Client {
             }
         }
         assert!(
-            saw_ack && saw_list,
-            "after Spawn both Ack({saw_ack}) and AgentListUpdated({saw_list}) must arrive"
+            saw_spawned && saw_list,
+            "after Spawn both Spawned({saw_spawned}) and AgentListUpdated({saw_list}) must arrive"
         );
     }
 
@@ -538,7 +544,7 @@ fn spawn_shell_agent(handle: &TestServerHandle) -> Uuid {
 /// stays silent until `release` appears there (on unix also until the folder is gone, so a failed case does not leave it running).
 /// Released, it answers `initialize` and `thread/start` — the two requests a fresh app-server handshake waits on here (no extra
 /// roots, no hook check: the test server has no launch kits) — and refuses any other request; then the activation stands and the
-/// spawn is answered with an `Ack`. ★`started` is written only after `initialize` was read★, so the release always lands on a pending
+/// spawn is answered with `Spawned` (ADR-0491). ★`started` is written only after `initialize` was read★, so the release always lands on a pending
 /// `initialize` rather than racing its write.
 /// It goes first on the profile's `PATH` (the backend passes the bare name; on Windows `cmd.exe /c codex` finds `codex.cmd`, which runs the
 /// powershell script beside it), so nothing real starts. The profile cwd is another folder: cmd looks in the current folder before `PATH`.
@@ -1132,14 +1138,17 @@ async fn case09_slow_consumer_closed_others_unaffected() {
             .manager
             .write_stdin(id, &flood_block(block, BLOCK_LINES), InputOrigin::User)
             .unwrap();
-        // A closed good consumer ends the drain task, which drops the sender — that is the failure this case guards.
-        let seen =
-            tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
-                .await;
-        assert!(
-            matches!(seen, Ok(Ok(_))),
-            "the normal consumer must not be closed — it stopped confirming at block {block}"
-        );
+        // A closed good consumer ends the drain task, which drops the sender — one failure this case guards. The 30 s limit
+        //   catches the other: a fan-out that waits on the slow consumer's full queue stalls the good consumer (T-83).
+        match tokio::time::timeout(Duration::from_secs(30), confirmed.wait_for(|&k| k >= block))
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => panic!(
+                "the normal consumer must not be closed — its stream ended before block {block} was confirmed"
+            ),
+            Err(_) => panic!("the normal consumer did not confirm block {block} within 30 s"),
+        }
     }
     let mut good = drain_task
         .await
@@ -1343,9 +1352,9 @@ async fn case12_multi_subscribe_demux() {
 // Spawn/WriteStdin/Kill/Interrupt/Resize/Unsubscribe/ListAgents/StopDaemon/second Auth/binary rejection/parse failure — with the request_id echo (Ack/Error mapping) asserted too.
 // ══════════════════════════════════════════════════════════════════════════════════
 
-// ── case 13: WS Spawn → Ack(req echo) + AgentListUpdated(new agent_id) ─────────────
+// ── case 13: WS Spawn → Spawned(req echo) + AgentListUpdated(new agent_id) ─────────────
 #[tokio::test]
-async fn case13_ws_spawn_ack_and_list() {
+async fn case13_ws_spawn_answers_spawned_and_list() {
     let server = start_test_server().await.unwrap();
     let profile_id = register_shell_profile(&server);
 
@@ -2414,7 +2423,7 @@ async fn case44_ws_get_snapshot_unknown_error() {
 // What flips this: activation now runs outside the connection's arrival-order lane (`connection_core::dispatch_order`) and `ListAgents` is handled straight in that lane.
 // ★The activation is held, not merely slow★ — a codex app-server activation waits for its link, and the fake codex ([`HeldCodex`]) holds that link silent until the
 //   test releases it after the list answer, so the order does not depend on how fast the OS creates a process (on Linux a shell starts in milliseconds and its
-//   answer overtook the list). Released, the fake answers the handshake and the spawn is `Ack`ed.
+//   answer overtook the list). Released, the fake answers the handshake and the spawn is answered `Spawned` (ADR-0491).
 //   A lane regression keeps the list behind the activation until the link's handshake budget runs out: the spawn's `Error` then comes first, and the
 //   order assertion names the regression.
 // An e2e because the flip occurs only when socket → read row → inbound queue → handling row → dispatch all connect; the two unit tests (the pair in `agent_conn`) measure only each piece.
@@ -2457,7 +2466,9 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                 held.wait_started(deadline).await;
                 held.release();
             }
-            Some(Incoming::Event(AgentEvent::Ack { request_id })) if request_id == spawn_req => {
+            Some(Incoming::Event(AgentEvent::Spawned { request_id, .. }))
+                if request_id == spawn_req =>
+            {
                 order.push("spawn")
             }
             Some(Incoming::Event(AgentEvent::Error {
@@ -2469,7 +2480,7 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
                 //   handshake, so any failure is not what this case measures.
                 assert!(
                     order.is_empty(),
-                    "Spawn failed after the release — the fake answers the handshake, so the activation must Ack: {message}"
+                    "Spawn failed after the release — the fake answers the handshake, so the activation must answer Spawned: {message}"
                 );
                 order.push("spawn")
             }

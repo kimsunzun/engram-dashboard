@@ -3,6 +3,7 @@
 // ★Hierarchy (ADR-0072)★: returns a forest grouping children under their parent by profile.parent_id. Only 1 level (A > B·C·D) — the backend enforces "a child cannot become a parent" but the frontend nests defensively *one level only* (see nestByParent). parent_id exists only on AgentProfile (not the AgentInfo wire), so a running node inherits it from the matching profile (like the display_name override).
 
 import type { AgentFailureKind, AgentInfo, AgentProfile } from '../../api/types'
+import { basename } from '../../util/basename'
 
 /**
  * What a single id is right now — the tree's "running vs reserved" decision asked by **a single id** (ADR-0148).
@@ -38,6 +39,20 @@ export type AgentTreeNode = {
   hasProfile: boolean
   /** react-arborist childrenAccessor (ADR-0072). Only 1 level, so a child's children is always empty, but the type stays recursive (react-arborist walks the forest). */
   children: AgentTreeNode[]
+}
+
+/** The name the tree shows for a node — the display_name override, else the cwd basename (ADR-0061). */
+export function treeDisplayName(node: AgentTreeNode): string {
+  return node.displayName ?? basename(node.cwd)
+}
+
+/** The name the tree shows for agent `id` (running or reserved) — `null` when the tree has no such node. */
+export function agentTreeName(id: string, agents: AgentInfo[], profiles: AgentProfile[]): string | null {
+  for (const root of mergeTreeNodes(profiles, agents)) {
+    const node = root.id === id ? root : root.children.find(child => child.id === id)
+    if (node) return treeDisplayName(node)
+  }
+  return null
 }
 
 /**

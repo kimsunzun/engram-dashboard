@@ -10,10 +10,13 @@
 use engram_dashboard_agent::commands::{
     AgentAttachPresetArgs, AgentAttachPresetOk, AgentCancelQueuedInputArgs,
     AgentCancelQueuedInputOk, AgentDetachPresetArgs, AgentDetachPresetOk, AgentDuplicateArgs,
-    AgentDuplicateOk, AgentInterruptArgs, AgentInterruptOk, AgentListArgs, AgentListOk,
-    AgentListQueuedInputsArgs, AgentListQueuedInputsOk, AgentMoveArgs, AgentMoveOk, AgentNewArgs,
-    AgentNewOk, AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk,
-    AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentResolveArgs, AgentResolveOk,
+    AgentDuplicateOk, AgentInterruptArgs, AgentInterruptOk, AgentLaunchBlocksArgs,
+    AgentLaunchBlocksOk, AgentListArgs, AgentListOk, AgentListQueuedInputsArgs,
+    AgentListQueuedInputsOk, AgentMoveArgs, AgentMoveOk, AgentNewAgentPresetArgs,
+    AgentNewAgentPresetOk, AgentNewArgs, AgentNewOk, AgentNoticesShownArgs, AgentNoticesShownOk,
+    AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk, AgentReorderPresetsArgs,
+    AgentReorderPresetsOk, AgentResolveArgs, AgentResolveOk, AgentRosterSummaryArgs,
+    AgentRosterSummaryOk, AgentSetNewAgentPresetArgs, AgentSetNewAgentPresetOk,
     AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs, AgentSpawnOk, LibraryAddMountArgs,
     LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk,
     LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk,
@@ -23,8 +26,11 @@ use engram_dashboard_agent::commands::{
     LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk,
     LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk,
     LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk,
-    LibraryRestoreArgs, LibraryRestoreOk, LibraryStatusArgs, LibraryStatusOk, PresetAddArgs,
-    PresetAddOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk,
+    LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
+    LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
+    LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetBackendTagsArgs,
+    PresetBackendTagsOk, PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk,
     PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
     PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetBackendArgs,
     PresetSetBackendOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk, UsageVendorRow,
@@ -113,6 +119,14 @@ fn export_typescript_bindings() {
     LibraryListOk::export_all_to(out).expect("failed to export the LibraryListOk bindings");
     LibraryReadArgs::export_all_to(out).expect("failed to export the LibraryReadArgs bindings");
     LibraryReadOk::export_all_to(out).expect("failed to export the LibraryReadOk bindings");
+    LibrarySkillMembersArgs::export_all_to(out)
+        .expect("failed to export the LibrarySkillMembersArgs bindings");
+    LibrarySkillMembersOk::export_all_to(out)
+        .expect("failed to export the LibrarySkillMembersOk bindings");
+    LibrarySkillMemberArgs::export_all_to(out)
+        .expect("failed to export the LibrarySkillMemberArgs bindings");
+    LibrarySkillMemberOk::export_all_to(out)
+        .expect("failed to export the LibrarySkillMemberOk bindings");
     LibraryReferenceGraphArgs::export_all_to(out)
         .expect("failed to export the LibraryReferenceGraphArgs bindings");
     LibraryReferenceGraphOk::export_all_to(out)
@@ -167,6 +181,30 @@ fn export_typescript_bindings() {
     AgentDuplicateArgs::export_all_to(out)
         .expect("failed to export the AgentDuplicateArgs bindings");
     AgentDuplicateOk::export_all_to(out).expect("failed to export the AgentDuplicateOk bindings");
+    AgentNoticesShownArgs::export_all_to(out)
+        .expect("failed to export the AgentNoticesShownArgs bindings");
+    AgentNoticesShownOk::export_all_to(out)
+        .expect("failed to export the AgentNoticesShownOk bindings");
+    AgentNewAgentPresetArgs::export_all_to(out)
+        .expect("failed to export the AgentNewAgentPresetArgs bindings");
+    AgentNewAgentPresetOk::export_all_to(out)
+        .expect("failed to export the AgentNewAgentPresetOk bindings");
+    AgentSetNewAgentPresetArgs::export_all_to(out)
+        .expect("failed to export the AgentSetNewAgentPresetArgs bindings");
+    AgentSetNewAgentPresetOk::export_all_to(out)
+        .expect("failed to export the AgentSetNewAgentPresetOk bindings");
+    AgentRosterSummaryArgs::export_all_to(out)
+        .expect("failed to export the AgentRosterSummaryArgs bindings");
+    AgentRosterSummaryOk::export_all_to(out)
+        .expect("failed to export the AgentRosterSummaryOk bindings");
+    AgentLaunchBlocksArgs::export_all_to(out)
+        .expect("failed to export the AgentLaunchBlocksArgs bindings");
+    AgentLaunchBlocksOk::export_all_to(out)
+        .expect("failed to export the AgentLaunchBlocksOk bindings");
+    PresetBackendTagsArgs::export_all_to(out)
+        .expect("failed to export the PresetBackendTagsArgs bindings");
+    PresetBackendTagsOk::export_all_to(out)
+        .expect("failed to export the PresetBackendTagsOk bindings");
     LibraryMoveArgs::export_all_to(out).expect("failed to export the LibraryMoveArgs bindings");
     LibraryMoveOk::export_all_to(out).expect("failed to export the LibraryMoveOk bindings");
     LibraryRenameArgs::export_all_to(out).expect("failed to export the LibraryRenameArgs bindings");
@@ -182,6 +220,14 @@ fn export_typescript_bindings() {
     LibraryRestoreArgs::export_all_to(out)
         .expect("failed to export the LibraryRestoreArgs bindings");
     LibraryRestoreOk::export_all_to(out).expect("failed to export the LibraryRestoreOk bindings");
+    LibraryRestoreDefaultArgs::export_all_to(out)
+        .expect("failed to export the LibraryRestoreDefaultArgs bindings");
+    LibraryRestoreDefaultOk::export_all_to(out)
+        .expect("failed to export the LibraryRestoreDefaultOk bindings");
+    LibraryRestoreDeletedDefaultsArgs::export_all_to(out)
+        .expect("failed to export the LibraryRestoreDeletedDefaultsArgs bindings");
+    LibraryRestoreDeletedDefaultsOk::export_all_to(out)
+        .expect("failed to export the LibraryRestoreDeletedDefaultsOk bindings");
     LibraryEmptyTrashArgs::export_all_to(out)
         .expect("failed to export the LibraryEmptyTrashArgs bindings");
     LibraryEmptyTrashOk::export_all_to(out)

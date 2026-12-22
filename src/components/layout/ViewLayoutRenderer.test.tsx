@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 // so no real call happens. clientFactory also uses Tauri invoke, so it is stubbed.
 // killAgent is stubbed too — the SlotContextMenu 'kill agent' path calls it.
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ id: 'spawned-agent-id' })),
+  spawnAgent: vi.fn(async () => ({ agent: { id: 'spawned-agent-id' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
 }))
 vi.mock('../../api/clientFactory', () => ({
@@ -55,11 +55,11 @@ vi.mock('../../store/agentStore', () => ({
   ),
 }))
 
-// ── Native folder dialog stub (ADR-0064) — slot.createAgentHere / agentlist.createAgent call
-//    @tauri-apps/plugin-dialog open. The return (path/null) is swapped per test. ──
-const dialogMock = vi.hoisted(() => ({ open: vi.fn(async () => null as string | null) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: (...args: unknown[]) => dialogMock.open(...(args as [])),
+// ── Native folder picker stub (ADR-0064 · ADR-0492) — slot.createAgentHere / agentlist.createAgent call the shell's
+//    os_pick_folder through pickFolder. The return (path/null) is swapped per test. ──
+const pickMock = vi.hoisted(() => ({ pickFolder: vi.fn(async (_title: string) => null as string | null) }))
+vi.mock('../../api/localOs', () => ({
+  pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
 // ── Three slot stubs — only check mount presence and the props passed, with no real subscription/xterm ─────────────────
@@ -109,6 +109,16 @@ vi.mock('../agent/AgentList', () => ({
   default: () => <div data-testid="agent-list" />,
 }))
 // ── ReferenceGraphSlot stub — only checks the reference_graph variant mounts (the viewer itself is ReferenceGraphSlot.test's job) ──
+vi.mock('../../slots/library/LibrarySlot', () => ({
+  default: ({ slotId, number }: { slotId: string; number: number }) => (
+    <div data-testid="library-slot" data-slot-id={slotId} data-number={number} />
+  ),
+}))
+vi.mock('../../slots/agent-presets/AgentPresetsSlot', () => ({
+  default: ({ slotId, agentId, title }: { slotId: string; agentId: string; title: string }) => (
+    <div data-testid="agent-presets-slot" data-slot-id={slotId} data-agent-id={agentId} data-title={title} />
+  ),
+}))
 vi.mock('../../slots/reference-graph/ReferenceGraphSlot', () => ({
   default: () => <div data-testid="reference-graph-slot" />,
 }))
@@ -144,8 +154,8 @@ vi.mock('@xterm/addon-fit', () => ({
 import '../../commands/contributions'
 import ViewLayoutRenderer from './ViewLayoutRenderer'
 import { setLanguage } from '../../i18n'
-// The menu placement anchor gap (ADR-0143 decision 4) belongs to SlotContextMenu — here the coordinate expectations derive from that constant.
-import { ANCHOR_GAP } from '../slot/SlotContextMenu'
+// The menu placement anchor gap (ADR-0143 decision 4) belongs to the shared placement rule (`ui/floatingPlacement`) — here the coordinate expectations derive from that constant.
+import { ANCHOR_GAP } from '../ui/floatingPlacement'
 import type { LayoutNode, SlotContent, SplitDir } from '../../api/layoutTypes'
 import type { AgentInfo, Capabilities } from '../../api/types'
 import { useViewStore } from '../../store/viewStore'
@@ -330,6 +340,59 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(emptyIcons()).toHaveLength(0)
     expect(borderOf('s1').style.justifyContent).not.toBe('center')
     expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  // ADR-0428
+  it('content.type=library slot → LibrarySlot mounts with its slot and number and fills the slot (no +)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'library', number: 2 })} focusedSlotId={null} />)
+    const slot = screen.getByTestId('library-slot')
+    expect(slot.getAttribute('data-slot-id')).toBe('s1')
+    expect(slot.getAttribute('data-number')).toBe('2')
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  // ADR-0428
+  it('content.type=agent_presets slot → AgentPresetsSlot mounts with its slot, its agent and its title and fills the slot (no +)', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-1' })} focusedSlotId={null} />)
+    const slot = screen.getByTestId('agent-presets-slot')
+    expect(slot.getAttribute('data-slot-id')).toBe('s1')
+    expect(slot.getAttribute('data-agent-id')).toBe('a-1')
+    expect(slot.getAttribute('data-title')).toBe('Presets - Agent')
+    expect(emptyIcons()).toHaveLength(0)
+    expect(borderOf('s1').style.justifyContent).not.toBe('center')
+    expect(borderOf('s1').style.overflow).toBe('hidden')
+  })
+
+  // The slot names the agent as the tree does — the shell's tab name for the slot is the daemon's display name, the same rule (ADR-0101).
+  it('content.type=agent_presets slot of an asleep agent with a rename → the slot is named by the rename, not the creation name', () => {
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: 'QA shown', cwd: '/tmp/agentcwd', parent_id: null, created_at: 0, epoch: 1 }]
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - QA shown')
+  })
+
+  it('content.type=agent_presets slot of an asleep agent without a rename → the slot is named by its folder', () => {
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: null, cwd: 'C:\\data\\agentcwd', parent_id: null, created_at: 0, epoch: 1 }]
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - agentcwd')
+  })
+
+  // The tree names a live agent by its profile's rename, else its session's folder (`mergeTreeNodes` → `treeDisplayName`) — not by
+  //   `AgentInfo.name` and not by the profile's own folder, so all three differ here.
+  it('content.type=agent_presets slot of a live agent → the slot is named by the folder of its session, as the tree does', () => {
+    agentStoreState.agents = [{ id: 'a-9', name: 'roster-name', cwd: '/tmp/agentcwd', status: { type: 'Running' }, capabilities: {} }]
+    agentStoreState.profiles = [{ id: 'a-9', name: 'qa-presets', display_name: null, cwd: '.', parent_id: null, created_at: 0, epoch: 1 }]
+    render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'a-9' })} focusedSlotId={null} />)
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - agentcwd')
+  })
+
+  it('content.type=agent_presets slot → the slot names the agent, the agent word when the roster lacks it', () => {
+    render(
+      <ViewLayoutRenderer node={contentSlotNode('s1', { type: 'agent_presets', agent_id: 'nobody' })} focusedSlotId={null} />,
+    )
+    expect(screen.getByTestId('agent-presets-slot').getAttribute('data-title')).toBe('Presets - Agent')
+    expect(emptyIcons()).toHaveLength(0)
   })
 
   it('content.type=usage slot → UsageSlot receives the slot content (show_*) and mounts (hasContent=true)', () => {
@@ -964,8 +1027,8 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     moveSlotToWindowSpy.mockClear()
     clientMock.spawnAgent.mockClear()
     clientMock.killAgent.mockClear()
-    dialogMock.open.mockClear()
-    dialogMock.open.mockResolvedValue(null)
+    pickMock.pickFolder.mockClear()
+    pickMock.pickFolder.mockResolvedValue(null)
     // ★Tab ownership model (ADR-0057)★: without viewIdOverride, ViewLayoutRenderer falls back to useCurrentViewId() (this webview window's
     //   active tab) to fill ctx.viewId. Set the main window (#/) context and inject windows["main"].active=ACTIVE_VIEW
     //   → the fallback path picks ACTIVE_VIEW. Layout actions are also injected into the store (single surface).

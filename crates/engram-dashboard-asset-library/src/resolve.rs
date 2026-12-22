@@ -3,10 +3,9 @@
 //!
 //! ## Invariants
 //!
-//! - **Pure** — no disk, no lock, no clock. Items come through [`Lookup`] (the catalog plus the built-ins, or a launch's
-//!   overlay); folder entries are only collected here, and their disk status arrives later through
+//! - **Pure** — no disk, no lock, no clock. Items come through [`Lookup`] (the catalog, or a launch's overlay); folder entries are only collected here, and their disk status arrives later through
 //!   [`Resolution::attach_folder_status`] (phase 2 — the caller stats [`Resolution::folder_paths`] outside every lock).
-//! - **Expansion** — for an agent, `engram/default` (when attached) and then the attached presets in order; one preset =
+//! - **Expansion** — for an agent, the default preset (its Default slot on) and then the attached presets in order; one preset =
 //!   its nested `presets` first, depth first (D1), then its own instructions · settings · skills · hooks, each list's
 //!   common items followed by the items tagged for the agent's backend (per preset — G51). An item reached a second time stays
 //!   at its first place; a preset reached again while it is being expanded is a cycle.
@@ -23,7 +22,10 @@
 //! - **Per mount** (ADR-0400 decision 19): a library item is looked up only when its mount is usable
 //!   ([`MountStates`]). A mount that is not registered or not there is absent — its items are skipped; one that exists
 //!   but cannot be used stands one ④ row naming it for every item reached in it, and blocks. Other mounts expand
-//!   normally; a built-in never depends on a mount.
+//!   normally.
+//! - **Well-known paths** ([`WellKnown`]) never block: one that is missing, cannot be read, does not read or is of
+//!   another kind than its role needs — its mount not usable included — is told once as a `builtin-unavailable` notice
+//!   (`{path, why}`) and gives nothing (ADR-0361 decision 2 · ADR-0520 decision 6).
 // ADR-0315
 // ADR-0341
 // ADR-0359
@@ -46,25 +48,19 @@ use engram_dashboard_platform::fs::{path_key, PathKey};
 use serde_json::{json, Map, Value};
 
 use crate::backends::Backends;
-use crate::builtin::Builtins;
 use crate::catalog::{key, Catalog, ItemContent, ItemKind};
 use crate::folder::FolderStatus;
 use crate::format::read::{ITEM_PATH_INVALID, WRONG_KIND};
 use crate::format::{conflict_key, ListName, PresetDoc};
 use crate::gate::NOT_FOUND;
 use crate::mounts::{MountName, Mounts};
-use crate::path::{AssetRef, BuiltinId, FolderRef, LibPath, PathError, PresetItem};
+use crate::path::{AssetRef, FolderRef, LibPath, PathError, PresetItem, WellKnown};
 use crate::validate::check_skill;
 use crate::LIBRARY_UNAVAILABLE;
 
 /// The code of a preset reached again while it is being expanded (`args` = `{path}`).
 // TRD S25 step-7 B8
 pub const PRESET_CYCLE: &str = "preset-cycle";
-
-/// The code of a built-in listed in a library preset's `presets` (`args` = `{path}`) — a built-in preset can be
-/// attached to an agent, not nested in a library preset.
-// TRD S25 step-7 B8
-pub const BUILTIN_IN_LIBRARY_PRESET: &str = "builtin-in-library-preset";
 
 /// The code of a loaded skill whose name the agent's backend refuses (`args` = `{name}`).
 // TRD S25 step-7 B8
@@ -103,12 +99,12 @@ pub const NOT_REGISTERED: &str = "not registered";
 
 /// One problem row — the row a launch refuses on or leaves out, so the problem list and the launch block come from the
 /// same rows. `item` = a
-/// library path, `engram/…` or `folder:<normalized path>` (the launch check adds `command-line:<backend word>` and
+/// library path or `folder:<normalized path>` (the launch check adds `command-line:<backend word>` and
 /// `working-folder:<path>` rows — `agent::launch::BlockReason`); `via` = the presets from the expansion start (for an
 /// agent, the attached preset) down to the one that lists the item — empty for an attached preset itself. A conflict
 /// carries every skill involved with its own chain. `reason.line` is a line of the referencing preset (`via.last()`; a row
 /// for an attached preset itself has `None`) for a row about a reference — `not-found`, `wrong-kind`, `preset-cycle`,
-/// `builtin-in-library-preset`, `path-through-link`, a folder entry — and a line of the item's own file for a row about
+/// `path-through-link`, a folder entry — and a line of the item's own file for a row about
 /// its content when the content gives one (line problems, `yaml-syntax`, settings refusals, skill format). Rows
 /// with no line: skill-name checks and conflicts, block ④ (`args` = `{mount, message}`, one per mount), an unparsed
 /// attached path.
@@ -122,7 +118,7 @@ pub struct Target {
     pub backend: Option<String>,
     /// The agent's mode; `None` with `backend: None`.
     pub mode: Option<AgentOutputFormat>,
-    /// Whether `engram/default` is attached (it expands first).
+    /// Whether the Default slot is on — the default preset ([`WellKnown::DefaultPreset`]) expands first.
     pub default_preset: bool,
     /// The attached presets, in attach order.
     pub presets: Vec<AssetRef>,
@@ -210,8 +206,7 @@ impl MountStates {
     }
 }
 
-/// Finds the items a resolution reaches. Every built-in is present ([`Looked::Present`] — a stand-in when it cannot
-/// be read): only a library item can be [`Looked::Missing`].
+/// Finds the items a resolution reaches.
 pub trait Lookup {
     fn item(&self, r: &AssetRef) -> Looked<'_>;
 }
@@ -227,18 +222,15 @@ pub enum Looked<'a> {
 pub struct ItemView<'a> {
     pub kind: &'a ItemKind,
     pub content: &'a ItemContent,
-    /// Its path on disk (a skill: its folder); `None` = an in-memory stand-in for a built-in that cannot be read — it
-    /// loads nothing.
+    /// Its path on disk (a skill: its folder); `None` = its mount's folder is not known — it loads nothing.
     pub file: Option<PathBuf>,
-    /// Why this is a built-in's stand-in (`None` = not a stand-in) — reaching it is a `builtin-unavailable` notice.
-    pub stand_in: Option<&'a str>,
 }
 
 /// What [`resolve`] answers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolution {
     /// (source path as the preset spells it, disk path) of each instruction loaded, in expansion order — the priming
-    /// excluded ([`Resolution::include_priming`]).
+    /// excluded ([`Resolution::priming`]).
     pub instructions: Vec<(String, PathBuf)>,
     /// (name, skill folder on disk, via) of each skill loaded, in expansion order.
     pub skills: Vec<(String, PathBuf, Vec<String>)>,
@@ -249,8 +241,10 @@ pub struct Resolution {
     pub raw_settings: Vec<ResolvedSettings>,
     /// Folder entries in expansion order, each once by its normalized path's key.
     pub folders: Vec<ResolvedFolder>,
-    /// The built-in priming was reached and its file exists — it goes first in the merged instructions.
-    pub include_priming: bool,
+    /// The priming's file on disk, when the well-known priming ([`WellKnown::Priming`]) was reached as an instruction and
+    /// loads — it goes first in the merged instructions, read at launch (an edit applies at the next launch).
+    // ADR-0520 decision 2
+    pub priming: Option<PathBuf>,
     /// In expansion order; rows for unparsed attached paths after the rows of the expansion, then conflicts, folder rows
     /// (phase 2 — ① `folder-not-found` or ② `folder-unreadable`) last.
     pub problems: Vec<Problem>,
@@ -384,7 +378,10 @@ impl Resolution {
             BlockReason::Conflict { .. } => 2,
             BlockReason::LibraryUnavailable { .. } => 3,
         });
-        Some(LaunchBlocked { reasons })
+        Some(LaunchBlocked {
+            reasons,
+            launch_only: Vec::new(),
+        })
     }
 }
 
@@ -412,13 +409,15 @@ pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) ->
         unusable: HashSet::new(),
         seen: HashSet::new(),
         seen_folders: HashSet::new(),
+        told: HashSet::new(),
         loaded: Vec::new(),
         omitted_instructions: Vec::new(),
         omitted_skills: Vec::new(),
+        omitted_skill_paths: Vec::new(),
         omitted_hooks: Vec::new(),
         out: Resolution::default(),
     };
-    let default = AssetRef::BuiltIn(BuiltinId::DefaultPreset);
+    let default = AssetRef::Library(WellKnown::DefaultPreset.path());
     let roots = target
         .default_preset
         .then_some(&default)
@@ -436,32 +435,27 @@ pub fn resolve(target: &Target, lookup: &dyn Lookup, backends: &dyn Backends) ->
     walk.finish()
 }
 
-/// The catalog and the built-ins as a [`Lookup`] — a library item is present when the catalog holds it and its mount is
-/// registered.
+/// The catalog as a [`Lookup`] — an item is present when the catalog holds it and its mount is in the mounts.
 pub(crate) struct CatalogLookup<'a> {
     pub(crate) catalog: &'a Catalog,
-    /// The mounts the catalog was scanned from — a library item's disk path is taken in its mount's folder.
+    /// The mounts the catalog was scanned from — an item's disk path is taken in its mount's folder.
     pub(crate) mounts: &'a Mounts,
-    pub(crate) builtins: &'a Builtins,
 }
 
 impl Lookup for CatalogLookup<'_> {
     fn item(&self, r: &AssetRef) -> Looked<'_> {
-        match r {
-            AssetRef::BuiltIn(id) => Looked::Present(self.builtins.view(*id)),
-            AssetRef::Library(path) => match self
-                .catalog
-                .get(&key(path))
-                .and_then(|item| Some((item, self.mounts.disk_path(&item.path)?)))
-            {
-                Some((item, file)) => Looked::Present(ItemView {
-                    kind: &item.kind,
-                    content: &item.content,
-                    file: Some(file),
-                    stand_in: None,
-                }),
-                None => Looked::Missing,
-            },
+        let AssetRef::Library(path) = r;
+        match self
+            .catalog
+            .get(&key(path))
+            .and_then(|item| Some((item, self.mounts.disk_path(&item.path)?)))
+        {
+            Some((item, file)) => Looked::Present(ItemView {
+                kind: &item.kind,
+                content: &item.content,
+                file: Some(file),
+            }),
+            None => Looked::Missing,
         }
     }
 }
@@ -513,9 +507,9 @@ impl<'l> TagRule<'l> {
             .chain(doc.skills.iter().filter(taken))
             .chain(doc.hooks.iter().filter(taken))
             .chain(&doc.settings)
-            .filter_map(|item| match &item.target {
-                AssetRef::Library(path) => Some(path),
-                AssetRef::BuiltIn(_) => None,
+            .map(|item| {
+                let AssetRef::Library(path) = &item.target;
+                path
             })
             .collect()
     }
@@ -529,18 +523,12 @@ struct Agent<'l> {
     loads: ModeLoads,
 }
 
-/// The identity an expansion dedups by: a library item by its catalog key, a built-in by its id.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum RefKey {
-    Library(PathKey),
-    BuiltIn(BuiltinId),
-}
+/// The identity an expansion dedups by: the item's catalog key.
+pub(crate) type RefKey = PathKey;
 
 pub(crate) fn ref_key(r: &AssetRef) -> RefKey {
-    match r {
-        AssetRef::Library(path) => RefKey::Library(key(path)),
-        AssetRef::BuiltIn(id) => RefKey::BuiltIn(*id),
-    }
+    let AssetRef::Library(path) = r;
+    key(path)
 }
 
 /// How a resolution may use a library item's mount ([`MountStates`]).
@@ -556,8 +544,6 @@ enum MountUse {
 /// A preset being expanded.
 struct Frame<'l> {
     key: RefKey,
-    /// A library preset (its `presets` may not list a built-in).
-    library: bool,
     doc: &'l PresetDoc,
     /// The next entry of `doc.presets` to expand.
     next: usize,
@@ -587,11 +573,16 @@ struct Walk<'l> {
     /// Per list: an item listed again in the same list stays at its first place; in another list it is judged there.
     seen: HashSet<(ListName, RefKey)>,
     seen_folders: HashSet<PathKey>,
+    /// The well-known paths told `builtin-unavailable` — once each, however spelled or reached.
+    told: HashSet<WellKnown>,
     loaded: Vec<LoadedSkill>,
     /// Library instructions this mode does not load, as spelled.
     omitted_instructions: Vec<String>,
     /// Names of skills this mode does not load.
     omitted_skills: Vec<String>,
+    /// The same skills as spelled, in the same order.
+    // ADR-0503 d4
+    omitted_skill_paths: Vec<String>,
     /// Hooks this mode does not load, as spelled.
     omitted_hooks: Vec<String>,
     out: Resolution,
@@ -611,19 +602,9 @@ impl<'l> Walk<'l> {
             match doc.presets.get(top.next) {
                 Some(entry) => {
                     top.next += 1;
-                    let (via, library) = (top.via.clone(), top.library);
-                    match &entry.target {
-                        AssetRef::BuiltIn(_) if library => {
-                            let spelling = entry.target.spelling();
-                            let args = json!({ "path": spelling });
-                            let refused = reason(BUILTIN_IN_LIBRARY_PRESET, args, Some(entry.line));
-                            self.broken(spelling, &via, refused);
-                        }
-                        target => {
-                            if let Some(frame) = self.open(target, Some(entry.line), &via, &stack) {
-                                stack.push(frame);
-                            }
-                        }
+                    let via = top.via.clone();
+                    if let Some(frame) = self.open(&entry.target, Some(entry.line), &via, &stack) {
+                        stack.push(frame);
                     }
                 }
                 None => {
@@ -663,7 +644,6 @@ impl<'l> Walk<'l> {
         chain.push(spelling);
         Some(Frame {
             key: at_key,
-            library: matches!(at, AssetRef::Library(_)),
             doc,
             next: 0,
             via: chain,
@@ -683,17 +663,25 @@ impl<'l> Walk<'l> {
             return None;
         }
         let spelling = at.spelling();
-        if let AssetRef::Library(path) = at {
-            match self.mount_use(path) {
-                MountUse::Usable => {}
-                MountUse::Absent if self.states.absent_items => {
-                    self.not_found(spelling, via, line);
-                    return None;
-                }
-                MountUse::Absent | MountUse::Unusable => return None,
-            }
-        }
+        let AssetRef::Library(path) = at;
         let lookup: &'l dyn Lookup = self.lookup;
+        if let Some(known) = WellKnown::of(path) {
+            return match self.well_known(known, path, lookup.item(at)) {
+                Ok(view) => Some((spelling, view)),
+                Err(why) => {
+                    self.builtin_unavailable(known, spelling, why);
+                    None
+                }
+            };
+        }
+        match self.mount_use(path) {
+            MountUse::Usable => {}
+            MountUse::Absent if self.states.absent_items => {
+                self.not_found(spelling, via, line);
+                return None;
+            }
+            MountUse::Absent | MountUse::Unusable => return None,
+        }
         match lookup.item(at) {
             Looked::Missing => {
                 self.not_found(spelling, via, line);
@@ -703,24 +691,50 @@ impl<'l> Walk<'l> {
                 self.broken(spelling, via, why);
                 None
             }
-            Looked::Present(view) => {
-                if let Some(why) = view.stand_in {
-                    let args = json!({ "path": spelling, "why": why });
-                    let told = reason(BUILTIN_UNAVAILABLE, args, None);
-                    // Once per built-in. A second reach in one resolution is always through a list of the wrong
-                    //   kind (a wrong-kind row blocks it); the notice is still told once.
-                    if !self.out.notices.contains(&told) {
-                        self.out.notices.push(told);
-                    }
+            Looked::Present(view) => match view.content {
+                ItemContent::Broken { reason: why } => {
+                    self.broken(spelling, via, why.clone());
+                    None
                 }
-                match view.content {
-                    ItemContent::Broken { reason: why } => {
-                        self.broken(spelling, via, why.clone());
-                        None
-                    }
-                    _ => Some((spelling, view)),
-                }
-            }
+                _ => Some((spelling, view)),
+            },
+        }
+    }
+
+    /// The well-known path `path` as `looked` found it, or why it cannot serve its role: its mount not usable, missing,
+    /// unreadable, broken or of another kind (module header).
+    // ADR-0361 decision 2
+    // ADR-0520 decision 6
+    fn well_known(
+        &self,
+        known: WellKnown,
+        path: &LibPath,
+        looked: Looked<'l>,
+    ) -> Result<ItemView<'l>, String> {
+        match self.states.of(path).1 {
+            RootState::Ok => {}
+            RootState::Absent(why) | RootState::Unreadable(why) => return Err(why),
+        }
+        let view = match looked {
+            Looked::Missing => return Err(NOT_FOUND.to_owned()),
+            Looked::Unreadable(why) => return Err(reason_text(&why)),
+            Looked::Present(view) => view,
+        };
+        match view.content {
+            ItemContent::Broken { reason: why } => Err(reason_text(why)),
+            _ if *view.kind != known.kind() => Err(format!("not a {:?} item", known.kind())),
+            _ => Ok(view),
+        }
+    }
+
+    /// The `builtin-unavailable` notice of the well-known path `known`, spelled `spelling` where first reached (`args` =
+    /// `{path, why}`), once per well-known path.
+    fn builtin_unavailable(&mut self, known: WellKnown, spelling: String, why: String) {
+        if self.told.insert(known) {
+            let args = json!({ "path": spelling, "why": why });
+            self.out
+                .notices
+                .push(reason(BUILTIN_UNAVAILABLE, args, None));
         }
     }
 
@@ -813,8 +827,9 @@ impl<'l> Walk<'l> {
         let Some(file) = view.file else {
             return;
         };
-        if entry.target == AssetRef::BuiltIn(BuiltinId::Priming) {
-            self.out.include_priming = true;
+        let AssetRef::Library(path) = &entry.target;
+        if WellKnown::of(path) == Some(WellKnown::Priming) {
+            self.out.priming = Some(file);
             return;
         }
         match self.agent.map(|agent| agent.loads.instructions) {
@@ -901,6 +916,7 @@ impl<'l> Walk<'l> {
         if let Some(agent) = self.agent {
             if !agent.loads.skills {
                 self.omitted_skills.push(name.clone());
+                self.omitted_skill_paths.push(spelling);
                 return;
             }
             let refusal = match check_skill(agent.check, agent.mode, file_name, folder, text) {
@@ -1050,8 +1066,10 @@ impl<'l> Walk<'l> {
     }
 
     /// The agent's `omitted` notice, when its mode leaves out instructions or skills it would otherwise load and the
-    /// backend gives a code for it (`args` = `{instructions: [paths], skills: [names]}`); then its `hooks_omitted` notice
-    /// for the hooks its mode leaves out (`args` = `{hooks: [paths]}` — ADR-0420).
+    /// backend gives a code for it (`args` = `{instructions: [paths], skills: [names], skill_paths: [paths]}` —
+    /// `skill_paths` names the same skills as spelled, so the screen matches its rows by path, not by name); then its
+    /// `hooks_omitted` notice for the hooks its mode leaves out (`args` = `{hooks: [paths]}` — ADR-0420).
+    // ADR-0503 d4
     fn omitted_notice(&mut self) {
         let Some(agent) = self.agent else {
             return;
@@ -1062,6 +1080,7 @@ impl<'l> Walk<'l> {
             let args = json!({
                 "instructions": self.omitted_instructions,
                 "skills": self.omitted_skills,
+                "skill_paths": self.omitted_skill_paths,
             });
             self.out.notices.push(reason(code, args, None));
         }
@@ -1096,6 +1115,19 @@ impl<'l> Walk<'l> {
     }
 }
 
+/// A reason as one line of text: its code, then its `message` or `why` when it carries one.
+fn reason_text(why: &Reason) -> String {
+    match why
+        .args
+        .get("message")
+        .or_else(|| why.args.get("why"))
+        .and_then(Value::as_str)
+    {
+        Some(detail) => format!("{}: {detail}", why.code),
+        None => why.code.clone(),
+    }
+}
+
 fn reason(code: &str, args: Value, line: Option<u32>) -> Reason {
     Reason {
         code: code.to_owned(),
@@ -1113,8 +1145,8 @@ pub(crate) fn folder_item(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::backends::fake::{Registry, Scripted};
-    use crate::builtin::tests::full;
     use crate::catalog::harness::Lib;
+    use crate::defaults::fixtures::{FILES, PRIMING};
     use crate::mounts::{Mount, MountName};
     use engram_dashboard_platform::fs::normalize_folder;
 
@@ -1158,8 +1190,20 @@ mod tests {
         }
     }
 
-    /// The mount `library` (the harness's — `/lib`) and `team` (`/team`, no item in the catalog) registered, each in
-    /// the state given (`None` = not judged: usable); `absent_items` as a launch resolves.
+    /// The built-in mount of these tests (`/builtin`).
+    fn builtin_mount() -> Mount {
+        Mount::builtin(PathBuf::from("/builtin"))
+    }
+
+    /// `lib` with the built-in mount holding `files` (path inside it, text) scanned into its catalog.
+    fn with_builtin(mut lib: Lib, files: &[(&str, &str)]) -> Lib {
+        lib.scan_other(&builtin_mount(), files);
+        lib
+    }
+
+    /// The mount `library` (the harness's — `/lib`) and `team` (`/team`, no item in the catalog) registered, then the
+    /// built-in mount, each in the state given (`None` = not judged: usable — the built-in always); `absent_items` as a
+    /// launch resolves.
     fn states(
         library: Option<RootState>,
         team: Option<RootState>,
@@ -1175,6 +1219,7 @@ mod tests {
                 name: team_name.clone(),
                 folder: PathBuf::from("/team"),
             },
+            builtin_mount(),
         ])
         .unwrap();
         let mut states = MountStates::new(&mounts, absent_items);
@@ -1213,23 +1258,21 @@ mod tests {
         lib
     }
 
-    fn resolve_with(lib: &Lib, builtins: &Builtins, target: &Target) -> Resolution {
-        let mounts = Mounts::new(vec![Mount {
-            name: lib.mount.clone(),
-            folder: lib.root.clone(),
-        }])
+    /// `resolve` over `lib`'s catalog, its mount and the built-in mount.
+    fn run(lib: &Lib, target: &Target) -> Resolution {
+        let mounts = Mounts::new(vec![
+            Mount {
+                name: lib.mount.clone(),
+                folder: lib.root.clone(),
+            },
+            builtin_mount(),
+        ])
         .unwrap();
         let lookup = CatalogLookup {
             catalog: &lib.catalog,
             mounts: &mounts,
-            builtins,
         };
         resolve(target, &lookup, &lib.backends)
-    }
-
-    /// `resolve` with no built-in folder.
-    fn run(lib: &Lib, target: &Target) -> Resolution {
-        resolve_with(lib, &Builtins::new(None, &lib.backends), target)
     }
 
     fn instructions(resolution: &Resolution) -> Vec<&str> {
@@ -1452,41 +1495,52 @@ mod tests {
         assert_eq!(why.line, None);
     }
 
+    // ADR-0520 decision 2: a preset under `built-in` is an ordinary preset — a library preset may list the default
+    //   preset, and the expansion keeps it once, at its first place.
     #[test]
-    fn a_builtin_in_a_library_presets_presets_is_broken_but_an_agent_may_attach_it() {
-        let dir = full();
-        let lib = library(&[("P.yaml", &preset("presets:\n  - engram/default\n"))]);
-        let builtins = Builtins::new(Some(dir.path()), &lib.backends);
-        let resolution = resolve_with(&lib, &builtins, &agent("claude", J, &["library/P.yaml"]));
-        assert_eq!(
-            resolution.problems,
-            [BlockReason::Broken {
-                item: "engram/default".to_owned(),
-                via: via(&["library/P.yaml"]),
-                reason: reason(
-                    BUILTIN_IN_LIBRARY_PRESET,
-                    json!({ "path": "engram/default" }),
-                    Some(4)
-                ),
-            }]
+    fn a_library_preset_may_list_the_default_preset_and_it_expands_once() {
+        let lib = library(&[(
+            "P.yaml",
+            &preset("presets:\n  - built-in/presets/default.yaml\n"),
+        )]);
+        let lib = with_builtin(lib, &FILES);
+        // The Default slot off: the priming and the default settings come only through the nested default preset.
+        let mut target = agent("claude", J, &["library/P.yaml"]);
+        let nested = run(&lib, &target);
+        assert!(nested.problems.is_empty(), "{:?}", nested.problems);
+        assert!(
+            nested.priming.is_some(),
+            "expanded through the library preset"
         );
-        assert!(!resolution.include_priming);
-        let attached = resolve_with(&lib, &builtins, &agent("claude", J, &["engram/default"]));
-        assert!(attached.problems.is_empty(), "{:?}", attached.problems);
-        assert!(attached.include_priming);
+        assert_eq!(nested.raw_settings.len(), 1);
+        // The slot on as well: reached twice, expanded once.
+        target.default_preset = true;
+        let resolution = run(&lib, &target);
+        assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
+        assert!(resolution.priming.is_some());
+        assert_eq!(
+            resolution.raw_settings.len(),
+            1,
+            "the default settings once"
+        );
     }
 
-    // ── built-ins ────────────────────────────────────────────────────────────────────────────────────────
+    // ── built-ins (well-known paths — ADR-0520 decisions 2 and 6) ─────────────────────────────────────────
 
     #[test]
     fn the_default_preset_brings_the_priming_and_its_settings_to_the_backend_that_has_a_field() {
-        let dir = full();
-        let lib = library(&[]);
-        let builtins = Builtins::new(Some(dir.path()), &lib.backends);
+        let lib = with_builtin(library(&[]), &FILES);
         let mut target = agent("claude", J, &[]);
         target.default_preset = true;
-        let claude = resolve_with(&lib, &builtins, &target);
-        assert!(claude.include_priming);
+        let claude = run(&lib, &target);
+        assert_eq!(
+            claude.priming,
+            Some(
+                PathBuf::from("/builtin")
+                    .join("instructions")
+                    .join("priming.md")
+            )
+        );
         assert!(
             claude.instructions.is_empty(),
             "the priming is not a source"
@@ -1494,105 +1548,235 @@ mod tests {
         assert_eq!(
             claude.raw_settings,
             [ResolvedSettings {
-                asset: AssetRef::BuiltIn(BuiltinId::DefaultSettings),
-                via: via(&["engram/default"]),
+                asset: AssetRef::Library(WellKnown::DefaultSettings.path()),
+                via: via(&["built-in/presets/default.yaml"]),
                 value: json!({ "env": { "DISABLE_AUTOUPDATER": "1" } }),
                 line: Some(3),
             }]
         );
         target.backend = Some("codex".to_owned());
-        let codex = resolve_with(&lib, &builtins, &target);
-        assert!(codex.include_priming);
+        let codex = run(&lib, &target);
+        assert!(codex.priming.is_some());
         assert!(codex.raw_settings.is_empty(), "no codex field");
         assert!(codex.notices.is_empty() && codex.problems.is_empty());
     }
 
+    /// Every well-known path resolves from the built-in mount, and a preset listing them by path — in the mount
+    /// `built-in` too — resolves with no row and no notice: the priming once, first, the settings once.
     #[test]
-    fn a_missing_builtin_folder_means_no_priming_and_no_block() {
-        let lib = library(&[("P.yaml", &preset("instructions:\n  - engram/priming\n"))]);
-        let mut target = agent("claude", J, &["library/P.yaml"]);
+    fn a_preset_listing_the_three_well_known_paths_resolves() {
+        let lib = library(&[(
+            "P.yaml",
+            &preset("instructions:\n  - built-in/instructions/priming.md\nsettings:\n  - built-in/settings/default.yaml\n"),
+        )]);
+        let mine = preset("presets:\n  - built-in/presets/default.yaml\ninstructions:\n  - built-in/instructions/priming.md\nsettings:\n  - built-in/settings/default.yaml\n");
+        let mut files = FILES.to_vec();
+        files.push(("presets/mine.yaml", mine.as_str()));
+        let lib = with_builtin(lib, &files);
+        for known in WellKnown::ALL {
+            let AssetRef::Library(path) = AssetRef::parse(known.spelling()).unwrap();
+            assert!(lib.catalog.get(&key(&path)).is_some(), "{known:?}");
+        }
+        let mut target = agent(
+            "claude",
+            J,
+            &["library/P.yaml", "built-in/presets/mine.yaml"],
+        );
         target.default_preset = true;
         let resolution = run(&lib, &target);
-        assert!(!resolution.include_priming);
         assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
+        assert!(resolution.notices.is_empty(), "{:?}", resolution.notices);
+        assert!(resolution.priming.is_some());
+        assert!(resolution.instructions.is_empty());
+        assert_eq!(
+            resolution.raw_settings.len(),
+            1,
+            "{:?}",
+            resolution.raw_settings
+        );
+    }
+
+    /// With the built-in mount's folder gone, every well-known path reached is told once with the mount's state and
+    /// nothing blocks.
+    #[test]
+    fn a_missing_builtin_folder_means_no_priming_and_no_block() {
+        let lib = library(&[(
+            "P.yaml",
+            &preset("instructions:\n  - built-in/instructions/priming.md\n"),
+        )]);
+        let mut target = agent("claude", J, &["library/P.yaml"]);
+        target.default_preset = true;
+        target.mounts.set(
+            &builtin_mount().name,
+            RootState::Absent("missing".to_owned()),
+        );
+        let resolution = run(&lib, &target);
+        assert_eq!(resolution.priming, None);
+        assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
+        assert!(
+            resolution.absent_mounts.is_empty(),
+            "no ④ row and no skip for the built-in"
+        );
         assert!(resolution.raw_settings.is_empty() && resolution.instructions.is_empty());
         let told = |path: &str| {
-            let args = json!({ "path": path, "why": "no built-in folder" });
+            let args = json!({ "path": path, "why": "missing" });
             reason(BUILTIN_UNAVAILABLE, args, None)
         };
         assert_eq!(
             resolution.notices,
-            [told("engram/default"), told("engram/priming")],
-            "each built-in reached, in expansion order"
+            [
+                told("built-in/presets/default.yaml"),
+                told("built-in/instructions/priming.md")
+            ],
+            "each well-known path reached, in expansion order"
         );
+    }
+
+    /// A well-known path missing from a readable built-in mount — deleted, renamed or moved — is `builtin-unavailable`
+    /// `{path, why}` once, however often it is reached, never a row; the others still serve.
+    // ADR-0520 decision 6
+    #[test]
+    fn a_missing_well_known_path_is_told_once_and_the_others_still_serve() {
+        let lib = library(&[(
+            "P.yaml",
+            &preset("instructions:\n  - built-in/instructions/priming.md\n  - built-in/instructions/priming.md\nsettings:\n  - built-in/settings/default.yaml\n"),
+        )]);
+        let lib = with_builtin(
+            lib,
+            &[
+                (
+                    "presets/default.yaml",
+                    crate::defaults::fixtures::DEFAULT_PRESET,
+                ),
+                (
+                    "settings/default.yaml",
+                    crate::defaults::fixtures::DEFAULT_SETTINGS,
+                ),
+            ],
+        );
+        let mut target = agent("claude", J, &["library/P.yaml"]);
+        target.default_preset = true;
+        let resolution = run(&lib, &target);
+        assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
+        assert_eq!(resolution.priming, None);
+        assert_eq!(
+            resolution.notices,
+            [reason(
+                BUILTIN_UNAVAILABLE,
+                json!({ "path": "built-in/instructions/priming.md", "why": NOT_FOUND }),
+                None
+            )]
+        );
+        assert_eq!(
+            resolution.raw_settings.len(),
+            1,
+            "the default settings still apply"
+        );
+    }
+
+    /// FIX 6: one well-known path reached from two lists under two spellings of one catalog key is told once.
+    // ADR-0520 decision 6
+    #[test]
+    fn a_well_known_path_spelled_two_ways_is_told_once() {
+        // Only a case-insensitive file system has two spellings of one catalog key.
+        if path_key(Path::new("A")) != path_key(Path::new("a")) {
+            return;
+        }
+        let lib = library(&[(
+            "P.yaml",
+            &preset("instructions:\n  - built-in/instructions/priming.md\nsettings:\n  - Built-In/Instructions/Priming.md\n"),
+        )]);
+        let lib = with_builtin(lib, &[]);
+        let target = agent("claude", J, &["library/P.yaml"]);
+        let resolution = run(&lib, &target);
+        let told: Vec<&Notice> = resolution
+            .notices
+            .iter()
+            .filter(|notice| notice.code == BUILTIN_UNAVAILABLE)
+            .collect();
+        assert_eq!(told.len(), 1, "{:?}", resolution.notices);
+        assert_eq!(told[0].args["path"], "built-in/instructions/priming.md");
     }
 
     #[test]
     fn a_default_preset_that_does_not_parse_runs_empty_with_one_notice() {
-        let dir = crate::builtin::tests::folder(&[
-            (
-                crate::builtin::file_of(BuiltinId::DefaultPreset),
-                "kind: preset\nversion: [\n",
-            ),
-            (
-                crate::builtin::file_of(BuiltinId::Priming),
-                crate::builtin::tests::PRIMING,
-            ),
-            (
-                crate::builtin::file_of(BuiltinId::DefaultSettings),
-                crate::builtin::tests::DEFAULT_SETTINGS,
-            ),
-        ]);
-        let lib = library(&[]);
-        let builtins = Builtins::new(Some(dir.path()), &lib.backends);
+        let lib = with_builtin(
+            library(&[]),
+            &[
+                ("presets/default.yaml", "kind: preset\nversion: [\n"),
+                ("instructions/priming.md", PRIMING),
+            ],
+        );
         let mut target = agent("claude", J, &[]);
         target.default_preset = true;
-        let resolution = resolve_with(&lib, &builtins, &target);
+        let resolution = run(&lib, &target);
         assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
-        assert!(!resolution.include_priming, "the stand-in lists nothing");
+        assert_eq!(resolution.priming, None, "nothing from it");
         let [notice] = resolution.notices.as_slice() else {
             panic!("{:?}", resolution.notices)
         };
         assert_eq!(notice.code, BUILTIN_UNAVAILABLE);
-        assert_eq!(notice.args["path"], "engram/default");
+        assert_eq!(notice.args["path"], "built-in/presets/default.yaml");
         let why = notice.args["why"].as_str().unwrap();
         assert!(why.starts_with("yaml-syntax: "), "{why}");
     }
 
+    /// A well-known path that cannot serve its role (here: settings that do not read) is told once when reached — from
+    /// two lists, the wrong one included — and not at all when unreached; it is never a row.
     #[test]
-    fn a_stand_in_is_told_once_when_reached_and_not_at_all_when_unreached() {
-        let dir = crate::builtin::tests::folder(&[
-            (
-                crate::builtin::file_of(BuiltinId::DefaultPreset),
-                "kind: preset\nversion: 1\ninstructions:\n  - engram/priming\n",
-            ),
-            (
-                crate::builtin::file_of(BuiltinId::Priming),
-                crate::builtin::tests::PRIMING,
-            ),
-            (
-                crate::builtin::file_of(BuiltinId::DefaultSettings),
-                "kind: settings\nversion: [\n",
-            ),
-        ]);
+    fn a_well_known_path_that_cannot_serve_is_told_once_when_reached_and_not_at_all_when_unreached()
+    {
         let lib = library(&[(
             "P.yaml",
-            &preset("settings:\n  - engram/settings/default\ninstructions:\n  - engram/settings/default\n"),
+            &preset("settings:\n  - built-in/settings/default.yaml\ninstructions:\n  - built-in/settings/default.yaml\n"),
         )]);
-        let builtins = Builtins::new(Some(dir.path()), &lib.backends);
+        let lib = with_builtin(
+            lib,
+            &[
+                (
+                    "presets/default.yaml",
+                    "kind: preset\nversion: 1\ninstructions:\n  - built-in/instructions/priming.md\n",
+                ),
+                ("instructions/priming.md", PRIMING),
+                ("settings/default.yaml", "kind: settings\nversion: [\n"),
+            ],
+        );
         let mut unreached = agent("claude", J, &[]);
         unreached.default_preset = true;
-        let resolution = resolve_with(&lib, &builtins, &unreached);
-        assert!(resolution.include_priming);
+        let resolution = run(&lib, &unreached);
+        assert!(resolution.priming.is_some());
         assert!(resolution.notices.is_empty() && resolution.problems.is_empty());
-        let twice = resolve_with(&lib, &builtins, &agent("claude", J, &["library/P.yaml"]));
+        let twice = run(&lib, &agent("claude", J, &["library/P.yaml"]));
         let told: Vec<&Value> = twice.notices.iter().map(|n| &n.args["path"]).collect();
-        assert_eq!(told, ["engram/settings/default"], "reached from two lists");
         assert_eq!(
-            problems(&twice.problems),
-            [row("engram/settings/default", WRONG_KIND)],
-            "the stand-in is a settings item, not an instruction"
+            told,
+            ["built-in/settings/default.yaml"],
+            "reached from two lists"
         );
+        assert!(twice.problems.is_empty(), "{:?}", twice.problems);
+    }
+
+    /// A well-known path of another kind than its role needs is told, not used: a settings file at the priming's path.
+    #[test]
+    fn a_well_known_path_of_another_kind_is_told_and_gives_nothing() {
+        let lib = with_builtin(
+            library(&[]),
+            &[
+                (
+                    "presets/default.yaml",
+                    crate::defaults::fixtures::DEFAULT_PRESET,
+                ),
+                ("settings/default.yaml", "kind: preset\nversion: 1\n"),
+                ("instructions/priming.md", PRIMING),
+            ],
+        );
+        let mut target = agent("claude", J, &[]);
+        target.default_preset = true;
+        let resolution = run(&lib, &target);
+        assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
+        assert!(resolution.raw_settings.is_empty());
+        let told: Vec<&Value> = resolution.notices.iter().map(|n| &n.args["path"]).collect();
+        assert_eq!(told, ["built-in/settings/default.yaml"]);
     }
 
     // ── skills: conflicts, names and formats ─────────────────────────────────────────────────────────────
@@ -1791,7 +1975,6 @@ mod tests {
 
     #[test]
     fn the_terminal_mode_names_what_it_leaves_out_in_its_backends_notice() {
-        let dir = full();
         let lib = library(&[
             (
                 "P.yaml",
@@ -1808,27 +1991,50 @@ mod tests {
             ("s/SKILL.md", &skill("s", "d")),
             ("t/SKILL.md", &skill("t", "d")),
         ]);
-        let builtins = Builtins::new(Some(dir.path()), &lib.backends);
+        let lib = with_builtin(lib, &FILES);
         let mut target = agent("codex", T, &["library/P.yaml"]);
         target.default_preset = true;
-        let terminal = resolve_with(&lib, &builtins, &target);
-        assert!(terminal.include_priming, "the priming still loads");
+        let terminal = run(&lib, &target);
+        assert!(terminal.priming.is_some(), "the priming still loads");
         assert!(terminal.instructions.is_empty() && terminal.skills.is_empty());
         assert_eq!(
             terminal.notices,
             [reason(
                 "codex-terminal-omitted",
-                json!({ "instructions": ["library/n.md", "library/a.md", "library/k.md"], "skills": ["t", "s"] }),
+                json!({
+                    "instructions": ["library/n.md", "library/a.md", "library/k.md"],
+                    "skills": ["t", "s"],
+                    "skill_paths": ["library/t", "library/s"]
+                }),
                 None
             )]
         );
         target.backend = Some("claude".to_owned());
-        let claude = resolve_with(&lib, &builtins, &target);
+        let claude = run(&lib, &target);
         assert_eq!(
             instructions(&claude),
             ["library/n.md", "library/a.md", "library/l.md"]
         );
         assert!(claude.notices.is_empty());
+    }
+
+    /// A left-out skill is named by its `SKILL.md` name and by its spelling — the name need not be its folder's.
+    // ADR-0503 d4
+    #[test]
+    fn the_terminal_mode_names_a_left_out_skill_by_its_spelling_too() {
+        let lib = library(&[
+            ("P.yaml", &preset("skills:\n  - library/folder\n")),
+            ("folder/SKILL.md", &skill("other-name", "d")),
+        ]);
+        let terminal = run(&lib, &agent("codex", T, &["library/P.yaml"]));
+        assert_eq!(
+            terminal.notices,
+            [reason(
+                "codex-terminal-omitted",
+                json!({ "instructions": [], "skills": ["other-name"], "skill_paths": ["library/folder"] }),
+                None
+            )]
+        );
     }
 
     #[test]
@@ -1997,7 +2203,11 @@ mod tests {
             target.mounts = states(None, Some(team.clone()), false);
             let resolution = run(&lib, &target);
             assert_eq!(instructions(&resolution), ["library/ok.md"], "{team:?}");
-            assert_eq!(resolution.notices.len(), 1, "the default preset's stand-in");
+            assert_eq!(
+                resolution.notices.len(),
+                1,
+                "the default preset told missing"
+            );
             assert_eq!(
                 resolution.problems,
                 [
@@ -2112,7 +2322,7 @@ mod tests {
         assert_eq!(instructions(&shown), ["library/ok.md"]);
         assert_eq!(skill_names(&shown), ["s", "s"]);
         assert_eq!(shown.folders.len(), 1);
-        assert_eq!(shown.notices.len(), 1, "the default preset's stand-in");
+        assert_eq!(shown.notices.len(), 1, "the default preset told missing");
         // With no mount registered, every library preset is one ④ row for its first name, skipped; the built-ins
         //   alone resolve.
         let mut stale = agent("claude", J, &["library/Q.yaml", "library/P.yaml"]);
@@ -2184,25 +2394,26 @@ mod tests {
     //   in a usable mount, one ④ row for a mount that cannot be used.
     #[test]
     fn a_library_item_the_builtin_default_lists_is_judged_by_its_mount() {
-        let dir = crate::builtin::tests::folder(&[(
-            crate::builtin::file_of(BuiltinId::DefaultPreset),
-            "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n",
-        )]);
-        let lib = library(&[]);
-        let builtins = Builtins::new(Some(dir.path()), &lib.backends);
+        let lib = with_builtin(
+            library(&[]),
+            &[(
+                "presets/default.yaml",
+                "kind: preset\nversion: 1\ninstructions:\n  - library/x.md\n",
+            )],
+        );
         let mut target = agent("claude", J, &[]);
         target.default_preset = true;
-        let resolution = resolve_with(&lib, &builtins, &target);
+        let resolution = run(&lib, &target);
         assert_eq!(
             resolution.problems,
             [BlockReason::Missing {
                 item: "library/x.md".to_owned(),
-                via: via(&["engram/default"]),
+                via: via(&["built-in/presets/default.yaml"]),
                 reason: reason(NOT_FOUND, json!({ "path": "library/x.md" }), Some(4)),
             }]
         );
         target.mounts = states(Some(RootState::Absent("missing".to_owned())), None, false);
-        let resolution = resolve_with(&lib, &builtins, &target);
+        let resolution = run(&lib, &target);
         assert_eq!(resolution.problems, [block_four("library", "missing")]);
         assert_eq!(resolution.blocked(), None);
     }
@@ -2374,7 +2585,11 @@ mod tests {
             terminal.notices,
             [reason(
                 "gamma-omitted",
-                json!({ "instructions": ["library/a.md"], "skills": ["bad-one", "s"] }),
+                json!({
+                    "instructions": ["library/a.md"],
+                    "skills": ["bad-one", "s"],
+                    "skill_paths": ["library/bad-one", "library/s"]
+                }),
                 None
             )]
         );

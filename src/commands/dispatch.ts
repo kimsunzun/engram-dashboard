@@ -3,6 +3,7 @@
 //   - run(id, args)            ← cdp/__engramCmd/await call sites: expose the return · throw as is (await · error observation).
 //   Click/keybinding consumers must reuse this helper (do not reimplement the safety net — this file is the copy template).
 
+import { loggable } from '../lib/launchFeedback'
 import { runAsHuman } from './registry'
 import type { CommandArgs } from './registry'
 
@@ -18,8 +19,9 @@ export function fireAndForget(id: string, args?: CommandArgs): void {
     //   do not pass the `humanOnly` gate (the doc of that field is canonical). Reverting this to `run` would block the path by which a human
     //   creates codex from the tree menu — the gate was aimed only at the LLM path.
     const result = runAsHuman(id, args)
-    Promise.resolve(result).catch((err) => console.warn(`[commands] '${id}' failed (async):`, err))
+    // ADR-0348: a launch refusal is logged without the rows it carries (`loggable`).
+    Promise.resolve(result).catch((err) => console.warn(`[commands] '${id}' failed (async):`, loggable(err)))
   } catch (err) {
-    console.warn(`[commands] '${id}' failed:`, err)
+    console.warn(`[commands] '${id}' failed:`, loggable(err))
   }
 }

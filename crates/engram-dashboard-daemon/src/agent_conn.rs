@@ -889,17 +889,17 @@ mod tests {
         peer_state: Arc<crate::peer_state::PeerStateHub>,
     ) -> AgentConnections {
         use engram_dashboard_agent::profile::{
-            AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+            ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
         };
         use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 
         struct NoStore;
         impl ProfileStore for NoStore {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                Vec::new()
+            fn load(&self) -> StoredProfiles {
+                Vec::new().into()
             }
         }
 

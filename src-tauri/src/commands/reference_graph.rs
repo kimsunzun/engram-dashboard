@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use engram_dashboard_command::{CommandError, ErrorCode};
 use tauri::{AppHandle, Emitter, State, Window};
 use uuid::Uuid;
 
@@ -104,8 +105,25 @@ pub fn reference_graph_last_touched(state: State<'_, LayoutState>) -> Result<Opt
     Ok(mgr.last_touched_graph())
 }
 
+/// The refusal `reference_graph_open` answers: no empty area is `CONFLICT` with `args.reason` =
+/// [`apply::NO_EMPTY_SLOT_REASON`] (the screen words it; the LLM reads the text), anything else `INTERNAL` with its text.
+// ADR-0503 d7 · ADR-0059
+pub fn open_refusal(refused: apply::OpenGraphError) -> CommandError {
+    match refused {
+        apply::OpenGraphError::NoEmptySlot(text) => {
+            let mut args = serde_json::Map::new();
+            args.insert(
+                "reason".to_string(),
+                serde_json::Value::String(apply::NO_EMPTY_SLOT_REASON.to_string()),
+            );
+            CommandError::of(ErrorCode::Conflict, text).with_args(args)
+        }
+        apply::OpenGraphError::Refused(text) => CommandError::internal(text),
+    }
+}
+
 /// Opens a viewer in main's active tab (`apply::open_reference_graph`) unless one exists by now, refused past the
-/// request's deadline.
+/// request's deadline. A refusal is `{code, message, retry, args?}` ([`open_refusal`]).
 #[tauri::command]
 pub fn reference_graph_open(
     window: Window,
@@ -115,8 +133,8 @@ pub fn reference_graph_open(
     client: State<'_, Arc<DaemonClient>>,
     bridge: State<'_, Arc<ViewCommandBridge>>,
     request_id: Option<String>,
-) -> Result<GraphViewerOpened, String> {
-    let deadline = deadline_for(&bridge, &window, request_id)?;
+) -> Result<GraphViewerOpened, CommandError> {
+    let deadline = deadline_for(&bridge, &window, request_id).map_err(CommandError::internal)?;
     let opened = apply::open_reference_graph(
         &state,
         &RouterSubs {
@@ -125,7 +143,8 @@ pub fn reference_graph_open(
         },
         &TauriEvents { app: &app },
         deadline,
-    )?;
+    )
+    .map_err(open_refusal)?;
     if opened.opened {
         tracing::info!(window = %opened.window, slot = %opened.slot, "reference graph viewer opened");
     }

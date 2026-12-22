@@ -19,6 +19,7 @@ Guide to the project docs (status · decisions · timeline · to-dos): `docs/REA
   - Collect questions that come up later into one more batch — not one research per question.
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
+  - Keep the UI knowledge as it is found: add each researched UI convention to `docs/reference/ui-conventions.md`, and each settled UI rule to `docs/reference/ui-rules.md` — a rule that departs from a convention says why.
   - Save the result as a `docs/research/` report and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
   - Basis = the apps · projects that use it, with a source. For an option specific to this project, the repo path or ADR it rests on.

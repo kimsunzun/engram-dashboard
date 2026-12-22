@@ -17,8 +17,8 @@ output_format?: AgentOutputFormat | null,
  */
 backend: AgentBackend, 
 /**
- * Library presets to attach — the Default slot (`engram/default`) is on for every new agent. Unspecified = the
- * Default slot only.
+ * Exactly the presets to attach — `built-in/presets/default.yaml` turns the Default slot on; `[]` = nothing. Unspecified =
+ * "Preset attached to new agents" (`agent.newAgentPreset`).
  */
 presets?: Array<string> | null, 
 /**

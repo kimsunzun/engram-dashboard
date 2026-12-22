@@ -24,7 +24,7 @@ use super::restore::{
     EVT_RESTORE_CHANGED,
 };
 use super::saver::{self, CloseFlag, RequestOutcome, SaveOutcome, SaverClock, SaverHandle};
-use super::schema::WindowEntry;
+use super::schema::Screen;
 use crate::discovery::DataLayout;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::SettingsService;
@@ -100,9 +100,11 @@ impl Boot {
         let mut model = match &plan.model {
             BootModel::Default => ViewManager::new(),
             BootModel::Restore(file) => {
-                let restored =
+                let mut restored =
                     ViewManager::from_persisted(file.windows.clone(), self.labels.as_ref());
                 restored.warnings.iter().for_each(report_restore_warning);
+                // ADR-0428
+                restored.layout.restore_panels(file.panels.clone());
                 restored.layout
             }
         };
@@ -112,7 +114,10 @@ impl Boot {
         let marker = boot::write_run_marker(
             &files,
             &mut plan,
-            to_persisted(&model),
+            Screen {
+                windows: to_persisted(&model),
+                panels: model.saved_panels(),
+            },
             SystemClock.wall_ms(),
         );
         let claim = boot::saver_claim(&plan, marker);
@@ -418,14 +423,17 @@ impl saver::SnapshotSource for LiveSource {
         StateRevision::of(&layout)
     }
 
-    fn snapshot(&self) -> Result<Vec<WindowEntry>, String> {
+    fn snapshot(&self) -> Result<Screen, String> {
         // A poisoned model is not used — a panicked change may remain half-done, and if used, the next boot restores that shape.
         let layout = self
             .layout
             .0
             .lock()
             .map_err(|_| "the layout lock is poisoned".to_string())?;
-        Ok(to_persisted(&layout))
+        Ok(Screen {
+            windows: to_persisted(&layout),
+            panels: layout.saved_panels(),
+        })
     }
 }
 
@@ -527,6 +535,7 @@ mod tests {
         let view = previous.windows[MAIN_WINDOW_LABEL].active;
         previous.rename_tab(view, "Last tab".into()).unwrap();
         let text = codec::encode(&StateFile {
+            panels: Default::default(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit,
@@ -583,9 +592,10 @@ mod tests {
             .set_window_theme(MAIN_WINDOW_LABEL, Some(UiTheme::EInk))
             .unwrap();
 
-        let windows = source.snapshot().expect("snapshot");
+        let screen = source.snapshot().expect("snapshot");
         let expected = to_persisted(&layout.0.lock().unwrap());
-        assert_eq!(windows, expected);
+        assert_eq!(screen.windows, expected);
+        assert_eq!(screen.panels, layout.0.lock().unwrap().saved_panels());
     }
 
     #[test]
@@ -616,6 +626,7 @@ mod tests {
                 .set_window_theme(MAIN_WINDOW_LABEL, Some(UiTheme::Dark))
                 .unwrap();
             let text = codec::encode(&StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: true,
