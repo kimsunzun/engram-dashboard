@@ -2,7 +2,7 @@
 
 ## 바꾸는 규칙
 
-- **「LOC is a bad risk proxy at the `doc` stage」** (§Intensity table — 「a standing document that other documents cite as a basis takes full as its floor」)
+- **「Intensity selection triggers = changed LOC · risk area · new vs refactor · auto-generated/trivial. The heavier, the higher. If unsure, one intensity up.」** (§Intensity table)
   - 대신: `doc`-stage reviews and reviews of reference (`docs/reference/**`) · promise-comment work default to light (1 lead reviewer · no Codex). Full only when the user raises it in words.
   - 이유: user decision 2026-12-01 「레퍼런스는 코덱스 리뷰 안받아도됨. 지금 하고 있는 문서 작업도 마찬가지」 (reference does not need a Codex review; the same for the document work now underway).
 
@@ -26,6 +26,7 @@ Give every reviewer the same bundle.
 ## prd · trd stage conventions
 
 - **If the TRD designs a path that reports failure (dialog · banner · error response · log), give `docs/reference/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
+- **Flag a constant, default or user-facing policy value with no basis, or whose cited basis does not support the value** — open the cited section.
 
 ## Screen-check conditions
 

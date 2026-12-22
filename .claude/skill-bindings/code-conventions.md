@@ -36,6 +36,6 @@
 
 ### Protected items
 
-- **Anchor forms** — in addition to the convention's criteria, treat `ADR-NNNN` (dashboard `docs/decisions/`) and `FIX <number>` (review finding number) as anchors.
+- **Anchor forms** — in addition to the convention's criteria, treat `ADR-NNNN` (dashboard `docs/decisions/`), `FIX <number>` (review finding number) and step labels that `docs/` cites (`3-3 U4`) as anchors. Before deleting a step label, run `git grep -nF '<label>' -- docs`.
 
 Former section names (cited elsewhere): Design = 「설계」, Comments = 「주석」.
