@@ -212,6 +212,16 @@ struct PendingNotices {
     set: ShownSet,
 }
 
+/// Drops `id`'s waiting token unless it is a newer launch's (`newer`, [`AgentManager::newer_token_waits`]) — `true` = one
+///   was dropped.
+fn drop_older_token(
+    table: &mut HashMap<AgentId, PendingNotices>,
+    id: AgentId,
+    newer: bool,
+) -> bool {
+    !newer && table.remove(&id).is_some()
+}
+
 /// A create ([`AgentManager::create_and_activate`]) that did not end in a started agent.
 // ADR-0348
 #[derive(Debug)]
@@ -2535,7 +2545,8 @@ impl AgentManager {
     /// The answer of a successful caller activation with its notices — and, by `delivery`, the record that this agent
     /// has been shown this set (`Delivered`, and `OnAcknowledgement` with a changed empty set — nothing to show) or the
     /// token that records it later (`OnAcknowledgement` with another changed set). A launch of the same agent replaces
-    /// the token handed out before; an agent deleted meanwhile gets no token. `launched` is `None` when the activation
+    /// the token handed out before — unless that token is a newer launch's ([`AgentManager::newer_token_waits`]), which it
+    /// leaves alone and hands out none; an agent deleted meanwhile gets no token. `launched` is `None` when the activation
     /// launched nothing.
     /// ★Call only on a success the caller is answered with★ — a failure must not mark the set as seen.
     // ADR-0341
@@ -2560,6 +2571,9 @@ impl AgentManager {
         // Run notices are outside the fingerprint, so a set with only run notices is the empty set too.
         let empty = set.fingerprint == crate::launch::notice_fingerprint(&[]);
         let mut table = sync::lock(&self.pending_notices);
+        // ADR-0475: a launch completing after a newer launch of the agent handed out its token (a deferred open's notices,
+        //   `manager/preparing.rs`) leaves that token to it — neither dropped nor replaced.
+        let newer = self.newer_token_waits(&table, id, set.epoch);
         // `superseded` = this call dropped a set handed out earlier and not acknowledged yet. An unchanged answer reports
         //   it as a change: the screen drops a set it has not displayed only on a changed answer
         //   (`launchNoticeQueue.ts` `queueLaunchNotices`), and a launch that started nothing answers the same as an
@@ -2568,7 +2582,10 @@ impl AgentManager {
             NoticeDelivery::OnAcknowledgement if changed && !empty => {
                 // `try_delete_agent` removes the profile, then the token under this lock — checked under it, a token is
                 //   never inserted after that removal.
-                if self.profiles.get(id).is_some() {
+                if newer {
+                    tracing::debug!(agent = %id, "notices pending: a newer launch's token waits — no token");
+                    (None, false)
+                } else if self.profiles.get(id).is_some() {
                     let token = uuid::Uuid::new_v4().to_string();
                     table.insert(
                         id,
@@ -2584,20 +2601,20 @@ impl AgentManager {
                 }
             }
             NoticeDelivery::Delivered => {
-                let superseded = table.remove(&id).is_some();
+                let superseded = drop_older_token(&mut table, id, newer);
                 drop(table);
                 self.record_shown(id, set);
                 (None, superseded)
             }
             // ADR-0503 d2: a changed empty set has nothing to show, so it counts as shown at once.
             NoticeDelivery::OnAcknowledgement if changed => {
-                table.remove(&id);
+                drop_older_token(&mut table, id, newer);
                 drop(table);
                 self.record_shown(id, set);
                 (None, false)
             }
             NoticeDelivery::OnAcknowledgement | NoticeDelivery::Withheld => {
-                (None, table.remove(&id).is_some())
+                (None, drop_older_token(&mut table, id, newer))
             }
         };
         Activated {
@@ -2606,6 +2623,27 @@ impl AgentManager {
             notices_changed: changed || superseded,
             notice_token,
         }
+    }
+
+    /// Whether `id`'s waiting token belongs to a launch newer than the one of `epoch`. Incarnation tags are unordered
+    ///   (ADR-0163), so newer = the token's launch is the agent's current incarnation and `epoch`'s is not — a newer launch
+    ///   draws its tag before it inserts its token, and this reads both under the token table's lock
+    ///   (`pending_notices → profiles`). A token of an earlier incarnation is out of date either way: its set can no longer be
+    ///   recorded (`ProfileRegistry::record_notice_fingerprint` writes only for the current incarnation).
+    // ADR-0491
+    fn newer_token_waits(
+        &self,
+        table: &HashMap<AgentId, PendingNotices>,
+        id: AgentId,
+        epoch: u32,
+    ) -> bool {
+        table.get(&id).is_some_and(|pending| {
+            pending.set.epoch != epoch
+                && self
+                    .profiles
+                    .get(id)
+                    .is_some_and(|profile| profile.epoch == pending.set.epoch)
+        })
     }
 
     /// `agent.noticesShown`: records the set handed out with `token` as shown for `id` — `true` = the record changed.
@@ -4967,6 +5005,44 @@ mod tests {
         );
         assert_eq!(late.notice_token, None, "no token for a deleted agent");
         assert_eq!(pending_token(&manager, id), None, "no orphan token");
+    }
+
+    /// ADR-0491 · ADR-0475: a launch completing after a newer launch of the agent handed out its token leaves that token —
+    /// whatever its own delivery: an acknowledging one hands out none, the others drop nothing.
+    #[test]
+    fn a_stale_launch_leaves_a_newer_launchs_token() {
+        let manager = bare_manager();
+        let (id, _kills) = link_epoch_fixture(&manager, 4);
+        let mut profile = agent_profile("C:/notices", None);
+        profile.id = id;
+        profile.epoch = 5;
+        manager
+            .profiles
+            .try_upsert(profile)
+            .expect("the profile saves");
+        let info = || manager.agent_info_by_id(id).expect("the fixture's session");
+        let token = manager
+            .deliver_notices(
+                info(),
+                Some(changed_set(5, "x")),
+                NoticeDelivery::OnAcknowledgement,
+            )
+            .notice_token
+            .expect("the current launch's changed set has a token");
+        for stale in [
+            NoticeDelivery::OnAcknowledgement,
+            NoticeDelivery::Delivered,
+            NoticeDelivery::Withheld,
+        ] {
+            let answered = manager.deliver_notices(info(), Some(changed_set(4, "y")), stale);
+            assert_eq!(answered.notice_token, None, "{stale:?}");
+            assert_eq!(
+                pending_token(&manager, id),
+                Some(token.clone()),
+                "{stale:?} touched the newer token"
+            );
+        }
+        assert!(manager.notices_shown(id, &token));
     }
 
     /// A changed empty set has nothing to show, so an acknowledging caller gets no token and the set is recorded at

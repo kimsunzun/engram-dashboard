@@ -1261,6 +1261,74 @@ fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
     stop(&manager, id);
 }
 
+/// ADR-0491 · ADR-0475: a deferred open completing after a newer launch of the agent handed out its notice token leaves that
+///   token valid — here the profile switched to terminal mode while the launch waited (no link, so the opener lets the
+///   reservation go before it settles its notices), the opened session ended and a screen launch started the agent again before
+///   the opener delivered.
+#[test]
+fn a_deferred_open_completing_late_leaves_a_newer_launchs_notice_token() {
+    let dir = Scratch::new();
+    fresh_script(&dir, None).write_to(&dir.path("script.json"));
+    let k = key("test-adapter");
+    let harness = AcpHarness::with_terminal(&dir, Some(k.clone()));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let kits = Arc::new(NoticeKits::default());
+    let manager = notice_manager(&dir, &harness, &runtime, Arc::new(NoopStatus), &kits);
+    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let id = profile.id;
+    let screen = |profile: &AgentProfile| {
+        manager.activate_profile_reporting(
+            profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::OnAcknowledgement,
+            LaunchOrigin::Screen,
+        )
+    };
+
+    let waiting = screen(&profile).expect("the launch enters its preparing phase");
+    assert!(preparing_of(&waiting.info).is_some());
+    manager
+        .profiles
+        .try_update_with(id, |p| {
+            p.command = AgentLaunch::harness(HARNESS, AgentOutputFormat::Terminal, vec![]);
+        })
+        .expect("the edit is saved");
+    let (reached, go) = hold_at(
+        &manager,
+        &[PendingPoint::OpenStarted, PendingPoint::OpenEnded],
+    );
+    runtime.set(&k, Ok(adapter(&dir)));
+    runtime.push();
+    assert_eq!(
+        reached.recv_timeout(GUARD),
+        Ok(PendingPoint::OpenStarted),
+        "the deferred open never started"
+    );
+    assert_eq!(manager.agent_epoch(id), Some(waiting.info.epoch));
+    stop(&manager, id);
+
+    let terminal = manager.profiles.get(id).unwrap();
+    let restarted = screen(&terminal).expect("a terminal launch starts at once");
+    assert_ne!(restarted.info.epoch, waiting.info.epoch);
+    let token = restarted
+        .notice_token
+        .clone()
+        .expect("a changed set is handed out for acknowledgement");
+
+    go.send(()).unwrap();
+    assert_eq!(
+        reached.recv_timeout(GUARD),
+        Ok(PendingPoint::OpenEnded),
+        "the deferred open never ended"
+    );
+    drop(go);
+    assert!(
+        manager.notices_shown(id, &token),
+        "the late open dropped the newer launch's token"
+    );
+    stop(&manager, id);
+}
+
 /// A pending launch of `mode` over a kept refusal — `link` = it opens in chat mode, else its profile switched to terminal mode
 ///   while it waited: the open publishes under the entry's epoch — the kept rows as the open's end leaves them.
 fn open_over_a_kept_refusal(mode: SpawnMode, link: bool) -> Vec<BlockReason> {

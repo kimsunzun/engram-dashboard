@@ -744,6 +744,12 @@ impl AgentManager {
                 adapter,
             },
         );
+        #[cfg(test)]
+        {
+            if matches!(opened, Ok((SpawnOutcome::Started(_), _, _))) {
+                self.pending_point(PendingPoint::OpenStarted);
+            }
+        }
         // ADR-0172: as the direct path (`spawn_fresh_settled`, `resume_verdict`) — a process started, so the checks a kept
         //   refusal holds passed; in every mode, whatever the verdict below.
         if let Ok((SpawnOutcome::Started(info), _, _)) = &opened {
@@ -819,7 +825,8 @@ impl AgentManager {
 
     /// The notices of an open that ran after its caller was answered (`Preparing`) go through the delivery as a caller that does
     ///   not show them: no reply carries them, so nothing is recorded — the next launch whose reply carries them shows the set —
-    ///   and a set handed out earlier for acknowledgement is out of date. They were logged where they arose (`prelaunch`, the
+    ///   and a set an earlier launch handed out for acknowledgement is out of date (one a newer launch handed out stays,
+    ///   [`AgentManager::deliver_notices`]). They were logged where they arose (`prelaunch`, the
     ///   run notices), as a boot restore's are; the screen's ⚠ rows read the agent's omissions from `agent.rosterSummary`.
     // ADR-0491
     fn deliver_unreplied(&self, info: AgentInfo, launched: Option<LaunchNotices>) {
@@ -932,6 +939,8 @@ fn failure_reason(raw: &str) -> String {
 pub(super) enum PendingPoint {
     /// An ordinary launch took its reservation and left the section that did; it has not looked at the sessions yet.
     LaunchReserved,
+    /// A pending launch's open started its process; nothing of its outcome is recorded yet.
+    OpenStarted,
     /// A pending launch's open got past its publication and every record after it.
     OpenEnded,
     /// A delete is about to take the pending lock for its mark.
