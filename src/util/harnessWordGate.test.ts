@@ -444,12 +444,20 @@ describe('harness-word gate — the command line', () => {
   }
 
   it('exits 0 when every occurrence is covered, 1 on an uncovered one, 2 on a bad argument, a missing list or a bad list line', () => {
-    const src = { 'src/a.ts': "const a = 'claude'" }
-    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts:1 · usage-chain · T-263' }))).toBe(0)
-    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(1)
-    expect(run(['--bogus'], repo({ ...src, 'scripts/harness-word-gate.txt': '' }))).toBe(2)
-    expect(run([], repo(src))).toBe(2)
-    expect(run([], repo({ ...src, 'scripts/harness-word-gate.txt': 'src/a.ts · convenience · permanent' }))).toBe(2)
+    // One repository for every case: the gate reads the list from disk, and each git spawn costs tens of ms (more in the full run).
+    const root = repo({ 'src/a.ts': "const a = 'claude'" })
+    const list = (text: string) => {
+      mkdirSync(join(root, 'scripts'), { recursive: true })
+      writeFileSync(join(root, 'scripts', 'harness-word-gate.txt'), text)
+    }
+    expect(run([], root)).toBe(2)
+    list('src/a.ts:1 · usage-chain · T-263')
+    expect(run([], root)).toBe(0)
+    list('')
+    expect(run([], root)).toBe(1)
+    expect(run(['--bogus'], root)).toBe(2)
+    list('src/a.ts · convenience · permanent')
+    expect(run([], root)).toBe(2)
   })
 })
 
