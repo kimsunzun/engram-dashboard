@@ -73,12 +73,13 @@ function Picker() {
 
   /** Writes out. A read asked for meanwhile could answer the value from before them, so it goes once they have settled. */
   const writing = useRef(0)
-  /** The read waiting for that; `keep` = when it fails the value shown stays. */
-  const waiting = useRef<{ keep: boolean } | null>(null)
+  /** A read waits for that. */
+  const waiting = useRef(false)
+  /** `keep` = when the read fails the value shown stays — a read around a write, whose own outcome is already on screen. */
   const read = useCallback(
     (keep: boolean) => {
       if (writing.current > 0) {
-        waiting.current = { keep: keep && (waiting.current?.keep ?? true) }
+        waiting.current = true
         return
       }
       const n = ++sent.current
@@ -87,7 +88,7 @@ function Picker() {
         .then(answer => take(n, { status: 'ready', preset: chosen(answer) }))
         // A malformed answer lands here too, as a read that did not go through.
         .catch((e: unknown) => {
-          if (keep) console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after no answer failed: ${escapeControls(String(e))}`)
+          if (keep) console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after a write failed: ${escapeControls(String(e))}`)
           else take(n, { status: 'failed', why: failureText(e) })
         })
     },
@@ -127,10 +128,9 @@ function Picker() {
       })
       .finally(() => {
         writing.current -= 1
-        const next = waiting.current
-        if (writing.current > 0 || next === null) return
-        waiting.current = null
-        read(next.keep)
+        if (writing.current > 0 || !waiting.current) return
+        waiting.current = false
+        read(true)
       })
   }
   const current = value.status === 'ready' ? value.preset : undefined

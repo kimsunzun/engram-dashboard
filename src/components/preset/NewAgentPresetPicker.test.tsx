@@ -239,6 +239,33 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
   })
 
   it.each([
+    ['accepted', () => ({ preset: null, set: true }), 'None', []],
+    [
+      'left without an answer',
+      () => {
+        throw new OutcomeUnknownError('connection lost')
+      },
+      'Default (built-in)',
+      ['Engram did not answer in time. The setting may have been changed.'],
+    ],
+  ])('a refresh queued behind a write that is %s keeps the value shown when its read fails', async (_name, outcome, shown, alerts) => {
+    await mount()
+    let settle: () => void = () => {}
+    setAnswer = () => new Promise<void>(resolve => (settle = resolve)).then(outcome)
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    value = new Error('link down') as typeof value
+    settle()
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    expect(button().textContent).toContain(shown)
+    expect(screen.queryAllByRole('alert').map(a => a.textContent)).toEqual(alerts)
+  })
+
+  it.each([
     ['the old value', (settle: { resolve: (a: unknown) => void }) => settle.resolve({ set: false })],
     ['a failure', (settle: { reject: (e: Error) => void }) => settle.reject(new Error('link down'))],
   ])('a read sent before a write and answered after its reply with %s is dropped', async (_name, answerRead) => {
