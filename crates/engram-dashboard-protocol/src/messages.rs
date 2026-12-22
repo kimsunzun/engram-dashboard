@@ -1795,7 +1795,7 @@ mod tests {
         }
     }
 
-    /// `HarnessesChanged` is a broadcast carrying only its revision; it and the launch union bumped the version to 10.
+    /// `HarnessesChanged` is a broadcast carrying only its revision.
     // ADR-0441
     #[test]
     fn harnesses_changed_carries_its_revision() {
@@ -1805,10 +1805,10 @@ mod tests {
         assert!(matches!(back, AgentEvent::HarnessesChanged { revision: 7 }));
     }
 
-    /// `RuntimeChanged` is a broadcast carrying the whole runtime snapshot; it bumped the version to 11.
+    /// `RuntimeChanged` is a broadcast carrying the whole runtime snapshot.
     // ADR-0469
     #[test]
-    fn runtime_changed_carries_the_snapshot_and_the_version_is_11() {
+    fn runtime_changed_carries_the_snapshot() {
         use crate::{RuntimeAdapterEntry, RuntimeEntry, RuntimeState};
         let entry = |state, path: Option<&str>| RuntimeEntry {
             state,
@@ -1848,10 +1848,10 @@ mod tests {
         assert!(matches!(back, AgentEvent::RuntimeChanged { snapshot: s } if s == snapshot));
     }
 
-    /// ★The frontend accumulator reads these characters as is★ — the v12 wire change.
+    /// ★The frontend accumulator reads these characters as is★.
     // ADR-0475 decision 10
     #[test]
-    fn tool_output_wire_shape_is_pinned_at_v12() {
+    fn tool_output_wire_shape_is_pinned() {
         let ev = StructuredEvent::ToolOutput {
             id: "i-1".into(),
             text: "a\"b".into(),
@@ -1861,10 +1861,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<StructuredEvent>(&json).unwrap(), ev);
     }
 
-    /// ★The frontend reads these characters as is★ — the preparing row is the v13 wire change, so the version pin lives here.
+    /// ★The frontend reads these characters as is★.
     // ADR-0475
     #[test]
-    fn the_preparing_status_wire_shape_is_pinned_at_v13() {
+    fn the_preparing_status_wire_shape_is_pinned() {
         let status = crate::AgentStatus::Preparing {
             runtime: crate::RuntimeRef {
                 plugin: "p".into(),
@@ -1884,7 +1884,6 @@ mod tests {
             serde_json::to_string(&crate::RestoreOutcome::Preparing).unwrap(),
             r#"{"type":"Preparing"}"#
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 13);
     }
 
     /// An old daemon's failure has no `created_agent_id` and reads as "nothing created"; `None` keeps the old bytes.
@@ -1984,7 +1983,7 @@ mod tests {
     }
 
     // ADR-0426: the signal carries nothing — an empty object under its key, decoded back to the same bytes; adding it
-    //   bumped the version to 9 (the v9 line of `PROTOCOL_VERSION`; the version pin moved to the v10 test below).
+    //   bumped the version to 9 (the v9 line of `PROTOCOL_VERSION`; the version pin is the last-listed-bump test below).
     #[test]
     fn library_changed_is_a_bare_event_that_round_trips() {
         let json = serde_json::to_string(&AgentEvent::LibraryChanged {}).unwrap();

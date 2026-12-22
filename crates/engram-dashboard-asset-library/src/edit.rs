@@ -4813,7 +4813,7 @@ mod tests {
         );
     }
 
-    // ADR-0420 · ADR-0523: a hook entry the reader could not model (an unknown backend tag) stays through a save that
+    // ADR-0420 · ADR-0523: a hook entry the reader could not model (an unknown harness tag) stays through a save that
     //   omits the hooks, and a check that omits them shows its line problem; a save that gives hooks keeps it too.
     #[test]
     fn an_unmodeled_hook_entry_stays_through_a_save_that_omits_or_gives_the_hooks_and_shows_in_its_check(
@@ -4872,7 +4872,7 @@ mod tests {
             .unwrap();
         let text = w.text("P.yaml");
         assert!(
-            text.contains("hooks:\n- path: library/h\n  backend: fakebe\n"),
+            text.contains("hooks:\n- path: library/h\n  harness: fakebe\n"),
             "{text}"
         );
         assert!(!text.contains("- library/h\n"), "{text}");

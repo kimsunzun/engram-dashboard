@@ -4128,7 +4128,7 @@ mod tests {
             }],
             "skills": [entry("s1", 7)],
             "hooks": [entry("team/hooks/h", 8)],
-            "settings": [{ "path": "s.yaml", "backend": null, "line": 9, "state": null, "fields": ["claude"] }],
+            "settings": [{ "path": "s.yaml", "harness": null, "line": 9, "state": null, "fields": ["claude"] }],
             "folders": [{ "path": "C:\\f", "line": 11, "status": "unreadable", "status_why": "timed out" }],
             "conflicts": [{
                 "kind": "conflict", "item": null, "via": null,
@@ -4315,7 +4315,7 @@ mod tests {
                 json!({
                     "path": "p.yaml",
                     "draft": {
-                        "presets": null, "instructions": null, "skills": [{ "path": "s1", "backend": null }],
+                        "presets": null, "instructions": null, "skills": [{ "path": "s1", "harness": null }],
                         "hooks": null, "settings": null, "folders": null,
                     },
                     "base_rev": null, "root_generation": null,

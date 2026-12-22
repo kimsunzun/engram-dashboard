@@ -5882,19 +5882,16 @@ mod tests {
             "the old record path of links without a connection axis (claude · shell) disappeared — that path is outside this change's scope"
         );
 
-        let activate = production
-            .split("pub fn activate_profile(")
-            .nth(1)
-            .expect("`activate_profile` body")
-            .split("fn note_activation_result(")
-            .next()
-            .expect("up to the next function");
+        let activate =
+            squashed_production_body("pub fn activate_profile(", "fn note_activation_result(");
         assert!(
-            activate.contains("self.activate_through(profile, mode, delivery, origin, Entry::Caller, &launch_budget())"),
+            activate.contains(
+                "self.activate_through(profile,mode,delivery,origin,Entry::Caller,&launch_budget())"
+            ),
             "manual activation does not carry the caller entry into the activation body: {activate}"
         );
         assert!(
-            activate.contains("self.spawn_fresh_settled(&harness, profile, entry)"),
+            activate.contains("self.spawn_fresh_settled(&harness,profile,entry)"),
             "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the received entry: {activate}"
         );
 
@@ -5912,7 +5909,7 @@ mod tests {
 
         // ★The two entries pass **different entry values** to **the same verb** (ADR-0291 E3)★ — per-entry launch copies would bring back 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
         assert!(
-            activate.contains(".resume_no_fallback(&harness, profile, entry)"),
+            activate.contains(".resume_no_fallback(&harness,profile,entry)"),
             "the resume branch of manual activation does not carry the received entry: {activate}"
         );
         assert!(
@@ -5927,7 +5924,7 @@ mod tests {
             "the instant creation entry does not carry the caller entry: {spawn_agent}"
         );
         for (name, body) in [
-            ("activate_profile", activate),
+            ("activate_profile", activate.as_str()),
             ("spawn_agent", spawn_agent.as_str()),
         ] {
             assert!(

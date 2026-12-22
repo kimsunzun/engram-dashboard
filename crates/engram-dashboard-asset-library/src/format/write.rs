@@ -1071,7 +1071,7 @@ mod tests {
         lists.skills.remove(2);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s4\n- 42\n- s1\n- path: s3\n  backend: fakebe\n  x: 1\n"
+            "kind: preset\nversion: 1\nskills:\n- s4\n- 42\n- s1\n- path: s3\n  harness: fakebe\n  x: 1\n"
         );
     }
 
@@ -1086,7 +1086,7 @@ mod tests {
             .collect();
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- n1\n- 42\n- n2\n- path: s3\n  backend: fakebe\n  x: 1\n- n3\n- n4\n- n5\n"
+            "kind: preset\nversion: 1\nskills:\n- n1\n- 42\n- n2\n- path: s3\n  harness: fakebe\n  x: 1\n- n3\n- n4\n- n5\n"
         );
     }
 
@@ -1104,7 +1104,7 @@ mod tests {
         lists.skills.clear();
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- 42\n- path: s3\n  backend: fakebe\n  x: 1\n"
+            "kind: preset\nversion: 1\nskills:\n- 42\n- path: s3\n  harness: fakebe\n  x: 1\n"
         );
     }
 
@@ -1141,7 +1141,7 @@ mod tests {
         lists.skills.remove(0);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- 42\n- s2\n- path: s3\n  backend: fakebe\n  x: 1\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- 42\n- s2\n- path: s3\n  harness: fakebe\n  x: 1\n- s4\n"
         );
     }
 
