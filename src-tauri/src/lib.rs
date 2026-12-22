@@ -766,7 +766,8 @@ mod tests {
     /// (which ignores other labels), outside the pop-out condition. Read from this file's production part.
     #[test]
     fn the_destroyed_arm_hands_every_label_to_the_block_window_cleanup() {
-        let source = include_str!("lib.rs");
+        // A Windows checkout can have CRLF line ends, and the search below spans a line break.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
         let production = &source[..source.find("#[cfg(test)]").expect("the test module")];
         let start = production
             .find("tauri::WindowEvent::Destroyed =>")
