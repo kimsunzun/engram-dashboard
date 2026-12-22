@@ -147,7 +147,7 @@ In the past the same "module isolation verification" was split into `examples/` 
 # ★아래 cargo·npm 명령은 셸에서 직접 돌리지 않는다★ — `scripts/run-detached.ps1` 로 프로세스 트리 밖에서 돌리고 출력은 파일로만 받는다(이유 = 로그 전체가 도구 결과로 거슬러 오지 않게 하고 판정에 필요한 줄만 읽는 것. 출력이 몇 줄뿐인 `rg`·`cargo tree` 게이트는 대상 밖).
 #   완료 판정 = 로그 마지막 줄의 `__EXIT=<코드>` 마커(프로세스 부재로 판정하지 말 것). 규칙·사용법의 정본 = qa 바인딩 「분리 실행」(여기 되올리지 않는다).
 #   예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "<아래 한 줄>" -WorkDir "<루트>" -LogFile "<경로>.log"
-cargo test --workspace -- --test-threads=4   # 전 멤버 회귀 — 2026-08-24부터 셸 패키지(`engram-dashboard`)도 든다(옛 --exclude 는 걷혔다: 0xc0000139 즉사는 ADR-0174 로, 알려진 실패는 전부 고쳐지며 사라졌다). 루트 bare cargo test 금지는 그대로. 이 플래그는 로컬 전용이며 빼지 말 것 — 규칙 정본 = qa 바인딩 「모듈별 명령」
+cargo test --workspace --no-fail-fast -- --test-threads=4   # 전 멤버 회귀 — 2026-08-24부터 셸 패키지(`engram-dashboard`)도 든다(옛 --exclude 는 걷혔다: 0xc0000139 즉사는 ADR-0174 로, 알려진 실패는 전부 고쳐지며 사라졌다). 루트 bare cargo test 금지는 그대로. 이 플래그는 로컬 전용이며 빼지 말 것 — 규칙 정본 = qa 바인딩 「모듈별 명령」
 cargo test -p engram-dashboard --test <이름>  # 같은 패키지의 타깃을 하나씩 — 위 회귀와 겹치지만 실패한 스위트를 이름으로 짚고 타깃 부재를 실패로 만든다(목록·근거는 위 §1 src-tauri 절)
 cargo test -p engram-dashboard --test lib_unit  # 같은 패키지의 단위 스위트(판정 = 실패 0). ★--lib·--all-targets 로 부르지 말 것 — 그쪽은 아직 0xc0000139 로 즉사한다(설명 정본 = src-tauri/Cargo.toml 주석)★
 # ★`-- --test-threads=4` 는 crate 마다 갈린다★ — 실 자식 프로세스를 띄우는 crate 에만 붙는다(agent·daemon·platform·cli — base 는 그런 시험이 platform 으로 나가 이제 안 붙는다, ADR-0266).

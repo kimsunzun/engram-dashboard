@@ -48,18 +48,22 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
 - The CI verdict does not enter the qa verdict — CI is the integration check after push (`CLAUDE.md` "Branches and commits" · how to read it is in `docs/handbook/branch-commit.md`).
 - What CI cannot run = GUI measurement · real claude tests (CI `--skip` list) · `#[ignore]` tests → "Local lanes" · "GUI measurement".
-- The differences between local and CI command lines are intended — do not align them: `--locked` only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.
+- The differences between local and CI command lines are intended — do not align them: `--locked` only in CI · `--skip` of real claude tests only in CI · `--no-fail-fast` · `-- --test-threads=4` only local · split runs only local.
 
 ## Local commands
 
 ### Temp folder
 
 ```bash
-QA_TMP="$(cygpath -m "$TEMP")/engram-qa-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$QA_TMP"; echo "$QA_TMP"
+QA_ROOT="$(for d in "$(cygpath -m "$TEMP")" "$(git rev-parse --show-toplevel | cut -c1-2)/engram-qa"; do echo "$(df -Pk "${d:0:2}/" | awk 'END {print $4}') $d"; done | sort -s -k1,1nr | head -1 | cut -d' ' -f2-)"
+QA_TMP="$QA_ROOT/engram-qa-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$QA_TMP"; echo "$QA_TMP"; df -h "$QA_TMP" .
 git status --porcelain > "$QA_TMP/status.start"
 ```
 
-- Put every log · screenshot · copy · data folder qa creates under `$QA_TMP`. When the Bash call changes, reuse the path printed first, as is.
+- The first line picks the drive with more free space — `%TEMP%`'s or the worktree's.
+- Put every log · screenshot · copy · data folder qa creates under `$QA_TMP` (only `target/qa` is outside). When the Bash call changes, reuse the path printed first, as is.
+- Before each cold build (`base` · `wt` · `target/qa` · release), look at `df -h "$QA_TMP" .` — a full-regression `target` takes about 40 GB. If short, stop and report; do not delete things to make space.
+- Make the qa copies (`base` · `wt` · `npm`) only with this binding's commands — no `core.autocrlf` override, even in a brief. Tests that read their own source pass or fail by line ending, and CI checks out with the default.
 - `status.start` = the working-tree state at start. "Cleanup" compares against it before deleting.
 
 ### Split runs
@@ -76,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - Not wrapped: `rg` · the `cargo tree … | rg` gate (the wrapper's cmd has no `rg`) · commands containing `%` (the batch eats `%`).
 - The wrapper has no environment-variable argument — wrap a command that needs env vars as `-Command "cmd /d /c \"set <name>=<value>&& <command>\""` (no space before `&&` — it sticks to the end of the value). Do not run it directly outside the wrapper.
 - Korean arguments break into `?` through the wrapper (write the batch in ASCII) — instead of vitest `-t <Korean name>`, run by file and find the name in the output.
-- Do not add `call` by hand — the wrapper adds it only for batch targets.
+- Do not chain commands with `&&` outside the `cmd /d /c` form above — give each its own split run. The wrapper adds `call` only to the first command, so a chained `npm` · `npx` never returns and `__EXIT` is not printed. Do not add `call` by hand.
 - In Git Bash, prefix `MSYS_NO_PATHCONV=1` to arguments starting with `/` (`taskkill /PID` etc.) · `gh -q` expressions containing `/` · `<ref>:<path>` arguments.
 
 ### Rust test verdict
@@ -99,12 +103,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 | transport | `cargo test -p engram-dashboard-transport` · the same line with `--all-features` · `cargo check -p engram-dashboard-transport --features ws` · `cargo check -p engram-dashboard-transport --features iroh` — all four |
 | shell (`src-tauri`) | `cargo test -p engram-dashboard --test <target>` — target = `layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit` |
 | frontend | `npm test` · `npx tsc --noEmit` |
-| whole (local) | `cargo test --workspace -- --test-threads=4` |
+| whole (local) | `cargo test --workspace --no-fail-fast -- --test-threads=4` |
 | small-fix check | `cargo build` · `npx tsc --noEmit` |
 
 - Add `-- --test-threads=4` only to crates with tests that launch real child processes (platform · agent · daemon · cli) and to the whole workspace.
 - `npx tsc --noEmit` prints nothing when it passes — decide only by `__EXIT=0`.
-- If `cargo build` · `cargo test` dies with `os error 5`, a running app · daemon holds the exe in `target` — do not kill that process. Rerun with `--target-dir "$QA_TMP/target"` added. That build's exe appears in `$QA_TMP/target/<debug|release>/`.
+- If `cargo build` · `cargo test` dies with `os error 5`, a running app · daemon holds the exe in `target` — do not kill that process. Rerun with `--target-dir target/qa` added; that build's exe appears in `target/qa/<debug|release>/`. Keep a build folder inside its worktree — a daemon built outside does not find `defaults/` and its tests fail.
 - The only place that reuses a warm build is this worktree's `target/` (default — no `--target-dir`). Do not pass another worktree's `target/` as `--target-dir` — it overwrites that tree's `target/debug/*.exe`.
 - If the gates are green but only the app build · launch dies (e.g. `failed to read plugin permissions … (os error 3)`), before suspecting the diff, check whether artifacts from another root are mixed into `target/`. The folders the line below prints are those — do not delete them; report the package name and the remedy `cargo clean -p <package>`:
   ```bash
@@ -164,6 +168,8 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 
 When triaging a broken test, if both name and message match, it is `FAIL(알려진 실패)` (known failure) — do not reproduce it at the baseline. Compare the message without values that change per run (pid · time · temp path). If it still differs, it is outside the list.
 
+When main records a load-timing failure in `docs/tracking.md`, it adds the entry here in the same commit — panic text · local runs only · removal condition.
+
 - `ws_e2e` `real_process::ignored_daemon_kill_cleans_pty_child` — panic `… the PTY child (cmd.exe) of the daemon (pid=…) could not be identified by OS tree enumeration` (S38 translated it to English) (the daemon's boot auto-restore is turned off, so the child does not start). Record = `docs/process/step-log.md` 「부팅 자동 resume OFF」 (Boot auto-resume OFF).
 - `ws_e2e` `case09_slow_consumer_closed_others_unaffected` — panic `the slow consumer's connection must be closed by the server` (recorded in T-83). Known failure for local runs only — a failure in CI is outside the list. It fails in full runs, where other tests run beside it, and passes alone. Not listed: `the normal consumer must not be closed — …` (the regression this case guards) and `the normal consumer did not confirm block … within 30 s` — a fan-out send that waited on the slow consumer's full queue would show exactly this, so it stays a failure (the 2026-12-17 block-2 stall is under investigation in T-83). CI (`ci.yml` 2026-12-01..13, 100 runs): no failure recorded — 15 of the 29 failed runs' logs read. Owner = main. Remove when = a 20-run workspace rerun series with zero failures (then close T-83), or the cause of the listed panic is fixed. Record = `docs/tracking.md` T-83.
 
@@ -195,10 +201,10 @@ git worktree add --detach "$QA_TMP/base" <baseline>
 ```
 
 - If a lane could not run because of the environment (no CLI · not logged in), do not triage — write it as no-means PARTIAL (skeleton §4) and do not rerun it here.
-- The copy = the baseline as is — do not lay working-tree changes on it. Keep it separate from the mutation-check copy (`$QA_TMP/wt`) and use a separate build folder (`$QA_TMP/target-base`).
+- The copy = the baseline as is — do not lay working-tree changes on it. Keep it separate from the mutation-check copy (`$QA_TMP/wt`).
 - Make the copy only once — at the next triage, if `$QA_TMP/base` already exists, check that its HEAD is the baseline and reuse it.
-- Rust: do the split run with `-WorkDir "$QA_TMP/base"`, add `--target-dir "$QA_TMP/target-base"` to the broken line ("Per-module commands" · lane line), and add `--exact <broken name>…` after `--`. For a lane with a daemon build in front, build that too with the same `--target-dir`.
-- Frontend: in the copy, by split run, `npm ci` then `npx vitest run <broken test file>`.
+- Rust: do the split run with `-WorkDir "$QA_TMP/base"` (no `--target-dir` — it builds in the copy's own `target/`) and add `--exact <broken name>…` after `--` of the broken line ("Per-module commands" · lane line). For a lane with a daemon build in front, build that in the copy too.
+- Frontend: in the copy, two split runs — `npm ci`, then `npx vitest run <broken test file>`.
 - Label rules = qa skeleton `references/flow.md` §2 "Triaging broken tests". Find `FAIL(선재)` (pre-existing) by "Where tracking records go".
 
 ## Mutation check
@@ -256,7 +262,7 @@ git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt"
 - `--allow-empty` lets an empty diff through when there are no tracked-file changes (only untracked additions · rerun after commit) — without it, it dies with exit code 128.
 - If `apply` fails otherwise, stop the mutation check and report — do not measure with a copy missing the change.
 - A ` M` file differing only in line endings does not show in `git diff` and does not cross to the copy — the content is the same. `-c core.safecrlf=false` only silences the LF→CRLF warning printed per such file (errors are still printed).
-- Rust does a cold build in the copy's `target/` (several GiB) — before building, check remaining disk, and if short, stop and report. Do not delete things to make space.
+- Rust does a cold build in the copy's `target/` — check the disk first ("Temp folder").
 - For the frontend, run `npm ci` first by split run in the copy — the copy has no `node_modules`.
 - The copy is deleted whole at cleanup. The working-tree comparison is the first line of "Cleanup".
 
@@ -307,13 +313,13 @@ CLIENT_EXE="$QA_TMP/release/engram-dashboard.exe"; DAEMON_EXE="$QA_TMP/release/e
 ```
 
 - PASS = `__EXIT=0` + `[build-release] OK` in the log. The script deletes `-OutDir` and reassembles, so both exes are from this build.
-- `build-release.ps1` runs only under `pwsh` (PowerShell 7) — Windows PowerShell 5.1 dies in `-OutDir` handling. Pass the `-OutDir` path with its quotes (the script deletes and recreates that folder).
+- `build-release.ps1` runs only under `pwsh` (PowerShell 7) — Windows PowerShell 5.1 dies in `-OutDir` handling. Pass the `-OutDir` path with its quotes (the script deletes and recreates that folder) — but inside the environment-variable wrapper ("Split runs") leave them out: they arrive as part of the path. Check that the path has no spaces.
 - Prerequisites = cargo-about · `node_modules` with `npm ci` done — if it dies for lack of them, it is tool-missing PARTIAL.
 
 If it dies with `os error 5`, it differs per piece — do not kill the process holding that exe:
 
 - Debug client — this worktree's debug app is running. Do not work around it (`build-client-shell.mjs` takes no arguments) — tell the user.
-- Debug daemon — a running debug daemon holds the exe. Rerun the same line with `--target-dir "$QA_TMP/target"` added — `DAEMON_EXE` comes from the same extraction line with the new path.
+- Debug daemon — a running debug daemon holds the exe. Rerun the same line with `--target-dir target/qa` added — `DAEMON_EXE` comes from the same extraction line with the new path.
 - Release — one of the release app · daemon · CLI in this worktree's `target` is running. Do not work around it; tell the user.
 
 - Artifact-commit check: the build logs are all `__EXIT=0` and `ls -l "$CLIENT_EXE" "$DAEMON_EXE"` prints both files. The two paths come only from this build's output.
@@ -334,9 +340,10 @@ for i in $(seq 30); do node scripts/cdp.mjs eval "!!document.querySelector('[dat
 - The `npm run dev` · wait-for-1420 lines run only for a debug build and only when 1420 is empty. If this worktree's vite already holds it, use it as is. A release build skips both lines.
 - Write down the last two lines of the launch line, `LOG=` · `PID=` — cleanup uses the PID. `LAUNCH_FAILED` is a live-run FAIL.
 - Environment variables reach the app only through `-EnvVars` (WMI launch, so they are not inherited). Do not change `-Command` to `-File` — several values get crushed into one.
+- App arguments go in `-Args '<arguments>'` (tray-only start = the client with `-Args '--hidden'`). For an exe that hands over and exits (`engram-tray.exe`), add `-NoWait` — it prints `EXIT=<code>` instead of `PID=`; find the app's PID with the third line of "Pre-launch check".
 - The daemon the app launches via WMI does not receive `ENGRAM_DATA_DIR` and uses the default folder — debug = the repository's `.engram-dev` (the real folder · auto-restore agents come back to life), release = `data` beside the exe.
 - For a release build, change `$QA_TMP/data` in the two launch lines to `$QA_TMP/release/data` — it is the same folder even if the app relaunches the daemon.
-- Measure daemon-restart scenes (after 「다시 연결」 (Reconnect) · `daemon.stop`) only with the release build — in debug the new daemon goes to the real folder.
+- Measure daemon-restart scenes (after 「다시 연결」 (Reconnect)) only with the release build — in debug the new daemon goes to the real folder. Stop the daemon with its `taskkill` line in "GUI cleanup" — no app command stops it (ADR-0451).
 - Daemon log = `logs/` under the data folder (`$QA_TMP/data` · release `$QA_TMP/release/data`).
 - If you relaunch with the same data folder, the main window is blocked by the 「복원할까요?」 (Restore?) modal — answer with `node scripts/cdp.mjs eval "window.__TAURI__.core.invoke('restore_answer', { accept: true })"` only when it is this qa's data folder and the qa is not measuring restore behavior (modal display · accept · reject). If the qa measures restore behavior, do not answer. Do not answer a modal in another folder — ask the user.
 
@@ -364,7 +371,7 @@ MSYS_NO_PATHCONV=1 taskkill /PID <PID of the 1420 owner launched this time> /F
 
 - claude · codex lanes — tokens · usage limits.
 - GUI measurement — client · daemon builds take several minutes, a release build longer.
-- `--target-dir "$QA_TMP/target"` workaround · mutation copy — a cold build takes several minutes.
+- `--target-dir target/qa` workaround · mutation copy — a cold build takes several minutes.
 - Baseline copy — a cold build takes several minutes (for the frontend, add `npm ci`). If claude · codex lane tests are rerun, tokens are also spent.
 
 ## Cleanup
@@ -374,7 +381,7 @@ Before deleting, compare the working tree with the start — the start state (`s
 - Generated files a test re-baked (`bindings/` · `src-tauri/gen/schemas` etc.) stay as ` M` even with identical content, differing only in line endings. `git update-index --refresh` does not clear them.
 - First revert the files the line below prints with `git checkout -- <file>` — among all tracked files, those whose working-tree side changed but `git diff --numstat` is empty and whose current status line differs from the line in `status.start`. Do not pick the target folders by hand:
   ```bash
-  comm -23 <(git ls-files -m | sort) <(git diff --numstat | cut -f3 | sort) \
+  comm -23 <(git ls-files -m | sort) <(git -c core.safecrlf=false diff --numstat | cut -f3 | sort) \
     | while IFS= read -r f; do grep -qxF -- "$(git status --porcelain -- "$f")" "$QA_TMP/status.start" || echo "$f"; done
   ```
 - Files that were staged at start (`M ` → `MM`) are also printed — `git checkout --` reverts to the index, so the staged content remains.
@@ -387,7 +394,7 @@ Then delete:
 
 ```bash
 for w in wt base npm; do [ -d "$QA_TMP/$w" ] && git worktree remove --force "$QA_TMP/$w"; done
-bash ~/.claude/references/recycle.sh '<BAT= path printed by the split run>'… "$QA_TMP"
+bash ~/.claude/references/recycle.sh '<BAT= path printed by the split run>'… target/qa "$QA_TMP"
 git worktree prune
 ```
 

@@ -18,7 +18,7 @@ Then run these one by one by split run:
 
 ```bash
 cargo build
-cargo test --workspace -- --test-threads=4
+cargo test --workspace --no-fail-fast -- --test-threads=4
 cargo test -p engram-dashboard-transport --all-features --test ws_dial -- --list
 cargo test -p engram-dashboard-transport --all-features --test ws_reject -- --list
 cargo test -p engram-dashboard-transport --all-features --test ws_write_deadline -- --list
@@ -61,7 +61,7 @@ The license gate reads `node_modules` (CI runs `npm ci` in this job · `skip` be
 - Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the three lines of `qa.md` "Mutation check" › "Isolated copy", and delete it right after the `npm ci` verdict with `git worktree remove --force "$QA_TMP/npm"` — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
 - If `npm ci` dies with `EUSAGE` (`package.json` · `package-lock.json` mismatch), it is FAIL whether in the user's tree or the copy — it is a repository defect where CI also dies at the same place.
 
-Then extract the bash steps of `ci.yml` and run them as they are in a subshell of the current shell (the harness's `rg` is a shell function, so a fresh `bash` does not have it):
+Then extract the bash steps of `ci.yml` and run them as they are in a subshell of the current shell (the harness's `rg` is a shell function, so a fresh `bash` does not have it), with the fingerprint index of `qa.md` "Full regression = local" — a gate that lists files through git does not see new untracked files otherwise:
 
 ```bash
 PYTHONIOENCODING=utf-8 py -c "
@@ -76,7 +76,7 @@ for s in w['jobs']['gates']['steps']:
     n += 1
     open('%s/gate-%02d.sh' % (sys.argv[1], n), 'w', encoding='utf-8').write('# ' + name + '\n' + s['run'])
 " "$QA_TMP"
-for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done
+[ -s "$QA_TMP/fp.idx" ] && for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; export GIT_INDEX_FILE="$QA_TMP/fp.idx"; source "$f" ) > "$f.log" 2>&1; echo "rc=$? $(head -1 "$f")"; done || echo "FAIL no fp.idx — make the fingerprint first (qa.md)"
 ```
 
 - Each line must be `rc=0` for PASS. If `rc≠0`, read `<step>.log` and separate a gate violation from a missing tool.
@@ -115,6 +115,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 
 - One per window, and it exists in release builds too. Do profile work that the registry lacks here.
 - `createClaudeProfile(name, cwd, extraArgs, env, autoRestore, outputFormat?)` · `createCodexProfile(…same arguments)` → a profile. `spawnProfile(id, resume)` (resolves `{agent, notices}` since S25 step 11 — read `.agent.id`, not `.id`) · `deleteProfile(id)` · `setProfileAutoRestore(id, bool)`.
+- `name` is not the display name — the tree and tabs show the cwd folder name until the agent is renamed.
 - `env` is an array of `[key, value]` pairs, not an object — pass `[]` if there is none.
 - If `outputFormat` is left out, it is `'Terminal'` — different from the registry path's default (`'StreamJson'`).
 - `window.__engram` (store snapshot) exists only in DEV builds.
@@ -136,7 +137,7 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 - This PC's WebView reports `prefers-reduced-motion: reduce` — measure motion after setting CDP `Emulation.setEmulatedMedia` (`prefers-reduced-motion` = `no-preference`).
 - Whether a subscription went out is not left in the shell · daemon logs — listen to that event (e.g. `usage-limits-updated`) with `window.__TAURI__.event.listen` and take arrival of the first snapshot as the sign.
 - On the first launch after adding a new package, vite re-optimizes dependencies and the main window can go blank with `Invalid hook call` — `location.reload()` once.
-- Put the write target of the codex approval-rejection test outside `%TEMP%` — `$QA_TMP` is also inside `%TEMP%`, so no approval request is raised. Add that folder to the cleanup list.
+- Put the write target of the codex approval-rejection test outside `%TEMP%` and `$QA_TMP` (which can be inside it) — inside `%TEMP%` no approval request is raised. Add that folder to the cleanup list.
 
 ### Agent input · output
 
@@ -149,9 +150,10 @@ for f in "$QA_TMP"/gate-*.sh; do ( set -eo pipefail; RUNNER_TEMP="$QA_TMP"; sour
 ## Window control · sessions
 
 - Before measuring window · focus · screen capture · native input, check that the session is not locked — if `powershell -NoProfile -Command "\$s = (Get-Process -Id \$PID).SessionId; Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { \$_.SessionId -eq \$s }"` prints anything, it is locked (this is the test for unverified). A LogonUI in another session (console · another RDP) is not a lock. If locked, that live run stops early as no-means PARTIAL.
+- Measure with CDP input or the DOM where they can show the same thing. Real OS clicks · keys land in whatever window is in front — before the first one, report to main so the user can pause typing; before each click check that `WindowFromPoint` at that point is the app window, and before each key that the app window is the foreground. A CDP click does not bring the window to the foreground.
 - Moving · maximizing · minimizing · closing a window and foreground verdicts cannot be done with webview JS (capability blocks it).
 - Hidden-window verdict = `window.__TAURI__.window.getCurrentWindow().isVisible()` in that window (`CDP_MATCH`). `document.visibilityState` is `visible` even in a hidden window.
-- The hook blocks PowerShell `Add-Type` P/Invoke — build a C# helper (user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `EnumWindows`) in `$QA_TMP`:
+- The hook blocks PowerShell `Add-Type` P/Invoke — build a C# helper (user32 `SetWindowPos` · `ShowWindow` · `GetForegroundWindow` · `WindowFromPoint` · `EnumWindows`) in `$QA_TMP`:
   ```bash
   MSYS_NO_PATHCONV=1 /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /out:"$(cygpath -w "$QA_TMP/win.exe")" "$(cygpath -w "$QA_TMP/win.cs")"
   ```
