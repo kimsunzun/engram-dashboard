@@ -78,9 +78,9 @@ use crate::mounts::{admits_inside, Mounts};
 use crate::path::{AssetRef, FolderRef, ItemOrigin, LibPath, PresetItem};
 use crate::refs::referrers_of;
 use crate::resolve::{
-    ref_key, resolve, CatalogLookup, ItemView, Looked, Lookup, MountStates, Prepared, Problem,
-    RefKey, Resolution, RootState, Target, FOLDER_NOT_FOUND, FOLDER_PATH_CLI_UNSAFE,
-    FOLDER_UNREADABLE, PRESET_CYCLE,
+    ask, ref_key, resolve_asked, CatalogLookup, ItemView, Looked, Lookup, MountStates, Prepared,
+    Problem, RefKey, Resolution, RootState, Snapshot, Target, FOLDER_NOT_FOUND,
+    FOLDER_PATH_CLI_UNSAFE, FOLDER_UNREADABLE, PRESET_CYCLE,
 };
 use crate::store::ContentTag;
 use crate::{
@@ -836,7 +836,7 @@ impl LibraryService {
     /// naming a library item makes the resolution judge the mounts it reaches (a mount that cannot be read is its
     /// `library-unavailable` row — ADR-0420). A preset whose mount cannot be read refuses `Unavailable` ·
     /// `library-unavailable` `{mount, message}` (walked again first), as `preset.get` does — its current lists would come
-    /// from a stale catalog (ADR-0400 decision 6). `candidates` = also a verdict per candidate ([`judge_candidates`]),
+    /// from a stale catalog (ADR-0400 decision 6). `candidates` = also a verdict per candidate ([`plan_candidates`]),
     /// read in the same lock as the draft's resolution; asking for them reads the library.
     pub fn preset_check(
         &self,
@@ -968,13 +968,13 @@ impl LibraryService {
             presets: vec![AssetRef::Library(preset.clone())],
             unparsed: Vec::new(),
         };
-        let backends = &*self.values.backends;
-        let (mut resolved, verdicts) = self.resolve_over(
+        // ADR-0441: the read lock only takes what the candidates' resolutions read; they resolve after it is released.
+        let (mut resolved, planned) = self.resolve_over(
             &[&want],
             library,
             Some(&overlay),
             |state, lookup, states| match (candidates, &base_doc) {
-                (Some(asked), Some(doc)) => judge_candidates(
+                (Some(asked), Some(doc)) => Some(plan_candidates(
                     asked,
                     &Judged {
                         preset,
@@ -982,12 +982,12 @@ impl LibraryService {
                         state,
                         lookup,
                         states,
-                        backends,
                     },
-                ),
-                _ => Vec::new(),
+                )),
+                _ => None,
             },
         );
+        let verdicts = planned.map_or_else(Vec::new, |plan| plan.judge(&*self.values.backends));
         let resolution = resolved.remove(0);
         attach_statuses(&mut folders, &folder_keys, &resolution);
         let mut problems = resolution.problems;
@@ -2116,15 +2116,14 @@ pub(crate) fn list_of(kind: &ItemKind) -> Option<ListName> {
     }
 }
 
-/// What [`judge_candidates`] judges in: the edited preset with its draft lists, and the read lock's catalog, mount states
-/// and lookup (the draft over the catalog) that resolve the draft.
+/// What [`plan_candidates`] takes under the read lock: the edited preset with its draft lists, and the lock's catalog,
+/// mount states and lookup (the draft over the catalog) that resolve the draft.
 struct Judged<'a> {
     preset: &'a LibPath,
     doc: &'a PresetDoc,
     state: &'a State,
     lookup: &'a dyn Lookup,
     states: &'a MountStates,
-    backends: &'a dyn Backends,
 }
 
 /// A row a candidate can bring that blocks it: a `preset-cycle` row (the preset reached again and its chain) or a
@@ -2187,14 +2186,9 @@ impl Judged<'_> {
         }
     }
 
-    /// Why `target` appended to `list` as a common entry is blocked — the first blocking row of that resolution not in
-    /// `known` (the draft's own); `None` = it is not, or `list` holds no preset or skill.
-    fn blocked(
-        &self,
-        known: &HashSet<Blocking>,
-        list: ListName,
-        target: AssetRef,
-    ) -> Option<Reason> {
+    /// What a resolution of the draft with `target` appended to `list` as a common entry reads; `None` = `list` holds no
+    /// preset or skill, so the candidate is never blocked.
+    fn appended(&self, list: ListName, target: AssetRef) -> Option<Snapshot> {
         let mut doc = self.doc.clone();
         let listed = match list {
             ListName::Presets => &mut doc.presets,
@@ -2220,73 +2214,117 @@ impl Judged<'_> {
             catalog: &self.state.catalog,
             mounts: &self.state.mounts,
         };
-        let resolution = resolve(
-            &self.target(),
-            &draft.over(&catalog),
-            self.backends,
-            &CallCtx::capped(),
-        );
-        blocking(&resolution)
-            .into_iter()
-            .find(|(row, _)| !known.contains(row))
-            .map(|(_, reason)| reason.clone())
+        Some(Snapshot::take([&self.target()], &draft.over(&catalog)))
     }
 
-    /// The verdict of the path `path`: its kind as the draft's lookup holds it, judged in its kind's list.
-    fn verdict(&self, known: &HashSet<Blocking>, path: &str) -> CandidateVerdict {
+    /// The path `path` as a candidate: its kind as the draft's lookup holds it, judged in its kind's list.
+    fn candidate(&self, path: &str) -> Candidate {
         let found = AssetRef::parse(path)
             .ok()
             .and_then(|target| match self.lookup.item(&target) {
                 Looked::Present(view) => Some((target, view.kind.clone())),
                 Looked::Missing | Looked::Unreadable(_) => None,
             });
-        let blocked = found.as_ref().and_then(|(target, kind)| {
-            list_of(kind).and_then(|list| self.blocked(known, list, target.clone()))
+        let snapshot = found.as_ref().and_then(|(target, kind)| {
+            list_of(kind).and_then(|list| self.appended(list, target.clone()))
         });
-        CandidateVerdict {
+        Candidate {
             path: path.to_owned(),
             kind: found.map(|(_, kind)| kind),
-            blocked,
+            snapshot,
         }
     }
 }
 
-/// The candidates' verdicts (ADR-0524 d5). Each candidate is judged alone: blocked when the draft's resolution with it
-/// appended to its kind's list shows a `preset-cycle` row or a conflict the draft alone does not — after the resolver's own
+/// One candidate as the read lock leaves it: what its verdict names, and what its resolution reads (`None` = it is
+/// never blocked).
+struct Candidate {
+    path: String,
+    kind: Option<ItemKind>,
+    snapshot: Option<Snapshot>,
+}
+
+/// The candidates of one check, taken under the read lock ([`plan_candidates`]) and judged after it is released
+/// ([`CandidatePlan::judge`]).
+struct CandidatePlan {
+    target: Target,
+    /// What the draft alone reads — its blocking rows block no candidate.
+    base: Snapshot,
+    candidates: Vec<Candidate>,
+    /// A section answers only the blocked candidates; paths answer one verdict each, in order.
+    only_blocked: bool,
+}
+
+/// What the candidates' verdicts read (ADR-0524 d5). Each candidate is judged alone: blocked when the draft's resolution with
+/// it appended to its kind's list shows a `preset-cycle` row or a conflict the draft alone does not — after the resolver's own
 /// dedup (a path listed again keeps its first place and widens its backends). Cycles follow the saved files (only the
 /// edited preset is the draft). Stricter than `preset.add`'s admission (`mismatch`), which judges no conflict.
 /// Known limits (ADR-0524 d6 — rare; the add goes in and the problem list shows ⛔):
 /// - a candidate that only changes which backend a same-name skill loads on, inside a group that already conflicts, is not blocked.
 /// - a candidate on a mount gone since the last scan is judged from the catalog until the next scan.
 // ADR-0524: a faster judgment must be pinned equal to this one on a fixture catalog by a test.
-fn judge_candidates(asked: &CheckCandidates, judged: &Judged<'_>) -> Vec<CandidateVerdict> {
-    let base = resolve(
-        &judged.target(),
-        judged.lookup,
-        judged.backends,
-        &CallCtx::capped(),
-    );
-    let known: HashSet<Blocking> = blocking(&base).into_iter().map(|(row, _)| row).collect();
-    match asked {
+// ADR-0441: only lookups here — the resolutions, with their registry questions and harness calls, run in `judge`.
+fn plan_candidates(asked: &CheckCandidates, judged: &Judged<'_>) -> CandidatePlan {
+    let candidates = match asked {
         CheckCandidates::Section(list) => judged
             .state
             .catalog
             .items()
             .filter(|item| list_of(&item.kind) == Some(*list))
             .filter_map(|item| {
-                let blocked =
-                    judged.blocked(&known, *list, AssetRef::Library(item.path.clone()))?;
-                Some(CandidateVerdict {
+                let snapshot = judged.appended(*list, AssetRef::Library(item.path.clone()))?;
+                Some(Candidate {
                     path: item.path.as_str().to_owned(),
                     kind: Some(item.kind.clone()),
-                    blocked: Some(blocked),
+                    snapshot: Some(snapshot),
                 })
             })
             .collect(),
-        CheckCandidates::Paths(paths) => paths
-            .iter()
-            .map(|path| judged.verdict(&known, path))
-            .collect(),
+        CheckCandidates::Paths(paths) => paths.iter().map(|path| judged.candidate(path)).collect(),
+    };
+    let target = judged.target();
+    CandidatePlan {
+        base: Snapshot::take([&target], judged.lookup),
+        target,
+        candidates,
+        only_blocked: matches!(asked, CheckCandidates::Section(_)),
+    }
+}
+
+impl CandidatePlan {
+    /// The verdicts, resolved with no lock held. Every resolution has the one target, so the registry is asked once for
+    /// all of them; a candidate is blocked by the first blocking row of its resolution the draft alone does not show.
+    // ADR-0441
+    fn judge(self, backends: &dyn Backends) -> Vec<CandidateVerdict> {
+        let ctx = CallCtx::capped();
+        let asked = ask(
+            self.target.backend.as_deref(),
+            self.target.mode,
+            backends,
+            &ctx,
+        );
+        let resolve =
+            |snapshot: &Snapshot| resolve_asked(&self.target, &asked, snapshot, backends, &ctx);
+        let base = resolve(&self.base);
+        let known: HashSet<Blocking> = blocking(&base).into_iter().map(|(row, _)| row).collect();
+        let only_blocked = self.only_blocked;
+        self.candidates
+            .into_iter()
+            .filter_map(|candidate| {
+                let blocked = candidate.snapshot.as_ref().and_then(|snapshot| {
+                    let resolution = resolve(snapshot);
+                    blocking(&resolution)
+                        .into_iter()
+                        .find(|(row, _)| !known.contains(row))
+                        .map(|(_, reason)| reason.clone())
+                });
+                (!only_blocked || blocked.is_some()).then(|| CandidateVerdict {
+                    path: candidate.path,
+                    kind: candidate.kind,
+                    blocked,
+                })
+            })
+            .collect()
     }
 }
 
@@ -2734,6 +2772,7 @@ mod tests {
         builtin: bool,
         /// The services' bounded IO workers are settled ([`SettledSpawn`]); else threads.
         settled: bool,
+        backends: Arc<dyn Backends>,
         svc: Arc<LibraryService>,
     }
 
@@ -2758,11 +2797,27 @@ mod tests {
             World::make(Vec::new(), true, Some(default_preset), false)
         }
 
+        /// [`World::new`] over the harness registry `backends`.
+        fn with_backends(backends: Arc<dyn Backends>) -> World {
+            World::make_with(Vec::new(), true, None, false, backends)
+        }
+
         fn make(
             profiles: Vec<AgentProfile>,
             root: bool,
             default_preset: Option<&str>,
             settled: bool,
+        ) -> World {
+            let backends = Arc::new(Registry::builtin_like());
+            World::make_with(profiles, root, default_preset, settled, backends)
+        }
+
+        fn make_with(
+            profiles: Vec<AgentProfile>,
+            root: bool,
+            default_preset: Option<&str>,
+            settled: bool,
+            backends: Arc<dyn Backends>,
         ) -> World {
             let temp = tempfile::tempdir().unwrap();
             let base = dunce::canonicalize(temp.path()).unwrap();
@@ -2776,7 +2831,9 @@ mod tests {
             let disk = Arc::new(Disk::default());
             let ops = Arc::new(Ops::default());
             let builtin = default_preset.is_some();
-            let svc = build(&base, &disk, &ops, &profiles, root, builtin, settled);
+            let svc = build(
+                &base, &disk, &ops, &profiles, root, builtin, settled, &backends,
+            );
             World {
                 _temp: temp,
                 base,
@@ -2786,6 +2843,7 @@ mod tests {
                 root,
                 builtin,
                 settled,
+                backends,
                 svc,
             }
         }
@@ -2800,6 +2858,7 @@ mod tests {
                 self.root,
                 self.builtin,
                 self.settled,
+                &self.backends,
             )
         }
 
@@ -2876,6 +2935,7 @@ mod tests {
         root: bool,
         builtin: bool,
         settled: bool,
+        backends: &Arc<dyn Backends>,
     ) -> Arc<LibraryService> {
         let state = base.join("state");
         let config = match root {
@@ -2884,7 +2944,7 @@ mod tests {
         };
         let values = LibraryValues {
             registry: Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles.to_vec())))),
-            backends: Arc::new(Registry::builtin_like()),
+            backends: Arc::clone(backends),
             config,
             default_root: base.join("default-library"),
             daemon_id: "test-daemon".to_owned(),
@@ -4253,6 +4313,46 @@ mod tests {
         CheckCandidates::Paths(strings(paths))
     }
 
+    /// The built-in-like registry, logging for each registry question whether a library lock was held then.
+    struct LockProbe {
+        registry: Registry,
+        svc: OnceLock<Weak<LibraryService>>,
+        held: Mutex<Vec<bool>>,
+    }
+
+    impl LockProbe {
+        fn new() -> Self {
+            Self {
+                registry: Registry::builtin_like(),
+                svc: OnceLock::new(),
+                held: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// A read lock lets `try_read` through but not `try_write`, so this sees either lock.
+        fn note(&self) {
+            let svc = self.svc.get().and_then(Weak::upgrade);
+            let held = svc.is_some_and(|svc| svc.gate.lib().try_write().is_err());
+            lock(&self.held).push(held);
+        }
+    }
+
+    impl Backends for LockProbe {
+        fn knows(&self, word: &str) -> bool {
+            self.registry.knows(word)
+        }
+
+        fn for_word(&self, word: &str, ctx: &CallCtx) -> SettingsAnswer {
+            self.note();
+            self.registry.for_word(word, ctx)
+        }
+
+        fn all(&self, ctx: &CallCtx) -> Vec<(String, SettingsAnswer)> {
+            self.note();
+            self.registry.all(ctx)
+        }
+    }
+
     fn skill_named(w: &World, folder: &str, name: &str) {
         w.put(
             &format!("{folder}/SKILL.md"),
@@ -4351,6 +4451,42 @@ mod tests {
         assert_eq!(
             verdicts(&checked),
             [("library/other/s", None), ("library/skills/t", None)]
+        );
+    }
+
+    // ADR-0441: the candidates are judged after the read lock is released — no registry question waits under it.
+    #[test]
+    fn a_check_asks_the_registry_for_its_candidates_outside_the_library_lock() {
+        let probe = Arc::new(LockProbe::new());
+        let w = World::with_backends(Arc::clone(&probe) as Arc<dyn Backends>);
+        let _ = probe.svc.set(Arc::downgrade(&w.svc));
+        library(&w, "");
+        skill_named(&w, "other/s", "s");
+        w.put("Q.yaml", &preset(""));
+        let draft = PresetDraft {
+            skills: Some(vec![item("library/skills/s")]),
+            ..sent_lists()
+        };
+        let checked = w
+            .svc
+            .preset_check(
+                &lp("library/P.yaml"),
+                &draft,
+                Some(&asked(&["library/other/s", "library/Q.yaml"])),
+            )
+            .unwrap();
+        assert_eq!(
+            verdicts(&checked),
+            [
+                ("library/other/s", Some(crate::resolve::SKILL_NAME_CONFLICT)),
+                ("library/Q.yaml", None),
+            ]
+        );
+        let held = lock(&probe.held).clone();
+        assert!(!held.is_empty(), "the check asked the registry");
+        assert!(
+            held.iter().all(|held| !held),
+            "a registry question under the library lock: {held:?}"
         );
     }
 
