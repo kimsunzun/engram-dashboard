@@ -1511,7 +1511,7 @@ fn the_builtin_codex_working_folder_check_and_materialize_agree() {
         }
     }
     assert_eq!(
-        blocked, 9,
+        blocked, 11,
         "every refused folder of the table blocks the terminal mode, and only that mode"
     );
 }
