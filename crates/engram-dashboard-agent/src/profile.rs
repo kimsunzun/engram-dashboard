@@ -231,15 +231,14 @@ impl NewAgentPreset {
     pub fn apply_to(&self, profile: &mut AgentProfile, default_present: bool) {
         profile.presets.clear();
         profile.default_preset = false;
-        if matches!(profile.command, AgentLaunch::Program { .. }) {
-            return;
-        }
-        match self.effective() {
-            Some(DEFAULT_PRESET_PATH) => profile.default_preset = default_present,
-            Some(path) => profile.presets.push(AttachedPreset {
-                path: path.to_owned(),
-            }),
-            None => {}
+        if !matches!(profile.command, AgentLaunch::Program { .. }) {
+            match self.effective() {
+                Some(DEFAULT_PRESET_PATH) => profile.default_preset = default_present,
+                Some(path) => profile.presets.push(AttachedPreset {
+                    path: path.to_owned(),
+                }),
+                None => {}
+            }
         }
     }
 }
