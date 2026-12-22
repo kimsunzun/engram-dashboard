@@ -5,12 +5,12 @@ import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from
 import '../../commands/slotCommands'
 import '../../commands/tabCommands'
 import { run, runAsHuman } from '../../commands/registry'
-import { askedLeave, register as registerPanel } from '../../slots/settings/leaveCheck'
+import { askedLeave, confirmLeave, register as registerPanel } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { useViewStore, type CachedView } from '../../store/viewStore'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
 import { MODAL_GUARD_MS } from '../ui/Modal'
-import { beforeClosing, closeAsking, resetDraftQuestionForTest, tabCanvas } from './draftClose'
+import { closeAsking, giveUpClose, tabCanvas, type CloseScope } from './draftClose'
 import DraftQuestionHost from './DraftQuestionHost'
 import { sendDraftMap, useUnsavedTabs } from './draftViews'
 import { entryArgs, shownLists, type DraftLists } from './presetDraft'
@@ -63,6 +63,12 @@ async function edit(binding: PresetDraftBinding) {
   await waitFor(() => expect(shell.entry('d', binding.path)!.current).toEqual(entryArgs(binding.getState().view.history[binding.getState().view.history.length - 1])))
 }
 
+/** Whether a person's close of `scope` runs: `true` = at once, in the same turn. */
+function beforeClosing(scope: CloseScope): true | Promise<boolean> {
+  const go = closeAsking<true>(scope, () => true)
+  return go === true ? true : Promise.resolve(go).then(ran => ran === true)
+}
+
 const dialog = () => screen.queryByRole('alertdialog')
 const isOff = (testId: string) => screen.getByTestId(testId).getAttribute('aria-disabled') === 'true'
 
@@ -76,7 +82,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const binding of started.splice(0)) binding.stop()
   cleanup()
-  resetDraftQuestionForTest()
+  giveUpClose()
   removeFakeDraftShell()
   document.body.innerHTML = ''
   vi.useRealTimers()
@@ -260,6 +266,31 @@ describe('the held quit (ADR-0525 · ADR-0338 decision 10)', () => {
     fireEvent.click(screen.getByTestId('quit-held-alternative'))
     await waitFor(() => expect(dialog()).toBeNull())
     expect(shell.callsOf('draft_revert')).toHaveLength(2)
+  })
+
+  it('drafts of one path from two daemons are two questions: a double click on an answer does not answer the second', async () => {
+    const edited = entryArgs(lists(['team/a']))
+    const baseline = entryArgs(lists(['team/a', 'team/b']))
+    shell.put('d', P, edited, { baseline })
+    shell.put('e', P, edited, { baseline })
+    shell.quitHeld = { hold: 7, drafts: ['d', 'e'].map(daemon_id => ({ daemon_id, path: P, saving: false })) }
+    render(<QuitHeldQuestion />)
+    await waitFor(() => expect(shell.callsOf('draft_list')).toHaveLength(2))
+    await advance(0)
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await waitFor(() => expect(shell.callsOf('draft_revert')).toHaveLength(1))
+    await advance(0)
+    expect(dialog()!.textContent).toContain('Save changes to p?')
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: P }])
+    await advance(MODAL_GUARD_MS)
+    fireEvent.click(screen.getByTestId('quit-held-alternative'))
+    await waitFor(() => expect(dialog()).toBeNull())
+    expect(shell.callsOf('draft_revert')).toEqual([
+      { daemonId: 'd', path: P },
+      { daemonId: 'e', path: P },
+    ])
   })
 
   it('[Cancel] ends that hold by its id — the question goes once the shell answered; a cancel that did not reach it stays with why', async () => {
@@ -732,5 +763,151 @@ describe('one question after another, and the wait of an answer', () => {
     expect(screen.getByTestId('draft-close-alternative').querySelector('svg')).not.toBeNull()
     release()
     await expect(go).resolves.toBe(true)
+  })
+
+  /** The slot `s1` showing the dirty draft p, a close command that waits, and the person's close of it answered [Save]. */
+  async function closeWithCommandOut() {
+    render(<DraftQuestionHost />)
+    let settle: () => void = () => {}
+    let refuse: (e: Error) => void = () => {}
+    const closeSlot = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settle = resolve
+          refuse = reject
+        }),
+    )
+    useViewStore.setState({ closeSlot })
+    const a = await view(P)
+    await edit(a.binding)
+    slot(a.element, 's1')
+    const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' }) as Promise<unknown>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('draft-close-confirm'))
+    await waitFor(() => expect(closeSlot).toHaveBeenCalledTimes(1))
+    return { ...a, closeSlot, closing, settle: () => settle(), refuse: (e: Error) => refuse(e) }
+  }
+
+  it('the window stays blocked until the close command settles: the question is up, no longer says "Saving…", and another close or leave does nothing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { closeSlot, closing, settle } = await closeWithCommandOut()
+    await advance(SHOW_AFTER_MS)
+    expect(isOff('draft-close-confirm')).toBe(true)
+    expect(screen.getByTestId('draft-close-confirm').textContent).toBe('Save')
+    expect(screen.getByTestId('draft-close-cancel').textContent).toBe('Close')
+    await runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    await expect(confirmLeave(['nobody'])).resolves.toBe(false)
+    expect(closeSlot).toHaveBeenCalledTimes(1)
+    settle()
+    await closing
+    await waitFor(() => expect(dialog()).toBeNull())
+    await expect(confirmLeave(['nobody'])).resolves.toBe(true)
+  })
+
+  it('a close command that fails is the caller\'s to report; the window is free again', async () => {
+    const { closing, refuse } = await closeWithCommandOut()
+    refuse(new Error('no such slot'))
+    await expect(closing).rejects.toThrow('no such slot')
+    await waitFor(() => expect(dialog()).toBeNull())
+    await expect(confirmLeave(['nobody'])).resolves.toBe(true)
+  })
+
+  it('[Close] frees the window from a close command that never answers', async () => {
+    const { closeSlot } = await closeWithCommandOut()
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await waitFor(() => expect(dialog()).toBeNull())
+    await expect(confirmLeave(['nobody'])).resolves.toBe(true)
+    void runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    await waitFor(() => expect(closeSlot).toHaveBeenCalledTimes(2))
+  })
+
+  it("[Close] while [Don't save] waits for a write drops the discard: an edit made after it is kept", async () => {
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    shell.holdWrites = true
+    a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await advance(0)
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await expect(go).resolves.toBe(false)
+    a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
+    shell.releaseWrites()
+    await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([])
+    expect(shownLists(a.binding.getState().view)).toEqual(lists([]))
+    expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists([])))
+  })
+
+  it('[Close] alone drops a discard that still waits for a write, and so does an edit made after a [Revert] in the editor', async () => {
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    shell.holdWrites = true
+    a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    fireEvent.click(screen.getByTestId('draft-close-alternative'))
+    await advance(0)
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await go
+    shell.releaseWrites()
+    await advance(0)
+    expect(shell.callsOf('draft_revert')).toEqual([])
+    expect(a.binding.dirty).toBe(true)
+
+    shell.holdWrites = true
+    a.binding.undo()
+    const reverted = a.binding.revert()
+    a.binding.redo()
+    shell.releaseWrites()
+    await expect(reverted).resolves.toBeNull()
+    expect(shell.callsOf('draft_revert')).toEqual([])
+    expect(shownLists(a.binding.getState().view)).toEqual(lists(['team/b']))
+  })
+
+  it('a revert already sent keeps an edit made after it, also when its answer comes after that edit was written', async () => {
+    const a = await view(P)
+    await edit(a.binding)
+    const release = shell.holdAnswer('draft_revert')
+    const reverted = a.binding.revert()
+    await waitFor(() => expect(shell.callsOf('draft_revert')).toHaveLength(1))
+    a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
+    await waitFor(() => expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists([]))))
+    await advance(0)
+    release()
+    await reverted
+    expect(shownLists(a.binding.getState().view)).toEqual(lists([]))
+  })
+
+  it('an answer that breaks shows as a failure in the same dialog', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<DraftQuestionHost />)
+    const a = await view(P)
+    await edit(a.binding)
+    vi.spyOn(a.binding, 'save').mockRejectedValue(new Error('boom'))
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    const shown = dialog()
+    fireEvent.click(screen.getByTestId('draft-close-confirm'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Last save failed: boom'))
+    expect(dialog()).toBe(shown)
+    fireEvent.click(screen.getByTestId('draft-close-cancel'))
+    await expect(go).resolves.toBe(false)
+  })
+
+  it('the host going away while a question is open gives the close up: the next close asks again', async () => {
+    const { unmount } = render(<DraftQuestionHost />)
+    const a = await view(P)
+    await edit(a.binding)
+    const go = beforeClosing(a.element) as Promise<boolean>
+    await waitFor(() => expect(dialog()).not.toBeNull())
+    unmount()
+    await expect(go).resolves.toBe(false)
+    await expect(confirmLeave(['nobody'])).resolves.toBe(true)
+    render(<DraftQuestionHost />)
+    void beforeClosing(a.element)
+    await waitFor(() => expect(dialog()).not.toBeNull())
   })
 })

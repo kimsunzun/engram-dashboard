@@ -38,7 +38,7 @@ const preset = (path: string, description = ''): SearchRow => ({
   description,
 })
 
-let value: { preset?: string | null; set: boolean } | Error = { set: false }
+let value: { preset?: string | null; set: boolean } | Error | Promise<unknown> = { set: false }
 let setAnswer: (args: { preset: string | null }) => unknown = args => ({ preset: args.preset, set: true })
 let rows: SearchRow[] = []
 const calls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name).map(([, args]) => args)
@@ -213,6 +213,27 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     }
     await chooseNone()
     expect(button().textContent).toContain('None')
+  })
+
+  it('a read that comes back after a newer choice was answered is dropped', async () => {
+    await mount()
+    setAnswer = () => {
+      throw new OutcomeUnknownError('connection lost')
+    }
+    let late: (answer: unknown) => void = () => {}
+    value = new Promise(resolve => (late = resolve))
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    setAnswer = () => ({ preset: 'team/starter.yaml', set: true })
+    fireEvent.click(button())
+    fireEvent.click(pinned('Default (built-in)'))
+    await advance()
+    expect(button().textContent).toContain('starter')
+    late({ preset: null, set: true })
+    await advance()
+    expect(button().textContent).toContain('starter')
   })
 
   it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {

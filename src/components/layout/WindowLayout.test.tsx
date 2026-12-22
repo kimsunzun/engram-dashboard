@@ -74,8 +74,7 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.engram.t
 
 import { installFakeDraftShell, removeFakeDraftShell } from '../../api/testing/fakeDraftShell'
 import DraftQuestionHost from '../preset/DraftQuestionHost'
-import { resetDraftQuestionForTest } from '../preset/draftClose'
-import { resetModalCloseForTest } from '../ui/modalStack'
+import { MODAL_GUARD_MS } from '../ui/Modal'
 import { entryArgs } from '../preset/presetDraft'
 import { PresetDraftBinding } from '../preset/presetDraftBinding'
 import '../../commands/tabCommands' // Registration of `window.close`, which 0-tab self-close calls (in production it is the contributions of `App.tsx`)
@@ -1287,6 +1286,8 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
 
   // ADR-0512: the tab ✕ is an in-page leave — the prompt this window mounts asks about the tab's panels with pending edits.
   it('tab × of a tab holding a panel with pending edits asks: Cancel keeps the tab and gives the focus back to its ×, Discard closes it', async () => {
+    // Only the clock a dialog's hold reads.
+    vi.useFakeTimers({ toFake: ['performance'] })
     const unregister = registerPanel('s-v1', {
       hasPendingEdits: () => true,
       patch: () => ({ port: '1' }),
@@ -1308,13 +1309,14 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       expect(document.activeElement).toBe(screen.getAllByTestId('tab-close')[0])
       expect(invokeMock).not.toHaveBeenCalledWith('close_tab', expect.anything())
       // The next press comes a while later: its prompt does not follow the one cancelled.
-      resetModalCloseForTest()
+      vi.advanceTimersByTime(MODAL_GUARD_MS)
       fireEvent.click(screen.getAllByTestId('tab-close')[0])
       await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
       fireEvent.click(screen.getByTestId('leave-prompt-discard'))
       await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('close_tab', { window: 'main', view: 'v1' }))
     } finally {
       unregister()
+      vi.useRealTimers()
     }
   })
 
@@ -1328,6 +1330,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
   })
 
   it('tab × of a tab showing an unsaved preset draft asks first (ADR-0338 decision 10): [Cancel] keeps the tab, [Don\'t save] closes it', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
     const drafts = installFakeDraftShell()
     const skills = (paths: string[]) => ({ presets: [], instructions: [], skills: paths.map(path => ({ path, backend: null })), hooks: [], settings: [], folders: [] })
     drafts.put('d', 'team/p.yaml', entryArgs(skills(['team/a', 'team/b'])))
@@ -1365,7 +1368,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       try {
         await waitFor(() => expect(useViewStore.getState().layouts.v1).toBeDefined())
         // The next press comes a while later: its question does not follow the one cancelled.
-        resetModalCloseForTest()
+        vi.advanceTimersByTime(MODAL_GUARD_MS)
         fireEvent.click(closeOf('v1'))
         await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
         expect(screen.queryByTestId('draft-close-overlay')).toBeNull()
@@ -1378,7 +1381,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       } finally {
         unregister()
       }
-      resetModalCloseForTest()
+      vi.advanceTimersByTime(MODAL_GUARD_MS)
       fireEvent.click(closeOf('v1'))
       await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
       fireEvent.click(screen.getByTestId('draft-close-alternative'))
@@ -1386,7 +1389,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
       expect(drafts.callsOf('draft_revert')).toEqual([{ daemonId: 'd', path: 'team/p.yaml' }])
     } finally {
       binding?.stop()
-      resetDraftQuestionForTest()
+      vi.useRealTimers()
       removeFakeDraftShell()
     }
   })

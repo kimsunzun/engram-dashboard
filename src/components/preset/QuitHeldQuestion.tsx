@@ -38,8 +38,8 @@ const draftKey = (draft: HeldDraft) => `${draft.daemon_id}\n${pathKey(draft.path
 
 export default function QuitHeldQuestion() {
   const [held, setHeld] = useState<QuitHeld | null>(null)
-  /** The line under the question: why the last answer, or the last [Cancel], did not go through. */
-  const [failure, setFailure] = useState<{ path: string; text: string } | null>(null)
+  /** The line under the question: why the last answer, or the last [Cancel], did not go through; `draft` = its `draftKey`. */
+  const [failure, setFailure] = useState<{ draft: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   /** The held drafts this question saw through (saved, nothing to save, reverted or gone), by `draftKey`. */
@@ -127,7 +127,7 @@ export default function QuitHeldQuestion() {
         },
         (e: unknown) => {
           console.error(`[QuitHeldQuestion] draft_quit_cancel failed: ${escapeControls(draftFailureText(e))}`)
-          setFailure({ path: draft.path, text: t('presetDrafts.cancelFailed', { why: draftRefusalText(e) }) })
+          setFailure({ draft: draftKey(draft), text: t('presetDrafts.cancelFailed', { why: draftRefusalText(e) }) })
         },
       )
       .finally(() => setCancelling(false))
@@ -140,7 +140,7 @@ export default function QuitHeldQuestion() {
     setFailure(null)
     try {
       const why = await work()
-      if (why !== null) setFailure({ path: draft.path, text: why })
+      if (why !== null) setFailure({ draft: draftKey(draft), text: why })
       else setSettled(now => new Set(now).add(draftKey(draft)))
     } finally {
       setBusy(false)
@@ -171,7 +171,7 @@ export default function QuitHeldQuestion() {
       }
     })
 
-  const why = failure !== null && failure.path === draft.path ? failure.text : null
+  const why = failure !== null && failure.draft === draftKey(draft) ? failure.text : null
   const line = why === null ? null : <span role="alert">{why}</span>
 
   if (known(draft).saving) {
@@ -198,7 +198,7 @@ export default function QuitHeldQuestion() {
 
   return (
     <ConfirmDialog
-      key={`${held.hold}:${draft.path}:${why ?? ''}`}
+      key={`${held.hold}:${draftKey(draft)}:${why ?? ''}`}
       testId="quit-held"
       title={t('presetDrafts.closeTitle', { name })}
       body={line ?? undefined}

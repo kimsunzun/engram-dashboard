@@ -8,7 +8,7 @@ vi.mock('../../../api/libraryScreenCommand', () => ({
 
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { entryArgs, type DraftLists } from '../../../components/preset/presetDraft'
-import { resetModalCloseForTest } from '../../../components/ui/modalStack'
+import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import UnsavedDrafts from './UnsavedDrafts'
 
 const lists = (skills: string[]): DraftLists => ({
@@ -39,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   removeFakeDraftShell()
+  vi.useRealTimers()
 })
 
 describe('"N unsaved ▾" (ui-rules R7)', () => {
@@ -102,6 +103,8 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
   })
 
   it('[Discard All] asks first, with no "Do not ask me again"; Cancel discards nothing, confirming reverts every one', async () => {
+    // Only the clock a dialog's hold reads.
+    vi.useFakeTimers({ toFake: ['performance'] })
     dirty('team/a.yaml')
     render(<UnsavedDrafts daemonId="d" />)
     await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
@@ -112,7 +115,7 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     fireEvent.click(screen.getByTestId('drafts-discard-all-cancel'))
     expect(shell.callsOf('draft_discard_all')).toEqual([])
     // The next press comes a while later: its question does not follow the one cancelled.
-    resetModalCloseForTest()
+    vi.advanceTimersByTime(MODAL_GUARD_MS)
     fireEvent.click(within(popover()).getByRole('button', { name: 'Discard All' }))
     fireEvent.click(await screen.findByTestId('drafts-discard-all-confirm'))
     await waitFor(() => expect(shell.callsOf('draft_discard_all')).toEqual([{ daemonId: 'd' }]))

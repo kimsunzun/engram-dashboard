@@ -5,7 +5,6 @@ import type { LibraryStatusOk } from '../../../api/busTypes'
 import { BusCommandError } from '../../../api/agentClient'
 import { CommandFailure } from '../../../commands/registry'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
-import { resetModalCloseForTest } from '../../../components/ui/modalStack'
 
 // ── The shell: the folder picker ──
 const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null) }))
@@ -381,6 +380,8 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
   })
 
   it('Remove from library asks first for a healthy mount — Cancel removes nothing, Remove removes', async () => {
+    // Only the clock a dialog's hold reads.
+    vi.useFakeTimers({ toFake: ['performance'] })
     await shown(viewOf(), [mount('team')], 'team')
     fireEvent.contextMenu(row('team'))
     fireEvent.click(menuItem('remove')!)
@@ -392,7 +393,7 @@ describe('LibraryTreePane — mount actions (PRD R9 · OD3 · SD2)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(busCalls('library.removeMount')).toEqual([])
     // The next press comes a while later: its question does not follow the one cancelled.
-    resetModalCloseForTest()
+    vi.advanceTimersByTime(MODAL_GUARD_MS)
     fireEvent.contextMenu(row('team'))
     fireEvent.click(menuItem('remove')!)
     fireEvent.click(await screen.findByTestId('library-mount-remove-confirm'))

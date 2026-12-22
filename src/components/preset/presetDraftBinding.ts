@@ -105,6 +105,8 @@ export class PresetDraftBinding {
   /** Changes made in this view (edits, undo, redo, a rewrite over a write out), and how many of them the shell has taken. */
   private changes = 0
   private written = 0
+  /** The person's changes among them (edits, undo, redo). */
+  private edits = 0
   /** A write is out. */
   private writing = false
   /** Why the shell refused the last write — none goes again until the next change or a save. */
@@ -250,9 +252,13 @@ export class PresetDraftBinding {
   /**
    * [Revert] and the close question's [Don't save]: the shell puts the baseline back, and the changes of this view it never took go
    * with it. `null` = reverted (a draft the shell no longer holds has nothing to revert); else why not.
+   * ★It discards only what was shown when it was asked★: it waits for the changes on their way, and is dropped (`null`, nothing sent)
+   * when this view was edited meanwhile or `still` — whether the person still wants it — answers no.
    */
-  async revert(): Promise<string | null> {
+  async revert(still: () => boolean = () => true): Promise<string | null> {
+    const edits = this.edits
     await this.settled()
+    if (this.edits !== edits || !still()) return null
     const upTo = this.changes
     try {
       const answer = await presetDrafts.revert(this.daemonId, this.path)
@@ -260,7 +266,9 @@ export class PresetDraftBinding {
       this.writeRefusal = null
       if (!this.stopped) {
         this.set({ saveFailure: null, hint: false, failure: null })
-        if (this.writing) this.waiting.push(answer.entry)
+        // A change made since the revert was sent went out after it: this answer does not replace it.
+        if (this.changes > upTo) this.take(answer.entry)
+        else if (this.writing) this.waiting.push(answer.entry)
         else this.adopt(showEntry(this.state.view, answer.entry))
       }
       this.flush()
@@ -393,6 +401,7 @@ export class PresetDraftBinding {
     if (this.stopped || next === this.state.view) return
     this.set({ view: next })
     this.changes += 1
+    this.edits += 1
     this.writeRefusal = null
     this.flush()
   }
