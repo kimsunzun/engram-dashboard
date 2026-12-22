@@ -1,7 +1,7 @@
 # ADR-0532: Editable built-in as coded - fixed places win overlap, holds recomputed after every mount change, well-known paths are the shipped file paths, duplicate keeps the Default slot
 
 - Status: Accepted (2026-12-20, basis: main — code review of S25 step 11a (6); decision 2 is decision pending for the user)
-- Related: Amends ADR-0402 (never because of the data folder, the launch folder or the built-in folder) · Amends ADR-0400 (Overlap) · Amends ADR-0520 (The well-known paths) · ADR-0515 · tracking T-222 · docs/process/S25-preset-library/trd.md 11a (6)
+- Related: Amends ADR-0402 (never because of the data folder, the launch folder or the built-in folder) · Amends ADR-0400 (Overlap) · Amends ADR-0520 (The well-known paths) · ADR-0515 · tracking T-243 · docs/process/S25-preset-library/trd.md 11a (6)
 
 ## Context
 Coding the editable built-in (S25 step 11a (6), ADR-0520 / ADR-0515) turned the built-in into an ordinary scanned mount whose folder is an editable copy in the data folder, restored from the shipped originals. Code review (lead Claude, cross-family codex, three rounds on A1–A2, two on A3–A5) found that the overlap and hold rules written for user mounts did not fit two fixed places (the copy folder and the shipped originals), and the well-known path spellings of ADR-0520 decision 2 were superseded by the shipped file paths in the TRD.

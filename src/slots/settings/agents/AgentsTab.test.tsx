@@ -116,7 +116,7 @@ describe('AgentsTab', () => {
     expect(off()).toBe(false)
   })
 
-  // T-212: the tray Quit's "Don't ask again" lives in the same set, so the reset covers it and "None hidden" is not claimed.
+  // T-234: the tray Quit's "Don't ask again" lives in the same set, so the reset covers it and "None hidden" is not claimed.
   it('with only the tray Quit hidden the button is on and "None hidden" is not claimed', () => {
     push('app.quit')
     render(<AgentsTab />)

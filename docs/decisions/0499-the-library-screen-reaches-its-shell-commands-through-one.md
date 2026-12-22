@@ -19,9 +19,9 @@ S25 step 13 ① built the Library slot. Its view state (folder, history, selecti
 - `@tanstack/react-table` for the list (TRD §1-12, memo 113) — installed, then removed unused (grounds: code).
 
 ## Rationale
-Deep review (lead, risk-axis on the invoke surface, cross-family): the risk-axis reviewer showed the invoke adds no privilege — every window could already reach every shell table command through `forward_daemon_command`; the allowlist and window check narrow that. QA: full regression green except an unrelated flaky test (T-215); mutation on the window check caught; live run — the slot opens from New content, the three panes work on the real daemon, F5 refreshes without reloading the webview, `libraryView.*` over the bus moves the screen the same way.
+Deep review (lead, risk-axis on the invoke surface, cross-family): the risk-axis reviewer showed the invoke adds no privilege — every window could already reach every shell table command through `forward_daemon_command`; the allowlist and window check narrow that. QA: full regression green except an unrelated flaky test (T-237); mutation on the window check caught; live run — the slot opens from New content, the three panes work on the real daemon, F5 refreshes without reloading the webview, `libraryView.*` over the bus moves the screen the same way.
 
 ## Consequences / invariants
 - A screen action that needs a shell command adds its name to `SCREEN_COMMANDS` (`src-tauri/src/layout/library_view.rs`) with its argument keys, and to the pinned list in its test; nothing else is reachable through the invoke.
 - Capabilities do not gate app commands in this app (`build.rs` has no app manifest); the invoke's own window check is the gate.
-- Held for the user (T-216): the invoke still accepts argument shapes wider than the screen sends (target slot outside the calling window, `slot.focusLast` selectors other than AgentPresets + agent, `libraryView.reveal` without a number) — any of them is also reachable over the bus.
+- Held for the user (T-238): the invoke still accepts argument shapes wider than the screen sends (target slot outside the calling window, `slot.focusLast` selectors other than AgentPresets + agent, `libraryView.reveal` without a number) — any of them is also reachable over the bus.

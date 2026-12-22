@@ -4,7 +4,7 @@
 // ★A value not received yet hides nothing★ (`isConfirmHidden` false).
 // ★An add sends only the id★ (`settings_hide_confirm`): the shell adds it to the set it holds, so this window's copy — possibly
 //   behind a tray Quit or another window that added an id — is never written back whole.
-// ADR-0493 · T-212, ADR-0513
+// ADR-0493 · T-234, ADR-0513
 
 import { settingsClient, type SetOutcome, type SettingsClient } from './settingsClient'
 

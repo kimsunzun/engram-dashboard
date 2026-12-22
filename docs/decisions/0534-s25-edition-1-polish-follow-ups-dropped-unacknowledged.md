@@ -1,4 +1,4 @@
-# ADR-0511: S25 edition-1 polish follow-ups: dropped unacknowledged notice sets report a change, per-revision popup measurement, closed-viewer refusal, queued reorder presses, button-anchored menus, agent row hover
+# ADR-0534: S25 edition-1 polish follow-ups: dropped unacknowledged notice sets report a change, per-revision popup measurement, closed-viewer refusal, queued reorder presses, button-anchored menus, agent row hover
 
 - Status: Accepted (2026-12-14, basis: main (Claude) decisions in the S25 code review round 2, under the user's instruction to fix bugs without asking (as relayed by main; the user's words are not quoted here))
 - Related: ADR-0491 · ADR-0398 (no compatibility path before a feature ships) · ADR-0302 · ADR-0173 · PRD `docs/process/S25-preset-library/prd.md` · Amends ADR-0503 (decisions 2, 3, 8 and 9 follow-ups, button menu anchors, fit padding and agent row hover)

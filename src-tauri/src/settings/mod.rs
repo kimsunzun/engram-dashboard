@@ -35,11 +35,11 @@ pub const DAEMON_START_ON_LAUNCH: &str = "daemon.startOnLaunch";
 
 /// The confirmations hidden by "Do not ask me again" (an id-set) — the shell reads it for its own confirmation
 /// ([`SettingsService::confirms_quit`]) and adds to it with [`hide_confirm_and_notify`].
-// ADR-0493 · T-212, ADR-0513
+// ADR-0493 · T-234, ADR-0513
 pub const CONFIRM_HIDDEN: &str = "confirm.hidden";
 
 /// The tray Quit confirmation's id in [`CONFIRM_HIDDEN`] — read at each Quit click; the Quit dialog's "Don't ask again" adds it.
-// ADR-0456 · T-212, ADR-0513
+// ADR-0456 · T-234, ADR-0513
 pub const QUIT_CONFIRM_ID: &str = "app.quit";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -343,7 +343,7 @@ impl SettingsService {
     /// just before is kept; otherwise as [`Self::set`]. The id and the joined set go through the key's own normalize: an unknown id is
     /// `UnknownIds`, an empty value or more than one id `InvalidArgument`. It emits no notification — the shell's write calls
     /// [`hide_confirm_and_notify`].
-    // T-212, ADR-0513: every "Do not ask me again" adds through here — never a whole value from a copy the writer read earlier
+    // T-234, ADR-0513: every "Do not ask me again" adds through here — never a whole value from a copy the writer read earlier
     //   (like `toggle_announced`, ADR-0444 decision 6).
     fn hide_confirm_announced(
         &self,

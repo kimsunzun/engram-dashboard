@@ -1,26 +1,26 @@
-# Handoff: S25 — the three held items (editable built-in, shared draft, editor lock and ⇐) built, reviewed and QA'd; CI is red (T-226)
+# Handoff: S25 — the three held items (editable built-in, shared draft, editor lock and ⇐) built, reviewed and QA'd; CI is red (T-247)
 
 ## Know first
-- **CI on this branch has been red on every run since the first push (2026-12-19).** The local QA passes did not show it and main did not look until 2026-12-22. Do not call the branch green. Details = T-226.
-- **Some codex must findings were closed by main as "known limits" without the follow-up question the review flow asks for** (T-227). Three of them do not fit the user's standard. The TRD lines say "PASS", but codex's last TRD verdict was FIX (relocate onto a preset with equal lists), closed the same way.
+- **CI on this branch has been red on every run since the first push (2026-12-19).** The local QA passes did not show it and main did not look until 2026-12-22. Do not call the branch green. Details = T-247.
+- **Some codex must findings were closed by main as "known limits" without the follow-up question the review flow asks for** (T-248). Three of them do not fit the user's standard. The TRD lines say "PASS", but codex's last TRD verdict was FIX (relocate onto a preset with equal lists), closed the same way.
 - User standards of this session: rare cases that do not become real bugs are passed over; a loss the person causes by their own two-view overlap, and can see, is a known limit (`.claude/skill-bindings/review.md` 「바꾸는 규칙」). Ask in on-screen terms, question first, no internal terms (「음? 뭔소리야」 several times).
 - User's order of work: 「물어볼꺼 대답해서 하고, 다음에 체크리스트들 쭉 하면 될것같긴함.」, then 「음? 쭉 진행해」.
 
 ## One-line state · next first action
-All three items are implemented and pushed. **Next: fix T-226** — `tests::the_destroyed_arm_hands_every_label_to_the_block_window_cleanup` in `src-tauri/src/lib.rs` searches `include_str!("lib.rs")` for `"\n                    }\n"`; normalise CRLF first, check other `include_str!` source tests for the same, push, read CI. Then T-227, then the four screen issues, then the checklist.
+All three items are implemented and pushed. **Next: fix T-247** — `tests::the_destroyed_arm_hands_every_label_to_the_block_window_cleanup` in `src-tauri/src/lib.rs` searches `include_str!("lib.rs")` for `"\n                    }\n"`; normalise CRLF first, check other `include_str!` source tests for the same, push, read CI. Then T-248, then the four screen issues, then the checklist.
 - CI error, verbatim: `panicked at src-tauri\src\lib.rs:788:18: the gate's end`. The CRLF cause is read from the code (「미검 추정」, not reproduced). `cargo test --workspace` stops at `lib_unit`, so later targets have never run in CI on these commits.
 
 ## Left to do
-1. T-226 (CI), T-227 (second look at (a) refused write at editor teardown, (b) read from the daemon just switched to, (c) failed first draft_open).
-2. Four screen issues from the 2026-12-19 QA, not started: second-level flyout covers the first menu when flipped; narrow slot clips the Name column; narrow detail pane shows editor rows icon-only; two rows with the same path highlight together. (Small-space rules = T-221; the 640 px split waits for it.)
-3. Said and not done: ADR-0523 d1 "stays exactly as on disk" wording (the whole file is rewritten, so indent and comments change — ADR-0358); the ADR-0420 ↔ ADR-0523 link; TRD §2-4 holds 4 (same-name claude-tag and codex-tag skills in one preset = not a conflict; code not checked), 12, 15, 20 and T-212 (2) were told to the user as "defaults kept", the user did not object, not recorded as closed.
+1. T-247 (CI), T-248 (second look at (a) refused write at editor teardown, (b) read from the daemon just switched to, (c) failed first draft_open).
+2. Four screen issues from the 2026-12-19 QA, not started: second-level flyout covers the first menu when flipped; narrow slot clips the Name column; narrow detail pane shows editor rows icon-only; two rows with the same path highlight together. (Small-space rules = T-242; the 640 px split waits for it.)
+3. Said and not done: ADR-0523 d1 "stays exactly as on disk" wording (the whole file is rewritten, so indent and comments change — ADR-0358); the ADR-0420 ↔ ADR-0523 link; TRD §2-4 holds 4 (same-name claude-tag and codex-tag skills in one preset = not a conflict; code not checked), 12, 15, 20 and T-234 (2) were told to the user as "defaults kept", the user did not object, not recorded as closed.
 4. `docs/unverified-tests.md`: the checklist walk the user wants next; four new rows from this session (three need the tray, one the OS folder picker).
-5. Integration: origin/master is 106 commits ahead (202 on this side); T-number collisions with master = T-219 (12).
+5. Integration: origin/master is 106 commits ahead (202 on this side); T-number collisions with master = T-240 (12).
 
 ## Questions waiting for the user (told once on 2026-12-20, no answer)
-1. Large-catalog cost test of `preset.check` candidates (about 2,000 skills, artificial load) — needs approval (T-225).
-2. "N unsaved" with every open library editor locked: now unlocks the chosen one; or open a new slot and keep the lock (T-225).
-3. Refusing the shipped `defaults` folder and its editable copy as user library folders: keep or not (T-223, ADR-0532 d2 — the user had rejected reserved-folder refusals in ADR-0402).
+1. Large-catalog cost test of `preset.check` candidates (about 2,000 skills, artificial load) — needs approval (T-246).
+2. "N unsaved" with every open library editor locked: now unlocks the chosen one; or open a new slot and keep the lock (T-246).
+3. Refusing the shipped `defaults` folder and its editable copy as user library folders: keep or not (T-244, ADR-0532 d2 — the user had rejected reserved-folder refusals in ADR-0402).
 Also main decisions marked 결정 대기: rough live mirror between two views (ADR-0525 d5); moving or renaming a well-known built-in file asks once.
 
 ## Repo state (measured 20261222-105641)
@@ -52,11 +52,11 @@ User:
 - (지적) 「뒤로가기 앞으로가기 저장 자물쇠 순으로 뭔가 구성하는게 맞는지 확인해봐.」 → 자물쇠를 저장 뒤에서 이름 앞으로 옮김(「이름 앞에 두는 배치가 맞아보이는데」)
 - ⇐가 가져오는 곳 · 상황: PRD R24 · ADR-0493은 자기 칸을 뺀 마지막 포커스 칸이었음 · 선택지 마지막으로 선택이 바뀐 칸, 자기 칸 예외 없음 ★ / 지금 규칙 · 고른 것 「어쨋든 룰을 그렇게 잡는게 좋을듯.」 · 추천과 같음 · 근거: 「어차피 자기는 안되는거잖아.」
 - QA 세션 · 스레드 기록 삭제 · 상황: 임시 폴더의 시험 기록, 휴지통이라 복구 가능 · 선택지 지움 / 안 함 · 고른 것 「기록은 알아서 지우고」 · 추천과 —
-Main (Claude), beyond the ADRs: shell saves check the daemon id but not the mount generation (T-217 (3)); agent.duplicate keeps the Default slot (ADR-0532 d5); slot.focusLast prefer_unlocked stays as an LLM option though no screen uses it; the review findings in T-227.
+Main (Claude), beyond the ADRs: shell saves check the daemon id but not the mount generation (T-239 (3)); agent.duplicate keeps the Default slot (ADR-0532 d5); slot.focusLast prefer_unlocked stays as an LLM option though no screen uses it; the review findings in T-248.
 Open: the three questions above.
 
 ## In progress · workers
 Nothing is running. No codex thread has a question pending.
 
 ## References
-- docs/tracking.md T-222 to T-227; ADR-0524, 0525, 0532; docs/process/S25-preset-library/trd.md (11a (6), draft pieces, 13 ③a); .review/s25-code-b1/handover-B1.md (draft store contract; its quit part is older than 03085fcf); docs/reference/ui-rules.md R8, R11–R13; docs/research/ue-use-selected-asset-button-2026-12-20.md.
+- docs/tracking.md T-243 to T-248; ADR-0524, 0525, 0532; docs/process/S25-preset-library/trd.md (11a (6), draft pieces, 13 ③a); .review/s25-code-b1/handover-B1.md (draft store contract; its quit part is older than 03085fcf); docs/reference/ui-rules.md R8, R11–R13; docs/research/ue-use-selected-asset-button-2026-12-20.md.

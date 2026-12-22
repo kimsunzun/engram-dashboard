@@ -94,7 +94,7 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "true",
         desc: "start the local daemon when the app starts (any launch mode): the string \"true\" or \"false\"; takes effect at the next app start",
     },
-    // T-212, ADR-0513: every "Do not ask me again" goes into confirm.hidden under its own id — no confirmation keeps a setting of
+    // T-234, ADR-0513: every "Do not ask me again" goes into confirm.hidden under its own id — no confirmation keeps a setting of
     //   its own, so the Settings reset button (`src/slots/settings/agents/AgentsTab.tsx`) and `settings.reset confirm.hidden` bring
     //   every one back.
     // ADR-0493: the key and its ids are an LLM-facing contract once shipped.

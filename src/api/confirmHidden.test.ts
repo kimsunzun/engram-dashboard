@@ -1,4 +1,4 @@
-// ADR-0493 · T-212, ADR-0513: the hidden-confirmation set — the id list pinned to the shell's, the read over a fake settings client,
+// ADR-0493 · T-234, ADR-0513: the hidden-confirmation set — the id list pinned to the shell's, the read over a fake settings client,
 //   and the add, which goes to the shell as one id (a real settings client over a fake shell that holds the set).
 
 import { describe, expect, it, vi } from 'vitest'
@@ -51,7 +51,7 @@ describe('confirmHidden', () => {
     expect(isConfirmHidden('mount-remove', clientWith(undefined))).toBe(false)
   })
 
-  // T-212: the tray Quit adds `app.quit` in the shell; this window's copy has not heard of it yet when it adds its own id.
+  // T-234: the tray Quit adds `app.quit` in the shell; this window's copy has not heard of it yet when it adds its own id.
   it('an add after a tray add the window has not received yet keeps both ids', async () => {
     const shell = fakeShell('')
     const client = createSettingsClient({ listen: async () => () => {}, invoke: (cmd, args) => shell.invoke(cmd, args) as never })

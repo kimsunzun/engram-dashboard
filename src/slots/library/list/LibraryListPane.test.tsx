@@ -1424,7 +1424,7 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
   })
 })
 
-describe('LibraryListPane — the pending New (T-216 (6))', () => {
+describe('LibraryListPane — the pending New (T-238 (6))', () => {
   /** Answers the bus like the daemon; `hold` names the writes that wait for the test to settle them. */
   function daemonHolding(hold: Partial<Record<string, (args: Record<string, unknown>) => Promise<unknown>>>, status = STATUS) {
     daemon.busCommand.mockImplementation(async (name, args) => {

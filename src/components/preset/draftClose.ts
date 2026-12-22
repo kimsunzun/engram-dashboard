@@ -4,7 +4,7 @@
 //   it saved what the view showed (`saved` with `same`) or there was nothing to save; [Don't save] reverts the draft. When either
 //   does not go through, the question stays up with why (failure-reporting rule a) and the person answers again. [Cancel] stops the
 //   close. Not asked: switching presets, bus · LLM · registry closes, the OS close and quitting (the draft stays, ● at the next look
-//   — T-217 (5)).
+//   — T-239 (5)).
 // The question is drawn by this window's `DraftQuestionHost`; one at a time — a new ask while one is open cancels it.
 // ADR-0338 decision 10 · ADR-0525 decision 4
 

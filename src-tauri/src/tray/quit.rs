@@ -6,7 +6,7 @@
 //! Reached only from the tray menu — Quit stays off the LLM surface (ADR-0451); the hidden set is reachable through `settings.*`.
 //! A quit that [`actions::quit_app`] holds for preset drafts (unwritten, or saves still out) keeps `asking` set ([`hold`]) until
 //! the hold ends and the quit runs again; [Cancel] in the main window clears it ([`rearm`]), so the next Quit asks again.
-// ADR-0456 decisions 1–4 · T-212, ADR-0513
+// ADR-0456 decisions 1–4 · T-234, ADR-0513
 // ADR-0338 decision 10
 
 use std::io;
@@ -279,7 +279,7 @@ mod tests {
         }
     }
 
-    // T-212, ADR-0513: the tray's own decision reads `confirm.hidden` through the settings service, and its reset brings the
+    // T-234, ADR-0513: the tray's own decision reads `confirm.hidden` through the settings service, and its reset brings the
     //   dialog back.
     #[test]
     fn a_quit_click_follows_the_hidden_set_and_its_reset() {

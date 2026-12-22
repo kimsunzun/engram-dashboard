@@ -189,7 +189,7 @@ describe('LaunchBlockedPage — boot', () => {
     expect(firstPaint).not.toHaveBeenCalled()
     await act(async () => viewReply(view))
     await advance()
-    // T-215: the first paint is reported from an effect — asserted after the render settled, not right after an element showed.
+    // T-237: the first paint is reported from an effect — asserted after the render settled, not right after an element showed.
     expect(firstPaint).toHaveBeenCalledWith(null)
     expect(editor()).toBeNull()
     expect(calls('agent.presets')).toEqual([])
@@ -396,7 +396,7 @@ describe('LaunchBlockedPage — closing', () => {
     expect(closes()).toBe(1)
   })
 
-  // T-220 (8): before the editor shows (link not yet tried, or the view unread) nothing in the page held the focus — it sat on <body>.
+  // T-241 (8): before the editor shows (link not yet tried, or the view unread) nothing in the page held the focus — it sat on <body>.
   it("the page's root holds the focus until the editor shows, then the editor's root takes it — no re-read for either", async () => {
     let attached: () => void = () => {}
     daemon.attach.mockImplementation(() => new Promise<void>(resolve => (attached = resolve)))

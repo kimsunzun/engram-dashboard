@@ -35,7 +35,7 @@
 //!   built-in item is compared by the digest its catalog item keeps — no file is read under the library lock. The
 //!   missing count stats the copy outside every lock, by the meaning `restoreDeletedDefaults` copies by
 //!   ([`AtCopy`]).
-//! - **Known limits** (T-222 — rare, nothing of the user's lost, or caused only by the user's own concurrent action):
+//! - **Known limits** (T-243 — rare, nothing of the user's lost, or caused only by the user's own concurrent action):
 //!   - a sync stopped part-way is not repaired as one step — each file is whole and one equal to the shipped bytes is
 //!     recorded at the next start (rule 1);
 //!   - a corrupt record brings deleted shipped files back;
@@ -1310,7 +1310,7 @@ mod tests {
         assert_eq!(
             setup.copy_text(PRIMING.0).as_deref(),
             Some(PRIMING.1),
-            "brought back (T-222)"
+            "brought back (T-243)"
         );
         assert_eq!(setup.copy_text(PRESET.0).as_deref(), Some("edited\n"));
         assert_eq!(

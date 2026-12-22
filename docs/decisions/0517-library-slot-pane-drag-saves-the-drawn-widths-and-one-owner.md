@@ -1,10 +1,10 @@
 # ADR-0517: Library slot pane drag saves the drawn widths and one owner holds a pending New until its name settles
 
 - Status: Accepted (2026-12-17, basis: main decision under the user's standing rule 「버그는 알아서 수정해」)
-- Related: ADR-0428 (library slot) · ADR-0503 · ADR-0511 · docs/tracking.md T-216 (4) and (6)
+- Related: ADR-0428 (library slot) · ADR-0503 · ADR-0534 · docs/tracking.md T-238 (4) and (6)
 
 ## Context
-T-216 (4): in a narrow library slot a pane drag saved the dragged pane's raw width and the other pane's saved width, while the drawn widths are re-fitted to the slot, so a pane could not be widened to a chosen width and the redraw jumped. T-216 (6): New followed by the inline rename raced other actions (New before the first status reply, navigating away during the create, an invalid name then Ctrl+F); two review rounds kept finding new cases when each was patched alone. The user's standing rule: bugs are fixed without asking.
+T-238 (4): in a narrow library slot a pane drag saved the dragged pane's raw width and the other pane's saved width, while the drawn widths are re-fitted to the slot, so a pane could not be widened to a chosen width and the redraw jumped. T-238 (6): New followed by the inline rename raced other actions (New before the first status reply, navigating away during the create, an invalid name then Ctrl+F); two review rounds kept finding new cases when each was patched alone. The user's standing rule: bugs are fixed without asking.
 
 ## Decision
 1. A pane drag saves exactly the widths drawn when the pointer is released (post-fit, with the drag limit floored so fractional slot widths save what is drawn); a drag back to its start writes nothing.

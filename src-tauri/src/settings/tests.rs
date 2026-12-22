@@ -651,7 +651,7 @@ fn the_launch_reads_the_effective_start_on_launch_value() {
     assert!(on.starts_daemon_on_launch());
 }
 
-// T-212 · ADR-0513: each Quit click asks unless `app.quit` is in the effective `confirm.hidden` — the stored set, else none.
+// T-234 · ADR-0513: each Quit click asks unless `app.quit` is in the effective `confirm.hidden` — the stored set, else none.
 #[test]
 fn a_quit_click_asks_unless_the_quit_id_is_in_the_hidden_set() {
     assert!(service(&MemFiles::default()).confirms_quit(), "default on");
@@ -666,7 +666,7 @@ fn a_quit_click_asks_unless_the_quit_id_is_in_the_hidden_set() {
     assert!(!svc.confirms_quit(), "a write is read by the next click");
 }
 
-// T-212: the old `app.confirmQuit` is dropped with no migration — a stored value hides nothing, is no key, and the load goes on.
+// T-234: the old `app.confirmQuit` is dropped with no migration — a stored value hides nothing, is no key, and the load goes on.
 #[test]
 fn a_stored_app_confirm_quit_value_is_ignored() {
     let svc = service(&MemFiles::with_text(r#"{"app.confirmQuit":"false"}"#));
@@ -678,7 +678,7 @@ fn a_stored_app_confirm_quit_value_is_ignored() {
     ));
 }
 
-// T-212: the tray Quit's "Don't ask again" adds its id to the set read at the write, keeping the ids already there.
+// T-234: the tray Quit's "Don't ask again" adds its id to the set read at the write, keeping the ids already there.
 #[test]
 fn hiding_a_confirmation_adds_its_id_and_keeps_the_others() {
     let files = MemFiles::with_text(r#"{"confirm.hidden":"mount-remove"}"#);
@@ -733,7 +733,7 @@ fn hiding_a_confirmation_adds_its_id_and_keeps_the_others() {
     assert_eq!(value_of(&svc, "confirm.hidden"), "app.quit,mount-remove");
 }
 
-// T-212: the reset button's and the LLM's `reset confirm.hidden` brings the Quit confirmation back with every other one.
+// T-234: the reset button's and the LLM's `reset confirm.hidden` brings the Quit confirmation back with every other one.
 #[test]
 fn resetting_the_hidden_set_brings_the_quit_confirmation_back() {
     let svc = service(&MemFiles::default());

@@ -3,7 +3,7 @@
 //   overwrote) — the shell rewrites their lists and keys, and every view's undo history follows the map (`draftViews`). The reply
 //   already went through, so a failure here does not undo the person's action: it is answered to the caller, which tells the person
 //   who acted (failure-reporting rule a) — the drafts then keep the old paths, and a save of such a draft writes them back.
-// A move, delete or rename by the LLM or another app does not reach the drafts (T-217 (3) — known limit).
+// A move, delete or rename by the LLM or another app does not reach the drafts (T-239 (3) — known limit).
 // ADR-0525
 
 import { agentClient } from '../../api/clientFactory'

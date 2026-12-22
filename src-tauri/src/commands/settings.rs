@@ -75,7 +75,7 @@ pub async fn settings_reset(
 
 /// The webview's "Do not ask me again" — adds the one id to `confirm.hidden` in the shell, notifies like [`settings_set`], and runs
 /// on the blocking pool for the same reason. The LLM keeps `settings.set` · `settings.reset`.
-// T-212, ADR-0513: a whole value written from the webview's copy would drop an id the tray Quit added after that copy was taken.
+// T-234, ADR-0513: a whole value written from the webview's copy would drop an id the tray Quit added after that copy was taken.
 #[tauri::command]
 pub async fn settings_hide_confirm(
     app: AppHandle,

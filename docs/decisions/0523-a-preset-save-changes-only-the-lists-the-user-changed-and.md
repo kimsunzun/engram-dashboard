@@ -1,7 +1,7 @@
 # ADR-0523: A preset save changes only the lists the user changed and never drops entries the editor cannot show
 
 - Status: Accepted (2026-12-18, basis: user decision 「틀린줄도 놔두고.」 after 「일단 음.. 그게 맞다고 생각되는데 너가 리서치좀 해봐.」)
-- Related: Amends ADR-0338 (decision 4 whole list replacement) · ADR-0420 (hooks and folders optional in `preset.save`) · ADR-0358 (keys Engram does not model survive an edit) · docs/research/form-editor-unrepresentable-entries-2026-12-18.md · docs/tracking.md T-217 (2)
+- Related: Amends ADR-0338 (decision 4 whole list replacement) · ADR-0420 (hooks and folders optional in `preset.save`) · ADR-0358 (keys Engram does not model survive an edit) · docs/research/form-editor-unrepresentable-entries-2026-12-18.md · docs/tracking.md T-239 (2)
 
 ## Context
 `preset.save` replaces the instructions, skills, settings and presets lists wholesale (ADR-0338 decision 4). A list entry the editor cannot model (problem code `item-shape-invalid`, e.g. a hand-edited mapping where a path is expected) is not a row in the editor, so a save drops it; the editor was built to ask first ("Save and drop N lines this editor cannot show?"). The reader already records such entries (`format/read.rs` `Unmodeled {list, index, line}`, documented "The writer keeps them"), and hooks and folders are already optional in `preset.save` (ADR-0420). Shown the case, the user said the entry must not be overwritten, asked for research (「일단 음.. 그게 맞다고 생각되는데 너가 리서치좀 해봐.」), and after it decided 「틀린줄도 놔두고.」
