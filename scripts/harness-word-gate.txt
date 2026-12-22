@@ -9,8 +9,8 @@ src/harness-display/ · display-table · permanent
 src/components/slot/richBranding.css · display-table · permanent
 src/styles/theme.css:5-7 · display-table · permanent
 # The default preset's one-line description names the settings it ships (`defaults/settings/default.yaml` holds a claude field).
-src/i18n/en.ts:1109 · display-table · permanent
-src/i18n/ko.ts:1040 · display-table · permanent
+src/i18n/en.ts:1118 · display-table · permanent
+src/i18n/ko.ts:1049 · display-table · permanent
 
 # ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
 src/commands/agentCommands.ts:196 · legacy-command-id · permanent
@@ -39,14 +39,14 @@ crates/engram-dashboard-agent/src/launch.rs@CODEX_RAW_HOOKS_TRUSTED · launch-no
 crates/engram-dashboard-agent/src/launch.rs@CODEX_HOOKS_UNTRUSTED · launch-notice · S52.5
 crates/engram-dashboard-agent/src/launch.rs@own_wording · launch-notice · S52.5
 # The screen's wording of those notice codes (S25 library screens, merged from master 2026-12-22).
-src/lib/launchText.ts:138-180 · launch-notice · S52.5
-src/lib/launchText.ts:342-379 · launch-notice · S52.5
+src/lib/launchText.ts:149-191 · launch-notice · S52.5
+src/lib/launchText.ts:378-415 · launch-notice · S52.5
 src/components/preset/agentTarget.ts:51-56 · launch-notice · S52.5
 src/components/preset/agentTarget.ts:75 · launch-notice · S52.5
-src/i18n/en.ts:567-582 · launch-notice · S52.5
-src/i18n/en.ts:630-648 · launch-notice · S52.5
-src/i18n/ko.ts:508-523 · launch-notice · S52.5
-src/i18n/ko.ts:571-587 · launch-notice · S52.5
+src/i18n/en.ts:570-585 · launch-notice · S52.5
+src/i18n/en.ts:639-657 · launch-notice · S52.5
+src/i18n/ko.ts:511-526 · launch-notice · S52.5
+src/i18n/ko.ts:580-596 · launch-notice · S52.5
 
 # ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
 crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263

@@ -1012,7 +1012,7 @@ fn kits_block() -> LaunchBlocked {
         item: "working-folder:C:/w".into(),
         via: Vec::new(),
         reason: Reason {
-            code: "codex-working-folder-unsafe".into(),
+            code: "working-folder-unusable".into(),
             args: json!({ "cwd": "C:/w" }),
             line: None,
         },
