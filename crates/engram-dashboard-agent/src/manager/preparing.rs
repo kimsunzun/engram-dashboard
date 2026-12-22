@@ -346,7 +346,7 @@ impl AgentManager {
                     );
                     // A block refuses before any incarnation — no epoch to compare, as the direct path records it.
                     if let Some(rows) = refusal {
-                        self.profiles.set_last_refusal(id, None, rows);
+                        self.note_refusal(id, None, rows);
                     }
                     Ok(entry)
                 }
@@ -676,7 +676,7 @@ impl AgentManager {
     ///   the current profile, ③ run the shared launch body with the entry's tag, ④ whose publication section settles the entry,
     ///   ⑤ then wait for the link verdict as the ordinary path does, with the reservation held until it — so a handshake that
     ///   fails writes the same launch-failure record, and a ready one clears a runtime-preparation failure
-    ///   ([`AgentManager::clear_runtime_failure`]). A failure anywhere before the publication settles the entry as failed; a
+    ///   ([`AgentManager::clear_runtime_failure`]); a start clears the agent's kept refusal, as the direct path's start does. A failure anywhere before the publication settles the entry as failed; a
     ///   publication an earlier event withheld was settled in its section, so nothing more is settled here. Every settlement keys
     ///   on this opening's ticket, so an opener that unwinds after its entry went back to waiting and opened again touches nothing.
     fn open_pending(&self, id: AgentId, open: PendingOpen) {
@@ -744,6 +744,11 @@ impl AgentManager {
                 adapter,
             },
         );
+        // ADR-0172: as the direct path (`spawn_fresh_settled`, `resume_verdict`) — a process started, so the checks a kept
+        //   refusal holds passed; in every mode, whatever the verdict below.
+        if let Ok((SpawnOutcome::Started(info), _, _)) = &opened {
+            self.note_refusal(id, Some(info.epoch), Vec::new());
+        }
         match opened {
             // The publication section settled the entry and logged why.
             Err(OpenFailure::Withheld(_)) => {}

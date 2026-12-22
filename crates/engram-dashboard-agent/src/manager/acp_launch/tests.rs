@@ -1197,6 +1197,134 @@ fn a_block_after_preparing_keeps_a_screen_launchs_rows_and_fails_the_launch() {
     }
 }
 
+/// ADR-0172: a refusal kept at a preparing launch's open leaves once a later preparing launch of the agent starts a process — as
+///   the direct path's start clears it.
+#[test]
+fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
+    let dir = Scratch::new();
+    fresh_script(&dir, None).write_to(&dir.path("script.json"));
+    let k = key("test-adapter");
+    let harness = AcpHarness::new(&dir, Some(k.clone()));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let kits = Arc::new(NoticeKits::default());
+    let status = Arc::new(Recorded::default());
+    let manager = notice_manager(&dir, &harness, &runtime, status.clone(), &kits);
+    let profile = profile(&dir, AgentOutputFormat::StreamJson);
+    let id = profile.id;
+    let screen = || {
+        manager.activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::OnAcknowledgement,
+            LaunchOrigin::Screen,
+        )
+    };
+    let (reached, go) = hold_at(&manager, &[PendingPoint::OpenEnded]);
+
+    let blocked = screen().expect("the launch enters its preparing phase");
+    assert!(preparing_of(&blocked.info).is_some());
+    kits.block.store(true, Ordering::SeqCst);
+    runtime.set(&k, Ok(adapter(&dir)));
+    runtime.push();
+    assert_eq!(
+        reached.recv_timeout(GUARD),
+        Ok(PendingPoint::OpenEnded),
+        "the blocked open never ended"
+    );
+    assert!(
+        status.failed(id),
+        "the blocked open did not fail the launch"
+    );
+    assert_eq!(
+        manager.profiles.get(id).unwrap().last_refusal,
+        kits_block().launch_only
+    );
+    go.send(()).unwrap();
+
+    kits.block.store(false, Ordering::SeqCst);
+    runtime.set(&k, Err(EntryState::Queued));
+    let waiting = screen().expect("the next launch enters its preparing phase");
+    assert!(preparing_of(&waiting.info).is_some());
+    runtime.set(&k, Ok(adapter(&dir)));
+    runtime.push();
+    assert_eq!(
+        reached.recv_timeout(GUARD),
+        Ok(PendingPoint::OpenEnded),
+        "the next open never ended"
+    );
+    assert_eq!(manager.agent_epoch(id), Some(waiting.info.epoch));
+    assert!(
+        manager.profiles.get(id).unwrap().last_refusal.is_empty(),
+        "the refusal stayed after a launch that started"
+    );
+    drop(go);
+    stop(&manager, id);
+}
+
+/// A pending launch of `mode` over a kept refusal — `link` = it opens in chat mode, else its profile switched to terminal mode
+///   while it waited: the open publishes under the entry's epoch — the kept rows as the open's end leaves them.
+fn open_over_a_kept_refusal(mode: SpawnMode, link: bool) -> Vec<BlockReason> {
+    let dir = Scratch::new();
+    open_script(&dir).write_to(&dir.path("script.json"));
+    let k = key("test-adapter");
+    let harness = AcpHarness::with_terminal(&dir, Some(k.clone()));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let manager = preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
+    let mut profile = profile(&dir, AgentOutputFormat::StreamJson);
+    if mode == SpawnMode::Resume {
+        profile.backend_session_id = Some(SessionId::parse(SID).unwrap());
+    }
+    let id = profile.id;
+    // On the roster first — a resume request finds its stored handle there, or opens a new conversation.
+    manager
+        .profiles
+        .upsert_preserving_hierarchy(profile.clone());
+    let row = manager.activate_profile(&profile, mode).expect("preparing");
+    manager
+        .profiles
+        .set_last_refusal(id, None, kits_block().launch_only);
+    if !link {
+        manager
+            .profiles
+            .try_update_with(id, |p| {
+                p.command = AgentLaunch::harness(HARNESS, AgentOutputFormat::Terminal, vec![]);
+            })
+            .expect("the edit is saved");
+    }
+
+    let (reached, go) = hold_at(&manager, &[PendingPoint::OpenEnded]);
+    runtime.set(&k, Ok(adapter(&dir)));
+    runtime.push();
+    assert_eq!(
+        reached.recv_timeout(GUARD),
+        Ok(PendingPoint::OpenEnded),
+        "{mode:?} link {link}: the open never ended"
+    );
+    assert_eq!(
+        manager.agent_epoch(id),
+        Some(row.epoch),
+        "{mode:?} link {link}"
+    );
+    let left = manager.profiles.get(id).unwrap().last_refusal;
+    drop(go);
+    stop(&manager, id);
+    left
+}
+
+/// ADR-0172: a pending launch that starts a process clears the kept refusal in either mode, with a link or without one.
+#[test]
+fn a_pending_launch_that_starts_clears_the_kept_refusal_in_every_mode() {
+    for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+        for link in [true, false] {
+            assert_eq!(
+                open_over_a_kept_refusal(mode, link),
+                Vec::new(),
+                "{mode:?} link {link}: the refusal stayed"
+            );
+        }
+    }
+}
+
 /// ★A launch whose adapter is still being installed waits as a preparing row and opens with that row's epoch once the adapter is
 ///   ready★: the row is listed (status `Preparing` with its adapter, input off) and is the roster's `pending`, nothing of the launch is
 ///   built, input is refused with the reason, a second start answers with the same row; a change notice opens it, the session is
