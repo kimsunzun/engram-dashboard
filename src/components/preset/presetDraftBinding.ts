@@ -10,6 +10,8 @@
 //   a change of this view the shell has not taken yet wins over them (it is written next — ui-rules R4, the last write wins). A change
 //   stays pending until the shell takes it: a refused write is tried again by the next change or a save, and the view's end
 //   (`stop`) closes the key only after its pending changes are written.
+// No write goes while a revert is out: the shell could take it first and the revert would then erase it. A change made meanwhile stays
+//   on screen and is written once the revert has settled, either way.
 // A save or revert waits until this view's changes are with the shell; one that cannot be (a refused write, a draft that cannot be
 //   opened or read) answers why instead of waiting, and the save tries the open, the read or the write again first. A save's failure
 //   shows in this view only (failure-reporting rule a).
@@ -109,6 +111,8 @@ export class PresetDraftBinding {
   private edits = 0
   /** A write is out. */
   private writing = false
+  /** Reverts out (head). */
+  private reverting = 0
   /** Why the shell refused the last write — none goes again until the next change or a save. */
   private writeRefusal: string | null = null
   /** Why the lists cannot be loaded (the open or the read failed) — a save waits for nothing while it stands. */
@@ -260,15 +264,17 @@ export class PresetDraftBinding {
     await this.settled()
     if (this.edits !== edits || !still()) return null
     const upTo = this.changes
+    this.reverting += 1
     try {
-      const answer = await presetDrafts.revert(this.daemonId, this.path)
+      const answer = await presetDrafts.revert(this.daemonId, this.path).finally(() => {
+        this.reverting -= 1
+      })
       this.written = Math.max(this.written, upTo)
       this.writeRefusal = null
       if (!this.stopped) {
         this.set({ saveFailure: null, hint: false, failure: null })
-        // A change made since the revert was sent went out after it: this answer does not replace it.
+        // A change made since the revert was sent stays: it is written next.
         if (this.changes > upTo) this.take(answer.entry)
-        else if (this.writing) this.waiting.push(answer.entry)
         else this.adopt(showEntry(this.state.view, answer.entry))
       }
       this.flush()
@@ -284,6 +290,7 @@ export class PresetDraftBinding {
       }
       const failure = draftRefusalText(e)
       if (!this.stopped) this.set({ failure })
+      this.flush()
       return failure
     }
   }
@@ -411,9 +418,9 @@ export class PresetDraftBinding {
     return this.registered && this.writeRefusal === null && this.state.view.baseline !== null && shownLists(this.state.view) !== null
   }
 
-  /** Sends the lists shown when the shell has not taken them and no write is out; then tells the waiters, and ends a stopped view. */
+  /** Sends the lists shown when the shell has not taken them and no write or revert is out; then tells the waiters, and ends a stopped view. */
   private flush(): void {
-    if (!this.writing && this.changes > this.written && this.canWrite()) this.send()
+    if (!this.writing && this.reverting === 0 && this.changes > this.written && this.canWrite()) this.send()
     this.settle()
     if (this.stopped) this.closeIfDone()
   }

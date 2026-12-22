@@ -215,6 +215,49 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('None')
   })
 
+  it.each([
+    ['the old value', { set: false }],
+    ['a failure', new Error('link down')],
+  ])('a refresh during a write does not undo its reply with %s: it reads once the write has settled', async (_name, during) => {
+    await mount()
+    let reply: (answer: unknown) => void = () => {}
+    setAnswer = () => new Promise(resolve => (reply = resolve))
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    value = during as typeof value
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(1)
+    value = { preset: null, set: true }
+    reply({ preset: null, set: true })
+    await advance()
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    expect(button().textContent).toContain('None')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    ['the old value', (settle: { resolve: (a: unknown) => void }) => settle.resolve({ set: false })],
+    ['a failure', (settle: { reject: (e: Error) => void }) => settle.reject(new Error('link down'))],
+  ])('a read sent before a write and answered after its reply with %s is dropped', async (_name, answerRead) => {
+    await mount()
+    let settle!: { resolve: (a: unknown) => void; reject: (e: Error) => void }
+    value = new Promise((resolve, reject) => (settle = { resolve, reject }))
+    act(() => {
+      for (const cb of daemon.libraryChanged) cb()
+    })
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(button().textContent).toContain('None')
+    answerRead(settle)
+    await advance()
+    expect(button().textContent).toContain('None')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('a read that comes back after a newer choice was answered is dropped', async () => {
     await mount()
     setAnswer = () => {

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { presetDrafts } from '../../api/presetDrafts'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import '../../commands/slotCommands'
 import '../../commands/tabCommands'
@@ -867,18 +868,44 @@ describe('one question after another, and the wait of an answer', () => {
     expect(shownLists(a.binding.getState().view)).toEqual(lists(['team/b']))
   })
 
-  it('a revert already sent keeps an edit made after it, also when its answer comes after that edit was written', async () => {
+  it('an edit made while a revert is out stays on screen and is written after the revert went through', async () => {
     const a = await view(P)
     await edit(a.binding)
     const release = shell.holdAnswer('draft_revert')
     const reverted = a.binding.revert()
     await waitFor(() => expect(shell.callsOf('draft_revert')).toHaveLength(1))
     a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
-    await waitFor(() => expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists([]))))
     await advance(0)
-    release()
-    await reverted
+    expect(shell.callsOf('draft_write')).toHaveLength(1)
     expect(shownLists(a.binding.getState().view)).toEqual(lists([]))
+    release()
+    await expect(reverted).resolves.toBeNull()
+    await waitFor(() => expect(shell.callsOf('draft_write')).toHaveLength(2))
+    await advance(0)
+    expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists([])))
+    expect(shownLists(a.binding.getState().view)).toEqual(lists([]))
+    expect(a.binding.dirty).toBe(true)
+  })
+
+  it('an edit made while a revert is out is written also when the revert fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const a = await view(P)
+    await edit(a.binding)
+    let refuse: (e: Error) => void = () => {}
+    const revert = vi.spyOn(presetDrafts, 'revert').mockImplementation(() => new Promise((_, reject) => (refuse = reject)))
+    try {
+      const reverted = a.binding.revert()
+      await waitFor(() => expect(revert).toHaveBeenCalledTimes(1))
+      a.binding.edit({ type: 'remove', section: 'skills', index: 0 })
+      await advance(0)
+      expect(shell.callsOf('draft_write')).toHaveLength(1)
+      refuse(new Error('no answer'))
+      await expect(reverted).resolves.toBe('no answer')
+      await waitFor(() => expect(shell.entry('d', P)!.current).toEqual(entryArgs(lists([]))))
+      expect(shownLists(a.binding.getState().view)).toEqual(lists([]))
+    } finally {
+      revert.mockRestore()
+    }
   })
 
   it('an answer that breaks shows as a failure in the same dialog', async () => {

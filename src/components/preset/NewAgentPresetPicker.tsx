@@ -71,27 +71,33 @@ function Picker() {
     setValue(next)
   }, [])
 
-  useEffect(() => {
-    let live = true
-    // A malformed answer lands in the failure branch too, as a read that did not go through.
-    const readValue = () => {
+  /** Writes out. A read asked for meanwhile could answer the value from before them, so it goes once they have settled. */
+  const writing = useRef(0)
+  /** The read waiting for that; `keep` = when it fails the value shown stays. */
+  const waiting = useRef<{ keep: boolean } | null>(null)
+  const read = useCallback(
+    (keep: boolean) => {
+      if (writing.current > 0) {
+        waiting.current = { keep: keep && (waiting.current?.keep ?? true) }
+        return
+      }
       const n = ++sent.current
-      return agentClient
+      agentClient
         .busCommand('agent.newAgentPreset', {})
-        .then(answer => {
-          if (live) take(n, { status: 'ready', preset: chosen(answer) })
-        })
+        .then(answer => take(n, { status: 'ready', preset: chosen(answer) }))
+        // A malformed answer lands here too, as a read that did not go through.
         .catch((e: unknown) => {
-          if (live) take(n, { status: 'failed', why: failureText(e) })
+          if (keep) console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after no answer failed: ${escapeControls(String(e))}`)
+          else take(n, { status: 'failed', why: failureText(e) })
         })
-    }
-    void readValue()
-    const release = agentClient.onLibraryChanged(() => void readValue())
-    return () => {
-      live = false
-      release()
-    }
-  }, [take])
+    },
+    [take],
+  )
+
+  useEffect(() => {
+    read(false)
+    return agentClient.onLibraryChanged(() => read(false))
+  }, [read])
 
   const close = useCallback((how: 'outside' | 'inside') => {
     setAnchor(null)
@@ -106,6 +112,7 @@ function Picker() {
     close('inside')
     setFailure(null)
     const n = ++sent.current
+    writing.current += 1
     agentClient
       .busCommand('agent.setNewAgentPreset', { preset })
       .then(answer => take(n, { status: 'ready', preset: chosen(answer) }))
@@ -116,11 +123,14 @@ function Picker() {
         }
         setFailure('noAnswer')
         // A failed read keeps the value shown: the line above already says it may be out of date.
-        const again = ++sent.current
-        agentClient.busCommand('agent.newAgentPreset', {}).then(
-          answer => take(again, { status: 'ready', preset: chosen(answer) }),
-          (why: unknown) => console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after no answer failed: ${escapeControls(String(why))}`),
-        )
+        read(true)
+      })
+      .finally(() => {
+        writing.current -= 1
+        const next = waiting.current
+        if (writing.current > 0 || next === null) return
+        waiting.current = null
+        read(next.keep)
       })
   }
   const current = value.status === 'ready' ? value.preset : undefined
