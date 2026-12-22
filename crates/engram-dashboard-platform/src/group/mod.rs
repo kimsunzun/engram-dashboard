@@ -187,7 +187,8 @@ impl GroupOwner {
     /// Whether the group is confirmed gone after a [`Self::terminate`] that returned `Ok` — what a caller waits for before it
     ///   starts a successor on the same work. Windows: every member [`Self::terminate`] pinned has exited and the Job's count is 0
     ///   (the Job holds every descendant, so `root_reaped` and `cli` are not read; before any terminate the count alone decides);
-    ///   `Err` once a terminate could not list or pin every member — exit can never be proven then. Unix: the group was ended, the
+    ///   after a terminate that could not list or pin every member, `false` until a listing here pins every member again
+    ///   (`crate::spawn::confirm_exit`). Unix: the group was ended, the
     ///   caller reaped the leader (`root_reaped`) and the pinned CLI, when one is given, has exited; a descendant that left the group
     ///   is not seen (ADR-0430). `Err` = the OS could not answer, which the caller reads as not confirmed.
     // ADR-0430
@@ -196,7 +197,7 @@ impl GroupOwner {
         #[cfg(windows)]
         {
             let _ = (root_reaped, cli);
-            crate::spawn::confirm_exit(self, &self.lock_kills())
+            Ok(crate::spawn::confirm_exit(self, &mut self.lock_kills()))
         }
         #[cfg(unix)]
         {

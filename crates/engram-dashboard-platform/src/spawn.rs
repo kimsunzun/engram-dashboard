@@ -320,7 +320,8 @@ fn weak_handle(group: &crate::group::GroupOwner) -> io::Result<crate::group::Gro
 #[cfg(any(windows, test))]
 pub(crate) struct KillState<Pin> {
     pins: Vec<Pin>,
-    /// False once any listing or pin failed.
+    /// False once a listing or pin failed — for good on a [`TreeRoot`]; the owner's check can make it true again
+    ///   ([`confirm_exit`]).
     coverage_complete: bool,
     /// The last kill's answer.
     late: LateMember,
@@ -354,17 +355,10 @@ pub(crate) fn kill_group<G: TreeGroup>(
     exit_code: u32,
 ) -> io::Result<()> {
     let before = group.counts();
-    match group.list_members() {
-        Ok(pids) => {
-            for pid in pids {
-                match group.pin(pid) {
-                    Ok(Some(pin)) => state.pins.push(pin),
-                    Ok(None) => {}
-                    Err(_) => state.coverage_complete = false,
-                }
-            }
-        }
-        Err(_) => state.coverage_complete = false,
+    let (pins, complete) = pin_listed(group);
+    state.pins.extend(pins);
+    if !complete {
+        state.coverage_complete = false;
     }
     let ended = group.end_members(exit_code);
     state.late = match (before, group.counts()) {
@@ -373,6 +367,26 @@ pub(crate) fn kill_group<G: TreeGroup>(
         _ => LateMember::Unknown,
     };
     ended
+}
+
+/// One listing of `group` and a pin per listed member — the pins taken, and whether the listing answered and every pin did.
+#[cfg(any(windows, test))]
+fn pin_listed<G: TreeGroup>(group: &G) -> (Vec<G::Pin>, bool) {
+    let mut pins = Vec::new();
+    let mut complete = true;
+    match group.list_members() {
+        Ok(pids) => {
+            for pid in pids {
+                match group.pin(pid) {
+                    Ok(Some(pin)) => pins.push(pin),
+                    Ok(None) => {}
+                    Err(_) => complete = false,
+                }
+            }
+        }
+        Err(_) => complete = false,
+    }
+    (pins, complete)
 }
 
 /// [`TreeRoot::members_gone`]'s group check — gathers the inputs of [`exit_proven`].
@@ -385,17 +399,26 @@ fn group_exited<G: TreeGroup>(group: &G, state: &KillState<G::Pin>) -> bool {
     )
 }
 
-/// [`crate::group::GroupOwner::confirm_gone`]'s answer from the same check: `Err` when a kill could not list or pin every member
-///   (exit can never be proven then, so a caller need not wait it out), else [`group_exited`].
+/// [`crate::group::GroupOwner::confirm_gone`]'s answer from the same check ([`group_exited`]). After a kill that could not list
+///   or pin every member, each check lists and pins again, and coverage is complete once a listing answers with every listed
+///   member pinned — its pins join the earlier ones; a check that falls short keeps none and answers `false` (not proven
+///   yet, so the caller's bounded wait goes on). A member an earlier kill missed is then either listed and pinned, or no
+///   longer assigned to the group: a listing answers only when it holds every assigned member (`member_pids`), and a member
+///   whose termination began leaves the list before it leaves the assigned count (measured, S54 TRD
+///   `trd-job-member-list.md`). That it stays assigned until it has exited is unverified — if not, a member the terminate
+///   ended could be missed here and the group confirmed gone before it exits. Only the owner recovers this way; a
+///   [`TreeRoot`]'s incomplete coverage stays.
 // ADR-0454
 #[cfg(any(windows, test))]
-pub(crate) fn confirm_exit<G: TreeGroup>(group: &G, state: &KillState<G::Pin>) -> io::Result<bool> {
+pub(crate) fn confirm_exit<G: TreeGroup>(group: &G, state: &mut KillState<G::Pin>) -> bool {
     if !state.coverage_complete {
-        return Err(io::Error::other(
-            "a group member could not be listed or pinned before the terminate; its exit cannot be proven",
-        ));
+        let (pins, complete) = pin_listed(group);
+        if complete {
+            state.pins.extend(pins);
+            state.coverage_complete = true;
+        }
     }
-    Ok(group_exited(group, state))
+    group_exited(group, state)
 }
 
 /// The tree has exited only when coverage is complete, every pin reports exited (a failed query = not exited) and the active
@@ -1408,26 +1431,69 @@ mod tests {
         assert!(group_exited(&group, &state));
     }
 
-    /// ADR-0454: the owner's confirmation passes the ending's exit code on, waits for the pins past a zero count, and answers
-    ///   `Err` (not a wait that cannot end) when a member could not be pinned.
+    /// ADR-0454: the owner's confirmation passes the ending's exit code on, waits for the pins past a zero count, and does not
+    ///   confirm while a member cannot be pinned.
     #[test]
-    fn the_owner_confirmation_stands_on_the_pins_and_refuses_on_incomplete_coverage() {
+    fn the_owner_confirmation_stands_on_the_pins_and_waits_while_a_member_cannot_be_pinned() {
         let group = ScriptedGroup::new(&[7], &[counts(1, 1), counts(0, 1)]);
         let mut state = KillState::new();
         kill_group(&group, &mut state, 9).expect("the ending");
         assert!(group.took_calls().contains(&"end 9".to_owned()));
         assert!(
-            !confirm_exit(&group, &state).expect("complete coverage answers"),
+            !confirm_exit(&group, &mut state),
             "confirmed on a zero count while the pin is alive"
         );
         group.set_exit(7, Some(true));
-        assert!(confirm_exit(&group, &state).expect("complete coverage answers"));
+        assert!(confirm_exit(&group, &mut state));
 
         let mut unpinned = ScriptedGroup::new(&[7], &[counts(1, 1), counts(0, 1)]);
         unpinned.pin_errors = vec![7];
         let mut state = KillState::new();
         kill_group(&unpinned, &mut state, 1).expect("the ending");
-        assert!(confirm_exit(&unpinned, &state).is_err());
+        unpinned.set_exit(7, Some(true));
+        assert!(
+            !confirm_exit(&unpinned, &mut state),
+            "confirmed with a member never pinned"
+        );
+        assert!(!state.coverage_complete);
+    }
+
+    /// ADR-0454: after a kill whose listing failed, the owner's check lists and pins again — a listing that still fails, or a
+    ///   pin that fails, keeps nothing and confirms nothing; one that pins every member makes coverage complete, and exit then
+    ///   stands on those pins.
+    #[test]
+    fn the_owner_check_restores_coverage_once_a_listing_pins_every_member() {
+        let mut group = ScriptedGroup::new(&[5, 6], &[counts(2, 2), counts(0, 2)]);
+        *group.listing.borrow_mut() = None;
+        let mut state = KillState::new();
+        kill_group(&group, &mut state, 1).expect("the ending");
+        assert!(!state.coverage_complete);
+        assert!(!confirm_exit(&group, &mut state), "the listing still fails");
+        assert_eq!(state.pinned(), 0);
+
+        *group.listing.borrow_mut() = Some(vec![5, 6]);
+        group.pin_errors = vec![6];
+        assert!(!confirm_exit(&group, &mut state), "a member is not pinned");
+        assert_eq!(state.pinned(), 0, "a check that fell short kept its pins");
+        assert!(!state.coverage_complete);
+
+        group.pin_errors = Vec::new();
+        assert!(
+            !confirm_exit(&group, &mut state),
+            "confirmed while the members are alive"
+        );
+        assert!(
+            state.coverage_complete,
+            "a complete listing did not restore coverage"
+        );
+        assert_eq!(state.pinned(), 2);
+        group.set_exit(5, Some(true));
+        assert!(
+            !confirm_exit(&group, &mut state),
+            "confirmed with one member alive"
+        );
+        group.set_exit(6, Some(true));
+        assert!(confirm_exit(&group, &mut state));
     }
 
     /// ADR-0454 (D2a): a failed listing still ends the group, and exit then stays unproven.
