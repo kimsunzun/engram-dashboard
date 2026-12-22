@@ -14,5 +14,6 @@ User-rebindable keyboard shortcuts on top of the command registry: a default key
 - `prd.md` — PRD (R1–R13, AC1–AC9), provisional until the closing report.
 - `trd.md` — version 6 · Implemented.
 - `spec-brief.html` — structure page (Korean, for the user): the design as built, progress, what is left for the user.
+- `ime-keylog.html` — a local page that records the keydown values of the Korean IME for T-254 (Korean, for the user; open it in Edge, press the listed keys, copy the record).
 - `structure.html` — the design discussion page from before the TRD (Korean, for the user); not updated since.
 - Research: `../../research/terminal-focus-shortcuts-2026-12-06.md` — app shortcuts while a terminal pane or a text input has focus (peer practice).
