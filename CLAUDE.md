@@ -2,7 +2,7 @@
 
 A **native agent-management dashboard** built on Tauri v2 + React 19 + Rust (portable-pty). It launches multiple agents (claude · codex · gemini) and manages them on one screen through terminals, trees, and diffs.
 
-Guide to the project docs (status · decisions · timeline · to-dos): `docs/README.md` — open it when needed.
+Guide to the project docs (status · decisions · timeline · to-dos · user checklist): `docs/README.md` — open it when needed.
 
 ## Development order
 
