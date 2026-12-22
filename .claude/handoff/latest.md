@@ -1,66 +1,72 @@
-# Handoff: S37 PC-link follow-ups — dialog rules (ADR-0518), Edit/Remove split, T-220/T-221/T-222/T-223 and PC-name checks all committed locally; nothing pushed; next = report to the user and get the go to push
+# Handoff: S37 PC-link follow-ups merged to master; S69 (T-227 error box) opened — on load, tell the user the open list below
 
 ## Know first
-- User slept during the second half (away mode, 「나 자러간다」); all work after that ran without the user. Report on return, in Korean, short, conclusion first.
-- User standard set this session (recorded in ~/.claude/references/global-feedback.md 2026-12-17): research conventions BEFORE proposing anything; basis = mainstream apps the user knows (Windows, macOS, Chrome, VS Code, GitHub — official help or source). Never cite niche OSS (Syncthing) as the basis. Do not propose drafted ideas without checking (the "in-place confirm step" was such a mistake).
-- Do not merge to master: user 「아직 테스트는 안됐으니 머지는 하지말고」 (home two-PC tests first, on 「테스트하자」).
-- Company network: PC link endpoint stays off; QA ran GUI checks through CDP page-level input while the Windows session was locked (main accepted this interpretation).
+- **The user will load this without a question** (「다음에 내가 무지성 핸드오프 로드 할텐데 그때 너가 이런이런 이슈있고 확인해야된다고 얘기 꺼내면 될듯.」). After the load report, bring up "To raise on load" yourself — Korean, one line per item, ask only one question.
+- Push is standing-approved; a master merge needs the user's approval each time. Artificial load tests need approval.
+- Conventions: basis = mainstream apps the user knows (Windows, macOS, Chrome, VS Code, GitHub). The user reads short answers; answer the asked thing first.
+- Company PC: keep "Connect with other PCs" off. QA at full regression pegs the CPU and the session has dropped; use `-j 4`, `--test-threads=4`, `--maxWorkers=4`, no parallel builds.
 
-## One-line state · next first action
-Branch v0.5.0/feat/pc-link-followups is 9 commits ahead of origin (f12702fa … 419864ce), all reviewed (full/deep, Claude + Codex) and QA'd except the docs commits. Next first action: tell the user what changed (list below) and ask (1) whether to push the 9 commits (CI), (2) whether 30% dim stays after seeing the app, (3) T-224 flaky pass-over.
+## One-line status · next first action
+S37 merged (master f729877a, 2026-12-22). Now on v0.5.0/fix/approval-failure-box (S69) with docs only. Next first action (proposal): check the master CI result, raise the list, then start T-227 when the user agrees.
 
-Done this session (commits):
-- f12702fa docs: settings-ui-conventions rule 6 boundary (no-answer retry for every op unless irreversible/security AND no precondition), rule 11 one dialog at a time, rule 12 backdrop press does nothing; research reports.
-- 970995fa dim 55% → 30% (WinUI SmokeFillColorDefault #4D000000) — trial.
-- af4a45ce/bafcc32b ADR-0518 (partly replaces ADR-0484's backdrop action).
-- cad3260f Modal has no onBackdrop; no dialog closes/answers on an outside press. Light-dismiss popups (agent monitoring picker) keep closing (rule 12 note; VS Code Quick Open closeOnFocusLost).
-- 064aa485 Other PCs rows: [Edit] [Remove]; Edit dialog [Close][Save] only; row Remove opens one page-level ConfirmDialog; refusal/no answer keep the line and re-enable [Remove] (T-222); unsent confirm closes when its PC leaves the list; sticky "left" guards re-add; focus → [Add PC].
-- dc4d5d0f T-220 React Flow ariaLabelConfig from t().
-- e70387cc PC-name check before sending (pcName.ts mirrors trusted.rs check_name; drift pin test; localized lines).
-- 419864ce T-221 approval does only the operation its question showed; re-ask under new id; replies carry id_change; notice follows it.
-- Also: recycled worktrees engram-dashboard-wt-modal and flake-probe (flake-probe's 64-line uncommitted probe saved at .review/flake-probe-uncommitted.patch).
+## To raise on load
+1. **Master CI** run 50948121415 (f729877a): at save in_progress — read its conclusion first; if red, that leads the report. The merged code equals the CI-green 940cb885 plus docs.
+2. **Merge queue**: wt1 library-screen → wt4 keybindings → wt3 agent-harness-plugins (swap wt1 / wt4 if wt4's U5 lands first), then this branch after wt1. The user got a paste-in brief for wt1. Measure where each stands. At save, conflicts with master: wt1 26 files; wt4 9 and wt3 about 50 (simulated with pc-link before the merge). wt1's CI fails on `tests::the_destroyed_arm_hands_every_label_to_the_block_window_cleanup` (src-tauri/src/lib.rs) — 미검 추정: it searches "\n" while CI checks out CRLF. ADR-0511 clashes in wt1; T-numbers clash in all; PROTOCOL_VERSION: master 11, wt3 13, wt1 14.
+3. **Hand checks**: docs/unverified-tests.md, To test — six rows added for this merge plus the rewritten add / rename / remove row are doable at work with the link off; the `home` rows need two PCs or a home network. No two-PC check has been run on the merged code.
+4. **Waiting for the user's decision**: 30% dialog dimming (ADR-0518, on trial) · T-228 (English daemon detail shown as the cause; "Couldn't" next to "Could not") · 22 new Korean lines not approved (`src/i18n/ko.ts` pcLink refusal lines and the "다시 묻습니다" lead in the daemon's approvals/text.rs) · T-226 load re-run.
+5. **Not told to the user yet**:
+   - T-212 (first row): the daemon's approval dialog may open behind other windows (Windows ignores topmost for a process without foreground permission; not measured on a real daemon). It matters for T-227: the error box would have the same problem — check it in that work.
+   - T-204 and T-205 were set to become their own topic after this merge — that trigger has now come.
+   - In the approval popup, a re-asked question keeps the old one up with its line; the new one shows only after ✕ (reported by the U2 coder, not judged).
+   - After a PC is added again, "That PC is no longer in the list." can stay under Other PCs (QA observation; may be intended).
+   - The source of the once-seen "Failed: INTERNAL" on Remove is unknown (TRD trd-refusal-lines.md §6 R1).
+   - Why the QUIC library (noq) sometimes sends no close packet is unknown (T-224); the test no longer depends on it.
+   - master's tracking.md has two T-212 rows, and Done rows T-220 – T-225 still sit in it (the file's rule: remove or archive).
+   - wt2 holds one unpushed handoff commit and many untracked handoff attachments; wt-mobile holds an uncommitted survey and tracking edit.
+   - `I:/Engram` master is ahead of its origin (feedback commits, several sessions) — not pushed.
+6. **Told, no answer**: three unfixed review recommendations, all rare — a wrong "turn on" hint when shutdown, a settings change and a redial overlap; a re-ask line cleared by another new request; `LINK_BUSY` carries no reason. Also open: whether one app-wide failure notifier becomes its own topic (none exists; main's view: separate topic).
 
-## Repo state (measured 20261217-063905)
-- Branch v0.5.0/feat/pc-link-followups, HEAD 419864ce, 9 ahead / 0 behind origin of the branch; 0 behind origin/master at the last fetch. Untracked: .claude/explain/ (old mocks + 2026-12-17-dialog-dimming.html — keep). "0 unpushed" is not claimed for this handoff commit.
-- Not pushed (needs the user's go). .review/ (ignored) holds review material.
+## T-227 (S69) — what is settled
+- Flow: Allow → the OS dialog closes → the change is applied → on failure a native error box at once, saying what did not happen and why, one button, no Try again (the approval is used up). A re-ask as a new request keeps its new question led by "Asked again …". An already-waiting or not-asked-again outcome also gets the box (told to the user in the accepted proposal).
+- Main's plan: on the existing route — `crates/engram-dashboard-daemon/src/ask_user.rs` (`AskUser`, `Dialogs`) and `approvals.rs` `answer_question` (logs only today), with an error-box function next to `crates/engram-dashboard-platform/src/approval.rs`.
+- Needs /engram-implement with a small TRD (ADR-0446 rule a; ADR-0519 reasons `applied_failed`, `reasked` + `reask`). Texts in en and ko. Nothing coded.
+
+## Repo state (measured 20261222-112254)
+- Branch v0.5.0/fix/approval-failure-box, HEAD fdb9ca4d, 0/0 with its origin, 1 ahead / 0 behind origin/master (before this handoff commit). Untracked: .claude/explain/ (kept, not committed by convention).
+- fdb9ca4d: CLAUDE.md doc-guide line names "user checklist"; docs/README.md checklist wording fixed; S69 README. These reach other sessions only when this branch merges.
+- Merged branch v0.5.0/feat/pc-link-followups = fc998ac4 (do not delete). wt4 5266f8c7 CI green; wt1 634cf790 CI red; wt3 a70f8d2a.
 
 ## Verification state
-- Each code commit: review full or deep (Claude lead + Codex; T-221 also a concurrency lens) PASS; QA full regression (backend 8165–8172, gates 34/34, frontend up to 3684, tsc, ts-rs sync) PASS; mutation caught where an operator existed; live GUI via CDP.
-- Re-run: see .claude/skill-bindings/qa-verify.md "Full regression"; quick: npm test, npx tsc --noEmit, cargo test --workspace -- --test-threads=4.
-- Unverified (user-checklist rows added in docs/unverified-tests.md): Remove with a stuck daemon (no answer), real typing/IME for the name check incl. the Edit dialog, T-221 agent re-ask path (needs adopt-or-start-fresh state + an agent).
-- T-224 flaky (transport iroh_link a_handshake_that_stalls_past_the_handshake_deadline_is_dropped) failed once with Rust identical to baseline, passed in 3 later runs — passed over provisionally (「넘어감(잠정)」), ask the user.
-- Nothing 게이트 미통과 is uncommitted.
+- Run on 940cb885: full regression PASS (8183 Rust, 3767 frontend, gates 34/34), CI green, mutations caught; GUI through CDP on 99de063e's tree (Edit refusal, Other PCs line, leave prompt, en / ko live switch). Review: deep / full with Codex, PASS.
+- Not run: the link_off line in the Add dialog, a non-NOT_FOUND Remove refusal, everything needing two PCs, load runs (T-226). fdb9ca4d is docs only.
+- Re-run: /engram-qa; quick — `npm test`, `npx tsc --noEmit`, `cargo test --workspace -- --test-threads=4`.
 
 ## Failed approaches (do-not)
-- Do not propose an in-place confirm step inside a dialog (no mainstream app does it — Windows Bluetooth, macOS Wi-Fi, Chrome put Remove on the row or its menu).
-- Do not claim "apps commonly dim" — classic Win32 dialogs do not dim; WinUI 30%; Chrome settings 60%; VS Code shows native dialogs by default (window.dialogStyle native).
-- Commit messages via heredoc inside the REPL $ template broke (quoting); write the message to a file and use git commit -F.
-- REPL scripts with \uXXXX escapes are refused by auto mode — write \u{...} or describe the character.
+- Telling a person about a failed approval on the next app start — the user rejected it; they are waiting at the dialog (rule a, not rule c).
+- Load generators in a worker brief — the CPU hit 100% and the session dropped.
+- A QA worker that waits silently on a long run is cut after 600 s — have it poll with output.
+- Many parallel shell calls can time out the rm-guard hook and get blocked.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard log --oneline -10 && git -C I:/Engram/apps/engram-dashboard status --short`
+`gh run view 50948121415 --json status,conclusion; git fetch -q; git log --oneline -3 origin/master; git status -sb; for b in library-screen keybindings agent-harness-plugins; do git rev-list --left-right --count origin/master...origin/v0.5.0/feat/$b; done`
 
 ## Decisions
 User decided:
-- (묻지 않음) 머지 보류와 잔여이슈 처리 · 상황: U1–U7 done, home tests not run · 선택지 없음 · 고른 것 「아직 테스트는 안됐으니 머지는 하지말고 너가 물어볼것들 잔여이슈 처리하면 될것같은데」 · 추천과 —
-- 무응답 재시도 공용 규칙 보관 · 상황: [Remove] only was narrowed after no answer, rule 6 already says buttons come back · 선택지 규칙 6 그대로 적용 ★ / [Remove] 예외 유지 · 고른 것 「일단 이런 공용룰을 보관했다가 나중에 공용룰로 적용하는게 맞지 싶은데」 · 추천과 같음
-- (묻지 않음) 대화상자 2단 금지 · 상황: Edit dialog opened a confirm on top (user's own 2026-12-07 flow) · 선택지 없음 · 고른 것 「최대한 2단으로 안되게 하고」 · 추천과 —
-- 배경 어둡게 · 상황: app dimmed 55% per layer, user had not seen dimming on Windows · 선택지 30% ★ / 안 함 / 55% · 고른 것 「일단 30프로로 해보고」 · 추천과 같음 · 근거: 「블라인드처리는 가급적 하지 않는게 좋을것같은데 윈도우에서도 블라인드는 못봐서」 · 조건: 「일단」 (trial — confirm after seeing)
-- (묻지 않음) 바깥 클릭으로 닫히지 않게 · 상황: PC dialogs closed on a backdrop press and lost typed text · 선택지 없음 · 고른 것 「바깥눌러도 닫히지 않게 해 그럼 그냥」 · 추천과 —
-- Remove 위치 · 상황: reverses the user's 2026-12-07 flow (edit dialog with remove confirm) · 선택지 행에 [Edit][Remove] + 확인 창 하나 ★ / 편집 창 안 확인 단계 / 지금대로 겹침 · 고른 것 「진작 그렇게 하지」 · 추천과 같음
-- T-222 같이 적용 · 상황: the Remove code was being rewritten anyway · 선택지 같이 ★ / 나중에 · 고른 것 「같이 해. 나 자러간다.」 · 추천과 같음
-- (묻지 않음) 예전 작업 폴더 정리 · 선택지 없음 · 고른 것 「예전 작업폴더너ㅡㄴ 알아서 진행하고」 · 추천과 —
-- (지적) 「제발 정상적인걸 제안을 해봐. 드럽게 이상한것만 하지 말고」 · 「계속 관행봐라 관행봐라. 내가 봐도 이상한거 ㄹ자꾸 제시해」 → in-place confirm dropped; research-first rule recorded (global-feedback 2026-12-17).
-- (지적) 「syncting 이건 뭔 듣보잡앱이야 자꾸 처음보는 이상한 앱 들고 비교할래?」 → mainstream apps only as basis.
-Claude decided: ADR-0518 as a partial supersede of ADR-0484; picker keeps light dismiss (Microsoft flyout doc, VS Code Quick Open); T-224 passed over provisionally; CDP page-level GUI measurement accepted under a locked session; T-220 keeps React Flow's own wording (screen-reader support not a goal); name check mirrors the daemon with a drift pin; T-221 re-ask answers with the existing raw CONFLICT line (localization = T-225).
-Open: push the 9 commits (ask); 30% dim confirm; T-224 pass-over; T-225 raw daemon errors in English (new); T-204/T-205 separate topic after merge; integration to master only after home tests.
+- (묻지 않음) push 승인 범위 · 상황: 통과한 커밋 9개를 push하지 않고 승인을 물음 · 선택지 없음 · 고른 것 「푸쉬는 너가 알아서하고 마스터만 나한테 승인받으면됨.」 · 추천과 —
+- (지적) 「야 인위적인 부하 테스트는 내 승인받고해 아니면 다음에 해야될듯.」 → 부하 시험을 지시서에서 빼고 T-226으로 미룸
+- (지적) 「실패하면 그자리에서 보여줘야지 왜 다음앱 실행할때 보여줌?」 → 승인 후 적용 실패를 다음 실행 때 띠로 알리자던 안을 거두고 그 자리 표시로 바꿈
+- 승인 후 적용 실패를 보이는 방식 · 상황: OS 대화상자에서 허용한 뒤 실패하면 로그에만 남음, 적용은 몇 밀리초 · 선택지 닫고 오류창 ★ / 창을 연 채 그 안에 표시 / 토스트 · 고른 것 「ㅇㅇ 닫고 오류창으로 하고」 · 추천과 같음 · 근거: 「보통은 닫고 에러 나오는게 맞긴한데」
+- pc-link를 PC 2대 테스트 전에 master에 머지 · 상황: 2026-12-17에는 「아직 테스트는 안됐으니 머지는 하지말고」로 보류, 브랜치 넷이 쌓임, 자동 테스트와 CI 통과, 릴리스는 태그 때만 나감 · 선택지 지금 머지 ★ / 테스트 후 머지 · 고른 것 「ㅇㅇ 그럼 너꺼 테스트 다 하고(이미했나?) 내 체크리스트 리스트업한다음에 푸쉬해.」 · 추천과 같음 · 근거: 「언제까지 썩혀두긴 그래서」 · 조건: 「나중에 꺼내서 UI 동작이나 그런거 전부 체크할거임.」
+- 체크리스트 위치를 CLAUDE.md에 넣기 · 상황: CLAUDE.md는 매 세션 읽히고 docs/README.md에 이미 위치가 있음 · 선택지 전용 줄 추가 ★ / 기존 안내 줄에 단어만 추가 · 고른 것 「ㅇㅇ 그냥 넣어.」(단어만 추가하는 안에) · 추천과 갈림 · 근거: 「체크리스트라는게 특정 상황에서만 필요한거라 뭔가 claude.md에 넣기는 애매해서」
+- (묻지 않음) 체크리스트가 둘이 되는 경우 · 상황: 다른 세션이 안내를 못 보고 따로 만들 수 있음 · 선택지 없음 · 고른 것 「나중에 못봐서 체크리스트가 2개가 된다고 해도 그냥 나중에 합치면 되니깐.」 · 추천과 —
+Claude decided: merge order by readiness, then conflict size; S69 merges after wt1 so wt1's base does not move; ADR-0519's three `PeerError::NotRunning` kinds (off, down, stopping); the ask_user picker fix in production, not in the test.
+Open: section "To raise on load" 4 – 6.
 
 ## Stop conditions
-- Push / master merge: ask the user. Home two-PC tests: only on 「테스트하자」 at home.
+- A master merge, load runs, turning on a connection method at work: ask first. Two-PC tests only when the user says the home setup is ready.
 
 ## Reference paths
-- docs/decisions/0518-a-press-on-a-modal-backdrop-does-nothing-one-dialog-at-a.md
-- docs/reference/settings-ui-conventions.md (rules 6, 11, 12, Open)
-- docs/research/dialog-dimming-and-stacking-2026-12-17.md · unknown-outcome-retry-boundary-2026-12-16.md
-- docs/tracking.md T-220 – T-225 · docs/unverified-tests.md (new rows)
-- .claude/explain/2026-12-17-dialog-dimming.html (dim comparison shown to the user)
+- docs/unverified-tests.md · docs/tracking.md (T-204, T-205, T-212, T-226 – T-228)
+- docs/research/confirm-dialog-apply-failure-pattern-2026-12-21.md · docs/research/approved-action-failure-notice-2026-12-21.md
+- docs/reference/failure-reporting-conventions.md · docs/process/S37-multi-daemon/trd-refusal-lines.md · docs/decisions/0519-*.md
+- docs/handbook/branch-commit.md (integration)
