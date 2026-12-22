@@ -518,3 +518,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0531](0531-the-agent-monitoring-picker-renders-through-the-shared-modal.md) | The agent monitoring picker renders through the shared Modal, keeps its own keys under the keymap pause and drops the overlay marker | Accepted |
 | [0533](0533-focus-taking-menus-register-as-open-popups-while-open.md) | Focus-taking menus register as open popups while open | Accepted |
 | [0535](0535-a-shown-shortcut-key-is-one-that-would-act-on-that-very.md) | A shown shortcut key is one that would act on that very place | Accepted |
+| [0536](0536-default-keymap-rows-list-every-key-variant-they-accept.md) | Default keymap rows list every key variant they accept | Accepted |
