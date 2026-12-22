@@ -229,7 +229,7 @@ Breaking · running that test · restoring is done only by the script (`mutate.m
 - Run the Bash call with `run_in_background` or give timeout 600000 — if the tool time limit cuts the process, restore cannot happen and the result JSON stays `running` (flow §Mutation check). Do not wrap it in a split run — the allow rule applies only to commands in exactly the flow's shape.
 - Verdict = the last output line `qa-mutate-test: <result> ran=… passed=… failed=…` with the flow verdict rules laid on top. The script's `test-failed` is every non-zero exit — tell the cases apart by that line.
   - `test-failed` (ran ≥ 1 · failed ≥ 1) — check in the output whether the failure is that test's assertion · panic. If so, caught.
-  - `test-passed` — that test does not guard the broken line. Report it.
+  - `test-passed` — judge by flow §Mutation check: FAIL if the broken line changes behavior the test's name promises, otherwise pick a different mutation.
   - `build-or-run-error` — compile failure etc. It is not a mutation check.
   - `no-test-ran` — fix `--pkg` · `--test`.
 - If the build dies with `os error 5` (a running app · daemon holds the exe in this tree's `target`), do not kill that process; rerun in the isolated copy — the wrapper does not accept `--target-dir`.
@@ -393,17 +393,22 @@ Before deleting, compare the working tree with the start — the start state (`s
 Then delete:
 
 ```bash
+find "$QA_TMP" -type l -print0 | xargs -0 -r bash ~/.claude/references/recycle.sh
+LEFT="$(find "$QA_TMP" -type l 2>&1)"; if [ -n "$LEFT" ]; then echo "STOP — folder links left, nothing deleted: $LEFT"; else
 for w in wt base npm; do [ -d "$QA_TMP/$w" ] && git worktree remove --force "$QA_TMP/$w"; done
 bash ~/.claude/references/recycle.sh '<BAT= path printed by the split run>'… target/qa "$QA_TMP"
-git worktree prune
+git worktree prune; fi
 ```
+
+- The first two lines take out folder links (junction · symlink): `git worktree remove` and `robocopy /MIR` follow a link and delete what it points to. On `STOP`, delete nothing and report the links.
 
 - Delete with the recycle command — `rm` is blocked by the global PreToolUse hook (only the cache folders inside Engram `target` · `node_modules` · `dist` · `__pycache__` pass). Two places do not use the recycle command — `git worktree remove --force`, which detaches the copy from git, and the `robocopy /MIR` emptying below. A line of `recycled` · `skip (missing)` each means done. If the command is missing or blocked, do not fall back to another command; report the remaining paths.
 - The `BAT=` path is a backslash Windows path — wrap it in single quotes. If not wrapped, bash eats the `\` and it becomes a nonexistent path, which looks as if it became `skip (missing)`.
 - `git worktree prune` detaches the copy that went to the recycle bin from git — nothing under `$QA_TMP` should remain in `git worktree list`.
 - If `git worktree remove` fails on a long path, mirror that copy with an empty folder to empty it, then delete:
   ```bash
-  mkdir -p "$QA_TMP/empty"; MSYS_NO_PATHCONV=1 robocopy "$QA_TMP/empty" "$QA_TMP/<copy>" /MIR /NFL /NDL /NJH /NJS /NP > "$QA_TMP/robocopy.log"; rc=$?; echo "robocopy rc=$rc"; [ "$rc" -lt 8 ] && bash ~/.claude/references/recycle.sh "$QA_TMP" && git worktree prune
+  if [ -n "$(find "$QA_TMP/<copy>" -type l 2>&1)" ]; then echo "STOP — folder links left"; else
+  mkdir -p "$QA_TMP/empty"; MSYS_NO_PATHCONV=1 robocopy "$QA_TMP/empty" "$QA_TMP/<copy>" /MIR /NFL /NDL /NJH /NJS /NP > "$QA_TMP/robocopy.log"; rc=$?; echo "robocopy rc=$rc"; [ "$rc" -lt 8 ] && bash ~/.claude/references/recycle.sh "$QA_TMP" && git worktree prune; fi
   ```
 - robocopy exit codes 0–7 are success. At 8 or above, `$QA_TMP` remains — read `robocopy.log` and report.
 - robocopy output goes to a log — even with `/NFL` it prints one line per deleted file.
