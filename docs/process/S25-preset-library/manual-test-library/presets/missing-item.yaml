@@ -1,0 +1,7 @@
+kind: preset
+version: 1
+description: Lists a skill that does not exist
+instructions:
+  - qa-lib/instructions/tone.md
+skills:
+  - qa-lib/skills/not-there

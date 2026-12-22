@@ -1,0 +1,6 @@
+kind: preset
+version: 1
+description: The YAML of this file is broken on purpose
+instructions:
+  - qa-lib/instructions/tone.md
+skills: [qa-lib/skills/summarize

@@ -1,0 +1,8 @@
+kind: preset
+version: 1
+description: Basic sample preset
+instructions:
+  - qa-lib/instructions/tone.md
+  - qa-lib/instructions/review-checklist.md
+skills:
+  - qa-lib/skills/summarize

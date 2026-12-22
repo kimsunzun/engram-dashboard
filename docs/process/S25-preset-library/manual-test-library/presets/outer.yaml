@@ -1,0 +1,5 @@
+kind: preset
+version: 1
+description: Includes the basic preset
+presets:
+  - qa-lib/presets/basic.yaml

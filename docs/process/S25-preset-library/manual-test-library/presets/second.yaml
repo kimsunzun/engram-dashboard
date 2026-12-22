@@ -1,0 +1,7 @@
+kind: preset
+version: 1
+description: Second sample preset
+instructions:
+  - qa-lib/instructions/commit-rules.md
+skills:
+  - qa-lib/skills/changelog

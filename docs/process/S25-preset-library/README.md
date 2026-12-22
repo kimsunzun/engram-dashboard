@@ -23,5 +23,6 @@ Agent presets: a library folder of instructions, skills, settings and preset fil
 | `trd-hook-components.md` | step 22 — hook components; codex per-run trust for the hooks Engram assembles (ADR-0420) | Implemented |
 | `spec-brief.html` | Korean design-review page for the screen stage — what changed since October, the screens and the decisions behind them (canonical: PRD §5-3; made on request; the md files are canonical) | review done (2026-12-10, `805e1d68`) |
 | `screen-decisions-log.md` | the screen decisions of 2026-12-05 … 12-10 (OD1–OD11 and the later screen choices) with the user's words — folded into PRD §5-3 and the TRD | record |
+| `manual-test.html` · `manual-test-library/` | Korean step-by-step sheet for the user's hand checks (107 checks and 3 choices; results copy out as text) and the sample library it uses — canonical rows: `docs/unverified-tests.md` | waiting for the user (2026-12-22) |
 | `drift-audit-2026-11-30.md` | drift audit of the PRD / TRD against the code before the client stage | record |
 | `briefing.html` · `trd-asset-library.html` | Korean explainers (made on request; the md files are canonical) — `briefing.html` is the October screen briefing, superseded by `spec-brief.html` | — |

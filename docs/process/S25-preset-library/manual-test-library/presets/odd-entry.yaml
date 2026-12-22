@@ -1,0 +1,8 @@
+kind: preset
+version: 1
+description: One entry has a wrong shape on purpose
+instructions:
+  - qa-lib/instructions/tone.md
+  - path: 5
+skills:
+  - qa-lib/skills/summarize

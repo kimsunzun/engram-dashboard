@@ -1,0 +1,5 @@
+kind: preset
+version: 1
+description: Uses the file that is moved in the relink check
+instructions:
+  - qa-lib/instructions/move-me.md
