@@ -455,7 +455,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            // T-230 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
+            // T-260 (docs/tracking.md): shield — React Flow (reference graph) listens for keys on the whole window and acts on one typed in an input while a modifier is held: it swallows
             //   Shift+Space and turns on its selection and zoom modes. The keymap's window capture listener runs before this, so rows on this input are unaffected.
             onKeyDown={(e) => e.stopPropagation()}
             // Priority = ended > empty state > bottom. Disabled is wider than this; the text speaks only of exit — "ended" for disconnect/subscription stop would assert something in a span

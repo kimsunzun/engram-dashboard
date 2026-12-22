@@ -1,4 +1,4 @@
-// Key labels (R12): the key shown next to a command is one that would run that command in that place, in VS Code's format
+// ADR-0535: key labels — the key shown next to a command is one that would run that command in that place, in VS Code's format
 //   (`Ctrl+Shift+Y`, `Esc`, `Up`), not translated. The slot menu and the tab bar's tooltips read them live from the keymap's rows.
 
 import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'

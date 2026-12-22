@@ -143,7 +143,7 @@ describe('classifyKeydown — IME rules in order', () => {
     expect(candidates(ev({ key: 'Process', code: 'KeyY', keyCode: 229, ctrlKey: true, shiftKey: true }))).toEqual(['ctrl+shift+y'])
   })
 
-  // T-223, decision pending: the chat's Enter and Esc ignored every 229 before they became keymap rows.
+  // T-254, decision pending: the chat's Enter and Esc ignored every 229 before they became keymap rows.
   it('rule 3: a 229 non-character key (Escape, Enter, Tab, arrows, F-keys) with no composition open is text, Shift alone included; with Ctrl, Alt or Meta it is a chord', () => {
     for (const code of ['Escape', 'Enter', 'NumpadEnter', 'Tab', 'ArrowDown', 'F2']) {
       expect(candidates(ev({ key: 'Process', code, keyCode: 229 })), code).toBe('pass')

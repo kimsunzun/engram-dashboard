@@ -96,11 +96,13 @@ h3 { font-size: 16px; font-weight: 600; margin: 8px 0 0; }
 .pending { border: 1px dashed var(--pending); border-radius: 10px; padding: 14px 18px; background: rgba(143,167,203,.07); }
 section + .pending { margin-top: 36px; }
 .pending h2 { font-size: 15px; color: var(--pending); margin: 0 0 6px; }
+.pending h3 { font-size: 14px; margin: 12px 0 6px; }
 .pending ol { margin: 0; padding-left: 1.3em; max-width: 72ch; }
 .pending li + li { margin-top: 6px; }
 .sec { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 8px; }
 section ul.plain { margin: 0; padding-left: 1.1em; max-width: 72ch; }
 section ul.plain li + li { margin-top: 6px; }
+section ul.plain ul.plain { margin-top: 6px; }
 pre.ex { margin: 0; background: var(--surface2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font: 13px/1.6 var(--font-mono); overflow-x: auto; white-space: pre; }
 pre.ex .c { color: var(--muted); }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
@@ -132,20 +134,20 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <div class="wrap">
 
 <header>
-  <span class="status">TRD v6 기준 · 구현 중 — U1 · U2 커밋, U3 리뷰 중 · 2026-12-21</span>
+  <span class="status">TRD v6 기준 · 9개 단위 모두 구현 완료 · 2026-12-22</span>
   <h1>S68 단축키 시스템 설계</h1>
   <p class="lead">단축키 하나는 <code>key</code> + <code>command</code> + <code>area</code> 한 줄(행)입니다. 각 창의 프론트가 keydown을 한 번 받아, <strong>포커스된 요소에서 바깥쪽으로 영역을 거슬러 올라가며 처음 걸리는 행 하나</strong>를 실행합니다. 기본 행은 코드에 있고 사용자가 바꾼 행만 <code>keybindings.json</code>에 있으며, 셸이 그 파일을 쓰고 모든 창에 알립니다. LLM은 <code>keybindings.list</code> · <code>set</code> · <code>reset</code> 세 명령으로 바꿉니다.</p>
   <ul class="why">
     <li>S68 전에는 전역 표 <code>BINDINGS</code>(<code>src/commands/keybindings.ts</code>)에 Ctrl+Tab 하나뿐이었고, 그마저 포커스가 터미널이나 입력칸에 있으면 무시됐습니다. 이 앱에선 거의 항상 그렇습니다.</li>
-    <li>나머지 키(채팅 Enter·Esc, 이름 변경 Enter·Esc, 팝업 Esc, 참조 그래프 노드 키)는 컴포넌트마다 손으로 달려 있어서 LLM이 보지도 바꾸지도 못합니다(T-42).</li>
-    <li>이 설계는 그 키들을 키맵 하나로 옮기고, 터미널 · 입력칸 · 한글 IME에서도 같은 규칙으로 돌게 합니다. 기본 키 목록을 늘리는 일은 다음 주제입니다.</li>
+    <li>나머지 키(채팅 Enter·Esc, 이름 변경 Enter·Esc, 팝업 Esc, 참조 그래프 노드 키)는 컴포넌트마다 손으로 달려 있어서 LLM이 보지도 바꾸지도 못했습니다(T-42).</li>
+    <li>이제 그 키들은 키맵 하나에 있고, 터미널과 입력칸에서도 같은 규칙으로 돕니다. 한글 IME를 켠 실제 키보드는 아직 확인하지 못했습니다(<a href="#left">사용자에게 남은 것</a>). 기본 키 목록을 늘리는 일은 다음 주제입니다.</li>
   </ul>
 </header>
 
 <section id="progress">
-  <h2>어디까지 왔나 <span class="sec">TRD §11 · 2026-12-21</span></h2>
-  <p class="claim">구현 단위 9개 중 U1 · U2는 커밋됐고 U3는 코드 리뷰 중입니다. 화살표는 "앞 단위가 끝나야 시작"을 뜻합니다.</p>
-  <figure><div class="scroll"><svg viewBox="0 0 1000 418" style="min-width:820px" role="img" aria-label="2026-12-21 기준 구현 진행. U1과 U2는 완료되어 커밋됐다. U3는 코드 리뷰 3회차(수정) 중이고 커밋과 QA 전이다. U4, U6, U7은 U2 뒤라 지금 시작할 수 있다. U5는 사용자의 한글 IME 측정을 기다린다. U8은 U7 뒤, U9는 U8 뒤다.">
+  <h2>어디까지 왔나 <span class="sec">TRD §11 · 2026-12-22</span></h2>
+  <p class="claim">구현 단위 9개가 모두 리뷰와 QA를 거쳐 커밋됐습니다. 화살표는 "앞 단위가 끝나야 시작"을 뜻합니다.</p>
+  <figure><div class="scroll"><svg viewBox="0 0 1000 418" style="min-width:820px" role="img" aria-label="2026-12-22 기준 구현 진행. U1부터 U9까지 모두 리뷰와 QA를 통과해 커밋됐다. 남은 일은 사용자 결정 여섯 가지, 사용자가 손으로 확인할 세 가지, master 머지다.">
 <defs><marker id="fpa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
 <rect x="12" y="167" width="186" height="84" rx="6" class="box done"/>
 <text x="24" y="189" class="t">U1 셸 store</text>
@@ -157,34 +159,34 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <text x="234" y="208" class="st done">완료 · 커밋 e9ab6d63</text>
 <text x="234" y="225" class="s">CI 수정 ba73f2a1</text>
 <text x="234" y="242" class="s">리뷰 · QA 통과 · CI green</text>
-<rect x="452" y="16" width="212" height="66" rx="6" class="box now"/>
+<rect x="452" y="16" width="212" height="66" rx="6" class="box done"/>
 <text x="464" y="38" class="t">U3 LLM 명령</text>
-<text x="464" y="57" class="st now">진행 중 · 코드 리뷰 3회차</text>
-<text x="464" y="74" class="s">수정 회차 · 커밋 전 · QA 전</text>
-<rect x="452" y="96" width="212" height="66" rx="6" class="box "/>
+<text x="464" y="57" class="st done">완료 · 커밋 4612dc53</text>
+<text x="464" y="74" class="s">리뷰 · QA 통과</text>
+<rect x="452" y="96" width="212" height="66" rx="6" class="box done"/>
 <text x="464" y="118" class="t">U4 터미널</text>
-<text x="464" y="137" class="st ready">시작 전 · 지금 시작 가능</text>
-<text x="464" y="154" class="s">U3와 병행</text>
-<rect x="452" y="176" width="212" height="66" rx="6" class="box pend"/>
+<text x="464" y="137" class="st done">완료 · 커밋 8805e990</text>
+<text x="464" y="154" class="s">리뷰 · QA 통과</text>
+<rect x="452" y="176" width="212" height="66" rx="6" class="box done"/>
 <text x="464" y="198" class="t">U5 채팅</text>
-<text x="464" y="217" class="st wait">시작 전 · 사용자 대기</text>
-<text x="464" y="234" class="s">한글 IME 측정 결과가 필요</text>
-<rect x="452" y="256" width="212" height="66" rx="6" class="box "/>
+<text x="464" y="217" class="st done">완료 · 커밋 bb20c56b</text>
+<text x="464" y="234" class="s">리뷰 · QA 통과</text>
+<rect x="452" y="256" width="212" height="66" rx="6" class="box done"/>
 <text x="464" y="278" class="t">U6 그래프</text>
-<text x="464" y="297" class="st ready">시작 전 · 지금 시작 가능</text>
-<text x="464" y="314" class="s">U3와 병행</text>
-<rect x="452" y="336" width="212" height="66" rx="6" class="box "/>
+<text x="464" y="297" class="st done">완료 · 커밋 75e6cf34</text>
+<text x="464" y="314" class="s">리뷰 · QA 통과</text>
+<rect x="452" y="336" width="212" height="66" rx="6" class="box done"/>
 <text x="464" y="358" class="t">U7 이름 변경</text>
-<text x="464" y="377" class="st ready">시작 전 · 지금 시작 가능</text>
-<text x="464" y="394" class="s">U8이 이것을 기다림</text>
-<rect x="716" y="336" width="124" height="66" rx="6" class="box later"/>
+<text x="464" y="377" class="st done">완료 · 커밋 aec0508a</text>
+<text x="464" y="394" class="s">리뷰 · QA 통과</text>
+<rect x="716" y="336" width="124" height="66" rx="6" class="box done"/>
 <text x="728" y="358" class="t">U8 팝업</text>
-<text x="728" y="377" class="st later">시작 전</text>
-<text x="728" y="394" class="s">U7 뒤</text>
-<rect x="866" y="336" width="122" height="66" rx="6" class="box later"/>
+<text x="728" y="377" class="st done">완료 · fa295617</text>
+<text x="728" y="394" class="s">리뷰 · QA 통과</text>
+<rect x="866" y="336" width="122" height="66" rx="6" class="box done"/>
 <text x="878" y="358" class="t">U9 키 표시</text>
-<text x="878" y="377" class="st later">시작 전</text>
-<text x="878" y="394" class="s">U8 뒤</text>
+<text x="878" y="377" class="st done">완료 · 0d5b20c3</text>
+<text x="878" y="394" class="s">리뷰 · QA 통과</text>
 <polyline points="198,209 220,209" class="arr" marker-end="url(#fpa)"/>
 <polyline points="422,209 436,209" class="arr"/>
 <polyline points="436,49 436,369" class="arr"/>
@@ -196,20 +198,30 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <polyline points="664,369 714,369" class="arr" marker-end="url(#fpa)"/>
 <polyline points="840,369 864,369" class="arr" marker-end="url(#fpa)"/>
 <rect x="716" y="16" width="272" height="150" rx="8" class="box nextbox"/>
-<text x="732" y="42" class="nxh">다음</text>
-<text x="732" y="68" class="nx">· U3 수정 리뷰 → QA → 커밋</text>
-<text x="732" y="92" class="nx">· U4 · U6 · U7 바로 시작 가능</text>
-<text x="732" y="116" class="nx">· U5는 사용자 IME 측정 뒤</text>
-<text x="732" y="140" class="nx">· U8 → U9는 U7 뒤</text>
+<text x="732" y="42" class="nxh">남은 일</text>
+<text x="732" y="72" class="nx">· 사용자 결정 여섯 가지</text>
+<text x="732" y="100" class="nx">· 사용자가 손으로 확인할 세 가지</text>
+<text x="732" y="128" class="nx">· 브랜치를 master로 머지</text>
 </svg></div>
-  <figcaption>같은 파일을 고치는 단위는 차례로 갑니다. U7 → U8은 둘 다 <code>AgentList.tsx</code>를 고치기 때문입니다. U5가 기다리는 것은 Windows Microsoft 한글 IME(한글 모드)로 WebView2 창에서 Ctrl+Shift+Y · Ctrl+Tab · Esc · Enter의 keydown 값을 조합 전과 조합 중에 기록하는 수동 측정입니다(TRD §10, <code>docs/unverified-tests.md</code>).</figcaption></figure>
+  <figcaption>같은 파일을 고치는 단위는 차례로 진행했습니다. U7 → U8은 둘 다 <code>AgentList.tsx</code>를, U8 → U9는 둘 다 <code>SlotContextMenu.tsx</code>를 고칩니다. 사용자 결정과 손 확인의 내용은 바로 아래에 있습니다.</figcaption></figure>
 </section>
 
-<div class="pending">
-  <h2>사용자 결정을 기다리는 두 가지</h2>
+<div class="pending" id="left">
+  <h2>사용자에게 남은 것</h2>
+  <h3>결정 — 지금은 각 줄에 적힌 대로 구현돼 있습니다</h3>
   <ol>
-    <li><strong>탭 바 영역 이름</strong> — 지금 설계는 <code>tabbar</code>(합성 영역 <code>tabbar &gt; textInput</code> 포함)입니다. <code>tab</code>으로 바꿀지 확인이 필요합니다. 아래 그림과 표에 <code>tabbar</code>로 적힌 곳이 모두 해당합니다.</li>
-    <li><strong>모니터링 picker에서 에이전트를 고른 뒤 포커스를 어디에 둘지</strong> — 선택지는 둘입니다. (1) 지금처럼 옮기지 않고 body에 둔다(임시 기본값). (2) 새로 뜨는 슬롯 내용에 포커스를 준다. 그림은 <a href="#picker">팝업과 Esc</a>의 마지막 그림 오른쪽입니다(TRD C27). 리뷰 1–3회차에서 매번 지적된 부분이라 선택지로 올립니다. Esc나 배경 클릭으로 닫을 때의 복귀 경로는 정해져 있습니다.</li>
+    <li><strong>탭 바 영역 이름</strong> — <code>keybindings.list</code>와 <code>keybindings.json</code>에 <code>tabbar</code>로 보입니다. 명령 접두어(<code>tab.next</code>의 <code>tab</code>)에 맞춰 <code>tab</code>으로 바꿀 수 있습니다(T-253).</li>
+    <li><strong>모니터링 picker에서 에이전트를 고른 뒤의 포커스</strong> — 아무 곳에도 주지 않아 body에 남습니다. 새로 뜬 슬롯 내용에 줄 수도 있습니다. 두 안은 <a href="#picker">팝업과 Esc</a>의 그림 오른쪽에 있습니다(T-252).</li>
+    <li><strong>대상을 다른 철자로 적은 행의 키 표시</strong> — 행의 <code>args</code>에 창을 <code>window_id</code>로 적거나 UUID를 대문자로 적으면 키는 동작해도 메뉴와 툴팁에 보이지 않습니다. 값을 <code>null</code>로 적으면 반대로, 보이는데 누르면 실패합니다(T-258).</li>
+    <li><strong>ISO 키보드의 <kbd>&lt;</kbd> 키</strong> — 왼쪽 Shift 옆의 이 키가 <kbd>\</kbd>와 같은 키로 잡혀서, <code>ctrl+\</code> 행이 두 키 모두에서 실행됩니다(T-255).</li>
+    <li><strong><code>keybindings.json</code> 안의 순서</strong> — 앱이 파일을 쓰면 각 행과 최상위의 필드가 이름순으로 다시 놓입니다. 값은 그대로입니다(T-251).</li>
+    <li><strong>복사된 테스트 도우미</strong> — 로그를 잡는 테스트 코드가 <code>src-tauri/tests/layout_commands.rs</code>에 한 벌 더 있습니다. 앱에서 보이는 차이는 없습니다(T-250).</li>
+  </ol>
+  <h3>손으로 확인 — 자동 QA가 만들 수 없는 입력 (<code>docs/unverified-tests.md</code>)</h3>
+  <ol>
+    <li><strong>한글 IME</strong> — 채팅에서 글자를 조합하는 중의 Enter는 보내지 않고 다음 Enter가 보내는지, 조합 중의 Esc는 조합만 끝내는지, 조합이 없을 때 Enter · Esc와 Ctrl+Shift+글자가 동작하는지 봅니다. 터미널, 이름 변경 칸, 참조 그래프도 같은 문서에 있습니다(T-254).</li>
+    <li><strong>실제 키보드</strong> — body · 채팅 입력칸 · 탭 이름 칸에서 Ctrl+Tab이 탭을 넘기는지, 실패하는 명령의 키를 누르고 있어도 실패 알림이 하나만 뜨는지 봅니다.</li>
+    <li><strong>Shift+F10과 기본 메뉴</strong> — 슬롯과 에이전트 행에서 Shift+F10(또는 메뉴 키)이 메뉴를 열고 Esc가 포커스를 돌려주는지, 이름 변경 칸을 우클릭하면 WebView2의 편집 메뉴가 뜨고 닫은 뒤에도 쓰던 글이 남는지 봅니다.</li>
   </ol>
 </div>
 
@@ -367,7 +379,7 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <section>
   <h2>키 하나가 처리되는 길 <span class="sec">TRD §4-3 · §4-4 · §4-6</span></h2>
   <p class="claim">키는 두 입구 중 하나로 들어와 같은 리졸버를 지납니다. 걸러지지 않은 키는 영역 사슬을 걸어 명령 하나를 실행하거나, 아무것도 하지 않고 요소로 갑니다.</p>
-  <figure><div class="scroll"><svg viewBox="0 0 960 550" style="min-width:760px" role="img" aria-label="키 하나는 두 입구 중 하나로 들어와 같은 리졸버를 지난다. Modal 멈춤, IME 조합, 수식키 단독은 걸러지고, 남은 키는 영역 사슬을 걸어 명령 하나를 실행하거나 요소로 흘러간다.">
+  <figure><div class="scroll"><svg viewBox="0 0 960 550" style="min-width:760px" role="img" aria-label="키 하나는 두 입구 중 하나로 들어와 같은 리졸버를 지난다. Modal 멈춤, IME가 처리하는 키, 수식키 단독은 걸러지고, 남은 키는 영역 사슬을 걸어 명령 하나를 실행하거나 요소로 흘러간다.">
 <defs><marker id="f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker><marker id="f3b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah acc"/></marker></defs>
 <rect x="120" y="20" width="320" height="54" rx="6" class="box acc"/>
 <text x="280" y="44" class="t" text-anchor="middle">창 capture keydown 리스너</text>
@@ -388,14 +400,14 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <rect x="730" y="110" width="210" height="46" rx="6" class="box"/>
 <text x="835" y="138" class="s" text-anchor="middle">무시 — Modal의 키</text>
 <rect x="290" y="180" width="380" height="46" rx="6" class="box"/>
-<text x="480" y="200" class="t" text-anchor="middle">IME 조합 중인 키인가?</text>
-<text x="480" y="218" class="s" text-anchor="middle">isComposing · 조합 플래그 · keyCode 229</text>
+<text x="480" y="200" class="t" text-anchor="middle">IME가 처리하는 키인가?</text>
+<text x="480" y="218" class="s" text-anchor="middle">조합 중 · 수식키(Ctrl·Alt·Meta) 없는 keyCode 229</text>
 <polyline points="480,226 480,248" class="arr" marker-end="url(#f3a)"/>
 <text x="488" y="242" class="lbl">아니오</text>
 <polyline points="670,203 728,203" class="arr" marker-end="url(#f3a)"/>
 <text x="699" y="196" class="lbl" text-anchor="middle">예</text>
 <rect x="730" y="180" width="210" height="46" rx="6" class="box"/>
-<text x="835" y="208" class="s" text-anchor="middle">글자 — 요소로</text>
+<text x="835" y="208" class="s" text-anchor="middle">요소로</text>
 <rect x="290" y="250" width="380" height="46" rx="6" class="box"/>
 <text x="480" y="278" class="t" text-anchor="middle">수식키만, 또는 AltGr 글자?</text>
 <polyline points="480,296 480,318" class="arr" marker-end="url(#f3a)"/>
@@ -427,7 +439,7 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
   <figcaption>"요소로"는 앱이 키를 건드리지 않는다는 뜻입니다. 터미널이면 xterm이 PTY로 보내고, 입력칸이면 글자가 들어갑니다.</figcaption></figure>
   <ul class="plain">
     <li><strong>입구가 둘인 이유</strong>: capture 단계 window 리스너는 React 핸들러와 xterm의 textarea 리스너보다 먼저 돕니다. 하지만 터미널 키는 xterm의 <code>attachCustomKeyEventHandler</code>에서 받아야 xterm 인코더와 textarea <code>input</code> 이벤트가 PTY로 보내지 않게 막을 수 있습니다. 그래서 window 리스너는 <code>.xterm</code> 안의 대상을 건너뛰고 hook이 맡습니다. 소비한 키는 hook이 <code>false</code>를 돌려줍니다.</li>
-    <li><strong>IME</strong>: 조합 중이면 글자입니다. 판정은 <code>isComposing</code>, 창의 조합 플래그, <code>keyCode 229</code> 순서로 합니다. 수식키를 누른 229(한글 모드 Ctrl+Shift+Y)는 <code>event.code</code>로 키를 맞춥니다. Esc · Enter 같은 비문자 키의 229를 키로 볼지는 U2 첫 단계에서 WebView2를 직접 재어 정합니다. 조합 플래그는 포커스 이동과 조합 아닌 keydown에서도 풀려서, 조합 중에 입력칸이 사라져도 걸려 있지 않습니다.</li>
+    <li><strong>IME</strong>: 조합 중(<code>isComposing</code>이거나 창의 조합 플래그가 열림)이면 키맵이 건드리지 않습니다. 조합이 없는데 브라우저가 <code>keyCode 229</code>(IME가 처리 중)로 알린 키는 둘로 나뉩니다. Ctrl · Alt · Meta를 함께 누른 것(한글 모드 Ctrl+Shift+Y)은 <code>event.code</code>로 키를 맞추고, 나머지는 Esc · Enter 같은 비문자 키까지 모두 요소로 보냅니다. S68 전의 채팅도 229인 Enter · Esc를 무시했습니다. WebView2의 한글 IME가 조합이 없을 때도 Esc · Enter를 229로 알리는지는 확인하지 못했습니다. 사용자가 재어 보고 그렇다면 그 키들도 <code>event.code</code>로 맞춥니다(T-254). 조합 플래그는 포커스 이동과 조합 아닌 keydown에서도 풀려서, 조합 중에 입력칸이 사라져도 걸려 있지 않습니다.</li>
     <li><strong>키 후보</strong>(t3code 규칙): 만든 글자가 <code>a</code>–<code>z</code>면 그 글자, 숫자 · 기호는 물리 키 글자, 나머지는 이름 키. 만든 글자가 한글(KeyY의 <code>ㅛ</code>)이면 물리 글자 <code>y</code>도 후보입니다. 그래서 한글 모드에서도 <code>ctrl+shift+y</code>가 맞습니다.</li>
     <li><strong>행 고르기</strong>: 사슬의 각 영역에서 그 키의 행을 최신 것부터 봅니다(사용자 행이 기본 행보다, 파일에서 뒤 행이 앞 행보다 먼저). unbind 행이면 멈추고, 등록된 명령이고 <code>when</code>이 참이면 실행하고 키를 소비합니다. 모르는 명령이거나 <code>when</code>이 거짓이면 건너뛰고 계속 찾습니다. 그래서 잘못된 사용자 행이 있어도 기본 행은 살아 있습니다.</li>
     <li><strong>누르고 있기</strong>: 반복 keydown도 똑같이 발동합니다. <code>agent.interrupt</code>만 <code>when</code>에서 반복을 거절합니다(메뉴를 닫은 첫 Esc의 반복이 채팅을 끊지 않게).</li>
@@ -507,9 +519,9 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
       <tr><td>탭 머리, body</td><td><code>tabbar → global</code> 또는 <code>global</code>만</td></tr>
     </tbody></table></div>
   <ul class="plain">
-    <li><strong>대상 인자</strong>: 리졸버가 사슬에서 <code>slotId</code>/<code>viewId</code>(slot), <code>agentId</code>(chat, terminal), <code>window</code>(tabbar)를 채우고, 행의 <code>args</code>가 그 위를 덮습니다. LLM이 같은 명령에 넘기는 인자 이름과 같아서, 키와 LLM이 같은 handler를 같은 인자로 부릅니다. 지금은 키가 인자 없이 명령을 부릅니다.</li>
+    <li><strong>대상 인자</strong>: 리졸버가 사슬에서 <code>slotId</code>/<code>viewId</code>(slot), <code>agentId</code>(chat, terminal), <code>window</code>(tabbar)를 채우고, 행의 <code>args</code>가 그 위를 덮습니다. LLM이 같은 명령에 넘기는 인자 이름과 같아서, 키와 LLM이 같은 handler를 같은 인자로 부릅니다.</li>
     <li><strong>슬롯 대상이 없을 때</strong>(포커스가 탭 머리나 body): <code>slotId</code>/<code>viewId</code>는 그 창의 focused slot에서 가져옵니다. 영역 판정은 여전히 DOM 포커스입니다.</li>
-    <li><strong>내용을 놓는 명령</strong>(<code>placesContent</code>: <code>slot.assignRunningAgent</code>, <code>slot.fill.*</code>, <code>slot.createAgentHere</code>)은 내용 슬롯이 아닌 프레임(에이전트 트리 같은 제어 슬롯)을 대상 없음으로 보고 focused slot을 씁니다. 다른 slot 명령은 지금 슬롯 메뉴처럼 자기가 든 프레임을 대상으로 합니다.</li>
+    <li><strong>내용을 놓는 명령</strong>(<code>placesContent</code>: <code>slot.assignRunningAgent</code>, <code>slot.fill.*</code>, <code>slot.createAgentHere</code>)은 내용 슬롯이 아닌 프레임(에이전트 트리 같은 제어 슬롯)을 대상 없음으로 보고 focused slot을 씁니다. 다른 slot 명령은 슬롯 메뉴처럼 자기가 든 프레임을 대상으로 합니다.</li>
     <li><strong><code>when(ctx)</code></strong>: <code>Command.when</code>이 합친 인자 · 키 대상 · 맞은 영역 요소 · <code>repeat</code>을 받습니다. 키맵만 읽는 UI 관문이고, <code>registry.run</code>은 읽지 않습니다.</li>
     <li><strong>위젯 명령</strong>: 위젯 인스턴스 하나에 작용하는 키(이 채팅 입력 보내기, 이 이름 확정, 이 팝업 닫기, 이 그래프 노드 활성)는 <code>help</code> 없는 레지스트리 명령이 됩니다. 버스에는 나가지 않습니다. 컴포넌트가 mount된 동안 자기 요소에 handler를 걸고, 명령은 키 대상에서 맞은 영역 요소까지 handler를 찾습니다. 찾으면 <code>when</code> 참, 없으면 행을 건너뜁니다. 이름은 <code>chat.send</code>, <code>rename.commit</code>, <code>rename.cancel</code>, <code>popup.close</code>, <code>referenceGraph.activateNode</code>, <code>referenceGraph.focusNode</code>입니다.</li>
   </ul>
@@ -605,14 +617,14 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
   <div class="tbl"><table>
     <thead><tr><th>무엇이 열려 있나</th><th>Esc를 받는 길</th></tr></thead>
     <tbody>
-      <tr><td>모니터링 picker</td><td>공용 <code>Modal</code>로 그립니다(지금은 자체 배경을 가진 옛 모달). Modal이 키맵을 멈추고 나머지 창을 inert로 만들므로, Esc · 화살표 · Enter는 picker 자신의 것이고 키맵 행이 아닙니다. 재바인딩 대상도 아닙니다.</td></tr>
-      <tr><td>슬롯 우클릭 메뉴, 트리 행 메뉴</td><td>열면 메뉴 요소가 포커스를 가져가고 포커스가 나가면 닫힙니다. 포커스가 안에 있으니 <code>popup</code> 영역 행 <code>escape → popup.close</code>가 받습니다. 슬롯 메뉴의 Esc는 새로 생기는 동작입니다.</td></tr>
+      <tr><td>모니터링 picker</td><td>공용 <code>Modal</code>로 그립니다. Modal이 키맵을 멈추고 나머지 창을 inert로 만들므로, Esc · 화살표 · Enter는 picker 자신의 것이고 키맵 행이 아닙니다. 재바인딩 대상도 아닙니다.</td></tr>
+      <tr><td>슬롯 우클릭 메뉴, 트리 행 메뉴</td><td>열면 메뉴 요소가 포커스를 가져가고 포커스가 나가면 닫힙니다. 포커스가 안에 있으면 <code>popup</code> 영역 행 <code>escape → popup.close</code>가 받습니다. 포커스를 가진 메뉴 항목이 사라지거나 Ctrl+Tab으로 탭이 숨으면 메뉴는 열린 채 포커스만 body로 떨어질 수 있습니다. 그래서 메뉴도 열려 있는 동안 아래 사용량 팝업처럼 등록하고, 이때는 <code>global</code> Esc 행이 닫습니다(ADR-0533).</td></tr>
       <tr><td>사용량 상세 팝업(non-modal)</td><td>포커스가 팝업 안이면 <code>popup</code> 행이 받습니다. 포커스가 요약 줄(팝업을 연 곳)이나 body에 있을 때를 위해, 열려 있는 동안 자기 요소와 닫기 handler를 등록합니다. 기본 <code>global</code> 행 <code>escape → popup.close</code>는 등록된 팝업이 있을 때만 <code>when</code>이 참이라서, 그때 가장 최근 등록된 팝업을 닫습니다.</td></tr>
     </tbody></table></div>
   <ul class="plain">
-    <li><strong>등록 조건</strong>: 포커스가 자기나 여는 곳에 있을 때 열리고, 포커스가 그 둘 밖으로 나가면 바로 닫히며, 여는 곳에 터미널이나 입력칸이 없는 팝업만 등록합니다. 그래서 등록된 팝업이 열려 있는 동안 키 대상은 절대 터미널이 아니고, <code>global</code> Esc 행이 TUI의 Esc를 뺏지 않습니다(AC5). 닫힐 때와 mount effect cleanup에서 등록을 풉니다.</li>
+    <li><strong>등록 조건</strong>: 포커스가 자기나 여는 곳에 있을 때 열리고, 포커스가 그 둘 밖으로 나가면 바로 닫히며, 여는 곳에 터미널이나 입력칸이 없는 팝업만 등록합니다. 사용량 팝업과 두 메뉴가 이 조건에 맞습니다. 메뉴는 포커스가 실제로 메뉴에 들어온 뒤에 등록합니다. 그래서 등록된 팝업이 열려 있는 동안 키 대상은 절대 터미널이 아니고, <code>global</code> Esc 행이 TUI의 Esc를 뺏지 않습니다(AC5). 닫힐 때와 unmount될 때 등록을 풉니다.</li>
     <li><strong>Esc 순서</strong>: <code>global</code>이 맨 바깥이라 더 깊은 Esc 행(<code>popup</code> 행, <code>rename.cancel</code>, 채팅의 <code>agent.interrupt</code>)이 항상 먼저입니다. HTML close watcher, Radix <code>DismissableLayer</code>, VS Code 알림 토스트와 같은 관례입니다.</li>
-    <li><strong>채팅 interrupt</strong>: 지금 RichSlot과 <code>interruptKey.ts</code>에 있는 조건(반복 아님, 스트리밍 중, 이미 끊는 중 아님, 에이전트 사용 가능, interrupt 지원, 열린 팝업 없음)이 <code>agent.interrupt</code>의 <code>when</code>으로 옮겨 갑니다. "팝업 없음"은 창에 <code>[data-engram-overlay]</code>가 없다는 뜻이고, picker는 Modal이 되면서 이 표식을 뗍니다.</li>
+    <li><strong>채팅 interrupt</strong>: <code>chat</code> 영역 행 <code>escape → agent.interrupt</code>이고, 조건은 <code>agent.interrupt</code>의 <code>when</code>에 있습니다. 채팅 루트는 지금 턴을 끊을 수 있는지(스트리밍 중, 이미 끊는 중 아님, 에이전트 사용 가능, interrupt 지원)를 <code>data-rich-interruptible</code>로 표시해 두고, <code>when</code>은 키를 누른 순간 그 값을 읽습니다. 여기에 반복 keydown이 아니고 열린 팝업이 없어야 합니다. "팝업 없음"은 창에 <code>[data-engram-overlay]</code>가 없다는 뜻이고, picker는 Modal이라 이 표식이 없습니다.</li>
     <li><strong>메뉴 닫힌 뒤 포커스</strong>: 열기 전 포커스가 있던 요소로 돌려줍니다. 단 포커스가 아직 메뉴 안이나 body에 있을 때만입니다. 메뉴 항목이 스스로 포커스를 옮긴 경우(트리 메뉴 Rename의 autofocus 입력칸)는 그대로 둡니다.</li>
   </ul>
   <h3>모니터링 picker의 포커스 복귀 <span class="tag">결정 대기</span></h3>
@@ -657,7 +669,7 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <text x="736" y="192" class="s" text-anchor="middle">슬롯 내용은 layout:updated 뒤에 다시 mount</text>
 <polyline points="736,202 736,226" class="arr" marker-end="url(#f8a)"/>
 <rect x="546" y="228" width="380" height="70" rx="6" class="box acc"/>
-<text x="736" y="250" class="t" text-anchor="middle">(1) 지금처럼 옮기지 않음 — 임시 기본값</text>
+<text x="736" y="250" class="t" text-anchor="middle">(1) 옮기지 않음 — 지금 구현된 기본값</text>
 <text x="736" y="269" class="s" text-anchor="middle">포커스는 body에 남음 · 추가 상태 없음</text>
 <text x="736" y="286" class="s" text-anchor="middle">slot 명령은 focused slot 대체로 대상을 찾음</text>
 <text x="736" y="320" class="lbl" text-anchor="middle">또는</text>
@@ -666,12 +678,12 @@ details p { margin: 10px 0 4px; font-size: 14px; max-width: 72ch; }
 <text x="736" y="373" class="s" text-anchor="middle">고른 에이전트에 묶인 일회성 예약 · 다른 layout에서 만료</text>
 <text x="736" y="390" class="s" text-anchor="middle">대가: 상태가 늘고, 리뷰 2·3회차에서 결함이 나옴</text>
 </svg></div>
-  <figcaption>점선 테두리 안(선택 뒤)이 사용자 결정을 기다리는 부분이고, 주황 테두리가 임시 기본값입니다. 닫힘 경로(왼쪽)는 정해졌고, WAI-ARIA APG dialog-modal의 "연 요소로, 그 요소가 없으면 흐름상 맞는 다른 요소로"와 앱의 <code>PcDialogHost</code>(<code>PcDialogs.tsx</code>)의 시점 · 검사를 따릅니다.</figcaption></figure>
+  <figcaption>점선 테두리 안(선택 뒤)이 사용자 결정을 기다리는 부분이고, 주황 테두리가 지금 구현된 기본값입니다. 닫힘 경로(왼쪽)는 정해졌고, WAI-ARIA APG dialog-modal의 "연 요소로, 그 요소가 없으면 흐름상 맞는 다른 요소로"와 앱의 <code>PcDialogHost</code>(<code>PcDialogs.tsx</code>)의 시점 · 검사를 따릅니다.</figcaption></figure>
   <ul class="plain">
     <li>슬롯 메뉴에서 열면, 메뉴가 먼저 자기 opener로 포커스를 돌려준 뒤(<code>runItem</code>에서 <code>fireAndForget</code> 전) 명령을 실행합니다. 그래서 store는 메뉴를 열기 전 포커스를 기록합니다. <code>slotContentCommands.ts</code>는 바뀌지 않습니다.</li>
     <li>opener는 picker가 닫힘에서 열림으로 바뀔 때만 기록합니다. 열려 있는 동안 다시 <code>open</code>이 오면(두 번째 <code>slot.assignRunningAgent</code>) 처음 기록을 유지합니다. 다시 기록하면 picker 자신의 검색칸이 opener가 되기 때문입니다.</li>
     <li>닫힌 뒤 기록한 요소에 focus를 주고, <code>document.activeElement</code>가 정말 그 요소인지 확인합니다. 그 사이 요소가 disabled나 hidden이 되어 포커스가 안 잡히면 다음 후보로 넘어갑니다.</li>
-    <li>선택 뒤에는 슬롯 내용이 <code>layout:updated</code>가 와야 다시 mount됩니다(낙관적 갱신 없음). 임시 기본값 (1)은 포커스를 옮기지 않아 지금처럼 body에 남고, slot 명령은 focused slot 대체로 대상을 찾습니다. (2)는 APG의 "흐름상 맞는 다른 요소" 경우입니다. 고른 에이전트에 묶인 일회성 예약을 두고, 그 에이전트를 보여 주지 않는 <code>layout:updated</code>나 다시 mount 없이 끝난 성공에서 만료합니다. 상태가 늘고, 리뷰 2·3회차에서 결함이 나왔습니다(render mode override가 있는 나가는 내용이 포커스를 가져감, 같은 에이전트를 골라 다시 mount되지 않음, 만료 없음).</li>
+    <li>선택 뒤에는 슬롯 내용이 <code>layout:updated</code>가 와야 다시 mount됩니다(낙관적 갱신 없음). 지금 구현된 (1)은 포커스를 옮기지 않아 body에 남고, slot 명령은 focused slot 대체로 대상을 찾습니다. (2)는 APG의 "흐름상 맞는 다른 요소" 경우입니다. 고른 에이전트에 묶인 일회성 예약을 두고, 그 에이전트를 보여 주지 않는 <code>layout:updated</code>나 다시 mount 없이 끝난 성공에서 만료합니다. 상태가 늘고, 리뷰 2·3회차에서 결함이 나왔습니다(render mode override가 있는 나가는 내용이 포커스를 가져감, 같은 에이전트를 골라 다시 mount되지 않음, 만료 없음).</li>
   </ul>
 </section>
 
@@ -878,10 +890,10 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
   → area global · warnings: 터미널은 이제 Ctrl+R을 못 받음, 돌려주려면 terminal에 unbind</pre>
   <ul class="plain">
     <li><strong>경고 대상</strong>: 행의 영역이 터미널까지 닿고(<code>global</code>, <code>slot</code>, <code>terminal</code>) 키가 TUI가 쓰는 계열(<code>ctrl+글자</code>, <code>alt+글자</code>, <code>escape</code>, <code>tab</code>, <code>shift+tab</code>, <code>enter</code>, <code>f2</code>–<code>f4</code>, <code>f7</code>–<code>f9</code>)일 때. 수식키 없이 글자를 치는 키는 어느 영역이든 경고합니다.</li>
-    <li><strong>키가 줄 수 없는 인자</strong>: 명령이 꼭 필요한 인자를 선언합니다(버스 명령은 <code>help.required</code>, 창 전용 명령은 새 <code>Command.requires</code>). 행의 <code>args</code>도 키 누름도 그 인자를 줄 수 없으면(<code>tab.switch</code>에 <code>view</code> 없음) <code>set</code>이 거절하고, 파일 행이면 problem으로 보고합니다. <code>agentId</code>처럼 포커스에 따라 생기는 인자는 받아 주되 어디서 동작하는지 경고합니다.</li>
+    <li><strong>키가 줄 수 없는 인자</strong>: 명령이 꼭 필요한 인자를 선언합니다(버스 명령은 <code>help.required</code>, 창 전용 명령은 <code>Command.requires</code>). 행의 <code>args</code>도 키 누름도 그 인자를 줄 수 없으면(<code>tab.switch</code>에 <code>view</code> 없음) <code>set</code>이 거절하고, 파일 행이면 problem으로 보고합니다. <code>agentId</code>처럼 포커스에 따라 생기는 인자는 받아 주되 어디서 동작하는지 경고합니다.</li>
     <li><strong>사람 전용 명령</strong>(<code>humanOnly</code>, 지금은 <code>peers.*</code> 신뢰 동작)은 사용자 행에서 절대 실행되지 않고 <code>set</code>도 거절합니다. 에이전트가 신뢰 승인을 Enter에 묶어 사람이 타이핑하다 승인하게 만드는 보안 구멍을 막습니다. 기본 행(코드)은 가리킬 수 있습니다.</li>
     <li><strong>키로 실행할 수 없는 명령</strong>: <code>keybindings.*</code> 세 명령은 <code>Command.noKeyRows</code>(이유)를 선언합니다. <code>set</code>은 <code>INVALID_ARGUMENT</code>로 거절하고, 파일 행이면 <code>not_bindable</code> problem입니다. 가까운 id 후보에서 이 셋을 빼는 것은 <code>set</code>뿐입니다. <code>list</code> · <code>reset</code>에서는 필터로 쓸 수 있으므로 후보에 남습니다.</li>
-    <li><strong>오류</strong>: 인자 실수는 <code>INVALID_ARGUMENT</code>(webview 오류 코드 목록에 새로 추가), 모르는 명령 id는 <code>NOT_FOUND</code>와 가까운 id 최대 5개, 모호한 unbind · 사람 전용 · 두 번째 Stale · newer/unreadable 파일은 <code>CONFLICT</code>입니다. 파일이 크기 상한을 넘었거나(<code>Oversized</code>) 쓸 행 목록이 상한을 넘으면(<code>OversizedProposal</code>) 역시 <code>CONFLICT</code>지만, 재시도 안내 대신 크기 문제라고 따로 적습니다. 셸이 쓰기 목록을 <code>Invalid</code>로 거절한 것(프론트 버그)과 디스크 쓰기 실패는 <code>INTERNAL</code>입니다.</li>
+    <li><strong>오류</strong>: 인자 실수는 <code>INVALID_ARGUMENT</code>, 모르는 명령 id는 <code>NOT_FOUND</code>와 가까운 id 최대 5개, 모호한 unbind · 사람 전용 · 두 번째 Stale · newer/unreadable 파일은 <code>CONFLICT</code>입니다. 파일이 크기 상한을 넘었거나(<code>Oversized</code>) 쓸 행 목록이 상한을 넘으면(<code>OversizedProposal</code>) 역시 <code>CONFLICT</code>지만, 재시도 안내 대신 크기 문제라고 따로 적습니다. 셸이 쓰기 목록을 <code>Invalid</code>로 거절한 것(프론트 버그)과 디스크 쓰기 실패는 <code>INTERNAL</code>입니다.</li>
     <li>셸 쪽 Tauri 명령은 둘뿐입니다. <code>keybindings_get</code> → <code>KeybindingsSnapshot { rev, file, bindings }</code>, <code>keybindings_write { expectedRev, rows }</code> → <code>{ snapshot, recovery }</code> 또는 <code>Stale</code> · <code>Newer</code> · <code>Oversized</code> · <code>Unreadable</code> · <code>OversizedProposal</code> · <code>Invalid</code> · <code>Internal</code>. <code>rows</code>의 모양은 「파일과 모든 창의 갱신」의 「쓰기 목록의 모양」에 있습니다. <code>OversizedProposal</code>은 envelope까지 직렬화한 교체본이 크기 상한을 넘을 때이고, 사본을 만들거나 커밋하기 전에 확인하며 파일 상태와 <code>rev</code>는 그대로입니다.</li>
   </ul>
 </section>
@@ -892,7 +904,14 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
     <li><strong>키로 실행한 명령이 실패</strong>하면 그 창에 band(<code>NoticeOverlay</code>)가 뜹니다. 키, 명령 제목, 오류 글을 보여 주고, 키를 누르고 있어도 키·명령마다 하나만 갱신합니다. 명령이 예상된 실패로 선언한 것(<code>agent.interrupt</code>의 "턴이 아직 안 열림" 거절)은 warn 로그만 남깁니다. 건너뛴 행은 실패가 아닙니다.</li>
     <li><strong>파일 행이 적용되지 않으면</strong>(모르는 영역 · 명령, 잘못된 키, 사람 전용, <code>keybindings.*</code> 명령(<code>not_bindable</code>), 필요한 인자 없음) <code>set</code>이 그 쌍을 쓰거나 <code>reset</code>이 지우기 전까지 행은 파일에 그대로 두고, <code>list</code>의 <code>problems</code>와 각 창의 닫을 수 있는 band로 알립니다. 영구 로그에는 남지 않고 창 콘솔에만 남습니다(셸이 행을 해석하지 않으므로).</li>
     <li><strong>파일 자체 문제</strong>(<code>newer</code> · <code>oversized</code> · <code>unusable</code> · <code>unreadable</code>)는 셸 로그와 같은 band로 알립니다. <code>unusable</code> 파일은 쓰기가 받아들여져 새 파일이 자리 잡은 뒤에만 <code>keybindings.json.corrupt</code>로 옮깁니다. 거절되거나 실패한 시도는 예전 사본을 그대로 둡니다. 옮긴 곳은 <code>set</code>/<code>reset</code> 응답의 <code>recovery</code>로 LLM에 알리고, 창에 band는 띄우지 않습니다. <code>settings.json</code>은 사본을 바로 바꾸는데, 여기서는 그렇게 하지 않습니다. <code>newer</code>와 <code>oversized</code> 파일은 덮어쓰지 않습니다. <code>oversized</code>는 <code>$version</code>을 알 수 없기 때문입니다.</li>
-    <li><strong>키 표시</strong>: 슬롯 우클릭 메뉴, 트리 행 메뉴, 탭 바 툴팁에 그 자리에서 그 명령을 실제로 실행할 키를 보여 줍니다. 메뉴는 오른쪽 정렬 <code>Ctrl+Shift+Y</code>, 툴팁은 <code>제목 (Ctrl+T)</code>, 번역하지 않습니다. 표시 전용으로 아무도 읽지 않던 <code>Command.keybinding</code>은 없앱니다.</li>
+    <li><strong>키 표시</strong>: 슬롯 우클릭 메뉴와 탭 바 툴팁(닫기 · 새 탭 · 설정)은 <strong>그 자리에서 눌렀을 때 그 명령이 바로 그 대상에 실행되는 키</strong>만 보여 줍니다. 메뉴는 오른쪽 정렬 <code>Ctrl+Shift+Y</code>, 툴팁은 <code>제목 (Ctrl+T)</code>이고 번역하지 않습니다. 기본 행에는 이 항목들의 키가 없어서, 사용자가 행을 더하기 전에는 아무것도 보이지 않습니다.
+      <ul class="plain">
+        <li>슬롯 메뉴의 "그 자리"는 슬롯 내용에서 가장 안쪽 키보드 영역입니다. 터미널이면 <code>.xterm</code>, 참조 그래프면 캔버스, 채팅이면 채팅 루트입니다. 그래서 <code>terminal</code> 영역에 둔 키는 터미널 슬롯의 메뉴에만 보입니다.</li>
+        <li>다른 대상에 실행될 키는 보이지 않습니다. Ctrl+W를 <code>tab.close</code>에 묶으면 그 키는 활성 탭을 닫으므로, 활성 탭의 닫기 버튼에만 <code>(Ctrl+W)</code>가 붙습니다.</li>
+        <li>명령에 꼭 필요한 대상을 그 자리에서 채울 수 없으면 키를 보여 주지 않습니다.</li>
+        <li>트리 행 메뉴에는 키가 없습니다. 항목들이 등록된 명령을 거치지 않고 store나 client를 직접 부르기 때문입니다.</li>
+      </ul>
+    </li>
   </ul>
 </section>
 
@@ -903,18 +922,18 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
   <details>
     <summary>기본 행 v1 (TRD §4-7)</summary>
     <div class="tbl"><table>
-      <thead><tr><th>영역</th><th>키</th><th>명령</th><th>지금 있는 곳</th></tr></thead>
+      <thead><tr><th>영역</th><th>키</th><th>명령</th><th>S68 전에 있던 곳</th></tr></thead>
       <tbody>
         <tr><td><code>global</code></td><td><kbd>ctrl+tab</kbd></td><td><code>tab.next</code></td><td><code>BINDINGS</code></td></tr>
         <tr><td><code>global</code></td><td><kbd>escape</kbd> <kbd>shift+escape</kbd></td><td><code>popup.close</code> (팝업 안이거나 등록된 non-modal 팝업이 있을 때만)</td><td>사용량 팝업의 document 리스너</td></tr>
         <tr><td><code>chat &gt; textInput</code></td><td><kbd>enter</kbd> <kbd>ctrl+enter</kbd> <kbd>alt+enter</kbd> <kbd>meta+enter</kbd></td><td><code>chat.send</code> (위젯)</td><td>RichSlot textarea</td></tr>
         <tr><td><code>chat</code></td><td><kbd>escape</kbd></td><td><code>agent.interrupt</code> (when 조건)</td><td>RichSlot 루트 capture</td></tr>
         <tr><td><code>tabbar &gt; textInput</code> · <code>agentlist &gt; textInput</code></td><td><kbd>enter</kbd> <kbd>shift+enter</kbd> <kbd>ctrl+enter</kbd> <kbd>alt+enter</kbd> / <kbd>escape</kbd> <kbd>shift+escape</kbd></td><td><code>rename.commit</code> / <code>rename.cancel</code> (위젯)</td><td>TabBar 입력칸 · AgentList 행</td></tr>
-        <tr><td><code>popup</code></td><td><kbd>escape</kbd> <kbd>shift+escape</kbd></td><td><code>popup.close</code> (위젯)</td><td>트리 행 메뉴, 사용량 팝업 · 슬롯 메뉴는 새로</td></tr>
+        <tr><td><code>popup</code></td><td><kbd>escape</kbd> <kbd>shift+escape</kbd></td><td><code>popup.close</code> (위젯)</td><td>트리 행 메뉴, 사용량 팝업 (슬롯 메뉴는 없었음)</td></tr>
         <tr><td><code>referenceGraph</code></td><td><kbd>enter</kbd> <kbd>ctrl+enter</kbd> / <kbd>shift+enter</kbd> <kbd>ctrl+shift+enter</kbd> <kbd>space</kbd> <kbd>shift+space</kbd> <kbd>ctrl+space</kbd></td><td><code>referenceGraph.activateNode</code> / <code>referenceGraph.focusNode</code> (위젯)</td><td>그래프 캔버스 <code>nodeKeyAction</code></td></tr>
         <tr><td><code>textInput</code></td><td><kbd>ctrl+a/c/v/x/z/y</kbd> <kbd>ctrl+shift+z</kbd>; 방향키 · home · end · pageup · pagedown (없음, shift, ctrl, ctrl+shift); <kbd>backspace</kbd> <kbd>delete</kbd> (없음, ctrl); <kbd>enter</kbd> <kbd>shift+enter</kbd></td><td>unbind (입력칸이 가짐)</td><td>브라우저 기본</td></tr>
       </tbody></table></div>
-    <p>터미널이 가져가는 기본 키는 v1에 없습니다(다음 주제). 표에 없는 수식키 조합은 지금 하던 일을 멈춥니다(결정 B13 기본안 (a)).</p>
+    <p>터미널이 가져가는 기본 키는 v1에 없습니다(다음 주제). 표에 없는 수식키 조합은 S68 전에 하던 일을 하지 않습니다(결정 B13 기본안 (a)).</p>
   </details>
 
   <details>
@@ -925,11 +944,11 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
         <tr><td><code>global</code></td><td>문서, 항상 맨 바깥</td><td>—</td></tr>
         <tr><td><code>tabbar</code> <span class="tag">이름 확인 대기</span></td><td>TabBar 루트 <code>[data-window-label]</code></td><td><code>window</code></td></tr>
         <tr><td><code>agentlist</code></td><td><code>[data-agent-list]</code></td><td>—</td></tr>
-        <tr><td><code>slot</code></td><td><code>.engram-slot-frame[data-slot-id]</code></td><td><code>slotId</code>, 위쪽 <code>[data-view-id]</code>의 <code>viewId</code>. 프레임에 내용 슬롯 표식이 새로 붙음(<code>LayoutLeaf.tsx</code>)</td></tr>
+        <tr><td><code>slot</code></td><td><code>.engram-slot-frame[data-slot-id]</code></td><td><code>slotId</code>, 위쪽 <code>[data-view-id]</code>의 <code>viewId</code>. 내용 슬롯의 프레임에는 <code>data-content-slot</code>도 있음(<code>LayoutLeaf.tsx</code>)</td></tr>
         <tr><td><code>chat</code></td><td>RichSlot 루트 <code>[data-rich-live]</code></td><td><code>agentId</code></td></tr>
-        <tr><td><code>terminal</code></td><td><code>.xterm</code> (helper textarea 포함)</td><td>TerminalSlot 루트의 새 <code>data-agent-id</code></td></tr>
-        <tr><td><code>referenceGraph</code></td><td>그래프 캔버스, 새 data 표식(지금은 <code>.rg-canvas</code> 클래스뿐)</td><td>—</td></tr>
-        <tr><td><code>popup</code></td><td><code>[data-engram-overlay]</code> (슬롯 메뉴, 트리 행 메뉴, 사용량 팝업에 새로 붙임)</td><td>—</td></tr>
+        <tr><td><code>terminal</code></td><td><code>.xterm</code> (helper textarea 포함)</td><td>TerminalSlot 루트의 <code>data-agent-id</code></td></tr>
+        <tr><td><code>referenceGraph</code></td><td>그래프 캔버스 <code>[data-reference-graph]</code></td><td>—</td></tr>
+        <tr><td><code>popup</code></td><td><code>[data-engram-overlay]</code> (슬롯 메뉴, 트리 행 메뉴, 사용량 팝업)</td><td>—</td></tr>
         <tr><td><code>textInput</code></td><td>대상 자체가 <code>input</code> · <code>textarea</code> · <code>select</code> · contentEditable이고 <code>.xterm</code> 밖</td><td>—</td></tr>
         <tr><td><code>chat &gt; textInput</code> · <code>tabbar &gt; textInput</code> · <code>agentlist &gt; textInput</code></td><td>별도 표식 없음. <code>slot</code>을 뺀 가장 가까운 영역이 그 owner인 <code>textInput</code></td><td>—</td></tr>
       </tbody></table></div>
@@ -954,14 +973,16 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
   </details>
 
   <details>
-    <summary>지금 앱과 달라지는 키 동작 (TRD §1 기록)</summary>
+    <summary>S68 전과 달라진 키 동작 (TRD §1 · §4-7 기록)</summary>
     <ul>
       <li>Ctrl+Tab이 터미널과 입력칸 포커스에서도 탭을 넘깁니다(ADR-0505 결정 3). xterm.js 6.0.0은 그 키를 터미널에 그냥 Tab으로만 보냅니다.</li>
       <li>슬롯 우클릭 메뉴가 열리면 포커스를 가져가고 Esc로 닫힙니다.</li>
-      <li>모니터링 picker가 공용 Modal이 됩니다. 화면 가운데(지금은 위에서 12vh), Tab이 안에 갇히고, 나머지 창은 inert, 열린 동안 단축키는 멈춥니다. Esc나 배경 클릭으로 닫으면 지금처럼 body에 두지 않고 열기 전 포커스가 있던 요소로 돌려줍니다.</li>
-      <li>§4-7 표에 없는 수식키 변형(그래프 노드의 Alt+Enter 같은 단일 수식키, 이름 칸의 Ctrl+Shift+Enter 같은 둘 이상 조합)은 하던 일을 멈춥니다.</li>
+      <li>모니터링 picker는 공용 Modal입니다. 화면 가운데에 뜨고(전에는 위에서 12vh), Tab이 안에 갇히고, 나머지 창은 inert, 열린 동안 단축키는 멈춥니다. Esc나 배경 클릭으로 닫으면 열기 전 포커스가 있던 요소로 돌려줍니다(전에는 body에 남음).</li>
+      <li>§4-7 표에 없는 수식키 변형(그래프 노드의 Alt+Enter 같은 단일 수식키, 이름 칸의 Ctrl+Shift+Enter 같은 둘 이상 조합)은 하던 일을 하지 않습니다.</li>
+      <li>조합이 없을 때 229로 들어온 Ctrl+Enter · Alt+Enter · Meta+Enter는 채팅을 보냅니다. 전에는 무시했습니다(T-254).</li>
+      <li>참조 그래프의 노드에 포커스가 있을 때 Space를 누른 채 스크롤하면 화면 이동 대신 확대 · 축소됩니다. 키맵이 Space를 소비해서 React Flow의 화면 이동 전환까지 가지 않습니다. Space로 focus 모드에 들어가는 것은 그대로입니다.</li>
       <li>사용자의 <code>global</code> 행이 이제 터미널과 입력칸 안에서도 발동합니다. 예전의 포커스 가드는 일부러 없앴고, 지키는 것은 <code>set</code>의 경고뿐입니다.</li>
-      <li>컴포넌트 핸들러가 <code>stopPropagation</code>으로 키맵에서 키를 가릴 수 없습니다(window capture가 먼저 돎). 트리 행의 이름 변경 중 bubble 단계 <code>stopPropagation</code>은 react-arborist가 타이핑을 먹지 않게 하는 방패라 남깁니다.</li>
+      <li>컴포넌트 핸들러가 <code>stopPropagation</code>으로 키맵에서 키를 가릴 수 없습니다(window capture가 먼저 돎). 입력칸에 남아 있는 <code>stopPropagation</code>은 단축키가 아니라, 다른 라이브러리가 타이핑을 먹지 않게 막는 것입니다. 트리 이름 변경은 react-arborist를, 채팅 입력칸과 탭 이름 칸은 React Flow의 window 키 리스너를 막습니다(이것이 없으면 같은 창에 참조 그래프가 있을 때 Shift+Space가 먹힙니다). 키맵은 그보다 먼저 돌아서 영향을 받지 않습니다.</li>
     </ul>
   </details>
 
@@ -971,16 +992,16 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
       <thead><tr><th>단위</th><th>내용</th><th>순서</th></tr></thead>
       <tbody>
         <tr><td>U1 셸 store</td><td>새 <code>src-tauri/src/keybindings/</code>, <code>commands/keybindings.rs</code>, <code>lib.rs</code>, <code>view_commands.rs</code>(<code>INVALID_ARGUMENT</code>, 실패 warn 로그), ts-rs bindings</td><td>먼저</td></tr>
-        <tr><td>U2 프론트 키맵 핵심</td><td>IME 측정은 U5 전으로 미룸(규칙 3은 측정 전까지 key로 동작 · T-223). 문법 · 후보 · 영역과 사슬 · 팝업 등록 · 리졸버 · 기본 행 진입점 · 표시 라벨, keymap client, <code>keybindings.ts</code> 재작성, <code>registry.ts</code>(<code>when(ctx)</code>, <code>requires</code>, <code>quietKeyFailures</code>), 실패 band</td><td>U1 뒤</td></tr>
+        <tr><td>U2 프론트 키맵 핵심</td><td>한글 IME 측정은 사용자 몫으로 남김(T-254). 문법 · 후보 · 영역과 사슬 · 팝업 등록 · 리졸버 · 기본 행 진입점 · 표시 라벨, keymap client, <code>keybindings.ts</code> 재작성, <code>registry.ts</code>(<code>when(ctx)</code>, <code>requires</code>, <code>quietKeyFailures</code>), 실패 band</td><td>U1 뒤</td></tr>
         <tr><td>U3 LLM 명령</td><td><code>keybindings.list/set/reset</code>, <code>contributions.ts</code>, <code>prompts/engram-help.md</code>. 셸 쓰기 목록을 <code>keep</code> 번호 + 새 행으로 만듦(C30)</td><td>U2 뒤</td></tr>
         <tr><td>U4 터미널</td><td><code>TerminalSlot.tsx</code> hook + <code>data-agent-id</code></td><td>U2 뒤, U3와 병렬</td></tr>
-        <tr><td>U5 채팅</td><td><code>RichSlot.tsx</code>, <code>interruptKey.ts</code> 삭제, <code>agent.interrupt</code>의 <code>when</code>, <code>chat.send</code></td><td>U2 뒤, U3 · U4와 병렬</td></tr>
+        <tr><td>U5 채팅</td><td><code>RichSlot.tsx</code>, <code>interruptKey.ts</code> 삭제, <code>agent.interrupt</code>의 <code>when</code>, <code>chat.send</code>. 조합이 없는 229 비문자 키는 요소로 보냄</td><td>U2 뒤, U3 · U4와 병렬</td></tr>
         <tr><td>U6 그래프</td><td><code>ReferenceGraphSlot.tsx</code> + 표식 + 행</td><td>U2 뒤, 병렬</td></tr>
         <tr><td>U7 이름 변경</td><td><code>TabBar.tsx</code>, <code>AgentList.tsx</code></td><td>U2 뒤</td></tr>
-        <tr><td>U8 팝업</td><td><code>AgentMonitoringPicker.tsx</code>(공용 <code>Modal</code>로, 포커스 복귀), <code>monitoringPickerStore.ts</code>(<code>open</code> 때 <code>document.activeElement</code> 기록), <code>UsageSlot.tsx</code>, <code>SlotContextMenu.tsx</code>(<code>runItem</code>이 항목 실행 전에 포커스를 돌려줌), <code>AgentList.tsx</code> 행 메뉴. <code>slotContentCommands.ts</code>는 바뀌지 않음</td><td>U7 뒤 (<code>AgentList.tsx</code>)</td></tr>
-        <tr><td>U9 표시</td><td><code>SlotContextMenu.tsx</code>/<code>slotMenu.ts</code>, <code>AgentList.tsx</code> 행 메뉴, <code>TabBar.tsx</code> 툴팁</td><td>U8 뒤</td></tr>
+        <tr><td>U8 팝업</td><td><code>AgentMonitoringPicker.tsx</code>(공용 <code>Modal</code>로, 포커스 복귀), <code>monitoringPickerStore.ts</code>(<code>open</code> 때 <code>document.activeElement</code> 기록), <code>UsageSlot.tsx</code>, <code>SlotContextMenu.tsx</code>(<code>runItem</code>이 항목 실행 전에 포커스를 돌려줌), <code>AgentList.tsx</code> 행 메뉴. 두 메뉴를 열린 팝업으로 등록(ADR-0533). <code>slotContentCommands.ts</code>는 바뀌지 않음</td><td>U7 뒤 (<code>AgentList.tsx</code>)</td></tr>
+        <tr><td>U9 표시</td><td><code>SlotContextMenu.tsx</code>/<code>slotMenu.ts</code>, <code>TabBar.tsx</code> 툴팁</td><td>U8 뒤</td></tr>
       </tbody></table></div>
-    <p>코딩 전에 영역 목록과 사슬 규칙, unbind 의미, 프론트가 맡는 명령, 사람 전용 행, non-modal 팝업 등록과 <code>global</code> Esc 행, picker의 Modal 전환을 ADR로 남깁니다(ADR-0237 보완 줄 포함).</p>
+    <p>관련 결정은 ADR-0505와 ADR-0526 – 0531, 0533에 있습니다.</p>
   </details>
 
   <details>
@@ -998,7 +1019,7 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
       <li><strong>B10</strong> 사람 전용 명령은 사용자 행에서 절대 실행 안 함.</li>
       <li><strong>B11</strong> 창 전용 명령 이름 <code>chat.send</code> · <code>rename.commit</code> · <code>rename.cancel</code> · <code>popup.close</code> · <code>referenceGraph.activateNode</code> · <code>referenceGraph.focusNode</code>.</li>
       <li><strong>B12</strong> 키 라벨 형식, 번역 안 함.</li>
-      <li><strong>B13</strong> 표에 없는 수식키 조합은 멈춤(기본안 a) vs 지금 받는 조합마다 행 추가(b).</li>
+      <li><strong>B13</strong> 표에 없는 수식키 조합은 멈춤(기본안 a) vs S68 전에 받던 조합마다 행 추가(b).</li>
       <li><strong>B14</strong> view-command bridge가 실패한 webview 결과를 모두 warn 로그.</li>
       <li><strong>B15</strong> rename 직전 마지막 확인과 rename 사이 편집기 저장 유실을 수용.</li>
     </ul>
@@ -1008,11 +1029,11 @@ keybindings.set   { key: "ctrl+r", command: "tab.next" }
     <summary>위험 (TRD §13 요약)</summary>
     <ul>
       <li>xterm.js 6.1의 kitty 키보드 프로토콜(<code>^6.0.0</code> 범위)이 들어오면 TUI가 Ctrl+Shift+글자를 보게 됩니다.</li>
-      <li>xterm.js가 한글 IME에서 Ctrl+글자와 Esc를 떨어뜨리는 문제(xterm.js#6065). U2 측정으로 확인합니다.</li>
+      <li>xterm.js가 한글 IME에서 Ctrl+글자와 Esc를 떨어뜨리는 문제(xterm.js#6065). 사용자의 한글 IME 확인에서 드러납니다(T-254).</li>
       <li>소비하지 않은 키가 WebView2 브라우저 단축키를 건드릴 수 있습니다(미확인).</li>
-      <li>포커스된 항목이 사라지면 메뉴가 <code>focusout</code> 없이 포커스를 잃어 Esc로 안 닫힐 수 있습니다. 리뷰에서 찾으면 그 메뉴도 사용량 팝업처럼 등록합니다.</li>
+      <li>React Flow는 수식키를 누른 동안 같은 창의 입력칸에서 친 키에도 반응합니다. 채팅과 이름 변경 칸은 막아 두었지만, 설정 슬롯의 PC 연결 칸과 그래프의 검색칸은 막혀 있지 않습니다. S68 전부터 있던 문제이고, 코드로만 확인했고 재현해 보지는 않았습니다(T-260).</li>
       <li>메뉴나 Modal을 Esc로 닫은 뒤 키를 계속 누르고 있으면, 포커스가 돌아간 터미널 PTY로 Esc 반복이 갑니다. 수용(C29).</li>
-      <li>키 실행 실패 band가 지금은 조용하던 거절에도 뜰 수 있습니다. 대부분 <code>when</code>이 걸러 냅니다.</li>
+      <li>키 실행 실패 band가 전에는 조용하던 거절에도 뜰 수 있습니다. 대부분 <code>when</code>이 걸러 냅니다.</li>
     </ul>
   </details>
 
