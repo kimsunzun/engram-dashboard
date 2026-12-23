@@ -16,13 +16,13 @@ Out: `release`, `release-dist`, `wasm`, any redirected or `--target-dir` folder;
 
 - **D1. The command runs once, through `scripts/build-output/cargo.mjs`.** `run-detached.ps1` puts it (absolute path, from `$PSScriptRoot`) in place of the word `cargo` when the command's first word is `cargo`, the subcommand is `build`, `test` or `check`, and nothing outside quotes chains or redirects (`&`, `|`, `<`, `>`); the batch file still parses the line once. `build-client-shell.mjs` and the `.bat` launchers call it the same way. It starts cargo with the same arguments and environment plus `--message-format=json-render-diagnostics`, and:
   - passes stderr through untouched; on stdout it takes out only the JSON lines it asked for. **A caller that gave its own JSON format gets every line** (the GUI QA build reads them), and one that gave another format is run as it is, unrecorded.
-  - prints the `Executable …` lines that cargo leaves out of `test --no-run` when JSON is on.
-  - ends when cargo ends, with cargo's exit code, not when a grandchild that inherited the pipe ends.
-  - notes the units at the `build-finished` message with `success: true` — before any test runs, so a failing test run is recorded too.
-  - `--release`, `--profile`, `--target`, `--target-dir`: cargo is started directly, nothing recorded.
-- An artifact named without its unit folder (`debug/app.exe`) is resolved through its hard link at once. One that cannot be resolved, or resolves to another package's unit → the earlier record stays.
-- Not recorded: cargo typed directly, the environment form `cmd /d /c "set …"`, `qa-mutate-test.mjs`, `tauri dev` — D4. Where they run the same selection as a recorded command they use the same units.
-- **D2. A record** = the unit folders (`target/debug/build/<pkg>/<hash>/`), the time, the rustc version. One per distinct build: working directory, the arguments before `--` without those that do not change what is built (`--message-format`, `--no-run`, `-v`, `-q`, `-j`, `--color`, `--timings`, `--locked`, `--offline`, a test-name filter), and the environment that does (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `TAURI_CONFIG`). The same build replaces its record. Records are files in `target/debug/.engram-build-output/`, written to a temporary name and renamed.
+  - prints the `Executable …` lines that cargo leaves out of `test --no-run` when JSON is on, on stderr as cargo does.
+  - ends with cargo's exit code once cargo has ended and what it left in the pipe is read to the end; when a grandchild that inherited the pipe keeps it open, after a short silence. The last lines (`failures:`, `test result:`) are what the qa verdict reads.
+  - notes each unit as its message arrives and writes the record at `build-finished` with `success: true` — before any test runs, so a failing test run is recorded too. After that message it takes nothing out any more.
+  - `--release` / `-r`, `--profile`, `--target`, `--target-dir`: cargo is started directly, nothing recorded.
+- An artifact named without its unit folder (`debug/app.exe`, `debug/examples/x.exe`) is resolved through its hard link when its message arrives — Cargo sends it right after making the link, and the next build of another variant re-points it. One that cannot be resolved → the earlier record stays.
+- Not recorded: cargo typed directly, the environment form `cmd /d /c "set …"`, `tauri dev` — D4. `qa-mutate-test.mjs` calls the runner. Where they run the same selection as a recorded command they use the same units.
+- **D2. A record** = the unit folders (`target/debug/build/<pkg>/<hash>/`), the time, the rustc version. One per distinct build: working directory, the arguments before `--` without those that do not change what is built (`--message-format`, `--no-run`, `-v`, `-q`, `-j`, `--color`, `--timings`, `--locked`, `--offline`), and the environment that does (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `TAURI_CONFIG`). A test-name filter counts as "filtered", not by its text: without a target selector it makes cargo build fewer targets, so it must not replace the unfiltered record. The same build replaces its record. Records are files in `target/debug/.engram-build-output/`, written to a temporary name and renamed.
 - **D3. A record goes** when it was made by another rustc or its build has not run for 14 days (decision pending: the user named no such limit; it is about builds nobody runs any more, not about files). There is no cap: one full regression runs 28 distinct debug commands.
 
 ## 3. Cleaning
@@ -30,8 +30,8 @@ Out: `release`, `release-dist`, `wasm`, any redirected or `--target-dir` folder;
 - **D4. Kept:** every unit of a record, and every unit compiled since the previous cleaning (`invoked.timestamp`) with what it depends on (R §7), so unrecorded output lives at least a day.
 - **D5. Removed:** the other unit folders and the incremental folders none of whose candidate owners is kept (R §1). A folder counts as a unit only if it has the known shape: 16 hex digits with `fingerprint/`, or with nothing but an empty `out/` (what a doctest leaves).
 - **D6. Files at the top of `target/debug` are never removed**, nor is anything else unknown. `engram-dashboard-daemon.exe`, `engram.exe` and the test helpers are used there by scripts, tests and running apps that did not build them. They are hard links, so they stay valid when the unit folder goes, and there is one per name.
-- **D7. When:** after a record, if the last cleaning is over a day old, a detached process with no inherited handles does it; the caller does not wait. With no cleaning on file the first record only notes the time, so a day of commands is recorded before anything goes. Nothing in CI (`CI` set), nothing off Windows.
-- **D8. Never beside a build or a test.** The cleaner leaves, and the next record tries again, when any `cargo.exe` or `rustdoc.exe` runs on the PC (cargo lives as long as its tests; whose target it uses cannot be read from outside), when a process has its image under `target/debug/build/`, or when one of Cargo's lock files of `target/debug` is held. It takes those locks without waiting, holds them while it plans and renames (R §5), and reads the last cleaning's time again under them.
+- **D7. When:** after a recorded command has ended (its own cargo is gone), if the last cleaning is over a day old, a detached process with no inherited handles does it; the caller does not wait. With no cleaning on file the first record only notes the time, so a day of commands is recorded before anything goes. Nothing in CI (`CI` set), nothing off Windows.
+- **D8. Never beside a build or a test.** The cleaner leaves, and the next record tries again, when any `cargo.exe` or `rustdoc.exe` runs on the PC (cargo lives as long as its tests; whose target it uses cannot be read from outside), when a process has its image under `target/debug/build/`, or when one of Cargo's lock files of `target/debug` is held. It takes the locks first, without waiting, looks for the processes and reads the last cleaning's time under them, and holds them while it plans and renames (R §5). Its log says why it left and when it last cleaned — on a PC with several busy worktrees it can be put off for long.
 - **D9. Rename, then delete.** Under the locks the folders are renamed into `target/debug/.engram-build-output/trash/<time>/`, the locks are released, and the trash is deleted. A folder that cannot be renamed stays. What is left in `trash/` is deleted at the next cleaning.
 - **D10. Every path is built from the listing of `target/debug` and must be a real folder there**; a link or junction met on the way, at any depth, is not followed. `target/debug` itself must be the default one: `<worktree>/target`, no redirect by environment or config.
 
@@ -43,7 +43,7 @@ A failure of recording or cleaning is a line in the tool's own log; it never cha
 
 ## 5. Test plan
 
-- vitest: the runner over a fake cargo (own JSON kept or taken out, exit codes, a failing test run, a grandchild holding the pipe, chained commands left alone); the record key (test selectors, working directory, environment, what is dropped), replacement, rustc change, 14 days; the plan over a fake tree (kept, compiled since, incremental with two owners, doctest folder, top-level files, unknown entries, links).
+- vitest: the runner over a fake cargo (own JSON kept or taken out, exit codes, much output right before the end, a failing test run, a grandchild holding the pipe, chained commands left alone); the record key (test selectors, working directory, environment, what is dropped), replacement, rustc change, 14 days; the plan over a fake tree (kept, compiled since, incremental with two owners, doctest folder, top-level files, unknown entries, links).
 - A real run in a scratch workspace with a script kept in `scripts/build-output/`: two feature sets, clean, the recorded command again → every unit fresh; a build running during the clean; a test executable running during the clean; `__EXIT` with a failing command, `^` and quotes in the arguments.
 - In this branch's worktree: `cargo build` and three of the qa table's test lines through `run-detached.ps1`, a forced cleaning, the same lines again: nothing compiled; the top-level executables still there and runnable.
 
@@ -55,7 +55,7 @@ A failure of recording or cleaning is a line in the tool's own log; it never cha
 
 ## 7. Implementation units
 
-One unit, with `scripts/README.md` and the qa binding's "Split runs" section.
+One unit, with `scripts/README.md`, the qa binding's "Split runs" section and `src/util/launcherWiring.test.ts` (its ADR-0137 pattern must also catch a client-shell build through the runner).
 
 ## 8. Review record
 
