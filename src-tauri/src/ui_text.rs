@@ -7,6 +7,8 @@
 // ADR-0372 — the shell keeps its own small en/ko table
 // ADR-0373 — no process-global language
 
+use engram_dashboard_platform::tray::IconClick;
+
 use crate::daemon_client::refusal::RefusalSite;
 use crate::settings::{SettingsService, UI_LANGUAGE};
 use crate::tray::core::{DaemonItem, MenuAction, MenuView, UiView};
@@ -201,15 +203,22 @@ pub(crate) const fn ui_failed_body(lang: Lang) -> &'static str {
 // ADR-0456 decision 7
 pub(crate) const TRAY_HIDE_NOTICE_TITLE: &str = "Engram";
 
-/// The body of the first-hide notice (shown once per data folder, after the first hide a person started).
-// ADR-0456 decision 7
-pub(crate) const fn tray_hide_notice_body(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => {
+/// The body of the first-hide notice (shown once per data folder, after the first hide a person started). It says to click the
+///   icon only where a click opens the window; elsewhere it names the menu items as [`window_label`] and [`tray_label`] do.
+// ADR-0456 decision 7 · ADR-0541
+pub(crate) const fn tray_hide_notice_body(lang: Lang, icon_click: IconClick) -> &'static str {
+    match (lang, icon_click) {
+        (Lang::En, IconClick::LeftOpensWindow) => {
             "Engram is still running in the tray. To open it again, click the tray icon. To quit, right-click the icon and choose Quit."
         }
-        Lang::Ko => {
+        (Lang::Ko, IconClick::LeftOpensWindow) => {
             "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 아이콘을 클릭하세요. 종료하려면 아이콘을 오른쪽 클릭하고 종료를 선택하세요." // hangul-ok: the Korean UI table
+        }
+        (Lang::En, IconClick::OpensMenu | IconClick::MenuOnly) => {
+            "Engram is still running in the tray. To open it again, choose Open main window from the tray menu. To quit, choose Quit from the same menu."
+        }
+        (Lang::Ko, IconClick::OpensMenu | IconClick::MenuOnly) => {
+            "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 메뉴에서 메인 창 열기를 선택하세요. 종료하려면 같은 메뉴에서 종료를 선택하세요." // hangul-ok: the Korean UI table
         }
     }
 }
@@ -484,13 +493,42 @@ mod tests {
 
     #[test]
     fn the_first_hide_notice_exists_in_both_languages() {
-        let bodies = Lang::ALL.map(tray_hide_notice_body);
+        let bodies = Lang::ALL.map(|lang| tray_hide_notice_body(lang, IconClick::LeftOpensWindow));
         assert_distinct_and_filled(&bodies, "first-hide notice bodies");
         assert_eq!(
-            tray_hide_notice_body(Lang::En),
+            tray_hide_notice_body(Lang::En, IconClick::LeftOpensWindow),
             "Engram is still running in the tray. To open it again, click the tray icon. To quit, right-click the icon and choose Quit."
         );
+        assert_eq!(
+            tray_hide_notice_body(Lang::Ko, IconClick::LeftOpensWindow),
+            "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 아이콘을 클릭하세요. 종료하려면 아이콘을 오른쪽 클릭하고 종료를 선택하세요." // hangul-ok: the Korean UI table
+        );
         assert_eq!(TRAY_HIDE_NOTICE_TITLE, "Engram");
+    }
+
+    #[test]
+    fn the_first_hide_notice_names_the_menu_items_where_a_click_does_not_open_the_window() {
+        for icon_click in [IconClick::OpensMenu, IconClick::MenuOnly] {
+            assert_eq!(
+                tray_hide_notice_body(Lang::En, icon_click),
+                "Engram is still running in the tray. To open it again, choose Open main window from the tray menu. To quit, choose Quit from the same menu."
+            );
+            assert_eq!(
+                tray_hide_notice_body(Lang::Ko, icon_click),
+                "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 메뉴에서 메인 창 열기를 선택하세요. 종료하려면 같은 메뉴에서 종료를 선택하세요." // hangul-ok: the Korean UI table
+            );
+            for lang in Lang::ALL {
+                let body = tray_hide_notice_body(lang, icon_click);
+                let quit = tray_label(
+                    lang,
+                    MenuAction::QuitApp,
+                    menu_view(DaemonItem::Start, UiView::Hidden),
+                );
+                for label in [window_label(lang, false), quit] {
+                    assert!(body.contains(label), "{lang:?} {icon_click:?}: {label}");
+                }
+            }
+        }
     }
 
     #[test]

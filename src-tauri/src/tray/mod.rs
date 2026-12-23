@@ -1,4 +1,4 @@
-//! tray — the Tauri-integrated tray module (ADR-0026: tray integrated into the app, 2 processes). Windows only (tray GUI); `build_tray(app)` is called once in `setup()`.
+//! tray — the Tauri-integrated tray module (ADR-0026: tray integrated into the app, 2 processes). Run on Windows only so far; what a click on the icon does is the platform crate's answer per OS (ADR-0541). `build_tray(app)` is called once in `setup()`.
 // hangul-ok-begin
 //! ## Structure (3 layers — CLAUDE.md 「코어 격리」 · 「LLM-우선 제어」)
 // hangul-ok-end
@@ -15,6 +15,7 @@ pub(crate) mod quit;
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_base::sync;
+use engram_dashboard_platform::tray::IconClick;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -230,8 +231,32 @@ impl TrayMenuText for TauriTrayText<'_> {
     }
 }
 
-// Create and wire the tray (once in setup): manage the two icon sets and attach the menu · handler. Menu (ADR-0444 · ADR-0460): Hide / Open main window / Close windows / ──separator── / the daemon item / ──separator── / Start at sign-in / Start daemon on launch / ──separator── / Quit — ids and order from `core::MenuAction` (pure); the items are made blank and [`render`] writes their text, enabled state and marks. Click → `action_for_menu_id` → dispatch. The left click shows the UI too (`on_tray_icon_event`); hide is main's X or the window item.
+/// Whether a left click on the icon opens the menu. Linux ignores it — the panel opens the menu there.
+// ADR-0541
+const fn menu_on_left_click(icon_click: IconClick) -> bool {
+    match icon_click {
+        IconClick::LeftOpensWindow => false,
+        IconClick::OpensMenu | IconClick::MenuOnly => true,
+    }
+}
+
+/// Whether this mouse event on the icon shows the windows. A click fires Down and Up, so only the release counts — both would
+///   show them twice.
+// ADR-0541
+fn click_shows_windows(
+    icon_click: IconClick,
+    button: MouseButton,
+    state: MouseButtonState,
+) -> bool {
+    match icon_click {
+        IconClick::LeftOpensWindow => button == MouseButton::Left && state == MouseButtonState::Up,
+        IconClick::OpensMenu | IconClick::MenuOnly => false,
+    }
+}
+
+// Create and wire the tray (once in setup): manage the two icon sets and attach the menu · handler. Menu (ADR-0444 · ADR-0460): Hide / Open main window / Close windows / ──separator── / the daemon item / ──separator── / Start at sign-in / Start daemon on launch / ──separator── / Quit — ids and order from `core::MenuAction` (pure); the items are made blank and [`render`] writes their text, enabled state and marks. Click → `action_for_menu_id` → dispatch. Where a left click opens the window it shows the UI too ([`click_shows_windows`]); hide is main's X or the window item.
 pub fn build_tray(app: &App) -> tauri::Result<()> {
+    let icon_click = engram_dashboard_platform::tray::icon_click();
     let icons = build_icons()?;
     let initial = icons.inactive.clone();
     app.manage(icons);
@@ -285,19 +310,24 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
         .icon(initial)
         .tooltip("Engram")
         .menu(&menu)
-        // Menu = right click; left click (single) opens the UI (`on_tray_icon_event` below), so the menu must not appear on it (user request). The default is true, so false is explicit (Tauri 2.11: `menu_on_left_click` is deprecated → `show_menu_on_left_click`).
-        .show_menu_on_left_click(false)
+        // The default is true, so the value is always given (Tauri 2.11: `menu_on_left_click` is deprecated → `show_menu_on_left_click`).
+        .show_menu_on_left_click(menu_on_left_click(icon_click))
         .on_menu_event(|app, event| dispatch_menu(app, event.id.as_ref()))
-        // Tray left click (single) = bring back all UI windows, or build the UI on the first click after a tray-only launch (user request, ADR-0229 · ADR-0443). Only Left + Up (release) is handled — a click fires Down and Up, so Up alone avoids showing twice; right click/Enter/Move/Leave are ignored. `ui_windows::show_main_ui` is the same function the commands and a relaunch call (CLAUDE.md 「LLM-우선 제어」). A person's // hangul-ok
-        // press, so it is the 「click」 branch (TRD S26-window-chrome §6-2 「which branch is whose」).
-        .on_tray_icon_event(|tray, event| {
+        // Brings back all UI windows, or builds the UI on the first click after a tray-only launch (user request, ADR-0229 · ADR-0443). `ui_windows::show_main_ui` is the same function the commands and a relaunch call (CLAUDE.md "LLM-first control"). A person's press, so it is the "click" branch (TRD S26-window-chrome §6-2).
+        .on_tray_icon_event(move |tray, event| {
             if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
+                button,
+                button_state,
                 ..
             } = event
             {
-                ui_windows::show_main_ui(tray.app_handle(), Activation::TrayClick, AskedBy::Tray);
+                if click_shows_windows(icon_click, button, button_state) {
+                    ui_windows::show_main_ui(
+                        tray.app_handle(),
+                        Activation::TrayClick,
+                        AskedBy::Tray,
+                    );
+                }
             }
         })
         .build(app)?;
@@ -507,6 +537,42 @@ mod tests {
 
     use super::*;
     use crate::daemon_client::test_support::FakeControl;
+
+    #[test]
+    fn the_menu_opens_on_a_left_click_except_where_that_click_opens_the_window() {
+        for (icon_click, opens) in [
+            (IconClick::LeftOpensWindow, false),
+            (IconClick::OpensMenu, true),
+            (IconClick::MenuOnly, true),
+        ] {
+            assert_eq!(menu_on_left_click(icon_click), opens, "{icon_click:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_left_release_shows_the_windows_and_only_where_a_click_opens_them() {
+        for icon_click in [
+            IconClick::LeftOpensWindow,
+            IconClick::OpensMenu,
+            IconClick::MenuOnly,
+        ] {
+            for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+                for state in [MouseButtonState::Down, MouseButtonState::Up] {
+                    let expected = (icon_click, button, state)
+                        == (
+                            IconClick::LeftOpensWindow,
+                            MouseButton::Left,
+                            MouseButtonState::Up,
+                        );
+                    assert_eq!(
+                        click_shows_windows(icon_click, button, state),
+                        expected,
+                        "{icon_click:?} {button:?} {state:?}"
+                    );
+                }
+            }
+        }
+    }
 
     // A sign-in read failure is logged once while it repeats, and again after a success.
     #[test]

@@ -33,7 +33,7 @@
 //!   [`account_lock`] (a lock only the current account can take, shared by its sessions — a private namespace bounded by its SID) ·
 //!   [`startup`] (sign-in start values of the current user — Windows `Run` and its Task Manager record) · [`user_mutex`] (a mutex shared
 //!   by the signed-in user's processes in one session) · [`dialog`] (a confirmation with a "don't ask again" check — Windows task dialog,
-//!   looked up at run time).
+//!   looked up at run time) · [`tray`] (what a click on the tray icon does — ADR-0541).
 //!   Module headers and public docs are the source of truth.
 //!
 //! Functions that take a window accept `raw-window-handle`'s `HasWindowHandle`; variant matching happens here too (TRD S21-slot-docking
@@ -261,6 +261,7 @@ pub mod startup;
 mod test_window;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod tray;
 pub mod user_mutex;
 #[cfg(windows)]
 mod win;
