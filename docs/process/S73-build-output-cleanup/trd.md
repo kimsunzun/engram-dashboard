@@ -1,6 +1,6 @@
 # S73 TRD — Build output cleanup
 
-Status: v3 · 2026-12-24 · Canonical ADR: written after the review. v1 (every profile, a cap on records) and v2 (recording by running each command a second time) were dropped after review rounds 1 and 2.
+Status: Implemented 2026-12-24 · v3 · 2026-12-24 · Canonical ADR: written after the review. v1 (every profile, a cap on records) and v2 (recording by running each command a second time) were dropped after review rounds 1 and 2.
 
 Decided by the user, so there is no PRD: the cleaning is started by the repository's own build scripts, not by a Windows schedule (「윈도우 자동 스퀘줄러보다는 engram 빌드나 뭐나 어쨋든 그쪽에서 트리거 되서 동작되게」, 2026-12-21), and it keeps what the last builds can reuse and deletes the rest (「새로 컴파일만 안되게 캐싱된거 보관하고 나머지는 필요없으니 삭제하면 됨」, 2026-12-24). Research with the experiments: `docs/research/cargo-unused-output-cleanup-2026-12-24.md` (R).
 

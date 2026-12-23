@@ -8,6 +8,8 @@ declare function require(id: string): {
   dirname(path: string): string
   pathToFileURL(path: string): { href: string }
   mkdtempSync(prefix: string): string
+  realpathSync(path: string): string
+  symlinkSync(target: string, path: string, type: string): void
   mkdirSync(path: string, opts: { recursive: boolean }): void
   writeFileSync(path: string, data: string): void
   readFileSync(path: string, enc: string): string
@@ -26,16 +28,17 @@ declare const process: { cwd(): string; execPath: string; platform: string; env:
 
 const { join, dirname } = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, linkSync, rmSync } = require('node:fs')
+const { mkdtempSync, realpathSync, symlinkSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, linkSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { spawnSync } = require('node:child_process')
 
 const SCRIPTS = join(process.cwd(), 'scripts')
-const TMP = mkdtempSync(join(tmpdir(), 'build-output-'))
+// Real: on macOS the temporary folder is a link, and a child process reports its working directory without it.
+const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'build-output-')))
 const HANG_GUARD = 60_000
 
 // Plays the file SCENARIO: writes its own arguments, starts the `grandchild` and waits until it is up, prints `out` and `err`, exits
-//   with `code`.
+//   with `code`. `thenBreak` = a file the runner writes: once it is there, a folder takes its place before the exit.
 const FAKE_CARGO = join(TMP, 'fake-cargo.mjs')
 writeFileSync(
   FAKE_CARGO,
@@ -47,7 +50,12 @@ if (s.grandchild) spawn(process.execPath, ['-e', s.grandchild], { stdio: ['ignor
 while (s.grandchild && !fs.existsSync('grandchild-is-up')) await new Promise((r) => setTimeout(r, 20))
 if (s.err) fs.writeSync(2, s.err)
 process.exitCode = s.code ?? 0
-process.stdout.write(s.out)
+process.stdout.write(s.out, () => fs.writeFileSync('out-is-written', ''))
+if (s.thenBreak) {
+  while (!fs.existsSync(s.thenBreak)) await new Promise((r) => setTimeout(r, 20))
+  fs.rmSync(s.thenBreak)
+  fs.mkdirSync(s.thenBreak)
+}
 `,
 )
 const DRIVER = join(TMP, 'driver.mjs')
@@ -77,7 +85,7 @@ beforeEach(() => {
   mkdirSync(join(ws, 'target', 'debug'), { recursive: true })
 })
 
-type Scenario = { out: string; code?: number; err?: string; grandchild?: string }
+type Scenario = { out: string; code?: number; err?: string; grandchild?: string; thenBreak?: string }
 
 function run(args: string[], play: Scenario, env: Record<string, string | undefined> = {}) {
   writeFileSync(scenario, JSON.stringify(play))
@@ -176,11 +184,11 @@ describe('build-output runner — what the caller sees', () => {
 })
 
 describe('build-output runner — a process that keeps the pipe', () => {
-  // The grandchild goes on until the file `stop` appears.
+  // The grandchild goes on until the file `stop` appears. It writes nothing before cargo has: its text would run into cargo's lines.
   function runWithGrandchild(eachTurn: string, limits: Record<string, number>) {
     const at = (name: string) => JSON.stringify(join(ws, name))
     const grandchild = `const fs=require('fs');process.stdout.on('error',()=>{});fs.writeFileSync(${at('pid')},String(process.pid));fs.writeFileSync(${at('grandchild-is-up')},'');
-      const t=setInterval(()=>{${eachTurn};if(fs.existsSync(${at('stop')})){clearInterval(t);process.exit()}},20)`
+      const t=setInterval(()=>{if(fs.existsSync(${at('out-is-written')})){${eachTurn}};if(fs.existsSync(${at('stop')})){clearInterval(t);process.exit()}},20)`
     const out = `${artifact('app', unitFile('app'))}${FINISHED}test result: ok\n`
     try {
       const r = run(['test'], { out, code: 5, grandchild }, { LIMITS: JSON.stringify(limits) })
@@ -264,6 +272,25 @@ describe('build-output runner — when a cleaning starts', () => {
     expect(readFileSync(`${scenario}.cleaned`, 'utf8')).toBe(ws)
   })
 
+  it.runIf(process.platform === 'win32')('a time that cannot be read is a line in the log, not a cleaning', () => {
+    const r = run(['build'], { out: `${artifact('app', unitFile('app'))}${FINISHED}`, thenBreak: lastCleaning() }, { CI: undefined })
+    expect(r).toEqual({ status: 0, stdout: '', stderr: '' })
+    expect(log()).toMatch(/last cleaning: EISDIR/)
+    expect(log()).not.toContain('not recorded')
+    expect(cleaned()).toBe(false)
+  })
+
+  it.runIf(process.platform === 'win32')('not when target is a link to another folder', () => {
+    rmSync(join(ws, 'target'), { recursive: true, force: true, maxRetries: 5 })
+    mkdirSync(join(ws, 'elsewhere', 'debug'), { recursive: true })
+    symlinkSync(join(ws, 'elsewhere'), join(ws, 'target'), 'junction')
+    build()
+    writeFileSync(lastCleaning(), String(Date.now() - 25 * 60 * 60 * 1000))
+    build()
+    expect(records()).toHaveLength(1)
+    expect(cleaned()).toBe(false)
+  })
+
   it('not within a day', () => {
     build()
     writeFileSync(lastCleaning(), String(Date.now() - 23 * 60 * 60 * 1000))
@@ -272,22 +299,27 @@ describe('build-output runner — when a cleaning starts', () => {
   })
 })
 
-/** Runs one function of a PowerShell script on each line — only the function: the scripts themselves start processes or delete. */
-function perLine(script: string, name: string, second: string, lines: string[]): unknown[] {
+/** Runs `body` with the functions of a PowerShell script and `$data` — only the functions: the scripts start processes or delete. */
+function withFunctions(script: string, body: string, data: unknown): unknown {
   const probe = `
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:PROBE_SCRIPT, [ref]$null, [ref]$null)
-$function = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq '${name}' }, $true)
-. ([scriptblock]::Create($function.Extent.Text))
-$lines = $env:PROBE_LINES | ConvertFrom-Json
-ConvertTo-Json -Compress @($lines | ForEach-Object { ${name} $_ $env:PROBE_SECOND })`
+foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+  . ([scriptblock]::Create($f.Extent.Text))
+}
+$data = $env:PROBE_DATA | ConvertFrom-Json
+${body}`
   const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', probe], {
     encoding: 'utf8',
-    env: { ...process.env, PROBE_SCRIPT: script, PROBE_SECOND: second, PROBE_LINES: JSON.stringify(lines) },
+    env: { ...process.env, PROBE_SCRIPT: script, PROBE_DATA: JSON.stringify(data) },
     timeout: HANG_GUARD,
   })
   expect(r.stderr).toBe('')
-  return JSON.parse(r.stdout) as unknown[]
+  return JSON.parse(r.stdout)
 }
+
+/** The result of the function `name` for each line. */
+const perLine = (script: string, name: string, second: string, lines: string[]) =>
+  withFunctions(script, `ConvertTo-Json -Compress @($data.lines | ForEach-Object { ${name} $_ $data.second })`, { lines, second })
 
 describe('clean.ps1 — whose cargo, rustc or rustdoc it is', () => {
   it.runIf(process.platform === 'win32')('a command line that names the worktree or a path in it, not a longer name', () => {
@@ -302,6 +334,36 @@ describe('clean.ps1 — whose cargo, rustc or rustdoc it is', () => {
     ]
     const others = ['cargo test -p a', 'cargo -C "I:/Apps/my (dash)-wt5" test', 'rustc I:/Apps/my (dash)2/x.rs', 'rustc I:/Apps/my.rs', '']
     expect(names([...own, ...others])).toEqual([...own.map(() => true), ...others.map(() => false)])
+  })
+
+  it.runIf(process.platform === 'win32')('one that runs with an unreadable command line counts, one that has ended meanwhile does not', () => {
+    // Each case: the processes of the listing, and those still there when one is asked for again.
+    const reasons = (cases: { listed: object[]; again: object[] }[]) =>
+      withFunctions(
+        join(SCRIPTS, 'build-output', 'clean.ps1'),
+        `function Get-CimInstance($Class, $Property, $Filter) { if ($Filter) { $case.again } else { $case.listed } }
+ConvertTo-Json -Compress @($data | ForEach-Object { $case = $_; "$(Get-RunningReason 'I:\\ws\\target\\debug\\build\\' @('X:/', 'I:\\ws'))" })`,
+        cases,
+      )
+    const program = (Name: string, CommandLine: string | null, ExecutablePath: string | null = null) => ({ ProcessId: 7, Name, CommandLine, ExecutablePath })
+    const cargo = program('cargo.exe', null)
+    expect(
+      reasons([
+        { listed: [cargo], again: [cargo] },
+        { listed: [cargo], again: [] },
+        { listed: [cargo], again: [program('cargo.exe', 'cargo -C I:/other test')] },
+        { listed: [cargo], again: [program('cargo.exe', 'cargo -C X:/crates test')] },
+        { listed: [program('node.exe', null)], again: [program('node.exe', null)] },
+        { listed: [program('a.exe', null, 'i:\\WS\\target\\debug\\build\\a\\0\\out\\a.exe')], again: [] },
+      ]),
+    ).toEqual([
+      'cargo.exe runs with an unreadable command line (pid 7)',
+      '',
+      '',
+      'cargo.exe runs for this worktree (pid 7)',
+      '',
+      'i:\\WS\\target\\debug\\build\\a\\0\\out\\a.exe runs (pid 7)',
+    ])
   })
 })
 

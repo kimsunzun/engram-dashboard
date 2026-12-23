@@ -20,14 +20,15 @@ Builds and tests are run the same way, outside the process tree through [`run-de
 
 ## Cleaning of `target/debug`
 
-Cargo never removes output that no build uses any more. So the scripts run `cargo build`, `test` and `check` through [`build-output/cargo.mjs`](build-output/cargo.mjs) — same output, same exit code — which notes the folders each build used. Once a day per worktree, after such a command, a hidden background process deletes the other build folders of that worktree's own `target/debug` (ADR-0543).
+Cargo never removes output that no build uses any more. So the scripts run `cargo build`, `test` and `check` through [`build-output/cargo.mjs`](build-output/cargo.mjs) — same lines, same exit code, only the order between stdout and stderr lines can differ — which notes the folders each build used. Once a day per worktree, after such a command, a hidden background process deletes the other build folders of that worktree's own `target/debug` (ADR-0543).
 
-| What | Where |
+| Question | Answer |
 |---|---|
-| Kept | Everything the recorded builds of the last 14 days used, and everything compiled since the last cleaning |
-| Never touched | The files at the top of `target/debug`, `release`, `wasm`, any other output folder |
-| When it does not run | Beside a build or a test run of the same worktree — the next recorded command tries again. Other worktrees do not matter |
-| What it did, and why it left | `target/debug/.engram-build-output/log.txt` |
+| What stays? | Everything the recorded builds of the last 14 days used, and everything compiled since the last cleaning. When the rustc version changes, the records of the old one go |
+| What is never touched? | The files at the top of `target/debug`, `release`, `wasm`, any other output folder. A `target` that is a link to another folder is not cleaned |
+| When does it leave without cleaning? | When it sees a build or a test run of the same worktree: a held Cargo lock, or a running program in five looks over two seconds. The next recorded command tries again. Other worktrees do not matter |
+| What can it miss? | A test run that is between two test executables at every look. Its next executable is then missing, and running the command again builds it |
+| Where is what it did, or why it left? | `target/debug/.engram-build-output/log.txt` |
 
 - A cargo command typed by hand is not recorded: its output stays at least a day and is then compiled again when needed.
 - A new script that builds into `target/debug` calls `build-output/cargo.mjs` instead of `cargo`.

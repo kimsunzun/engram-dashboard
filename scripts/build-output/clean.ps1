@@ -14,6 +14,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Absolute, and with / only: a root that ends in \ (a subst drive) would escape the closing quote of the command lines below.
+$Root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root) -replace '\\', '/'
+
 if ($Launch) {
   # Start-Process with a window style goes through ShellExecute, which passes no handle on: whoever waits for the end of the build's
   # output must not wait for the cleaning. Another working directory, so that the cleaner does not hold the worktree's folder.
@@ -21,10 +24,6 @@ if ($Launch) {
   Start-Process -FilePath powershell.exe -ArgumentList $arguments -WindowStyle Hidden -WorkingDirectory $env:SystemRoot
   exit 0
 }
-
-$debug = Join-Path $Root 'target\debug'
-$state = Join-Path $debug '.engram-build-output'
-$lastCleaning = Join-Path $state 'last-cleaning'
 
 function Test-RealFolder([string]$path) {
   if (-not (Test-Path -LiteralPath $path -PathType Container)) { return $false }
@@ -75,18 +74,36 @@ function Test-NamesFolder([string]$commandLine, [string]$folder) {
 }
 
 # The program that uses this worktree's output now, or $null. A cargo of another worktree does not count: with several sessions
-# building there is always one.
-function Get-RunningReason {
-  $built = (Join-Path $debug 'build') + '\'
+# building there is always one. $names = the worktree's names a command line may hold.
+function Get-RunningReason([string]$built, [string[]]$names) {
   foreach ($p in Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath, CommandLine) {
-    if ('cargo.exe', 'rustc.exe', 'rustdoc.exe' -contains $p.Name -and (Test-NamesFolder $p.CommandLine $Root)) {
-      return "$($p.Name) runs for this worktree (pid $($p.ProcessId))"
+    if ('cargo.exe', 'rustc.exe', 'rustdoc.exe' -contains $p.Name) {
+      $line = $p.CommandLine
+      if (-not $line) {
+        # Mostly one that was just ending. One that still runs and cannot be read may be ours.
+        $again = Get-CimInstance Win32_Process -Property ProcessId, CommandLine -Filter "ProcessId = $($p.ProcessId)"
+        if (-not $again) { continue }
+        $line = $again.CommandLine
+        if (-not $line) { return "$($p.Name) runs with an unreadable command line (pid $($p.ProcessId))" }
+      }
+      foreach ($name in $names) {
+        if (Test-NamesFolder $line $name) { return "$($p.Name) runs for this worktree (pid $($p.ProcessId))" }
+      }
     }
     $image = "$($p.ExecutablePath)" -replace '^\\\\\?\\', ''
     if ($image.StartsWith($built, [StringComparison]::OrdinalIgnoreCase)) { return "$image runs (pid $($p.ProcessId))" }
   }
   return $null
 }
+
+# Windows names a running image by its real path, so the paths compared with it are real ones too, whatever junction or subst drive the
+# caller came through. A command line keeps the name it was given: both names are looked for.
+$names = @($Root)
+$Root = (Invoke-Cli ('real-path "{0}"' -f $Root) | ConvertFrom-Json).path
+$names += $Root
+$debug = Join-Path $Root 'target\debug'
+$state = Join-Path $debug '.engram-build-output'
+$lastCleaning = Join-Path $state 'last-cleaning'
 
 foreach ($folder in (Join-Path $Root 'target'), $debug, $state) {
   if (-not (Test-RealFolder $folder)) { Write-Output "left: $folder is not a real folder"; exit 3 }
@@ -103,7 +120,7 @@ try {
   # Several looks: a cargo test holds no lock, and between two test executables only a cargo runs that names no folder.
   for ($look = 1; -not $why -and $look -le 5; $look++) {
     if ($look -gt 1) { Start-Sleep -Milliseconds 500 }
-    $why = Get-RunningReason
+    $why = Get-RunningReason ((Join-Path $debug 'build') + '\') $names
   }
   if (-not $why) {
     $started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

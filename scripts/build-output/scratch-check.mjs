@@ -150,12 +150,13 @@ async function detached(command) {
   return { text: text(), exit: Number(/__EXIT=(-?\d+)/.exec(text())[1]) }
 }
 
-function clean(...switches) {
+const cleanAt = (root, ...switches) => {
   const script = path.join(SCRIPTS, 'build-output', 'clean.ps1')
-  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Root', ws, '-Node', process.execPath, ...switches]
-  const r = spawnSync('powershell.exe', args, { encoding: 'utf8' })
+  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Root', root, '-Node', process.execPath, ...switches]
+  const r = spawnSync('powershell.exe', args, { cwd: folder, encoding: 'utf8' })
   return { exit: r.status, text: (r.stdout + r.stderr).trim() }
 }
+const clean = (...switches) => cleanAt(ws, ...switches)
 
 const stamp = (time) => fs.writeFileSync(path.join(state, 'last-cleaning'), String(time))
 const incremental = () => fs.readdirSync(path.join(debug, 'incremental'))
@@ -254,6 +255,9 @@ const isTestExecutable = /^left: .*\\whole-[0-9a-f]+\.exe runs/
 const endTest = await waiting('testing', WAITS)
 const duringTest = clean('-Force')
 check('nor while a test executable runs', isTestExecutable.test(duringTest.text), duringTest.text)
+fs.symlinkSync(ws, path.join(folder, 'link'), 'junction')
+check('nor when the worktree is named through a junction', isTestExecutable.test(cleanAt(path.join(folder, 'link'), '-Force').text))
+check('nor when it is named by a relative path', isTestExecutable.test(cleanAt('ws', '-Force').text))
 check('which ends normally', (await endTest()) === 0)
 const RUNNER = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER'
 const endGap = await waiting('gap', WAITS, { env: { [RUNNER]: `node ${GAP}` } })

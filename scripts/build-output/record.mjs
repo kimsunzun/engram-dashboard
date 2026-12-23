@@ -115,15 +115,16 @@ export function writeRecord(files, state, name, record) {
   files.write(path.join(state, name), `${JSON.stringify(record)}\n`)
 }
 
-/** `{ live, gone }`: gone = the names of records made by another rustc than the newest one, of builds not run for 14 days, and
- *  of files that are not a record. */
+/** `{ live, gone }`: gone = the names of records made by another rustc than the newest one, of builds not run for 14 days, of
+ *  files that are not a record, and records dated later than `now` (the clock was set back): they would name the rustc for ever. */
 export function readRecords(files, state, now) {
   const all = files
     .list(state)
     .filter((e) => e.kind === 'file' && RECORD_FILE.test(e.name))
     .map((e) => ({ name: e.name, ...parseRecord(files.read(path.join(state, e.name))) }))
-  const newest = all.reduce((a, b) => (b.units && b.time > (a?.time ?? 0) ? b : a), null)
-  const isLive = (r) => r.units && r.rustc === newest.rustc && now - r.time < RECORD_LIFE_MS
+  const isRecord = (r) => r.units && r.time <= now
+  const newest = all.filter(isRecord).reduce((a, b) => (b.time > (a?.time ?? 0) ? b : a), null)
+  const isLive = (r) => isRecord(r) && r.rustc === newest.rustc && now - r.time < RECORD_LIFE_MS
   return { live: all.filter(isLive), gone: all.filter((r) => !isLive(r)).map((r) => r.name) }
 }
 

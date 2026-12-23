@@ -187,11 +187,20 @@ function startRecording(args, rustc) {
       const now = Date.now()
       const record = { command: args.join(' '), cwd, time: now, rustc: rustc(), units: [...units].sort() }
       writeRecord(disk, state, recordFile({ root, cwd, args, env: process.env }), record)
-      // With no cleaning on file, the count of days starts here: a day of commands is recorded before anything goes.
-      if (lastCleaning(disk, state) === null) noteCleaning(disk, state, now)
       isRecorded = true
     })
     if (problem !== null && root !== null) logQuietly(root, `cargo ${args.join(' ')}: not recorded: ${problem}`)
+    // With no cleaning on file, the count of days starts here: a day of commands is recorded before anything goes.
+    if (isRecorded) withLastCleaning((last) => last === null && noteCleaning(disk, state, Date.now()))
+  }
+
+  const withLastCleaning = (step) => {
+    try {
+      return step(lastCleaning(disk, state))
+    } catch (err) {
+      logQuietly(root, `last cleaning: ${err.message}`)
+      return false
+    }
   }
 
   return {
@@ -202,7 +211,9 @@ function startRecording(args, rustc) {
     /** The worktree to clean, or null. */
     cleaningDue() {
       if (!isRecorded || process.env.CI || process.platform !== 'win32') return null
-      return guarded(() => (isCleaningDue(lastCleaning(disk, state), Date.now()) ? root : null)) ?? null
+      // A target/debug behind a link belongs to someone else as well: clean.ps1 would only leave.
+      const isDue = withLastCleaning((last) => realFolder(disk, root, 'target', 'debug') !== null && isCleaningDue(last, Date.now()))
+      return isDue ? root : null
     },
   }
 }

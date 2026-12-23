@@ -136,6 +136,11 @@ describe('build-output record — when it goes', () => {
     expect(read({ a: record('1', 5), b: record('2', 1), c: record('1', 9) }).gone.map((n) => n[7])).toEqual(['a', 'c'])
   })
 
+  it('when it is dated later than now, and then it does not say which rustc is current', () => {
+    expect(read({ a: record('1', 5), b: record('2', -1), c: record('1', 0) }).gone.map((n) => n[7])).toEqual(['b'])
+    expect(read({ b: record('2', -1) }).live).toEqual([])
+  })
+
   it('when the file is not a record', () => {
     expect(read({ a: record('1', 5), b: { text: '{"time":' } }).gone.map((n) => n[7])).toEqual(['b'])
   })
