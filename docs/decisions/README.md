@@ -588,3 +588,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0539](0539-popups-in-the-windows-top-layer-go-with-their-tab-and-every.md) | Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour | Accepted |
 | [0540](0540-the-title-row-stays-usable-under-a-modal-move-minimize.md) | The title row stays usable under a modal: move, minimize, maximize and hide work, the tabs do not | Accepted |
 | [0541](0541-what-a-tray-icon-click-does-is-one-value-per-os-in-the.md) | What a tray icon click does is one value per OS in the platform crate, with no fallback | Accepted |
+| [0542](0542-every-notice-band-is-one-component-severity-tint-a-line.md) | Every notice band is one component: severity tint, a line above and below, an icon, the action after the text | Accepted |
