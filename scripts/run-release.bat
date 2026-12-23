@@ -1,6 +1,7 @@
 @echo off
 REM Engram Dashboard - release launcher (double-click). Runs the ALREADY BUILT release exe.
 REM   Nothing is compiled here. To build first, use rebuild-run-release.bat.
+REM   The daemon it starts is the one rebuild-run-release.bat last built: build-release.ps1 does not refresh it (ADR-0516).
 REM
 REM ★The app is launched detached (scripts\launch-detached.ps1) - do NOT replace this with `start`
 REM   (do not remove)★: launched from a terminal, the app becomes a DESCENDANT of that terminal and

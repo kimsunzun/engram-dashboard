@@ -95,6 +95,9 @@ interface ViewState {
    */
   renderModeOverride: Record<string, RenderMode>
 
+  /** Slot id → its content generation from the latest adopted snapshot (`ViewSnapshot.slot_generations`; absent = 0). A focus report carries it so the shell drops a report sent for content it has replaced since (ADR-0493). A slot leaves when no cached view holds it any more. */
+  slotGenerations: Record<string, number>
+
   // ── tab/window commands ──────────────────────────
   /** Adds a new empty-slot tab to window `window` and activates it → returns the new view_id. */
   createTab: (window: string, name?: string) => Promise<string>
@@ -186,10 +189,30 @@ interface ViewState {
   applyWindowTabsUpdated: (payload: WindowTabsPayload) => void
 }
 
+// ADR-0493: the generations after adopting `snap` — its slots take theirs, and a slot its view held before leaves unless another cached view holds it (a slot moved between tabs keeps its entry whichever snapshot comes first).
+function adoptGenerations(state: Pick<ViewState, 'layouts' | 'slotGenerations'>, snap: ViewSnapshot): Record<string, number> {
+  const next = { ...state.slotGenerations }
+  const prev = state.layouts[snap.view_id]
+  if (prev) {
+    const now = new Set(snap.slot_generations.map(g => g.slot_id))
+    const elsewhere = new Set(
+      Object.entries(state.layouts)
+        .filter(([viewId]) => viewId !== snap.view_id)
+        .flatMap(([, view]) => slotIds(view.layout)),
+    )
+    for (const slotId of slotIds(prev.layout)) {
+      if (!now.has(slotId) && !elsewhere.has(slotId)) delete next[slotId]
+    }
+  }
+  for (const g of snap.slot_generations) next[g.slot_id] = g.generation
+  return next
+}
+
 export const useViewStore = create<ViewState>((set, get) => ({
   layouts: {},
   windows: {},
   renderModeOverride: {}, // the only update paths = set/clearRenderMode (+DOM aliases) (the contract is the field JSDoc).
+  slotGenerations: {},
 
   createTab: (window, name) => invoke<string>('create_tab', { window, name: name ?? null }),
   closeTab: (window, viewId) => invoke<void>('close_tab', { window, view: viewId }),
@@ -278,6 +301,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
     const prev = get().layouts[snap.view_id]
     if (prev && snap.version <= prev.version) return
     set(state => ({
+      slotGenerations: adoptGenerations(state, snap),
       layouts: {
         ...state.layouts,
         [snap.view_id]: {

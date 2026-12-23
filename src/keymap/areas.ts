@@ -3,6 +3,7 @@
 //   DOM focus decides the area, not the shell's focused slot; the shell's focused slot is only the target fallback (`resolver.ts`).
 
 import { matchDeclaredSpelling } from '../commands/enumArg'
+import { FOCUS_SCOPE_ATTR, LIBRARY_SLOT_ATTR, PRESET_EDITOR_SCOPE } from '../commands/focusScope'
 
 /**
  * Area names — the single place they are spelled. `tabbar` is pending a user decision (it may become `tab`): renaming it is this one
@@ -16,6 +17,8 @@ export const AREA = {
   terminal: 'terminal',
   chat: 'chat',
   referenceGraph: 'referenceGraph',
+  libraryScreen: 'libraryScreen',
+  presetEditor: 'presetEditor',
   popup: 'popup',
   textInput: 'textInput',
 } as const
@@ -43,7 +46,7 @@ export function matchArea(raw: unknown): AreaValue | undefined {
   return matchDeclaredSpelling(raw, AREA_VALUES)
 }
 
-/** The `slot` area's marker — a slot's frame (`LayoutLeaf.tsx`); focus return falls back into it (`SlotContextMenu.tsx` `returnFocus`). */
+/** The `slot` area's marker — a slot's frame (`LayoutLeaf.tsx`); focus return falls back into it (`components/ui/returnFocus.ts`). */
 export const SLOT_FRAME_SELECTOR = '.engram-slot-frame[data-slot-id]'
 
 /**
@@ -54,6 +57,9 @@ const MARKERS: readonly { area: BaseArea; selector: string }[] = [
   { area: AREA.terminal, selector: '.xterm' },
   { area: AREA.chat, selector: '[data-rich-live]' },
   { area: AREA.referenceGraph, selector: '[data-reference-graph]' },
+  { area: AREA.libraryScreen, selector: `[${LIBRARY_SLOT_ATTR}]` },
+  // The editor's root, and its detail card in the window's top layer (`DetailFlyout.tsx`).
+  { area: AREA.presetEditor, selector: `[${FOCUS_SCOPE_ATTR}="${PRESET_EDITOR_SCOPE}"]` },
   { area: AREA.popup, selector: '[data-engram-overlay]' },
   { area: AREA.agentlist, selector: '[data-agent-list]' },
   { area: AREA.tabbar, selector: '[data-window-label]' },
@@ -95,6 +101,11 @@ function isTextInput(el: Element): boolean {
   // `isContentEditable` is the effective editability (inheritance and a `contenteditable="false"` island included) — do not
   //   replace it with a `closest('[contenteditable]')` test, which crosses a "false" island.
   return (el as HTMLElement).isContentEditable === true
+}
+
+/** Whether `target` takes typed keys — a text input or a terminal: a command that leaves those keys alone says so in its `when`. */
+export function isTypingTarget(target: Element | null): boolean {
+  return target !== null && (isTextInput(target) || target.closest('.xterm') !== null)
 }
 
 /**

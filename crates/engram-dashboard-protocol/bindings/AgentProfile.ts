@@ -42,7 +42,12 @@ failed_reason: string | null,
  * parent_id). An unknown **value** is absorbed into `Other` (the `Deserialize` impl of `AgentFailureKind` — that doc is
  * canonical for why it is needed).
  */
-last_failure: AgentFailureKind | null, created_at: bigint, last_active: bigint, 
+last_failure: AgentFailureKind | null, 
+/**
+ * The reason text of `last_failure` when its producer has one (a preparing launch's failure); `null` otherwise. Same
+ *   lifetime and incarnation scope as `last_failure` — daemon memory only.
+ */
+last_failure_reason: string | null, created_at: bigint, last_active: bigint, 
 /**
  * Last process start time (for records·debugging, not used for the reset decision).
  */

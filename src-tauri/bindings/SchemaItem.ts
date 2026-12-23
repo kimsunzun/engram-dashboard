@@ -2,16 +2,16 @@
 
 export type SchemaItem = { key: string, 
 /**
- * `"choice"` · `"css-length"` · `"css-number"`.
+ * `"choice"` · `"css-length"` · `"css-number"` · `"id-set"`.
  */
 kind: string, default: string, 
 /**
- * Only `choice` — canonical spelling.
+ * `choice` = the values · `id-set` = the ids the set may hold — canonical spelling. Other kinds `None`.
  */
 choices: Array<string> | null, 
 /**
  * Both ends inclusive · canonical form. `css-length` joins one value per accepted unit with `, ` (`"8px, 0.5rem, 0.5em"`).
- * `choice` is `None`.
+ * `choice` · `id-set` are `None`.
  */
 min: string | null, 
 /**

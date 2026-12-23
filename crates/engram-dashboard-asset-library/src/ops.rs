@@ -9,7 +9,7 @@
 //!   with a folder above it — only the folder counts —, a move into the folder it is in, a taken name with `on_conflict`
 //!   skip), a conflict, or failed with a code — and what finished stays finished. Refused
 //!   per item before the hold: a spelling that is no library path or holds a dot or temp name (a path under `.trash`
-//!   included) `item-path-invalid`, a mount's top `virtual-root-read-only`, the built-in mount `mount-read-only`, a mount
+//!   included) `item-path-invalid`, a mount's top `virtual-root-read-only`, a mount
 //!   that cannot be read `library-unavailable` (walked again first — ADR-0400 decision 6). Inside the hold, before any
 //!   disk step: the mount judged again from the recorded state, the link admission (ADR-0365 — `path-through-link`), and
 //!   a no-follow stat (absent `not-found`).
@@ -22,8 +22,10 @@
 //! - **Delete** (ADR-0409 decisions 5–8): the plan names who refers to what goes — the preset files listing a deleted path
 //!   (a folder: anything inside it; a lone marker — a file the catalog holds as a skill's `SKILL.md` or a hook's
 //!   `hooks.json`, never a folder of that name: its folder or itself — ADR-0339 · ADR-0420 decision 14) that are not
-//!   deleted themselves, and the agents attaching a deleted path (never for a lone marker); its digest pins those and the
-//!   items. Referenced and no `yes` → one
+//!   deleted themselves, and the agents attaching a deleted path (never for a lone marker); for a well-known path at or
+//!   below a deleted path (ADR-0520 decision 6) also the agents whose Default slot is on and an unset "Preset attached
+//!   to new agents" (the default preset — ADR-0490 decision 3) and the role of the priming or the default settings,
+//!   listed but never rewritten or detached; its digest pins those and the items. Referenced and no `yes` → one
 //!   [`DELETE_UNCONFIRMED`] for the call with the references and the two forms; `yes` keeps them (they read as not
 //!   found until restored); `yes` + `detach_refs` must carry the plan's digest; `detach_refs` without `yes` is no `yes`
 //!   (ADR-0339 M108 — every delete item is of a detachable shape, so a delete never refuses `detach_refs`). The same
@@ -61,7 +63,10 @@
 //!   merge moves the marker last and keeps it (left with the marker's own code) when an entry stayed behind, or it would take a
 //!   keep-both name, or a hook's would land beside a `SKILL.md`, and the hold's plan did not name it, unless it would
 //!   stay anyway (it then answers its own reason) — such a marker is never numbered, a name taken meanwhile keeps it;
-//!   `detach_refs` on a call with none of these is [`DETACH_REFS_INVALID`] (ADR-0339 M108 · M110). In the hold, per item: both mounts
+//!   `detach_refs` on a call with none of these is [`DETACH_REFS_INVALID`] (ADR-0339 M108 · M110). An item leaving
+//!   its path (not a case-only rename) that is or holds a well-known path adds the delete's well-known lines to that
+//!   plan, judged at the call and again in the hold; with no lone marker referenced the call's refusal is
+//!   [`WELL_KNOWN_UNCONFIRMED`], `yes` goes on and nothing is rewritten for them (ADR-0520 decision 6). In the hold, per item: both mounts
 //!   judged from the recorded state, the item and the destination admitted (ADR-0365), the item stat'ed without
 //!   following, the destination folder a real folder (never made — ADR-0335 decision 7), then one no-replace rename —
 //!   an item whose source an earlier item of the call displaced or moved another entry onto fails `not-found`. A taken
@@ -112,11 +117,8 @@
 //!   [`TARGET_MOUNT_CHANGED`].
 //! - **Copy** (ADR-0409 decisions 3, 12 and 14, M3, M14 · ADR-0416): every copy — one inside a mount too — goes the way
 //!   of a move across volumes, without a volume probe, a source compare or a reference fix. Before the ticket, per
-//!   item: the entrance rules above for the destination; the item a library path below a mount's top (a mount's top and
-//!   `engram` itself `virtual-root-read-only`) or, from the built-in mount, one of its items (`builtin::file_of` — the
-//!   copy takes that file's name) or its virtual folder `engram/settings` (copied as a folder holding its item's file),
-//!   each file reached from the built-in folder down without following (a link `path-through-link`), anything else
-//!   there `not-found` and a built-in mount that cannot be read `library-unavailable`; the destination folder a real
+//!   item: the entrance rules above for the destination; the item a library path below a mount's top (a mount's top
+//!   `virtual-root-read-only`) with no dot or temp name; the destination folder a real
 //!   folder (missing or a file `not-found` naming the folder, a link `path-through-link`); a destination inside the
 //!   item [`INTO_ITSELF`] (as a move judges it); the destination mount's `.trash` usable (`trash-unusable` — a staging
 //!   that does not take its place goes there); a taken destination name answered as a move across volumes answers it,
@@ -164,6 +166,7 @@
 // ADR-0414
 // ADR-0416
 // ADR-0420 decision 14
+// ADR-0520 decision 6
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -171,7 +174,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use engram_dashboard_agent::launch::{escape_controls, Reason};
-use engram_dashboard_agent::profile::{StoreError, StoreStatus};
+use engram_dashboard_agent::profile::{
+    NewAgentPreset, StoreError, StoreStatus, DEFAULT_PRESET_PATH,
+};
 use engram_dashboard_agent::profile_edit::{
     Attachments, PresetPathRename, ProfileEditError, ProfileEditPort,
 };
@@ -181,7 +186,6 @@ use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use serde_json::{json, Value};
 
 use crate::agent_edit::port_refused;
-use crate::builtin::file_of;
 use crate::catalog::{
     folder_marker, hook_file_name, is_racy, key, list_marker_folders, preset_refs, skill_file_name,
     within, Catalog, ItemContent, ItemKind, ScanItem, ScanResult,
@@ -192,16 +196,16 @@ use crate::format::read::ITEM_PATH_INVALID;
 use crate::gate::NOT_FOUND;
 use crate::launch::LIBRARY_READ_FAILED;
 use crate::mounts::{
-    admits_inside, builtin_rest, in_builtin, is_builtin, lies_within, virtual_path, DiskProbe,
-    FolderProbe, Mount, MountName, MountPath, BUILTIN_MOUNT,
+    admits_inside, lies_within, virtual_path, DiskProbe, FolderProbe, Mount, MountName, MountPath,
 };
-use crate::path::{AssetRef, BuiltinId, LibPath};
+use crate::path::{AssetRef, LibPath, WellKnown};
+use crate::refs::rewrite_sources;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::rename::{lines_digest, GitTree};
 use crate::resolve::ref_key;
 use crate::store::{
-    tree_path, CopiedEntry, CopyFailure, EntryKind, LibraryStore, NameWalk, ScanEntry, ScanListing,
-    TreeCopy, TreeEntry, NO_REPLACE_UNSUPPORTED,
+    CopyFailure, EntryKind, LibraryStore, NameWalk, ScanEntry, ScanListing, TreeCopy,
+    NO_REPLACE_UNSUPPORTED,
 };
 use crate::trash::{
     below, check_trash_folder, ensure_trash_folder, fallback_rows, make_bundle, prune_shell,
@@ -209,9 +213,8 @@ use crate::trash::{
     RecordRoot, RootState, TrashHeld, TrashUnavailable, TRASH_NOT_RESERVED,
 };
 use crate::{
-    mount_read_only, mount_unavailable, refuse_unusable_now, stale_root_generation,
-    virtual_root_read_only, Hold, LibraryRefusal, LibraryService, MountsNow, RefusalClass,
-    LIBRARY_READ_CAP, PATH_THROUGH_LINK,
+    mount_unavailable, refuse_unusable_now, stale_root_generation, virtual_root_read_only, Hold,
+    LibraryRefusal, LibraryService, MountsNow, RefusalClass, LIBRARY_READ_CAP, PATH_THROUGH_LINK,
 };
 
 /// The code of a delete whose items are referenced, refused for the whole call (`Conflict`; `args` = `{plan,
@@ -256,6 +259,13 @@ pub const SKILL_UNCONFIRMED: &str = "skill-unconfirmed";
 /// `left` reason for a `hooks.json` kept in place.
 // ADR-0420 decision 14
 pub const HOOK_UNCONFIRMED: &str = "hook-unconfirmed";
+
+/// The code of a move or rename that takes a well-known path (or a folder holding one) away while no lone marker it
+/// takes is referenced, refused for the whole call (`Conflict`; `args` as [`DELETE_UNCONFIRMED`]'s, the plan naming the
+/// Default-slot agents, the unset "Preset attached to new agents" and the role lines — none rewritten, so `yes` goes on
+/// and `detach_refs` has nothing to detach).
+// ADR-0520 decision 6
+pub const WELL_KNOWN_UNCONFIRMED: &str = "well-known-unconfirmed";
 
 /// The code of `detach_refs` on a move or rename with no item of a detachable shape — no lone `SKILL.md` or
 /// `hooks.json` leaving its folder and no merge leaving a skill or hook folder without its marker (`InvalidArgument`,
@@ -359,18 +369,39 @@ pub struct DeleteAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay deleted); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
+    /// detach); `None` = unchanged.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<NewAgentPreset>,
 }
 
-/// What a delete — or a move or rename taking a lone `SKILL.md` or `hooks.json` out of its folder, or a merge leaving a
-/// skill or hook folder without its marker — would take references from, as its `CONFLICT` names it.
+/// What a delete — or a move or rename taking a lone `SKILL.md` or `hooks.json` out of its folder, a merge leaving a
+/// skill or hook folder without its marker, or a well-known path leaving its place — would take references from, as its
+/// `CONFLICT` names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletePlan {
     /// The preset files listing a deleted path, by path.
     pub presets: Vec<String>,
     /// The agents attaching a deleted preset, `(id, name)` in id order.
     pub agents: Vec<(AgentId, String)>,
+    /// "Preset attached to new agents" when it names a deleted preset — a detach resets it to its default
+    /// (`DEFAULT_PRESET_PATH`).
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<String>,
+    /// The agents whose Default slot is on when the default preset goes, `(id, name)` in id order — never rewritten:
+    /// the slot keeps naming the well-known path.
+    // ADR-0520 decision 6
+    pub default_slot: Vec<(AgentId, String)>,
+    /// "Preset attached to new agents" is not set when the default preset goes — it keeps meaning that path.
+    // ADR-0490 decision 3
+    pub new_agent_preset_unset: bool,
+    /// The other well-known paths that go, whose role stops until they are restored, in [`WellKnown::ALL`] order.
+    pub roles: Vec<Role>,
     /// What `yes` + `detach_refs` must carry.
     pub plan_digest: String,
+    /// The call accepts `detach_refs` — it takes something references can be removed from (a delete's items, a lone
+    /// marker leaving its folder); a move or rename that only takes a well-known path away does not (ADR-0339 M108).
+    pub detach_accepted: bool,
 }
 
 impl DeletePlan {
@@ -378,19 +409,45 @@ impl DeletePlan {
     /// them, so a caller can send them back as they are.
     // ADR-0419
     pub fn to_json(&self) -> Value {
+        let mut plan = json!({
+            "presets": self.presets,
+            "agents": self.agents.iter().map(|(id, name)| json!({
+                "id": id.to_string(),
+                "name": name,
+            })).collect::<Vec<_>>(),
+        });
+        // ADR-0490 decision 6: the "Preset attached to new agents" referrer line — only when it names a deleted preset.
+        if let Some(path) = &self.new_agent_preset {
+            plan["new_agent_preset"] =
+                json!({ "path": path, "detach_resets_to": DEFAULT_PRESET_PATH });
+        }
+        // ADR-0520 decision 6: the referrers of a well-known path that goes — listed, never rewritten or detached.
+        if !self.default_slot.is_empty() {
+            plan["default_slot"] = json!(self
+                .default_slot
+                .iter()
+                .map(|(id, name)| json!({ "id": id.to_string(), "name": name }))
+                .collect::<Vec<_>>());
+        }
+        if self.new_agent_preset_unset {
+            plan["new_agent_preset_unset"] = json!(true);
+        }
+        if !self.roles.is_empty() {
+            plan["roles"] = json!(self
+                .roles
+                .iter()
+                .map(|role| json!({ "role": role.word(), "path": role.known().spelling() }))
+                .collect::<Vec<_>>());
+        }
+        let mut forms = json!({ "keep": { "yes": true } });
+        if self.detach_accepted {
+            forms["detach"] =
+                json!({ "yes": true, "detach_refs": true, "plan_digest": self.plan_digest });
+        }
         json!({
-            "plan": {
-                "presets": self.presets,
-                "agents": self.agents.iter().map(|(id, name)| json!({
-                    "id": id.to_string(),
-                    "name": name,
-                })).collect::<Vec<_>>(),
-            },
+            "plan": plan,
             "plan_digest": self.plan_digest,
-            "forms": {
-                "keep": { "yes": true },
-                "detach": { "yes": true, "detach_refs": true, "plan_digest": self.plan_digest },
-            },
+            "forms": forms,
         })
     }
 }
@@ -469,6 +526,10 @@ pub struct MoveAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay moved); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
+    /// detach); `None` = unchanged.
+    // ADR-0490 decision 6
+    pub new_agent_preset: Option<NewAgentPreset>,
 }
 
 /// What a copied item came to.
@@ -624,6 +685,12 @@ struct Referrers {
     presets: Vec<LibPath>,
     /// The agents attaching a preset taken away, in id order.
     agents: Vec<AgentId>,
+    /// "Preset attached to new agents" as observed, when it names a preset taken away (as an agent's attachment would).
+    // ADR-0490 decision 6
+    new_agent_preset: Option<String>,
+    /// What the paths that go take from the well-known paths — listed, never rewritten.
+    // ADR-0520 decision 6
+    well_known: WellKnownLines,
     /// The path key of each path taken away — the digest pins the items too.
     items: Vec<PathKey>,
     /// Every preset file's reference to a lone marker's folder is to a hook's — a move's refusal is then
@@ -633,7 +700,15 @@ struct Referrers {
 }
 
 impl Referrers {
-    fn of(catalog: &Catalog, attachments: &[(AgentId, Attachments)], targets: &[Target]) -> Self {
+    /// `away` = the paths the operation takes from where they are (a delete's items, a move's or rename's items
+    /// leaving their path) — the well-known paths at or below one are judged ([`WellKnownLines::of`]).
+    fn of(
+        catalog: &Catalog,
+        attachments: &[(AgentId, Attachments)],
+        setting: &NewAgentPreset,
+        targets: &[Target],
+        away: &[LibPath],
+    ) -> Self {
         let (mut skill_referenced, mut hook_referenced) = (false, false);
         let mut presets: Vec<LibPath> = catalog
             .items()
@@ -665,36 +740,63 @@ impl Referrers {
             .collect();
         agents.sort_unstable();
         let items = targets.iter().map(|target| key(&target.path)).collect();
+        let new_agent_preset = match setting {
+            NewAgentPreset::Path(path) => match AssetRef::parse(path) {
+                Ok(AssetRef::Library(at))
+                    if targets.iter().any(|target| target.detaches_agent(&at)) =>
+                {
+                    Some(path.clone())
+                }
+                _ => None,
+            },
+            NewAgentPreset::Unset | NewAgentPreset::None => None,
+        };
         Referrers {
             presets,
             agents,
+            new_agent_preset,
+            well_known: WellKnownLines::of(catalog, attachments, setting, away),
             items,
             hooks_only: hook_referenced && !skill_referenced,
         }
     }
 
     fn referenced(&self) -> bool {
-        !self.presets.is_empty() || !self.agents.is_empty()
+        !self.presets.is_empty()
+            || !self.agents.is_empty()
+            || self.new_agent_preset.is_some()
+            || !self.well_known.is_empty()
     }
 
-    /// The code a move or rename taking a lone marker away is refused with: [`HOOK_UNCONFIRMED`] when only hook
-    /// folders are referenced, else [`SKILL_UNCONFIRMED`].
+    /// The code a move or rename taking referenced things away is refused with: [`HOOK_UNCONFIRMED`] when only hook
+    /// folders are referenced, [`WELL_KNOWN_UNCONFIRMED`] when no lone marker is but a well-known path goes, else
+    /// [`SKILL_UNCONFIRMED`].
     // ADR-0420 decision 14
+    // ADR-0520 decision 6
     fn marker_code(&self) -> &'static str {
-        match self.hooks_only {
-            true => Marker::Hook.unconfirmed(),
-            false => Marker::Skill.unconfirmed(),
+        let marker_referenced = !self.presets.is_empty() || !self.agents.is_empty();
+        match (self.hooks_only, marker_referenced) {
+            (true, _) => Marker::Hook.unconfirmed(),
+            (false, false) if !self.well_known.is_empty() => WELL_KNOWN_UNCONFIRMED,
+            (false, _) => Marker::Skill.unconfirmed(),
         }
     }
 
-    /// The `plan_digest` (ADR-0409 decision 2): the referencing preset files and agents, and the items taken away — a
-    /// digest answered for some items does not confirm a call with more.
+    /// The `plan_digest` (ADR-0409 decision 2): the referencing preset files and agents, the observed "Preset attached
+    /// to new agents" (ADR-0490 decision 6 — a changed value changes the digest), the well-known lines (ADR-0520
+    /// decision 6), and the items taken away — a digest answered for some items does not confirm a call with more.
     fn digest(&self) -> String {
         lines_digest(
             self.presets
                 .iter()
                 .map(|path| format!("preset\t{}", path.as_str()))
                 .chain(self.agents.iter().map(|id| format!("agent\t{id}")))
+                .chain(
+                    self.new_agent_preset
+                        .iter()
+                        .map(|path| format!("new-agent-preset\t{path}")),
+                )
+                .chain(self.well_known.lines())
                 .chain(self.items.iter().map(|item| format!("item\t{item:?}")))
                 .collect(),
         )
@@ -726,6 +828,127 @@ fn detached_paths(attached: &Attachments, targets: &[Target]) -> Vec<String> {
     paths
 }
 
+/// The paths a delete takes away — its targets' own paths.
+fn items_of(targets: &[Target]) -> Vec<LibPath> {
+    targets.iter().map(|target| target.path.clone()).collect()
+}
+
+/// The paths a move or rename takes from where they are — every item but one renamed only to another spelling of
+/// its own path (it stays the same path by key).
+fn leaving(requests: &[Request]) -> Vec<LibPath> {
+    requests
+        .iter()
+        .filter(|request| key(&request.dest) != key(&request.path))
+        .map(|request| request.path.clone())
+        .collect()
+}
+
+/// Whether a well-known path lies at or below one of `away` — whether to plan at all; the plan keeps only those the
+/// catalog holds ([`WellKnownLines::of`]).
+fn takes_well_known(away: &[LibPath]) -> bool {
+    WellKnown::ALL
+        .into_iter()
+        .any(|known| away.iter().any(|gone| within(&known.path(), Some(gone))))
+}
+
+/// A well-known path whose role a plan's role line names — the default preset's referrers have lines of their own.
+// ADR-0520 decision 6
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The priming ([`WellKnown::Priming`]) — it will not load until restored.
+    Priming,
+    /// The default settings ([`WellKnown::DefaultSettings`]) — they will not apply until restored.
+    DefaultSettings,
+}
+
+impl Role {
+    /// Its well-known path.
+    pub fn known(self) -> WellKnown {
+        match self {
+            Role::Priming => WellKnown::Priming,
+            Role::DefaultSettings => WellKnown::DefaultSettings,
+        }
+    }
+
+    /// The word a plan's role line names it by.
+    fn word(self) -> &'static str {
+        match self {
+            Role::Priming => "priming",
+            Role::DefaultSettings => "default-settings",
+        }
+    }
+}
+
+/// What the paths an operation takes away take from the well-known paths (ADR-0520 decision 6): referrers listed in
+/// the plan and pinned by its digest, but never rewritten or detached — each keeps naming the well-known path, which
+/// reads as missing until it is restored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WellKnownLines {
+    /// The default preset goes: the agents whose Default slot is on, in id order.
+    default_slot: Vec<AgentId>,
+    /// The default preset goes while "Preset attached to new agents" is not set (ADR-0490 decision 3).
+    new_agent_preset_unset: bool,
+    /// The priming or the default settings go, in [`WellKnown::ALL`] order.
+    roles: Vec<Role>,
+}
+
+impl WellKnownLines {
+    /// The lines for the well-known paths at or below one of `away` that the catalog holds an item at — what the
+    /// operation actually takes away: a folder that no longer holds the priming takes no priming role (a role keys on
+    /// the catalog item at its path, ADR-0520 decision 6).
+    fn of(
+        catalog: &Catalog,
+        attachments: &[(AgentId, Attachments)],
+        setting: &NewAgentPreset,
+        away: &[LibPath],
+    ) -> Self {
+        let mut lines = WellKnownLines::default();
+        for known in WellKnown::ALL {
+            let path = known.path();
+            if !away.iter().any(|gone| within(&path, Some(gone)))
+                || catalog.get(&key(&path)).is_none()
+            {
+                continue;
+            }
+            match known {
+                WellKnown::DefaultPreset => {
+                    let mut agents: Vec<AgentId> = attachments
+                        .iter()
+                        .filter(|(_, attached)| attached.default_preset)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    agents.sort_unstable();
+                    lines.default_slot = agents;
+                    lines.new_agent_preset_unset = *setting == NewAgentPreset::Unset;
+                }
+                WellKnown::Priming => lines.roles.push(Role::Priming),
+                WellKnown::DefaultSettings => lines.roles.push(Role::DefaultSettings),
+            }
+        }
+        lines
+    }
+
+    fn is_empty(&self) -> bool {
+        self.default_slot.is_empty() && !self.new_agent_preset_unset && self.roles.is_empty()
+    }
+
+    /// The digest's lines.
+    fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.default_slot
+            .iter()
+            .map(|id| format!("default-slot\t{id}"))
+            .chain(
+                self.new_agent_preset_unset
+                    .then(|| "new-agent-preset-unset".to_owned()),
+            )
+            .chain(
+                self.roles
+                    .iter()
+                    .map(|role| format!("role\t{}", role.known().spelling())),
+            )
+    }
+}
+
 /// A target that passed the hold's checks: its mount, its path there and its disk path.
 struct Checked {
     target: Target,
@@ -755,6 +978,7 @@ struct Deleted {
     skipped: Vec<RelinkSkip>,
     agents: Vec<AgentId>,
     stopped: Option<RelinkStop>,
+    new_agent_preset: Option<NewAgentPreset>,
     /// The mount folders whose trash a step made or put a bundle in — their exclude line is checked after the hold.
     bundled: Vec<PathBuf>,
 }
@@ -874,16 +1098,11 @@ impl Staged {
     }
 }
 
-/// Where a staging copy reads its item ([`LibraryService::copy_source`]).
-enum Source {
-    /// The tree at `disk` below `root` — the item's mount folder, or the built-in folder for a built-in item.
-    Tree { root: PathBuf, disk: PathBuf },
-    /// A built-in virtual folder (`engram/settings`): copied as a folder holding the files of its built-ins (below the
-    /// built-in folder `root`), each `(disk path, file name, the built-in's last name)`.
-    Folder {
-        root: PathBuf,
-        files: Vec<(PathBuf, String, String)>,
-    },
+/// Where a staging copy reads its item ([`LibraryService::copy_source`]): the tree at `disk` below `root`, the item's
+/// mount folder.
+struct Source {
+    root: PathBuf,
+    disk: PathBuf,
 }
 
 /// What placing one entry came to.
@@ -970,7 +1189,7 @@ impl Moves {
 
 /// An operation's trash side under its hold: the trash lock taken at the first entry it trashes and kept to
 /// [`Trashing::finish`] (ADR-0412 decision 5); per mount its `.trash` checked and made once and the bundles made in it.
-struct Trashing<'h, 'a> {
+pub(crate) struct Trashing<'h, 'a> {
     hold: &'h Hold<'a>,
     /// The trash lock and the operation's bundle id (ADR-0409 decision 7), both taken at the first entry.
     held: Option<(TrashHeld<'h>, BundleId)>,
@@ -979,7 +1198,7 @@ struct Trashing<'h, 'a> {
 }
 
 impl<'h, 'a> Trashing<'h, 'a> {
-    fn new(hold: &'h Hold<'a>) -> Self {
+    pub(crate) fn new(hold: &'h Hold<'a>) -> Self {
         Trashing {
             hold,
             held: None,
@@ -992,7 +1211,7 @@ impl<'h, 'a> Trashing<'h, 'a> {
     /// 5), the first of the mount's bundles that holds no root at this path (one made when none does — a path displaced
     /// twice keeps both entries; a taken id draws another), then the store's no-replace trash step. Answers the trash
     /// row and its bundle.
-    fn put(
+    pub(crate) fn put(
         &mut self,
         store: &dyn LibraryStore,
         mount: &Mount,
@@ -1139,7 +1358,7 @@ impl<'h, 'a> Trashing<'h, 'a> {
     /// Ends the trash side: each bundle's record published, a bundle that kept no root pruned (ADR-0409 decisions 7
     /// and 8), then the trash lock released. Answers the mount folders whose `.trash` was made usable — their exclude
     /// line is checked after the hold.
-    fn finish(self, store: &dyn LibraryStore) -> Vec<PathBuf> {
+    pub(crate) fn finish(self, store: &dyn LibraryStore) -> Vec<PathBuf> {
         let Some((held, _)) = &self.held else {
             return Vec::new();
         };
@@ -1195,6 +1414,7 @@ struct Relocated {
     skipped: Vec<RelinkSkip>,
     agents: Vec<AgentId>,
     stopped: Option<RelinkStop>,
+    new_agent_preset: Option<NewAgentPreset>,
     bundled: Vec<PathBuf>,
     walks: Vec<LibPath>,
 }
@@ -1277,12 +1497,14 @@ impl LibraryService {
                 });
                 self.rewalk_unusable(&names);
             }
-            let plan = self.delete_plan(&targets);
+            let plan = self.delete_plan(&targets, &items_of(&targets));
             if !plan.0.confirmed(yes, detach_refs, plan_digest) {
                 return Err(unconfirmed(&plan.1));
             }
             let detach = yes && detach_refs && plan.0.referenced();
-            let port = match detach && !plan.0.agents.is_empty() {
+            let port = match detach
+                && (!plan.0.agents.is_empty() || plan.0.new_agent_preset.is_some())
+            {
                 true => {
                     // ADR-0291 · ADR-0379: a read-only agent store refuses before anything is moved.
                     if let StoreStatus::ReadOnly(refusal) = self.values.registry.store_status() {
@@ -1314,7 +1536,9 @@ impl LibraryService {
                     // The fresh plan classifies as the hold did.
                     self.gate
                         .with_read(|state| classify(&state.catalog, &mut targets));
-                    return Err(unconfirmed(&self.delete_plan(&targets).1));
+                    return Err(unconfirmed(
+                        &self.delete_plan(&targets, &items_of(&targets)).1,
+                    ));
                 }
                 done => deleted = Some(done?),
             }
@@ -1326,6 +1550,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
         };
         if let Some(deleted) = deleted {
             for folder in deleted.bundled {
@@ -1339,6 +1564,7 @@ impl LibraryService {
             answer.skipped = deleted.skipped;
             answer.agents = deleted.agents;
             answer.stopped = deleted.stopped;
+            answer.new_agent_preset = deleted.new_agent_preset;
         }
         answer.items = paths
             .iter()
@@ -1363,21 +1589,30 @@ impl LibraryService {
         Ok(answer)
     }
 
-    /// The referrers of `targets` and the plan a refusal shows, from one read lock.
-    fn delete_plan(&self, targets: &[Target]) -> (Referrers, DeletePlan) {
+    /// The referrers of `targets` and of the well-known paths `away` takes (as [`Referrers::of`]) and the plan a
+    /// refusal shows, from one read lock.
+    fn delete_plan(&self, targets: &[Target], away: &[LibPath]) -> (Referrers, DeletePlan) {
         let referrers = self.gate.with_read(|state| {
-            Referrers::of(&state.catalog, &self.values.registry.attachments(), targets)
+            Referrers::of(
+                &state.catalog,
+                &self.values.registry.attachments(),
+                &self.values.registry.new_agent_preset(),
+                targets,
+                away,
+            )
         });
-        let names: Vec<(AgentId, String)> = self
-            .values
-            .registry
-            .list()
-            .into_iter()
-            .filter(|profile| referrers.agents.contains(&profile.id))
-            .map(|profile| (profile.id, profile.canonical_name_when_live()))
-            .collect();
-        let mut agents = names;
-        agents.sort_by_key(|(id, _)| *id);
+        let profiles = self.values.registry.list();
+        let named = |ids: &[AgentId]| {
+            let mut named: Vec<(AgentId, String)> = profiles
+                .iter()
+                .filter(|profile| ids.contains(&profile.id))
+                .map(|profile| (profile.id, profile.canonical_name_when_live()))
+                .collect();
+            named.sort_by_key(|(id, _)| *id);
+            named
+        };
+        let agents = named(&referrers.agents);
+        let default_slot = named(&referrers.well_known.default_slot);
         let plan = DeletePlan {
             presets: referrers
                 .presets
@@ -1385,7 +1620,12 @@ impl LibraryService {
                 .map(|path| path.as_str().to_owned())
                 .collect(),
             agents,
+            new_agent_preset: referrers.new_agent_preset.clone(),
+            default_slot,
+            new_agent_preset_unset: referrers.well_known.new_agent_preset_unset,
+            roles: referrers.well_known.roles.clone(),
             plan_digest: referrers.digest(),
+            detach_accepted: !targets.is_empty(),
         };
         (referrers, plan)
     }
@@ -1412,7 +1652,14 @@ impl LibraryService {
         let mut targets = targets.to_vec();
         classify(catalog, &mut targets);
         let targets = &targets[..];
-        let judged = Referrers::of(catalog, &self.values.registry.attachments(), targets);
+        let away = items_of(targets);
+        let judged = Referrers::of(
+            catalog,
+            &self.values.registry.attachments(),
+            &self.values.registry.new_agent_preset(),
+            targets,
+            &away,
+        );
         if !judged.confirmed(yes, detach_refs, plan_digest) {
             return Err(LibraryRefusal::new(
                 RefusalClass::Conflict,
@@ -1435,6 +1682,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
             bundled: Vec::new(),
         };
         // ADR-0409 decision 14: the trash lock is taken at the first item and released before the catalog and the
@@ -1631,7 +1879,7 @@ impl LibraryService {
     /// of the other kind loses its marker item (ADR-0420). Answers the keys touched; `Err` = the file or the folder's
     /// listing could not be read, or a name from the mount's folder down to it is a link (ADR-0365), and the catalog
     /// keeps what it had.
-    fn reread_file(
+    pub(crate) fn reread_file(
         &self,
         catalog: &mut Catalog,
         mount: &Mount,
@@ -1665,6 +1913,7 @@ impl LibraryService {
             &HashMap::new(),
             &read,
             &*self.values.backends,
+            None,
             SystemTime::now(),
         );
         if let Some((_, why)) = result.errors.into_iter().next() {
@@ -1708,7 +1957,7 @@ impl LibraryService {
             .collect();
         // ADR-0409 decision 2: a preset inside a target that did not go was no referrer in the confirmed plan — it is not
         //   rewritten now. The ranges that went left the catalog already.
-        let still = Referrers::of(catalog, &[], gone).presets;
+        let still = Referrers::of(catalog, &[], &NewAgentPreset::Unset, gone, &[]).presets;
         let files: Vec<LibPath> = judged
             .presets
             .iter()
@@ -1762,11 +2011,22 @@ impl LibraryService {
                 },
             ));
         }
-        if next.is_empty() {
+        // ADR-0490 decision 6: only a setting whose preset went — a target of the plan whose delete failed keeps it.
+        let resets =
+            judged
+                .new_agent_preset
+                .as_deref()
+                .filter(|observed| match AssetRef::parse(observed) {
+                    Ok(AssetRef::Library(at)) => {
+                        gone.iter().any(|target| target.detaches_agent(&at))
+                    }
+                    _ => false,
+                });
+        if next.is_empty() && resets.is_none() {
             return;
         }
         next.sort_by_key(|(id, _)| *id);
-        // Taken before the hold whenever the call's plan named agents (the confirmed plan names the same ones).
+        // Taken before the hold whenever the call's plan named agents or the setting (the confirmed plan names the same).
         let port = match port.map_or_else(|| self.profile_edit(), Ok) {
             Ok(port) => port,
             Err(refusal) => {
@@ -1797,6 +2057,23 @@ impl LibraryService {
             agents = deleted.agents.len(),
             "agent presets removed by a delete"
         );
+        // ADR-0490 decision 6: reset only while it still names the deleted preset — the port compares.
+        if let (Some(observed), None) = (resets, &deleted.stopped) {
+            match port.reset_new_agent_preset(observed) {
+                Ok(reset) => {
+                    tracing::info!(reset, "new-agent preset detached by a delete");
+                    if reset {
+                        deleted.new_agent_preset = Some(NewAgentPreset::Unset);
+                    }
+                }
+                Err(e) => {
+                    deleted.stopped = Some(RelinkStop {
+                        path: None,
+                        refusal: port_refused(e),
+                    })
+                }
+            }
+        }
     }
 
     /// The reference walk over `files` (module header «Stop rules» — ADR-0335): first one skipped row per mount never
@@ -2240,8 +2517,7 @@ impl LibraryService {
     /// reference fix.
     ///
     /// Refusals of the whole call, nothing applied: `to` no library path, or a dot or temp name in it `InvalidArgument` ·
-    /// `item-path-invalid`; `to` in the built-in `Conflict` · `mount-read-only`; no first scan applied `Unavailable` ·
-    /// `library-unavailable`; `detach_refs` with neither a lone marker leaving its folder nor a merge leaving a skill or
+    /// `item-path-invalid`; no first scan applied `Unavailable` · `library-unavailable`; `detach_refs` with neither a lone marker leaving its folder nor a merge leaving a skill or
     /// hook folder without its marker `InvalidArgument` · [`DETACH_REFS_INVALID`]; such a folder referenced without its
     /// confirmation `Conflict` · [`HOOK_UNCONFIRMED`] when only hook folders are referenced, else
     /// [`SKILL_UNCONFIRMED`], `{plan, plan_digest, forms}`; agents attaching a moved path while the agent store is
@@ -2263,10 +2539,6 @@ impl LibraryService {
         root_generation: Option<u64>,
     ) -> Result<MoveAnswer, LibraryRefusal> {
         let to = lib_path(to)?;
-        // ADR-0400 decision 20
-        if in_builtin(&to) {
-            return Err(mount_read_only(to.as_str()));
-        }
         if !admits_inside(&to) {
             return Err(LibraryRefusal::new(
                 RefusalClass::InvalidArgument,
@@ -2353,13 +2625,11 @@ impl LibraryService {
         )
     }
 
-    /// Copies `paths` into the folder `to` (module header): each keeps its name — a built-in item takes its file's —
-    /// or, copied into its own folder, takes the copy name (` - Copy` …); a name taken there follows `on_conflict` (none =
+    /// Copies `paths` into the folder `to` (module header): each keeps its name or, copied into its own folder, takes the copy name (` - Copy` …); a name taken there follows `on_conflict` (none =
     /// that item's conflict; a same-name folder is never merged). Answers per item.
     ///
     /// Refusals of the whole call, nothing applied: `to` no library path, or a dot or temp name in it `InvalidArgument` ·
-    /// `item-path-invalid`; `to` in the built-in `Conflict` · `mount-read-only`; no first scan applied `Unavailable` ·
-    /// `library-unavailable`; a stale `root_generation` `Conflict` · `root-generation-stale` — met inside the hold, it
+    /// `item-path-invalid`; no first scan applied `Unavailable` · `library-unavailable`; a stale `root_generation` `Conflict` · `root-generation-stale` — met inside the hold, it
     /// also names the stagings (`stagings` — module header).
     // ADR-0409 decisions 3 and 12
     pub fn copy_items(
@@ -2370,10 +2640,6 @@ impl LibraryService {
         root_generation: Option<u64>,
     ) -> Result<CopyAnswer, LibraryRefusal> {
         let to = lib_path(to)?;
-        // ADR-0400 decision 20
-        if in_builtin(&to) {
-            return Err(mount_read_only(to.as_str()));
-        }
         if !admits_inside(&to) {
             return Err(LibraryRefusal::new(
                 RefusalClass::InvalidArgument,
@@ -2386,9 +2652,8 @@ impl LibraryService {
         for (at, given) in paths.iter().enumerate() {
             match copyable(given) {
                 Ok((path, name)) => {
-                    let dest = LibPath::parse(&format!("{}/{name}", to.as_str())).expect(
-                        "an item's name or a built-in's file name is a valid name in a folder",
-                    );
+                    let dest = LibPath::parse(&format!("{}/{name}", to.as_str()))
+                        .expect("an item's name is a valid name in a folder");
                     requests.push(Request {
                         at,
                         path,
@@ -2518,9 +2783,6 @@ impl LibraryService {
         if key(&request.dest) == key(&request.path) {
             return true;
         }
-        if in_builtin(&request.path) {
-            return false;
-        }
         let (Ok(item), Ok(dest)) = (
             self.admit(mounts, &request.path),
             self.admit(mounts, &request.dest),
@@ -2582,12 +2844,9 @@ impl LibraryService {
                 if self.into_own_folder(&mounts, request) {
                     return Ok(true);
                 }
-                let kind = match source {
-                    Source::Folder { .. } => EntryKind::Folder,
-                    Source::Tree { disk, .. } => match self.store.stat(&disk) {
-                        Ok(kind) => kind,
-                        Err(_) => return Ok(false),
-                    },
+                let kind = match self.store.stat(&source.disk) {
+                    Ok(kind) => kind,
+                    Err(_) => return Ok(false),
                 };
                 let there = self
                     .admit(&mounts, &request.dest)
@@ -2875,15 +3134,17 @@ impl LibraryService {
             });
             self.rewalk_unusable(&names);
             let targets: Vec<Target> = requests.iter().flat_map(Request::targets).collect();
+            let away = leaving(&requests);
             let mut detach = false;
-            if !targets.is_empty() {
-                let (referrers, plan) = self.delete_plan(&targets);
+            // ADR-0520 decision 6: a well-known path leaving its place is planned like a lone marker leaving its folder.
+            if !targets.is_empty() || takes_well_known(&away) {
+                let (referrers, plan) = self.delete_plan(&targets, &away);
                 if !referrers.confirmed(yes, detach_refs, plan_digest) {
                     return Err(marker_unconfirmed(&referrers, &plan));
                 }
                 detach = yes && detach_refs && referrers.referenced();
             }
-            let port = match agents_within(&self.values.registry.attachments(), &requests) {
+            let port = match agents_within(&rewrite_sources(&self.values.registry), &requests) {
                 true => {
                     // ADR-0291 · ADR-0379: a read-only agent store refuses before anything is moved.
                     if let StoreStatus::ReadOnly(refusal) = self.values.registry.store_status() {
@@ -2936,12 +3197,14 @@ impl LibraryService {
             });
             match done {
                 Err(LibraryRefusal::Refused { reason, .. })
-                    if reason.code == SKILL_UNCONFIRMED || reason.code == HOOK_UNCONFIRMED =>
+                    if reason.code == SKILL_UNCONFIRMED
+                        || reason.code == HOOK_UNCONFIRMED
+                        || reason.code == WELL_KNOWN_UNCONFIRMED =>
                 {
                     // The fresh plan classifies as the hold did; the stagings the hold named stay named.
                     self.classify_relocation(&mut requests, on_conflict);
                     let targets: Vec<Target> = requests.iter().flat_map(Request::targets).collect();
-                    let (referrers, plan) = self.delete_plan(&targets);
+                    let (referrers, plan) = self.delete_plan(&targets, &leaving(&requests));
                     let mut fresh = marker_unconfirmed(&referrers, &plan);
                     if let (Some(stagings), LibraryRefusal::Refused { reason: asked, .. }) =
                         (reason.args.get("stagings"), &mut fresh)
@@ -2962,6 +3225,7 @@ impl LibraryService {
             trees: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
         };
         if let Some(done) = relocated {
             for folder in done.bundled {
@@ -2977,6 +3241,7 @@ impl LibraryService {
             answer.skipped = done.skipped;
             answer.agents = done.agents;
             answer.stopped = done.stopped;
+            answer.new_agent_preset = done.new_agent_preset;
             let files: Vec<&str> = answer
                 .written
                 .iter()
@@ -3401,7 +3666,7 @@ impl LibraryService {
                 };
                 for _ in 0..TEMP_DRAWS {
                     let disk = temp_path(&to.with_file_name(STAGING_BASE)).map_err(|e| failed(&e))?;
-                    let copy = match self.copy_from(&source, &disk) {
+                    let copy = match self.store.copy_tree(&source.root, &source.disk, &disk) {
                         Ok(copy) => Ok(copy),
                         Err(CopyFailure::Links(links)) => {
                             let links: Vec<String> = links
@@ -3483,136 +3748,20 @@ impl LibraryService {
     }
 
     /// Where a staging copy of `path` reads it (module header): a library item admitted (ADR-0365) below its mount's
-    /// folder; a built-in item, its file in the built-in folder (`builtin::file_of`); the built-in virtual folder
-    /// (`engram/settings`), the files of the built-ins directly in it — each built-in file reached without following
-    /// ([`LibraryService::admit_builtin`]). Another path in the built-in mount `not-found`;
-    /// a built-in mount that cannot be read `library-unavailable`.
-    // ADR-0400 decision 20
+    /// folder.
     fn copy_source(
         &self,
         mounts: &crate::mounts::Mounts,
         path: &LibPath,
     ) -> Result<Source, Reason> {
-        let Some(inside) = builtin_rest(path) else {
-            let disk = self.admit(mounts, path).map_err(reason_of)?;
-            let (mount, _) = mounts
-                .locate(path)
-                .expect("an admitted path lies in a registered mount");
-            return Ok(Source::Tree {
-                root: mount.folder.clone(),
-                disk,
-            });
-        };
-        let root = self.builtin_folder().map_err(reason_of)?.clone();
-        if let Ok(AssetRef::BuiltIn(id)) = AssetRef::parse(path.as_str()) {
-            let disk = self.admit_builtin(&root, id, path)?;
-            return Ok(Source::Tree { root, disk });
-        }
-        let mut files: Vec<(PathBuf, String, String)> = Vec::new();
-        for id in builtins_in(inside) {
-            let last = id.path().file_name().to_owned();
-            let disk = self.admit_builtin(&root, id, path)?;
-            files.push((disk, builtin_file_name(id).to_owned(), last));
-        }
-        match files.is_empty() {
-            true => Err(not_found_reason(path.as_str())),
-            false => Ok(Source::Folder { root, files }),
-        }
-    }
-
-    /// The file of the built-in `id` below the built-in folder `root`, reached without following (ADR-0365, as
-    /// [`LibraryService::admit`] reaches a library path — `LibraryStore::first_link` from `root` down, its own name
-    /// included): a link on the way or at it `path-through-link` (`path` = the item), a probe that fails
-    /// `library-read-failed`; a name missing passes (the copy answers it).
-    fn admit_builtin(&self, root: &Path, id: BuiltinId, path: &LibPath) -> Result<PathBuf, Reason> {
-        let rel =
-            MountPath::parse(file_of(id)).expect("a built-in's file is a path below its folder");
-        match self.store.first_link(root, &rel) {
-            Ok(None) => Ok(rel.to_path(root)),
-            Ok(Some(_)) => Err(reason(PATH_THROUGH_LINK, json!({ "path": path.as_str() }))),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(rel.to_path(root))
-            }
-            Err(e) => Err(reason(
-                LIBRARY_READ_FAILED,
-                json!({ "path": path.as_str(), "why": e.to_string() }),
-            )),
-        }
-    }
-
-    /// Copies `source` to the staging `to` ([`LibraryStore::copy_tree`]). A built-in virtual folder: `to` made
-    /// create-new, then each of its files copied into it under its file name — the copy's entries spelled from `to`, a
-    /// link or a failure named below the folder by the built-in's last name. A file whose copy made nothing (links, or a
-    /// failure before its file was made) removes the folder again, empty-only: removed, nothing was made (a folder that
-    /// held earlier files, or cannot be removed, stays — carried to the hold as made, or after links named by
-    /// [`LibraryService::stage`]'s refusal).
-    fn copy_from(&self, source: &Source, to: &Path) -> Result<TreeCopy, CopyFailure> {
-        let (root, files) = match source {
-            Source::Tree { root, disk } => return self.store.copy_tree(root, disk, to),
-            Source::Folder { root, files } => (root, files),
-        };
-        let read_at = SystemTime::now();
-        self.store
-            .create_dir(to)
-            .map_err(|error| CopyFailure::Failed {
-                error,
-                made: false,
-                at: PathBuf::new(),
-            })?;
-        let top = TreeEntry {
-            rel: PathBuf::new(),
-            kind: EntryKind::Folder,
-            tag: None,
-        };
-        let mut entries = vec![CopiedEntry {
-            entry: top,
-            hash: None,
-        }];
-        for (disk, file_name, last) in files {
-            let failure = match self.store.copy_tree(root, disk, &to.join(file_name)) {
-                Ok(copy) => {
-                    entries.extend(copy.entries.into_iter().map(|mut copied| {
-                        copied.entry.rel = tree_path(Path::new(file_name), &copied.entry.rel);
-                        copied
-                    }));
-                    continue;
-                }
-                Err(failure) => failure,
-            };
-            // ADR-0409: only what Engram made — the staging folder is this call's; emptied, nothing was made.
-            let empty = match &failure {
-                CopyFailure::Links(_) | CopyFailure::Failed { made: false, .. } => {
-                    match self.store.remove_dir(to) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            tracing::warn!(
-                                path = %escape_controls(&to.to_string_lossy()),
-                                "library copy: staging folder not removed: {e}"
-                            );
-                            false
-                        }
-                    }
-                }
-                CopyFailure::Failed { made: true, .. } => false,
-            };
-            let below = |rel: &Path| tree_path(Path::new(last), rel);
-            return Err(match failure {
-                CopyFailure::Links(links) => {
-                    CopyFailure::Links(links.iter().map(|rel| below(rel)).collect())
-                }
-                CopyFailure::Failed { error, at, .. } => CopyFailure::Failed {
-                    error,
-                    made: !empty,
-                    at: below(&at),
-                },
-            });
-        }
-        Ok(TreeCopy { read_at, entries })
+        let disk = self.admit(mounts, path).map_err(reason_of)?;
+        let (mount, _) = mounts
+            .locate(path)
+            .expect("an admitted path lies in a registered mount");
+        Ok(Source {
+            root: mount.folder.clone(),
+            disk,
+        })
     }
 
     /// The body of a move's hold (module header): the lone-marker judgement again, each item's checks, the disk step
@@ -3651,7 +3800,13 @@ impl LibraryService {
             self.plan_leaves(&mut requests, on_conflict, &marker_files(catalog), mounts);
         }
         let targets: Vec<Target> = requests.iter().flat_map(Request::targets).collect();
-        let judged = Referrers::of(catalog, &self.values.registry.attachments(), &targets);
+        let judged = Referrers::of(
+            catalog,
+            &self.values.registry.attachments(),
+            &self.values.registry.new_agent_preset(),
+            &targets,
+            &leaving(&requests),
+        );
         if !judged.confirmed(yes, detach_refs, plan_digest) {
             let refusal =
                 LibraryRefusal::new(RefusalClass::Conflict, judged.marker_code(), json!({}));
@@ -3771,6 +3926,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            new_agent_preset: None,
             bundled,
             walks,
         };
@@ -4760,7 +4916,7 @@ impl LibraryService {
                 .map(|(_, folder)| folder.as_str().to_owned())
                 .collect();
             // The confirmed plan's files by the path they have now; the catalog still lists their old references.
-            let still = Referrers::of(catalog, &[], drop).presets;
+            let still = Referrers::of(catalog, &[], &NewAgentPreset::Unset, drop, &[]).presets;
             dropping = judged
                 .presets
                 .iter()
@@ -4809,7 +4965,7 @@ impl LibraryService {
         //   agents pass — an `agent.new` judged before it and inserted after it judges again; one inserted before it
         //   is in the roster the port rewrites.
         hold.raise();
-        let renames = agent_moves(&self.values.registry.attachments(), pairs);
+        let renames = agent_moves(&rewrite_sources(&self.values.registry), pairs);
         if renames.is_empty() {
             return;
         }
@@ -4825,8 +4981,12 @@ impl LibraryService {
         };
         match port.rewrite_preset_paths(&renames) {
             Ok(changed) => {
-                tracing::info!(agents = changed.len(), "agent presets re-pointed by a move");
-                out.agents = changed;
+                tracing::info!(
+                    agents = changed.agents.len(),
+                    "agent presets re-pointed by a move"
+                );
+                out.agents = changed.agents;
+                out.new_agent_preset = changed.new_agent_preset;
             }
             Err(e) => {
                 out.stopped = Some(RelinkStop {
@@ -4891,17 +5051,13 @@ impl LibraryService {
     }
 }
 
-/// The library path a delete, a move or a rename may take: a library path below a mount's top, outside the built-in
-/// mount, with no dot or temp name — or why not.
+/// The library path a delete, a move or a rename may take: a library path below a mount's top with no dot or temp
+/// name — or why not.
 fn deletable(given: &str) -> Result<LibPath, Reason> {
     let path = lib_path(given).map_err(reason_of)?;
     // ADR-0400 decision 5
     if path.parent().is_none() {
         return Err(reason_of(virtual_root_read_only(Some(&path))));
-    }
-    // ADR-0400 decision 20
-    if in_builtin(&path) {
-        return Err(reason_of(mount_read_only(path.as_str())));
     }
     // ADR-0320: a path under `.trash` is a dot name.
     if !admits_inside(&path) {
@@ -4914,26 +5070,12 @@ fn deletable(given: &str) -> Result<LibPath, Reason> {
 }
 
 /// The path a copy may take and the name its copy takes (module header): a library path below a mount's top with no dot
-/// or temp name — its own name —, or in the built-in mount one of its items — its file's name (`builtin::file_of`) — or
-/// a virtual folder of it — its name; another path in the built-in mount `not-found` — or why not.
+/// or temp name — its own name — or why not.
 fn copyable(given: &str) -> Result<(LibPath, String), Reason> {
-    // A copy reads its item: a built-in's spelling is one.
     let path = read_path(given).map_err(reason_of)?;
-    // ADR-0400 decision 5: a mount's top, the built-in's included.
+    // ADR-0400 decision 5
     if path.parent().is_none() {
         return Err(reason_of(virtual_root_read_only(Some(&path))));
-    }
-    // ADR-0400 decision 20: a copy takes items of the built-in mount, never a path it does not hold. The mount's name
-    //   is matched in any case on every OS: re-spelled `engram`, so items given together nest alike everywhere.
-    if let Some(inside) = builtin_rest(&path) {
-        let path = LibPath::parse(&format!("{BUILTIN_MOUNT}/{inside}"))
-            .expect("the built-in mount's name and a path inside it are a library path");
-        let name = match AssetRef::parse(path.as_str()) {
-            Ok(AssetRef::BuiltIn(id)) => builtin_file_name(id).to_owned(),
-            _ if !builtins_in(inside).is_empty() => path.file_name().to_owned(),
-            _ => return Err(not_found_reason(path.as_str())),
-        };
-        return Ok((path, name));
     }
     // ADR-0320: a path under `.trash` is a dot name.
     if !admits_inside(&path) {
@@ -4944,22 +5086,6 @@ fn copyable(given: &str) -> Result<(LibPath, String), Reason> {
     }
     let name = path.file_name().to_owned();
     Ok((path, name))
-}
-
-/// The built-ins directly in the built-in mount's virtual folder `inside` (its path inside the mount, matched exactly);
-/// none = no such folder.
-// ADR-0400 decision 20
-fn builtins_in(inside: &str) -> Vec<BuiltinId> {
-    BuiltinId::ALL
-        .into_iter()
-        .filter(|id| id.id().rsplit_once('/').map(|(folder, _)| folder) == Some(inside))
-        .collect()
-}
-
-/// The name of the built-in `id`'s file (`builtin::file_of`'s last name) — what its copy is named.
-fn builtin_file_name(id: BuiltinId) -> &'static str {
-    let file = file_of(id);
-    file.rsplit_once('/').map_or(file, |(_, name)| name)
 }
 
 /// Sets each target's lone-marker folder from `catalog` (ADR-0339: a file the scan took as a skill's `SKILL.md`, never
@@ -5037,10 +5163,7 @@ fn restorable(
             json!({ "path": escape_controls(&row.path), "why": why }),
         ))
     };
-    if is_builtin(&row.mount) {
-        return Err(Outcome::Failed(reason_of(mount_read_only(&row.mount))));
-    }
-    let mount = MountName::parse(&row.mount).map_err(|why| invalid(why.to_string()))?;
+    let mount = MountName::of_trash_row(&row.mount).map_err(|why| invalid(why.to_string()))?;
     let path = MountPath::parse(&row.path).map_err(|why| invalid(why.to_string()))?;
     let original = virtual_path(&mount, Some(&path));
     // ADR-0409 decision 6: a name that is not a bundle id is foreign.
@@ -5151,16 +5274,14 @@ fn moved_lists(
     for list in ITEM_LISTS {
         let entries = list_mut(&mut lists, list);
         let before = entries.len();
-        entries.retain(|entry| match &entry.target {
-            AssetRef::Library(path) => !drop.iter().any(|target| target.takes(path)),
-            AssetRef::BuiltIn(_) => true,
+        entries.retain(|entry| {
+            let AssetRef::Library(path) = &entry.target;
+            !drop.iter().any(|target| target.takes(path))
         });
         let mut changed = entries.len() != before;
         for entry in entries.iter_mut() {
-            let new = match &entry.target {
-                AssetRef::Library(path) => mapped(pairs, path),
-                AssetRef::BuiltIn(_) => None,
-            };
+            let AssetRef::Library(path) = &entry.target;
+            let new = mapped(pairs, path);
             if let Some(new) = new {
                 entry.target = AssetRef::Library(new);
                 changed = true;
@@ -5342,9 +5463,9 @@ fn marker_unconfirmed(referrers: &Referrers, plan: &DeletePlan) -> LibraryRefusa
 fn dropped(doc: &crate::format::PresetDoc, targets: &[Target]) -> crate::format::PresetLists {
     let mut lists = as_read(doc);
     for list in ITEM_LISTS {
-        list_mut(&mut lists, list).retain(|entry| match &entry.target {
-            AssetRef::Library(path) => !targets.iter().any(|target| target.takes(path)),
-            AssetRef::BuiltIn(_) => true,
+        list_mut(&mut lists, list).retain(|entry| {
+            let AssetRef::Library(path) = &entry.target;
+            !targets.iter().any(|target| target.takes(path))
         });
     }
     lists
@@ -5397,9 +5518,12 @@ mod tests {
     use std::time::Duration;
 
     use engram_dashboard_agent::profile::{
-        AgentCommand, AgentProfile, AttachedPreset, ProfileRegistry, ProfileStore,
+        AgentLaunch, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
+        StoredProfiles,
     };
-    use engram_dashboard_agent::profile_edit::{PresetPathRename, ProfileEditError, WorkspaceLock};
+    use engram_dashboard_agent::profile_edit::{
+        PresetPathRename, ProfileEditError, Rewritten, WorkspaceLock,
+    };
     use engram_dashboard_base::file::is_temp_name;
     use engram_dashboard_base::sync::lock;
     use engram_dashboard_platform::fs::{link_dir, unlink_dir};
@@ -5407,7 +5531,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::backends::AgentBackends;
+    use crate::backends::fake::Registry;
     use crate::config::{LibraryConfig, MountPlace, MountSetting};
     use crate::edit::{AddEntries, NewItem};
     use crate::folder::{
@@ -5422,8 +5546,7 @@ mod tests {
         TrashListing, RECORD_NAME, TRASH_UNUSABLE,
     };
     use crate::{
-        LibraryValues, LIBRARY_UNAVAILABLE, MOUNT_READ_ONLY, ROOT_GENERATION_STALE,
-        VIRTUAL_ROOT_READ_ONLY,
+        LibraryValues, LIBRARY_UNAVAILABLE, ROOT_GENERATION_STALE, VIRTUAL_ROOT_READ_ONLY,
     };
 
     /// A stat that parks: it tells the sender, then waits for the receiver.
@@ -5787,7 +5910,7 @@ mod tests {
         fn rewrite_preset_paths(
             &self,
             renames: &[PresetPathRename],
-        ) -> Result<Vec<AgentId>, ProfileEditError> {
+        ) -> Result<Rewritten, ProfileEditError> {
             if let Some(entered) = lock(&self.entered).take() {
                 entered.send(()).unwrap();
             }
@@ -5822,11 +5945,39 @@ mod tests {
                 }
             }
             changed.sort_unstable();
-            Ok(changed)
+            // As the manager does: the setting by the same mapping.
+            let mut new_agent_preset = None;
+            if let NewAgentPreset::Path(path) = self.registry.new_agent_preset() {
+                if let Some(rename) = renames
+                    .iter()
+                    .find(|rename| same_path(Path::new(&rename.from), Path::new(&path)))
+                {
+                    let next = NewAgentPreset::Path(rename.to.clone());
+                    self.registry.try_set_new_agent_preset(next.clone())?;
+                    new_agent_preset = Some(next);
+                }
+            }
+            Ok(Rewritten {
+                agents: changed,
+                new_agent_preset,
+            })
         }
 
         fn remove_preset_paths(&self, _: &[String]) -> Result<Vec<AgentId>, ProfileEditError> {
             unreachable!("a delete writes the confirmed agents one by one")
+        }
+
+        /// As the manager does: reset only while the setting still names `observed`.
+        fn reset_new_agent_preset(&self, observed: &str) -> Result<bool, ProfileEditError> {
+            let still = matches!(
+                self.registry.new_agent_preset(),
+                NewAgentPreset::Path(path) if same_path(Path::new(&path), Path::new(observed))
+            );
+            if still {
+                self.registry
+                    .try_set_new_agent_preset(NewAgentPreset::Unset)?;
+            }
+            Ok(still)
         }
 
         fn workspace_lock(&self, _: AgentId) -> Result<Option<WorkspaceLock>, ProfileEditError> {
@@ -5839,17 +5990,17 @@ mod tests {
     impl ProfileStore for Fixed {
         fn save(
             &self,
-            _: &[AgentProfile],
+            _: &StoredProfiles,
         ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
             Ok(())
         }
-        fn load(&self) -> Vec<AgentProfile> {
-            self.0.clone()
+        fn load(&self) -> StoredProfiles {
+            self.0.clone().into()
         }
     }
 
     fn agent(presets: &[&str]) -> AgentProfile {
-        let command = AgentCommand::Shell {
+        let command = AgentLaunch::Program {
             program: "sh".to_owned(),
             args: Vec::new(),
         };
@@ -5941,6 +6092,30 @@ mod tests {
             builtin: Option<&Path>,
             spawn: Arc<dyn Spawn>,
         ) -> World {
+            World::make_full(profiles, limit, team, builtin, None, spawn)
+        }
+
+        /// As [`World::new`], with the built-in copy at `<temp>/copy` synced from `shipped` at "start" as the daemon
+        /// syncs it (its record in the state folder), and `shipped` as the shipped originals.
+        fn with_shipped(shipped: &Path) -> World {
+            World::make_full(
+                Vec::new(),
+                IO_LIMIT,
+                None,
+                None,
+                Some(shipped),
+                Arc::new(ThreadSpawn),
+            )
+        }
+
+        fn make_full(
+            profiles: Vec<AgentProfile>,
+            limit: Duration,
+            team: Option<TempDir>,
+            builtin: Option<&Path>,
+            shipped: Option<&Path>,
+            spawn: Arc<dyn Spawn>,
+        ) -> World {
             let temp = tempfile::tempdir().unwrap();
             let base = dunce::canonicalize(temp.path()).unwrap();
             for dir in ["lib", "state", "keep"] {
@@ -5972,14 +6147,25 @@ mod tests {
                 ],
             );
             let registry = Arc::new(ProfileRegistry::new(Arc::new(Fixed(profiles))));
+            // ADR-0515: the daemon syncs the copy before the service is made, over the state folder `library.json` is in.
+            let (builtin_dir, shipped_digests) = match shipped {
+                Some(shipped) => {
+                    let copy = base.join("copy");
+                    let digests = crate::defaults::sync(Some(shipped), &copy, &base.join("state"));
+                    (Some(copy), digests)
+                }
+                None => (builtin.map(Path::to_path_buf), Default::default()),
+            };
             let values = LibraryValues {
                 registry: Arc::clone(&registry),
-                backends: Arc::new(AgentBackends),
+                backends: Arc::new(Registry::builtin_like()),
                 config,
                 default_root: base.join("default-library"),
                 daemon_id: "test-daemon".to_owned(),
                 root_generation_base: 7,
-                builtin_dir: builtin.map(Path::to_path_buf),
+                builtin_dir,
+                shipped_dir: shipped.map(Path::to_path_buf),
+                shipped_digests,
                 launch_root: base.join("launch"),
                 home: None,
                 env: Arc::new(|_| None),
@@ -6324,11 +6510,10 @@ mod tests {
         );
     }
 
-    // P5 · ADR-0400 decisions 5 and 20 · ADR-0320: per item — a mount's top, the built-in mount, a path under .trash and
-    //   a path that is not there refuse; a child given with its folder is skipped; the rest goes.
+    // P5 · ADR-0400 decision 5 · ADR-0320: per item — a mount's top, a path under .trash and a path that is not there
+    //   refuse; a child given with its folder is skipped; the rest goes.
     #[test]
-    fn a_delete_answers_per_item_and_refuses_tops_the_builtin_trash_paths_and_children_of_given_folders(
-    ) {
+    fn a_delete_answers_per_item_and_refuses_tops_trash_paths_and_children_of_given_folders() {
         let world = World::new();
         world.put("lib/d/x.md", "x");
         world.put("lib/keep.md", "k");
@@ -6337,7 +6522,6 @@ mod tests {
 
         let answer = world.delete(&[
             "library",
-            "engram/default",
             "library/.trash/20261123T081500Z-a1b2c3/old.md",
             "library/d/x.md",
             "library/d",
@@ -6348,18 +6532,17 @@ mod tests {
 
         let items = &answer.items;
         assert_eq!(failed_code(&items[0].outcome), VIRTUAL_ROOT_READ_ONLY);
-        assert_eq!(failed_code(&items[1].outcome), MOUNT_READ_ONLY);
-        assert_eq!(failed_code(&items[2].outcome), ITEM_PATH_INVALID);
+        assert_eq!(failed_code(&items[1].outcome), ITEM_PATH_INVALID);
         assert_eq!(
-            items[3].outcome,
+            items[2].outcome,
             Outcome::Skipped(Skip::Inside("library/d".to_owned()))
         );
-        assert_eq!(done(&items[4].outcome).path, "d");
-        assert_eq!(failed_code(&items[5].outcome), NOT_FOUND);
-        assert_eq!(done(&items[6].outcome).path, "keep.md");
-        assert_eq!(failed_code(&items[7].outcome), ITEM_PATH_INVALID);
+        assert_eq!(done(&items[3].outcome).path, "d");
+        assert_eq!(failed_code(&items[4].outcome), NOT_FOUND);
+        assert_eq!(done(&items[5].outcome).path, "keep.md");
+        assert_eq!(failed_code(&items[6].outcome), ITEM_PATH_INVALID);
         assert!(world.there("lib/.trash/20261123T081500Z-a1b2c3/old.md"));
-        let bundle = done(&items[4].outcome).bundle;
+        let bundle = done(&items[3].outcome).bundle;
         assert_eq!(world.text(&format!("lib/.trash/{bundle}/d/x.md")), "x");
     }
 
@@ -6620,6 +6803,314 @@ mod tests {
             ["library/P.yaml", "library/h/hooks.json"],
             "an attached hooks.json is no agent reference of the delete"
         );
+    }
+
+    // ADR-0490 decision 6: "Preset attached to new agents" naming a deleted preset is a referrer of the delete — the plan
+    //   lists it with what a detach does, and the confirmed detach resets it to the default.
+    #[test]
+    fn a_delete_lists_the_new_agent_preset_and_its_detach_resets_it() {
+        let world = World::new();
+        world.put("lib/S.yaml", &preset(""));
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/S.yaml".into()))
+            .unwrap();
+
+        let (code, args) = refused(
+            world
+                .svc
+                .delete(&["library/S.yaml"], false, false, None, None),
+        );
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_eq!(
+            args["plan"]["new_agent_preset"],
+            json!({ "path": "library/S.yaml", "detach_resets_to": "built-in/presets/default.yaml" })
+        );
+
+        let answer = world
+            .svc
+            .delete(
+                &["library/S.yaml"],
+                true,
+                true,
+                Some(&digest_of(&args)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(registry.new_agent_preset(), NewAgentPreset::Unset);
+        assert!(!world.there("lib/S.yaml"));
+        // R1: the reply carries the reset.
+        assert_eq!(answer.new_agent_preset, Some(NewAgentPreset::Unset));
+    }
+
+    // ADR-0520 decision 6 · ADR-0490 decision 3: a delete of the default preset lists the agents whose Default slot is
+    //   on and the unset "Preset attached to new agents", inside the digest; neither is rewritten by the confirmed
+    //   detach — the slot stays on and the setting stays unset.
+    #[test]
+    fn a_delete_of_the_default_preset_lists_the_default_slot_and_the_unset_setting_unrewritten() {
+        let builtin = crate::defaults::fixtures::full();
+        let mut on = agent(&[]);
+        on.default_preset = true;
+        let mut off = agent(&[]);
+        off.default_preset = false;
+        let (on_id, on_name) = (on.id, on.canonical_name_when_live());
+        let world = World::make_with(
+            vec![on, off],
+            IO_LIMIT,
+            None,
+            Some(builtin.path()),
+            Arc::new(ThreadSpawn),
+        );
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+
+        let (code, args) =
+            refused(
+                world
+                    .svc
+                    .delete(&["built-in/presets"], false, false, None, None),
+            );
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_eq!(
+            args["plan"]["default_slot"],
+            json!([{ "id": on_id.to_string(), "name": on_name }])
+        );
+        assert_eq!(args["plan"]["new_agent_preset_unset"], json!(true));
+        assert_eq!(args["plan"]["agents"], json!([]));
+        assert!(args["plan"].get("roles").is_none(), "{args}");
+
+        // The digest pins the lines: the slot turned off after the conflict makes the old digest stale.
+        assert!(registry.update_with(on_id, |profile| profile.default_preset = false));
+        let (code, fresh) = refused(world.svc.delete(
+            &["built-in/presets"],
+            true,
+            true,
+            Some(&digest_of(&args)),
+            None,
+        ));
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_ne!(digest_of(&fresh), digest_of(&args));
+        assert!(registry.update_with(on_id, |profile| profile.default_preset = true));
+
+        world
+            .svc
+            .delete(
+                &["built-in/presets"],
+                true,
+                true,
+                Some(&digest_of(&args)),
+                None,
+            )
+            .unwrap();
+        assert!(!builtin.path().join("presets").exists());
+        assert!(
+            registry.get(on_id).unwrap().default_preset,
+            "the slot stays on"
+        );
+        assert_eq!(registry.new_agent_preset(), NewAgentPreset::Unset);
+    }
+
+    // ADR-0520 decision 6: a move or rename taking the default settings or the priming away lists its role line inside
+    //   the digest and refuses `well-known-unconfirmed`; `yes` goes on, and `detach_refs` has nothing to detach.
+    #[test]
+    fn a_move_or_rename_of_a_well_known_path_lists_its_role_and_goes_on_with_yes() {
+        let builtin = crate::defaults::fixtures::full();
+        let world = World::with_builtin(builtin.path());
+        world.scan();
+
+        let (code, args) = refused(world.svc.move_items(
+            &["built-in/settings"],
+            "library",
+            None,
+            false,
+            false,
+            None,
+            None,
+        ));
+        assert_eq!(code, WELL_KNOWN_UNCONFIRMED);
+        assert_eq!(
+            args["plan"]["roles"],
+            json!([{ "role": "default-settings", "path": "built-in/settings/default.yaml" }])
+        );
+        // Only the forms the call accepts: it takes no lone marker, so `detach_refs` would be `detach-refs-invalid`.
+        assert_eq!(args["forms"], json!({ "keep": { "yes": true } }));
+        let (code, renamed) = refused(world.svc.rename(
+            "built-in/instructions/priming.md",
+            "mine.md",
+            false,
+            false,
+            None,
+            None,
+        ));
+        assert_eq!(code, WELL_KNOWN_UNCONFIRMED);
+        assert_eq!(
+            renamed["plan"]["roles"],
+            json!([{ "role": "priming", "path": "built-in/instructions/priming.md" }])
+        );
+        assert_ne!(digest_of(&args), digest_of(&renamed));
+        let (code, _) = refused(world.svc.move_items(
+            &["built-in/settings"],
+            "library",
+            None,
+            true,
+            true,
+            Some(&digest_of(&args)),
+            None,
+        ));
+        assert_eq!(code, DETACH_REFS_INVALID);
+        assert!(builtin
+            .path()
+            .join("settings")
+            .join("default.yaml")
+            .is_file());
+
+        let answer = world
+            .svc
+            .move_items(
+                &["built-in/settings"],
+                "library",
+                None,
+                true,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(done(&answer.items[0].outcome).to, "library/settings");
+        assert_eq!(world.kind("built-in/settings/default.yaml"), None);
+        assert_eq!(
+            world.kind("library/settings/default.yaml"),
+            Some(ItemKind::Settings)
+        );
+    }
+
+    // ADR-0490 decision 6: the plan digest carries the observed value — a setting changed after the conflict makes the
+    //   old digest stale, nothing deleted; keeping references leaves the setting as it is.
+    #[test]
+    fn a_changed_new_agent_preset_makes_the_delete_plan_stale_and_a_kept_reference_stays() {
+        let world = World::new();
+        world.put("lib/d/A.yaml", &preset(""));
+        world.put("lib/d/B.yaml", &preset(""));
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/d/A.yaml".into()))
+            .unwrap();
+        let (_, args) = refused(world.svc.delete(&["library/d"], false, false, None, None));
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/d/B.yaml".into()))
+            .unwrap();
+
+        let (code, fresh) =
+            refused(
+                world
+                    .svc
+                    .delete(&["library/d"], true, true, Some(&digest_of(&args)), None),
+            );
+        assert_eq!(code, DELETE_UNCONFIRMED);
+        assert_eq!(
+            fresh["plan"]["new_agent_preset"]["path"],
+            json!("library/d/B.yaml")
+        );
+        assert_ne!(digest_of(&fresh), digest_of(&args));
+        assert!(world.there("lib/d/A.yaml"), "nothing deleted");
+
+        world
+            .svc
+            .delete(&["library/d"], true, false, None, None)
+            .unwrap();
+        assert_eq!(
+            registry.new_agent_preset(),
+            NewAgentPreset::Path("library/d/B.yaml".into()),
+            "kept: it now reads as not found"
+        );
+    }
+
+    // ADR-0490 decision 6: the reset follows what went, not the plan — a setting naming a target whose delete failed
+    //   stays as it is while the other target goes.
+    #[test]
+    fn a_detach_keeps_the_new_agent_preset_when_its_target_did_not_go() {
+        let world = World::new();
+        world.put("lib/X.yaml", &preset(""));
+        world.put("lib2/d/S.yaml", &preset(""));
+        world.put("lib2/.trash", "a file where the trash folder goes");
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("team/d/S.yaml".into()))
+            .unwrap();
+        let paths = ["library/X.yaml", "team/d"];
+        let (_, args) = refused(world.svc.delete(&paths, false, false, None, None));
+        assert_eq!(
+            args["plan"]["new_agent_preset"]["path"],
+            json!("team/d/S.yaml")
+        );
+
+        let answer = world
+            .svc
+            .delete(&paths, true, true, Some(&digest_of(&args)), None)
+            .unwrap();
+
+        done(&answer.items[0].outcome);
+        assert_eq!(failed_code(&answer.items[1].outcome), TRASH_UNUSABLE);
+        assert_eq!(
+            registry.new_agent_preset(),
+            NewAgentPreset::Path("team/d/S.yaml".into()),
+            "its target did not go"
+        );
+    }
+
+    // ADR-0490 decision 6: a move re-points the setting like an agent's attachment — the port is asked even when no
+    //   agent attaches the moved preset.
+    #[test]
+    fn a_move_hands_the_new_agent_presets_path_to_the_port() {
+        let world = World::new();
+        world.put("lib/S.yaml", &preset(""));
+        fs::create_dir_all(world.at("lib/d")).unwrap();
+        world.scan();
+        world
+            .port
+            .registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/S.yaml".into()))
+            .unwrap();
+
+        let answer = world.mv(&["library/S.yaml"], "library/d", None);
+
+        done(&answer.items[0].outcome);
+        assert_eq!(
+            *lock(&world.port.renamed),
+            [vec![PresetPathRename {
+                from: "library/S.yaml".to_owned(),
+                to: "library/d/S.yaml".to_owned(),
+            }]]
+        );
+        // R1: the reply carries the setting the same save changed.
+        assert_eq!(
+            answer.new_agent_preset,
+            Some(NewAgentPreset::Path("library/d/S.yaml".into()))
+        );
+    }
+
+    // ADR-0490 decision 6: a rename with no agent and no preset file naming the item re-points "Preset attached to new
+    //   agents" when only it names the item, and the reply carries the new value.
+    #[test]
+    fn a_rename_re_points_the_new_agent_preset_when_only_it_names_the_item() {
+        let world = World::new();
+        world.put("lib/S.yaml", &preset(""));
+        world.scan();
+        let registry = Arc::clone(&world.port.registry);
+        registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/S.yaml".into()))
+            .unwrap();
+
+        let answer = world.rename("library/S.yaml", "T.yaml");
+
+        done(&answer.items[0].outcome);
+        let now = NewAgentPreset::Path("library/T.yaml".into());
+        assert_eq!(registry.new_agent_preset(), now);
+        assert_eq!(answer.new_agent_preset, Some(now));
+        assert!(answer.agents.is_empty(), "no agent");
     }
 
     // ADR-0409 decision 2 (UD2): a preset that came to reference the item after the conflict makes the old digest stale.
@@ -8345,7 +8836,7 @@ mod tests {
         world.put("lib/r/P.yaml", &preset("instructions:\n- library/r/a.md\n"));
         world.put(
             "lib2/Q.yaml",
-            &preset("instructions:\n- path: library/r/a.md\n  backend: codex\n- team/r/a.md\n"),
+            &preset("instructions:\n- path: library/r/a.md\n  harness: codex\n- team/r/a.md\n"),
         );
         world.scan();
 
@@ -8358,7 +8849,7 @@ mod tests {
         let q = world.text("lib2/Q.yaml");
         assert_eq!(q.matches("team/r/a.md").count(), 1, "{q}");
         assert!(
-            q.contains("backend: codex"),
+            q.contains("harness: codex"),
             "the first place stays, with its tag: {q}"
         );
         assert!(!q.contains("library/r"), "{q}");
@@ -11285,56 +11776,34 @@ mod tests {
         assert!(lock(&world.disk.hashes).is_empty(), "no source compare");
     }
 
-    // ADR-0400 decision 20: from the built-in mount a copy takes its items — each its file's name — and `engram/settings`
-    //   as a folder holding its item's file (the mount's name in any case); `engram` itself is a mount's top, another
-    //   path there is not found, nothing is copied into it, and a built-in mount that cannot be read refuses.
+    // ADR-0520 decision 1: a copy from or into the built-in mount is an ordinary copy — each item keeps its own name, a
+    //   folder is copied as a folder; `built-in` itself is a mount's top and another path there is not found as a source,
+    //   and a copy into it lands there.
     #[test]
-    fn a_copy_from_the_builtin_takes_its_items_files_and_the_settings_folder() {
-        let builtin = crate::builtin::tests::full();
+    fn a_copy_from_or_into_the_builtin_mount_is_an_ordinary_copy() {
+        let builtin = crate::defaults::fixtures::full();
         let world = World::with_builtin(builtin.path());
         world.scan();
 
         let answer = world.cp(
-            &[
-                "engram/default",
-                "engram/priming",
-                "engram/settings",
-                "Engram/settings/default",
-            ],
+            &["built-in/presets/default.yaml", "built-in/settings"],
             "library",
             None,
         );
 
-        let to: Vec<String> = answer.items[..3]
+        let to: Vec<String> = answer
+            .items
             .iter()
             .map(|item| done(&item.outcome).to)
             .collect();
-        assert_eq!(
-            to,
-            [
-                "library/default.yaml",
-                "library/priming.md",
-                "library/settings"
-            ]
-        );
-        assert_eq!(
-            answer.items[3].outcome,
-            Outcome::Skipped(Skip::Inside("engram/settings".to_owned()))
-        );
+        assert_eq!(to, ["library/default.yaml", "library/settings"]);
         assert_eq!(
             world.text("lib/default.yaml"),
-            crate::builtin::tests::DEFAULT_PRESET
+            crate::defaults::fixtures::DEFAULT_PRESET
         );
-        assert_eq!(world.text("lib/priming.md"), crate::builtin::tests::PRIMING);
         assert_eq!(
             world.text("lib/settings/default.yaml"),
-            crate::builtin::tests::DEFAULT_SETTINGS
-        );
-        let answer = world.cp(&["Engram/settings/default"], "team", None);
-        assert_eq!(done(&answer.items[0].outcome).to, "team/default.yaml");
-        assert_eq!(
-            world.text("lib2/default.yaml"),
-            crate::builtin::tests::DEFAULT_SETTINGS
+            crate::defaults::fixtures::DEFAULT_SETTINGS
         );
         assert_eq!(world.kind("library/default.yaml"), Some(ItemKind::Preset));
         assert_eq!(
@@ -11343,32 +11812,510 @@ mod tests {
         );
         assert!(world.temps("lib").is_empty() && world.temps("lib/settings").is_empty());
 
-        let answer = world.cp(
-            &["engram", "engram/nope", "engram/settings/nope"],
-            "team",
-            None,
-        );
-
+        let answer = world.cp(&["built-in", "built-in/nope"], "team", None);
         let codes: Vec<String> = answer
             .items
             .iter()
             .map(|item| failed_code(&item.outcome))
             .collect();
-        assert_eq!(codes, [VIRTUAL_ROOT_READ_ONLY, NOT_FOUND, NOT_FOUND]);
-        for to in ["engram", "engram/settings"] {
-            let (code, _) = refused(
-                world
-                    .svc
-                    .copy_items(&["library/priming.md"], to, None, None),
-            );
-            assert_eq!(code, MOUNT_READ_ONLY);
+        assert_eq!(codes, [VIRTUAL_ROOT_READ_ONLY, NOT_FOUND]);
+        let answer = world.cp(&["library/default.yaml"], "built-in", None);
+        assert_eq!(done(&answer.items[0].outcome).to, "built-in/default.yaml");
+        assert_eq!(world.kind("built-in/default.yaml"), Some(ItemKind::Preset));
+        assert_eq!(
+            fs::read_to_string(builtin.path().join("default.yaml")).unwrap(),
+            crate::defaults::fixtures::DEFAULT_PRESET
+        );
+    }
+
+    // ADR-0520 decisions 1 and 3: inside the built-in mount a rename, a move and a delete work as in a user mount — a
+    //   delete goes into the built-in's own `.trash`, the trash view lists it, and a restore brings it back.
+    #[test]
+    fn rename_move_delete_and_restore_inside_the_builtin_mount_work_as_in_a_user_mount() {
+        let builtin = crate::defaults::fixtures::full();
+        fs::write(builtin.path().join("instructions").join("extra.md"), "x").unwrap();
+        let world = World::with_builtin(builtin.path());
+        world.scan();
+
+        let renamed = world.rename("built-in/instructions/extra.md", "mine.md");
+        assert_eq!(
+            done(&renamed.items[0].outcome).to,
+            "built-in/instructions/mine.md"
+        );
+        let moved = world.mv(&["built-in/instructions/mine.md"], "built-in/presets", None);
+        assert_eq!(done(&moved.items[0].outcome).to, "built-in/presets/mine.md");
+        assert_eq!(
+            world.kind("built-in/presets/mine.md"),
+            Some(ItemKind::Instruction)
+        );
+
+        let answer = world.delete(&["built-in/presets/mine.md"]);
+        let row = done(&answer.items[0].outcome);
+        assert_eq!(
+            (row.mount.as_str(), row.path.as_str()),
+            ("built-in", "presets/mine.md")
+        );
+        assert!(builtin
+            .path()
+            .join(".trash")
+            .join(&row.bundle)
+            .join("presets")
+            .join("mine.md")
+            .is_file());
+        assert_eq!(world.kind("built-in/presets/mine.md"), None);
+        let view = world.view();
+        let listed = view
+            .mounts
+            .iter()
+            .find(|mount| mount.mount.as_str() == "built-in")
+            .expect("the built-in's trash is listed");
+        assert!(
+            matches!(&listed.view, Ok(bundles) if bundles.len() == 1),
+            "{:?}",
+            listed.view
+        );
+
+        let restored = world.svc.restore(&[row.clone()], false, None).unwrap();
+        assert_eq!(
+            restored.items[0].outcome,
+            Outcome::Done("built-in/presets/mine.md".to_owned())
+        );
+        assert_eq!(
+            world.kind("built-in/presets/mine.md"),
+            Some(ItemKind::Instruction)
+        );
+    }
+
+    /// The digest the built-in copy's record keeps for `path` (a shipped path); `None` = no entry, `Some(None)` = the
+    /// user's file.
+    fn recorded(world: &World, path: &str) -> Option<Option<String>> {
+        let record = world.at("state").join(crate::defaults::DIGEST_RECORD_FILE);
+        let doc: Value = serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
+        doc["files"]
+            .get(path)
+            .map(|digest| digest.as_str().map(str::to_owned))
+    }
+
+    /// Sets the record entry of `path` (a shipped path) to `digest` (`null` = the user's file).
+    fn seed_record(world: &World, path: &str, digest: Value) {
+        let record = world.at("state").join(crate::defaults::DIGEST_RECORD_FILE);
+        let mut doc: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+        doc["files"][path] = digest;
+        fs::write(record, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    }
+
+    /// The built-in row's `deleted_defaults` in `library.status`.
+    fn missing_defaults(world: &World) -> Option<usize> {
+        world
+            .svc
+            .status()
+            .mounts
+            .iter()
+            .find(|row| row.builtin)
+            .unwrap()
+            .deleted_defaults
+    }
+
+    /// The `default_state` of the row `path` in its folder's `library.list` answer.
+    fn listed_state(world: &World, path: &str) -> Option<crate::defaults::DefaultState> {
+        let path = lp(path);
+        let answer = world.svc.list(path.parent().as_ref()).unwrap();
+        answer
+            .rows
+            .into_iter()
+            .find(|row| row.path == path.as_str())
+            .unwrap_or_else(|| panic!("{} is listed", path.as_str()))
+            .default_state
+    }
+
+    // ADR-0515 decision 4 · ADR-0520 decision 3: `restoreDefault` puts the edited file into the built-in's `.trash`
+    //   first, then copies the shipped original in and records it as Engram's; a second call finds the original and does
+    //   nothing. The rows say edited, then same — from the catalog: a change on disk no scan has seen does not show.
+    #[test]
+    fn restore_default_trashes_the_edited_file_then_copies_the_original_and_records_it() {
+        use crate::defaults::{fixtures, DefaultState};
+        let shipped = fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.put(
+            "copy/presets/default.yaml",
+            "kind: preset\nversion: 1\ndescription: mine\n",
+        );
+        world.put("lib/x.md", "x");
+        world.scan();
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Edited)
+        );
+        assert_eq!(
+            listed_state(&world, "built-in/settings/default.yaml"),
+            Some(DefaultState::Same)
+        );
+        assert_eq!(
+            listed_state(&world, "library/x.md"),
+            None,
+            "no shipped original"
+        );
+
+        // The start recorded the shipped digest already; an entry saying "the user's" proves the restore records it.
+        seed_record(&world, "presets/default.yaml", Value::Null);
+        assert_eq!(recorded(&world, "presets/default.yaml"), Some(None));
+        let answer = world
+            .svc
+            .restore_default("built-in/presets/default.yaml", None)
+            .unwrap();
+        assert!(answer.restored);
+        let row = answer.trashed.expect("the edit went to the trash");
+        assert_eq!(
+            (row.mount.as_str(), row.path.as_str()),
+            ("built-in", "presets/default.yaml")
+        );
+        assert_eq!(
+            world.text(&format!("copy/.trash/{}/presets/default.yaml", row.bundle)),
+            "kind: preset\nversion: 1\ndescription: mine\n"
+        );
+        assert_eq!(
+            world.text("copy/presets/default.yaml"),
+            fixtures::DEFAULT_PRESET
+        );
+        assert_eq!(
+            recorded(&world, "presets/default.yaml"),
+            Some(Some(crate::launch::sha256_hex(
+                fixtures::DEFAULT_PRESET.as_bytes()
+            )))
+        );
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Same)
+        );
+
+        let again = world
+            .svc
+            .restore_default("built-in/presets/default.yaml", None)
+            .unwrap();
+        assert!(!again.restored && again.trashed.is_none());
+
+        // The catalog decides the row: an edit on disk no scan has seen yet is not shown.
+        world.put("copy/presets/default.yaml", "changed behind the catalog");
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Same)
+        );
+    }
+
+    // ADR-0515 decision 4: only a shipped file's path can be restored — another path in the built-in, a user mount's
+    //   path, are `no-shipped-original`, nothing written.
+    #[test]
+    fn restore_default_of_a_path_with_no_shipped_original_is_refused() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.put("copy/presets/mine.yaml", "kind: preset\nversion: 1\n");
+        world.scan();
+        for path in ["built-in/presets/mine.yaml", "library/presets/default.yaml"] {
+            let (code, args) = refused(world.svc.restore_default(path, None));
+            assert_eq!(code, crate::defaults::NO_SHIPPED_ORIGINAL, "{path}");
+            assert_eq!(args["path"], json!(path));
+        }
+        assert!(!world.there("copy/.trash"), "nothing trashed");
+    }
+
+    // ADR-0515 decision 4 · ADR-0520 decision 5: a shipped file the user deleted stays deleted (its tombstone) until
+    //   `restoreDeletedDefaults` copies it back and records it; an edited file there is left as it is.
+    #[test]
+    fn restore_deleted_defaults_copies_back_tombstoned_files_and_leaves_edits() {
+        use crate::defaults::{fixtures, DefaultState};
+        let shipped = fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.put("copy/instructions/priming.md", "my priming\n");
+        world.scan();
+        world
+            .svc
+            .delete(&["built-in/settings/default.yaml"], true, false, None, None)
+            .unwrap();
+        assert!(!world.there("copy/settings/default.yaml"));
+        let builtin = |status: &crate::LibraryStatus| {
+            status
+                .mounts
+                .iter()
+                .find(|row| row.builtin)
+                .unwrap()
+                .deleted_defaults
+        };
+        assert_eq!(builtin(&world.svc.status()), Some(1));
+        // As above: the restore, not the start, must leave the shipped digest in the record.
+        seed_record(&world, "settings/default.yaml", Value::Null);
+
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert_eq!(answer.restored, ["built-in/settings/default.yaml"]);
+        assert!(answer.skipped.is_empty(), "{:?}", answer.skipped);
+        assert_eq!(
+            world.text("copy/settings/default.yaml"),
+            fixtures::DEFAULT_SETTINGS
+        );
+        assert_eq!(world.text("copy/instructions/priming.md"), "my priming\n");
+        assert_eq!(
+            recorded(&world, "settings/default.yaml"),
+            Some(Some(crate::launch::sha256_hex(
+                fixtures::DEFAULT_SETTINGS.as_bytes()
+            )))
+        );
+        assert_eq!(builtin(&world.svc.status()), Some(0));
+        assert_eq!(
+            listed_state(&world, "built-in/settings/default.yaml"),
+            Some(DefaultState::Same)
+        );
+        assert_eq!(
+            listed_state(&world, "built-in/instructions/priming.md"),
+            Some(DefaultState::Edited)
+        );
+    }
+
+    // A restore that makes a deleted parent folder again registers it in the catalog — walked from the topmost folder it
+    //   made, as a trash restore does — so the tree and the folder list show it; both restores.
+    #[test]
+    fn a_restore_into_a_deleted_folder_lists_the_folder_again() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.scan();
+        world
+            .svc
+            .delete(
+                &["built-in/presets", "built-in/settings"],
+                true,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        let listed = |path: &str| {
+            world
+                .svc
+                .folders()
+                .unwrap()
+                .folders
+                .iter()
+                .any(|node| node.path == path)
+        };
+        assert!(!listed("built-in/presets") && !listed("built-in/settings"));
+
+        let answer = world
+            .svc
+            .restore_default("built-in/presets/default.yaml", None)
+            .unwrap();
+        assert!(answer.restored && answer.trashed.is_none());
+        assert!(listed("built-in/presets"), "restoreDefault");
+
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert_eq!(answer.restored, ["built-in/settings/default.yaml"]);
+        assert!(listed("built-in/settings"), "restoreDeletedDefaults");
+    }
+
+    // A folder at a shipped path is no deleted file: `restoreDefault` refuses it before trashing anything, the missing
+    //   count leaves it out, and `restoreDeletedDefaults` names it in `skipped` as a conflict.
+    #[test]
+    fn a_folder_at_a_shipped_path_is_refused_not_trashed_and_reported_as_a_conflict() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        fs::remove_file(world.at("copy/presets/default.yaml")).unwrap();
+        world.put("copy/presets/default.yaml/inside.md", "mine");
+        world.scan();
+
+        let (code, args) = refused(
+            world
+                .svc
+                .restore_default("built-in/presets/default.yaml", None),
+        );
+        assert_eq!(code, NAME_EXISTS);
+        assert_eq!(args["path"], json!("built-in/presets/default.yaml"));
+        assert!(!world.there("copy/.trash"), "nothing trashed");
+        assert_eq!(world.text("copy/presets/default.yaml/inside.md"), "mine");
+
+        assert_eq!(missing_defaults(&world), Some(0));
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert!(answer.restored.is_empty());
+        let skipped: Vec<(&str, &str)> = answer
+            .skipped
+            .iter()
+            .map(|(path, reason)| (path.as_str(), reason.code.as_str()))
+            .collect();
+        assert_eq!(skipped, [("built-in/presets/default.yaml", NAME_EXISTS)]);
+    }
+
+    // `deleted_defaults` and `restoreDeletedDefaults` mean the same by "missing": a shipped path holding a file that is no
+    //   asset (a YAML with no `kind`) is there — not counted, and left as it is — so the menu does not stay on.
+    #[test]
+    fn a_shipped_path_holding_a_file_that_is_no_asset_is_not_counted_as_missing() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.put("copy/settings/default.yaml", "just: text\n");
+        world.scan();
+        assert_eq!(
+            world.kind("built-in/settings/default.yaml"),
+            None,
+            "no item"
+        );
+
+        assert_eq!(missing_defaults(&world), Some(0));
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert!(
+            answer.restored.is_empty() && answer.skipped.is_empty(),
+            "{answer:?}"
+        );
+        assert_eq!(world.text("copy/settings/default.yaml"), "just: text\n");
+    }
+
+    // The start could not read the shipped folder: the shipped files are not known — no count, not 0, and no row state —
+    //   and `restoreDefault` reads the folder again instead of calling a shipped file one Engram does not ship (while it
+    //   still cannot be read: `library-unavailable`).
+    #[test]
+    fn shipped_files_the_start_could_not_read_are_unknown_not_absent() {
+        use crate::defaults::{fixtures, DefaultState};
+        let later = tempfile::tempdir().unwrap();
+        let shipped = later.path().join("defaults");
+        let world = World::with_shipped(&shipped);
+        world.put(
+            "copy/presets/default.yaml",
+            "kind: preset\nversion: 1\ndescription: mine\n",
+        );
+        world.put("copy/instructions/priming.md", fixtures::PRIMING);
+        world.put("copy/settings/default.yaml", "kind: settings\nversion: 1\n");
+        world.scan();
+        assert_eq!(missing_defaults(&world), None);
+        assert_eq!(listed_state(&world, "built-in/presets/default.yaml"), None);
+        let (code, _) = refused(
+            world
+                .svc
+                .restore_default("built-in/presets/default.yaml", None),
+        );
+        assert_eq!(code, LIBRARY_UNAVAILABLE);
+
+        for (rel, text) in fixtures::FILES {
+            let path = MountPath::parse(rel).unwrap().to_path(&shipped);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let answer = world
+            .svc
+            .restore_default("built-in/presets/default.yaml", None)
+            .unwrap();
+        assert!(answer.restored && answer.trashed.is_some());
+        assert_eq!(
+            world.text("copy/presets/default.yaml"),
+            fixtures::DEFAULT_PRESET
+        );
+        assert_eq!(
+            missing_defaults(&world),
+            Some(0),
+            "known once a restore read them"
+        );
+        assert_eq!(
+            listed_state(&world, "built-in/settings/default.yaml"),
+            Some(DefaultState::Edited)
+        );
+    }
+
+    // A shipped file one restore cannot read keeps its identity: named in `skipped` and still counted as missing — not
+    //   dropped from what Engram ships.
+    #[test]
+    fn a_shipped_file_a_restore_cannot_read_is_skipped_and_keeps_its_identity() {
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.scan();
+        world
+            .svc
+            .delete(&["built-in/settings/default.yaml"], true, false, None, None)
+            .unwrap();
+        assert_eq!(missing_defaults(&world), Some(1));
+        // Past the read cap: the restore's read of it fails.
+        fs::write(
+            shipped.path().join("settings").join("default.yaml"),
+            vec![b'#'; crate::LIBRARY_READ_CAP as usize + 1],
+        )
+        .unwrap();
+
+        let answer = world.svc.restore_deleted_defaults(None).unwrap();
+        assert!(answer.restored.is_empty());
+        let skipped: Vec<(&str, &str)> = answer
+            .skipped
+            .iter()
+            .map(|(path, reason)| (path.as_str(), reason.code.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [("built-in/settings/default.yaml", LIBRARY_READ_FAILED)]
+        );
+        assert_eq!(missing_defaults(&world), Some(1), "still shipped");
+    }
+
+    // A restore refused for a stale root generation changes nothing: the shipped digests it read are not published.
+    #[test]
+    fn a_restore_refused_for_a_stale_generation_publishes_no_shipped_digests() {
+        use crate::defaults::DefaultState;
+        let shipped = crate::defaults::fixtures::full();
+        let world = World::with_shipped(shipped.path());
+        world.scan();
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Same)
+        );
+        // A new release in place: its default preset differs from the copy's.
+        fs::write(
+            shipped.path().join("presets").join("default.yaml"),
+            "kind: preset\nversion: 1\ndescription: next\n",
+        )
+        .unwrap();
+        let stale = world.svc.status().root_generation + 1;
+        let (code, _) = refused(world.svc.restore_deleted_defaults(Some(stale)));
+        assert_eq!(code, ROOT_GENERATION_STALE);
+        let (code, _) = refused(
+            world
+                .svc
+                .restore_default("built-in/presets/default.yaml", Some(stale)),
+        );
+        assert_eq!(code, ROOT_GENERATION_STALE);
+        assert_eq!(
+            listed_state(&world, "built-in/presets/default.yaml"),
+            Some(DefaultState::Same)
+        );
+    }
+
+    // ADR-0520 decision 6: the well-known lines come from what an operation actually takes away — a folder that no longer
+    //   holds the priming or the default settings takes no role, so its move or delete asks nothing.
+    #[test]
+    fn a_folder_that_no_longer_holds_a_well_known_path_takes_no_role() {
+        let builtin = crate::defaults::fixtures::full();
+        let world = World::with_builtin(builtin.path());
+        world.scan();
+        for file in [
+            "built-in/instructions/priming.md",
+            "built-in/settings/default.yaml",
+        ] {
+            world
+                .svc
+                .move_items(&[file], "library", None, true, false, None, None)
+                .unwrap();
         }
 
-        let without = World::new();
-        without.scan();
-        let answer = without.cp(&["engram/default"], "library", None);
-        assert_eq!(failed_code(&answer.items[0].outcome), LIBRARY_UNAVAILABLE);
-        assert!(!without.there("lib/default.yaml"));
+        let moved = world
+            .svc
+            .move_items(
+                &["built-in/instructions"],
+                "library",
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(moved.items[0].outcome, Outcome::Done(_)),
+            "{moved:?}"
+        );
+        let deleted = world
+            .svc
+            .delete(&["built-in/settings"], false, false, None, None)
+            .unwrap();
+        done(&deleted.items[0].outcome);
     }
 
     // ADR-0409 decision 14: every copy — on one volume and across volumes — raises the trash waiting count after its copy,
@@ -11561,35 +12508,6 @@ mod tests {
         assert!(world.temps("lib2").is_empty());
     }
 
-    // ADR-0365: a built-in's file is reached from the built-in folder down without following — a folder on the way that
-    //   is a link refuses the item `path-through-link` before anything is stat'ed or copied through it.
-    #[test]
-    fn a_builtin_reached_through_a_link_is_refused_and_nothing_is_copied_through_it() {
-        let builtin = crate::builtin::tests::full();
-        let world = World::with_builtin(builtin.path());
-        world.put("keep/settings/default.yaml", "kind: settings\nversion: 1\n");
-        let settings = builtin.path().join("settings");
-        fs::remove_dir_all(&settings).unwrap();
-        link_dir(&world.at("keep/settings"), &settings).unwrap();
-        lock(&world.links).push(settings);
-        world.scan();
-
-        let item = world.cp(&["engram/settings/default"], "team", None);
-        let folder = world.cp(&["engram/settings"], "team", None);
-        let other = world.cp(&["engram/default"], "team", None);
-
-        assert_eq!(failed_code(&item.items[0].outcome), PATH_THROUGH_LINK);
-        assert_eq!(failed_code(&folder.items[0].outcome), PATH_THROUGH_LINK);
-        assert_eq!(
-            world.disk.copies.load(Ordering::SeqCst),
-            1,
-            "only engram/default copied"
-        );
-        assert_eq!(done(&other.items[0].outcome).to, "team/default.yaml");
-        assert!(!world.there("lib2/settings"));
-        assert!(world.temps("lib2").is_empty());
-    }
-
     // ADR-0335 decision 7: a destination folder that is missing, a file or a link is answered before anything is copied,
     //   naming the folder — never as the item.
     #[test]
@@ -11619,35 +12537,6 @@ mod tests {
         assert_eq!(world.disk.copies.load(Ordering::SeqCst), 0);
         assert!(!world.there("keep/a.md"));
         assert!(world.temps("lib").is_empty());
-    }
-
-    // ADR-0409: a staging a built-in folder's copy made and could not remove after meeting a link stays, named by its
-    //   virtual and its disk path; one it removed is not named.
-    #[test]
-    fn a_builtin_folder_staging_left_after_links_is_named() {
-        let builtin = crate::builtin::tests::full();
-        let world = World::with_builtin(builtin.path());
-        world.scan();
-        world.disk.links_copy.store(true, Ordering::SeqCst);
-
-        let removed = world.cp(&["engram/settings"], "library", None);
-
-        let why = failure(&removed.items[0].outcome);
-        assert_eq!(why.code, LINKS_INSIDE);
-        assert_eq!(why.args["links"], json!(["engram/settings/default"]));
-        assert!(why.args.get("staging").is_none(), "{}", why.args);
-        assert!(world.temps("lib").is_empty());
-
-        world.disk.fail_remove_made.store(true, Ordering::SeqCst);
-        let left = world.cp(&["engram/settings"], "library", None);
-
-        let why = failure(&left.items[0].outcome);
-        assert_eq!(why.code, LINKS_INSIDE);
-        let disk = PathBuf::from(why.args["staging_disk"].as_str().expect("named"));
-        assert!(disk.is_dir(), "{}", why.args);
-        let name = disk.file_name().unwrap().to_str().unwrap().to_owned();
-        assert_eq!(why.args["staging"], json!(format!("library/{name}")));
-        assert_eq!(world.temps("lib"), [name]);
     }
 
     // ADR-0409 decision 3: a copy into its own folder spelled another way — an alias of the folder that is the same

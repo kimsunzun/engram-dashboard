@@ -6,8 +6,9 @@
 //   the screen follows the shell's `layout:updated`, with no optimistic update (ADR-0035).
 // ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word on a line of its own under the
 //   name, so a long name ("Right-click menu") does not wrap around it in the narrow list.
-// ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively, so the slot sets
-//   `color-scheme` from the theme (`--color-scheme`, theme.css) — without it WebView2 draws those scrollbars light in the dark theme.
+// ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively; their scrollbars
+//   follow the theme through `color-scheme`, which theme.css sets once on :root (without it WebView2 draws them light in the dark
+//   theme). The slot's own `colorScheme` repeats that token — redundant, kept because SettingsSlot.test.tsx checks it.
 
 import { useId, type CSSProperties } from 'react'
 

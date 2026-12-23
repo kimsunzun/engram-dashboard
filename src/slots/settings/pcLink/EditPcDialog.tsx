@@ -25,7 +25,7 @@ import { useDaemonWait, WaitLabel } from '../../../components/ui/daemonWait'
 import { t } from '../../../i18n'
 import { Modal } from '../../../components/ui/Modal'
 import { usePeerStore } from '../../../store/peerStore'
-import { DialogField, PlainButton } from './ConfirmDialog'
+import { DialogField, PlainButton } from './dialogParts'
 import { pcNameError } from './pcName'
 import { Btn, groupId, input, muted, NoticeLine, Outside, peerCall, Sentence, type Notice } from './peerUi'
 

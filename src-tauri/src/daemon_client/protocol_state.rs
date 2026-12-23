@@ -28,6 +28,25 @@ pub fn reply_from_wire(
     serde_json::from_str(raw.get())
 }
 
+/// The daemon's bus command `name` with `args` as a packet the shell sends itself. `owner` is the destination token, which the
+/// daemon fills from its own table by name; `proto_ver` is diagnostics only and the shell declares nothing it sends here, so 1
+/// (as the webview's `busCommand`).
+pub fn daemon_command(
+    name: &str,
+    args: serde_json::Value,
+) -> Result<AgentCommand, serde_json::Error> {
+    let envelope = CommandEnvelope {
+        name: name.to_owned(),
+        request_id: engram_dashboard_command::RequestId::new(),
+        owner: engram_dashboard_command::OwnerToken::new("daemon"),
+        proto_ver: 1,
+        args,
+    };
+    Ok(AgentCommand::Command {
+        envelope: serde_json::value::to_raw_value(&envelope)?,
+    })
+}
+
 /// Wraps an inbound command's outcome into the raw field of an outcome packet (`AgentCommand::CommandOutcome`; ADR-0272 decision 4).
 pub fn reply_to_wire(
     reply: &engram_dashboard_command::CommandReply,
@@ -175,6 +194,8 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::InputLeaseChanged { .. }
         | AgentEvent::ProfileListUpdated { .. }
         | AgentEvent::LibraryChanged { .. }
+        | AgentEvent::HarnessesChanged { .. }
+        | AgentEvent::RuntimeChanged { .. }
         | AgentEvent::UsageLimitsUpdated { .. }
         // ADR-0394: a broadcast to subscribed connections.
         | AgentEvent::PeerStateUpdated { .. }
@@ -451,6 +472,29 @@ mod tests {
             event_reply_request_id(&AgentEvent::LibraryChanged {}),
             None,
             "LibraryChanged is a broadcast — bypasses matching"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::HarnessesChanged { revision: 1 }),
+            None,
+            "HarnessesChanged is a broadcast — bypasses matching"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::RuntimeChanged {
+                snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+                    revision: 1,
+                    node: engram_dashboard_protocol::RuntimeEntry {
+                        state: engram_dashboard_protocol::RuntimeState::Queued,
+                        reason: None,
+                        url: None,
+                        path: None,
+                        bytes: None,
+                        total: None,
+                    },
+                    adapters: vec![],
+                },
+            }),
+            None,
+            "RuntimeChanged is a broadcast — bypasses matching"
         );
         // The ADR-0155 pair (ListCommands↔CommandList) is pinned by `list_commands_reply_request_id_pairing` below; SubscribeAck is agent_id based (no request_id).
         assert_eq!(

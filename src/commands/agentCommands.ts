@@ -2,26 +2,26 @@
 //
 // ★ADR-0064 slot menu contribution co-location★: knowledge of the tree (agent_list) content is gathered in this module (the common part is owned by '*').
 
-import { open } from '@tauri-apps/plugin-dialog'
-
 import { t } from '../i18n'
 import type { AgentProfile, AgentOutputFormat } from '../api/types'
 import { agentClient } from '../api/clientFactory'
 import { INPUT_LOCKED_REFUSAL } from '../api/agentClient'
 import { AREA, POPUP_SELECTOR } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
+import { pickFolder } from '../api/localOs'
+import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
-import { matchDeclaredSpelling } from './enumArg'
+import { BUILTIN_HARNESS } from '../harness-display/harnessDisplay'
+import { optionalModeArg } from './enumArg'
 import { register, type KeyContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
 // ★ADR-0078★: the render mode (Terminal=xterm PTY / StreamJson=headless NDJSON→RichSlot) is fixed at creation time and
 //   immutable afterwards — the mode is picked in the pane "Create agent" submenu, which makes a reserved profile (an activation-time override
-//   was rejected: the activation row menu keeps a single "Activate"). Only registers a claude reserved (inactive) profile (does not spawn).
+//   was rejected: the activation row menu keeps a single "Activate"). Only registers a reserved (inactive) profile (does not spawn).
 async function createReserved(make: (cwd: string) => Promise<AgentProfile>) {
-  const picked = await open({ directory: true, multiple: false, title: t('dialog.pickAgentCwd') })
-  const cwd = typeof picked === 'string' ? picked : null
+  const cwd = await pickFolder(t('dialog.pickAgentCwd'))
   if (!cwd) return // cancelled — no-op
   const profile = await make(cwd)
   // broadcast can be lost (ws queue full, ws.rs:145) and the subscription comes after layout init (eventBus.ts), so right after creation
@@ -31,46 +31,29 @@ async function createReserved(make: (cwd: string) => Promise<AgentProfile>) {
   return profile
 }
 
-async function createReservedProfile(outputFormat: AgentOutputFormat) {
-  return createReserved(cwd => agentClient.createClaudeProfile(cwd, cwd, [], [], false, outputFormat))
+async function createReservedProfile(harness: string, outputFormat: AgentOutputFormat) {
+  return createReserved(cwd => agentClient.createHarnessProfile(cwd, cwd, harness, [], [], false, outputFormat))
 }
 
-async function createReservedCodexProfile(outputFormat: AgentOutputFormat) {
-  return createReserved(cwd => agentClient.createCodexProfile(cwd, cwd, [], [], false, outputFormat))
-}
-
-// ★the `humanOnly` gate on the two codex creation doors was lifted on 2026-09-22★ — the premise the gate was built on (「in a folder it has
-//   never seen, codex shows a trust confirmation modal and a non-human caller cannot get past it」) was overturned by measurement,
-//   because codex's `app-server` path answers with success for a folder it has never seen and writes that folder into
-//   its trust list by itself. The folder trust modal was a TUI-only device.
-// ★The canonical place for the reason and the rationale is not here★ — it is the codex row of `commands::LLM_BACKEND_POLICY` in
-//   `engram-dashboard-agent`, and the doors that look at that table are two: `agent.new` and the daemon's `SpawnByCwd` handler (the spawn
-//   packet of `agent.spawnInto` goes there · ADR-0279). Do not copy that text here — no gate keeps a copy in sync with the table.
-// ★To revert, start from that table, not here★ — an edit that closes these doors again must close the codex row of that table
-//   before reviving `humanOnly` (otherwise the same backend can be made through `agent.new` but not through this door, a
-//   mismatch; the places that measure it are `agentCommands.test.ts` and the policy tests in agent `commands.rs` and the daemon's
-//   `connection_core.rs`).
+// ★Every create door here is open to the LLM as to a human★ — ADR-0448 removed the per-harness LLM creation policy: no creation door
+//   closes on who calls it. A harness the daemon cannot start now is refused there (an unknown or not-yet-supported id), the same for
+//   every caller. The `humanOnly` gate the two codex doors once carried was lifted on 2026-09-22, when its premise (codex's folder
+//   trust modal blocks a non-human caller) died by measurement — that modal is TUI-only. `agentCommands.test.ts` measures that both
+//   entry points make the same profile.
 // The gate itself is in use again elsewhere — the PC link UI's trust actions (`peerCommands.ts`, ADR-0394); it is just not a spawn door.
 
-// ★ADR-0078★: AgentOutputFormat boundary validator — a compile-time union is no runtime defence, so narrow to an allowlist
-//   of valid values. Unspecified (undefined/null) defaults to 'StreamJson' (back-compat). Specified but neither of the two valid values
-//   → an explicit throw instead of a silent no-op or passing it to the backend (includes the bad value — §5 LLM/cdp debugging).
-// ★Callers may use any letter case; the outgoing value may not★: removes the mismatch where the same word works via the CLI
-//   but not via this surface (user decision 2026-09-23 — the same decision as the Rust-side `AgentBackendKind` deserialization and the command bus enum
-//   folding). What goes out after folding here is always the declared spelling below, so the wire value is byte-identical to before.
-const VALID_OUTPUT_FORMATS: readonly AgentOutputFormat[] = ['Terminal', 'StreamJson']
+// ★ADR-0078★: the outputFormat of `agentlist.createAgent` — a compile-time union is no runtime defence, so the shared check narrows it
+//   (`optionalModeArg`: any letter case in, the declared spelling out — user decision 2026-09-23; a bad value throws, naming the argument).
+//   Unspecified defaults to 'StreamJson' (back-compat).
 function coerceOutputFormat(raw: unknown): AgentOutputFormat {
-  if (raw === undefined || raw === null) return 'StreamJson'
-  const matched = matchDeclaredSpelling(raw, VALID_OUTPUT_FORMATS)
-  if (matched) return matched
-  throw new Error(`agentlist.createAgent: invalid outputFormat: ${String(raw)} (valid: 'Terminal' | 'StreamJson')`)
+  return optionalModeArg('agentlist.createAgent:', 'outputFormat', raw) ?? 'StreamJson'
 }
 
 register({
   id: 'agent.spawn',
   title: () => t('agent.spawn'),
   category: 'agent',
-  requires: ['cwd'],
+  requires: ['cwd', 'harness'],
   //   - parent is SIGNATURE-ONLY: nesting (spawning under a parent) is not supported yet — when set, an explicit throw (no silent
   //     ignoring, for LLM/cdp debugging). Wire it here when tree nesting is introduced.
   run: (args) => {
@@ -84,11 +67,20 @@ register({
     if (!cwd || !cwd.trim()) {
       throw new Error(`agent.spawn: cwd is empty: ${String(cwd)}`)
     }
-    // ★This door emits only claude★. The one reason is **not widening the argument surface**: exposing a backend argument on this command would
-    //   split its vocabulary from the backend door with the same id (`agent.spawn` in `engram-dashboard-agent`) — that one is also pinned
-    //   to claude for the same reason (the cwd arm of `verb_spawn` in `commands.rs`). The old reason (codex's trust modal blocks the LLM) died by measurement (this file's head comment).
-    // ★The LLM path that makes codex is `agent.new`★ — backend and output_format are picked there together.
-    return agentClient.spawnAgent(cwd.trim(), 'claude')
+    // ★The same vocabulary as the bus verb with the same id★ (`agent.spawn --cwd` in `engram-dashboard-agent`): a required `harness`
+    //   (any id — the daemon refuses one it does not accept) and an optional `mode` (omitted = the harness's default). No default
+    //   harness — ADR-0448: no creation door picks the harness.
+    const harness = args?.harness
+    if (typeof harness !== 'string' || !harness.trim()) {
+      throw new Error(`agent.spawn: harness is required: ${String(harness)}`)
+    }
+    const mode = optionalModeArg('agent.spawn:', 'mode', args?.mode)
+    // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}` —
+    //   the rows a person sees (failure-reporting rule e). A refusal is a `LaunchRefusedError` with `code` / `args`.
+    return handOverLaunchAnswer(null, agentClient.spawnAgent(cwd.trim(), harness.trim(), mode)).then(({ agent, notices }) => ({
+      agent,
+      notices,
+    }))
   },
 })
 
@@ -131,11 +123,10 @@ async function withLeaseConflict<T>(call: () => Promise<T>): Promise<T> {
 }
 
 /**
- * ADR-0237: the refusal of an Esc before the turn opens — the transport's `PtyError::Unsupported` "no turn to interrupt" (claude's
- * `StdioTransport::interrupt` with its turn-open gate closed, codex's `CodexAppServerTransport::interrupt`), relayed as the daemon's
- * error text `unsupported: <Transport>::interrupt (no turn to interrupt)`, an `Error` or a bare string depending on the carrier. A key
- * run keeps it as a warn line; every other failure shows the band. Matched by text — the daemon gives it no code; if that wording
- * changes, the refusal shows a band (visible, not lost).
+ * ADR-0237: the refusal of an Esc before the turn opens — the error text `unsupported: <Transport>::interrupt (no turn to interrupt)`, an
+ * `Error` or a bare string depending on the carrier. A key run keeps it as a warn line; every other failure shows the band. Matched by
+ * text — it has no code. No link of this source tree sends it: the ACP link answers an interrupt with no prompt in flight with success
+ * (`acp/turn.rs` `cancel`, ADR-0475 decision 14), and a terminal's refusal has another text.
  */
 function isTurnNotOpenRefusal(err: unknown): boolean {
   const message = err instanceof Error ? err.message : typeof err === 'string' ? err : null
@@ -238,7 +229,7 @@ register({
   //   allowlist (AgentOutputFormat is a compile-time union, no runtime enum): unspecified → default,
   //   a bad value → an explicit throw instead of silently flowing to the backend (the same fail-loud as agent.spawn/rename — includes the bad value
   //   for LLM/cdp debugging).
-  run: async (args) => createReservedProfile(coerceOutputFormat(args?.outputFormat)),
+  run: async (args) => createReservedProfile(BUILTIN_HARNESS.claude, coerceOutputFormat(args?.outputFormat)),
 })
 
 register({
@@ -246,7 +237,7 @@ register({
   title: () => t('agent.createTerminal'),
   category: 'agent',
   // ★ADR-0078★: creation with the render mode fixed to Terminal (xterm PTY) — submenu leaf. The mode is settled at creation time and immutable afterwards.
-  run: async () => createReservedProfile('Terminal'),
+  run: async () => createReservedProfile(BUILTIN_HARNESS.claude, 'Terminal'),
 })
 
 register({
@@ -258,20 +249,20 @@ register({
   //   gets past it (user decision 2026-09-07 — we do not plant trust ahead to bypass it). That modal exists **only on the TUI
   //   path** — so it was no reason to keep this door closed to the LLM, and on 2026-09-22
   //   `humanOnly` was lifted (the head comment above points to where the rationale lives).
-  run: async () => createReservedCodexProfile('Terminal'),
+  run: async () => createReservedProfile(BUILTIN_HARNESS.codex, 'Terminal'),
 })
 
 register({
   id: 'agentlist.createCodexJson',
   title: () => t('agent.createCodexJson'),
   category: 'agent',
-  // ★The door where a human picks the codex resident JSON server (`codex app-server`)★ — the same backend as the sibling `createCodex`;
-  //   only the output mode tells them apart. The place where that mode also decides the link, the input encoding and the output decoder
-  //   is `backend::codex::is_app_server` in `engram-dashboard-agent`.
+  // ★The door where a human picks codex chat★ — the same harness as the sibling `createCodex`; only the output mode tells them
+  //   apart. Chat mode runs over ACP: the agent crate's `acp/` (`engram-dashboard-agent`) carries the link, the input framing and
+  //   the output mapping.
   // ★Same contract as ADR-0078★: the mode is fixed at creation time and immutable afterwards (no activation-time override).
   // ★`humanOnly` was lifted the same day as the sibling `createCodex` (2026-09-22)★ — the two doors carry the same gate, so
   //   opening only one of them is itself a regression (where that is measured = `agentCommands.test.ts`).
-  run: async () => createReservedCodexProfile('StreamJson'),
+  run: async () => createReservedProfile(BUILTIN_HARNESS.codex, 'StreamJson'),
 })
 
 register({
@@ -279,7 +270,7 @@ register({
   title: () => t('agent.createJson'),
   category: 'agent',
   // ★ADR-0078★: creation with the render mode fixed to StreamJson (headless NDJSON→RichSlot) — submenu leaf. Settled at creation time, immutable.
-  run: async () => createReservedProfile('StreamJson'),
+  run: async () => createReservedProfile(BUILTIN_HARNESS.claude, 'StreamJson'),
 })
 
 // ★ADR-0078★: the agent_list pane menu "Create agent" as a one-level submenu container — the render mode is picked *at creation time*

@@ -22,11 +22,12 @@ const tabIds = () => screen.getAllByRole('tab').map(tab => tab.getAttribute('dat
 const tabOf = (id: string) => screen.getAllByRole('tab').find(tab => tab.getAttribute('data-settings-tab') === id)!
 
 describe('SettingsSlot — the production tabs', () => {
-  it('lists PC connection, then the two coming-soon entries, with their names', () => {
+  it('lists PC connection, Agents, then the two coming-soon entries, with their names', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
-    expect(tabIds()).toEqual(['pc_connection', 'shortcuts', 'context_menu'])
+    expect(tabIds()).toEqual(['pc_connection', 'agents', 'shortcuts', 'context_menu'])
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
       'PC connection',
+      'Agents',
       'ShortcutsComing soon',
       'Right-click menuComing soon',
     ])
@@ -36,6 +37,21 @@ describe('SettingsSlot — the production tabs', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
     expect(tabOf('pc_connection').getAttribute('aria-selected')).toBe('true')
     expect(screen.getByTestId('settings-pc-connection')).toBeTruthy()
+  })
+
+  // ADR-0462: the S25 tab is openable — its saved id shows its panel, and choosing it writes `agents`.
+  it('the Agents tab is openable: its saved id shows its panel, and choosing it writes agents', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="agents" />)
+    expect(tabOf('agents').getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('settings-agents')).toBeTruthy()
+    cleanup()
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    fireEvent.click(tabOf('agents'))
+    expect(fireAndForget).toHaveBeenCalledWith('layout.setSlotContent', {
+      viewId: 'v1',
+      slotId: 's1',
+      content: { type: 'settings', tab: 'agents' },
+    })
   })
 
   it('a coming-soon entry is disabled, never selected, and a click writes nothing', () => {
@@ -120,7 +136,7 @@ describe('SettingsSlot — choosing a tab', () => {
   const register = () => {
     __resetSettingsTabsForTest()
     registerSettingsTab({ id: 'pc_connection', title: () => 'first', order: 1, panel: () => <p data-testid="first-panel" /> })
-    // A second openable id is cast past the shell's list (only `pc_connection` is openable today).
+    // A second openable id outside the shell's list is cast past the type, so this block does not lean on the production tabs.
     registerSettingsTab({ id: 'second', title: () => 'second', order: 2, panel: second } as unknown as OpenableSettingsTab)
   }
 

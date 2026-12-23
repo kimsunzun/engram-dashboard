@@ -44,10 +44,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 use engram_dashboard_base::sync;
-use engram_dashboard_protocol::AgentBackendKind;
+use engram_dashboard_protocol::AgentOutputFormat;
 use uuid::Uuid;
 
 use super::dock::{DockAnchor, DockSide};
+use super::find_focus::{Candidate, Identity, Wanted};
+use super::library_view::{self, ViewNews, ViewRefused, ViewStateEvents};
 use super::manager::{
     CloseTabOutcome, DockError, DockMove, DockTo, Docked, FocusPolicy, NewWindowPlan, ViewId,
     ViewManager, WindowLabel, WindowTabsSnapshot, MAIN_WINDOW_LABEL,
@@ -198,24 +200,49 @@ pub trait LabelSource: Send + Sync {
 /// The refusal goes out to the caller as is (fail-loud). Reading the reply (which frame is success) is the
 /// implementation's job — that is a transport contract this service does not know.
 ///
-/// `backend` is **the wire vocabulary as is**: a vocabulary of its own here could let the word the shell passes and
-/// the word the daemon knows drift apart, and that drift shows only as a different backend starting silently.
-/// `None` = not chosen — **the daemon refuses it** (the shell invents no default).
+/// `choice` = what to start, passed on unchecked: the daemon is the one authority on harness ids (it folds the id and
+/// refuses one it does not accept with the unknown-harness wording — ADR-0441); a list of its own here could drift from
+/// the daemon's. `None` = not chosen — **the daemon refuses it** (the shell invents no default).
 pub trait AgentSpawner: Send + Sync {
     fn spawn_by_cwd<'a>(
         &'a self,
         cwd: String,
-        backend: Option<AgentBackendKind>,
+        choice: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>>;
 }
 
+/// What a by-cwd spawn starts: the harness id as typed and its mode (`None` = the harness's default).
+// ADR-0441
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnChoice {
+    pub harness: String,
+    pub mode: Option<AgentOutputFormat>,
+}
+
+impl SpawnChoice {
+    /// The choice a `harness` argument makes — a blank or absent one chooses nothing (the daemon refuses that).
+    pub fn of(harness: Option<String>, mode: Option<AgentOutputFormat>) -> Option<Self> {
+        harness
+            .filter(|word| !word.trim().is_empty())
+            .map(|harness| SpawnChoice { harness, mode })
+    }
+}
+
 /// A started agent. `notices` = the daemon's launch notice rows (`AgentEvent::Spawned.notices`, `[]` when absent),
-/// passed on undecoded — the shell does not know the agent types (ADR-0270).
+/// passed on undecoded — the shell does not know the agent types (ADR-0270). `runtime` = the adapter a preparing agent waits
+/// for (its status was `Preparing` — no process yet; it starts once the adapter is installed), `None` when it started.
+/// `notice_token` · `notices_changed` = the reply's acknowledgement token and changed flag, as received
+/// (`Spawned.notice_token` · `notices_changed`).
 // ADR-0348
+// ADR-0475
+// ADR-0491
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedAgent {
     pub id: String,
     pub notices: Vec<serde_json::Value>,
+    pub runtime: Option<engram_dashboard_protocol::RuntimeRef>,
+    pub notice_token: Option<String>,
+    pub notices_changed: bool,
 }
 
 /// Why a spawn-and-place did not end placed. `message` is the whole text (`Display`); the other fields are the
@@ -223,8 +250,9 @@ pub struct SpawnedAgent {
 /// - `launch_blocked` = the daemon's `{"reasons": […]}` object, verbatim;
 /// - `created_agent_id` = the daemon added this agent to the roster and it did not start — it is asleep and not placed;
 /// - `live_agent_id` = a spawn succeeded before the placement failed — this agent runs and is not placed;
-/// - `notices` = the rows of that spawn — the daemon may have recorded them as shown, so they must reach the caller
-///   with the failure.
+/// - `notices` = the rows of that spawn — a reply-recorded spawn (the bus `agent.spawnInto`) recorded them as shown,
+///   so they must reach the caller with the failure; a popup-acknowledged one (the Tauri `spawn_into`) carries no
+///   token here, so nothing records them and they show again on the next launch (ADR-0491).
 ///
 /// A refusal of the shell's own (validation, placement) has only `message` and, after a spawn, `live_agent_id` and
 /// `notices`.
@@ -668,6 +696,26 @@ pub fn agent_names_updated(
     announce_renamed_windows(state, events, |mgr| mgr.update_agent_names(names))
 }
 
+/// Hands out the number of one `agent.list` ask ([`ViewManager::ask_agent_roster`]) — the daemon connection takes it when it sends the ask.
+/// `new_link` = the first ask of a new daemon link: the live set is forgotten first ([`ViewManager::forget_live_agents`]), under the same lock.
+pub fn ask_agent_roster(state: &LayoutState, new_link: bool) -> Result<u64, String> {
+    let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
+    if new_link {
+        mgr.forget_live_agents();
+    }
+    Ok(mgr.ask_agent_roster())
+}
+
+/// Applies the `agent.list` answer to ask `ask` to the name ledger ([`ViewManager::update_roster_names`]) and announces the windows whose automatic tab name changed (same shape as [`agent_names_updated`]).
+pub fn agent_roster_answered(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    ask: u64,
+    names: &[(String, String)],
+) -> Result<(), String> {
+    announce_renamed_windows(state, events, |mgr| mgr.update_roster_names(ask, names))
+}
+
 /// Makes automatic tab names (and so OS window titles) in `lang` and announces, at a new version, only the windows where an automatic tab's visible name actually changed (same shape as [`agent_names_updated`]). Nothing changed (same language, or only named tabs) = no bump, no notification. Not [`sync_titles`]: that does not bump, so the web and the OS title would drop the payload as not newer.
 // ★Tab notifications only★, like `agent_names_updated`.
 // ADR-0373
@@ -740,22 +788,42 @@ pub fn set_slot_content(
     Ok(())
 }
 
+/// Why [`open_reference_graph`] opened nothing — the text is the line the LLM reads either way.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum OpenGraphError {
+    /// Main's visible tab has no empty area. No automatic split or overwrite: the caller clears or splits an area, or puts
+    /// the viewer into an occupied one — the text names that command. The Tauri adapter answers it as `CONFLICT` with
+    /// [`NO_EMPTY_SLOT_REASON`].
+    // ADR-0503 d7 · ADR-0059
+    #[error("{0}")]
+    NoEmptySlot(String),
+    /// Past the deadline, a poisoned lock or a write the model refused.
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// The `reason` of the `CONFLICT` an [`OpenGraphError::NoEmptySlot`] becomes — the screen words it from this value
+/// (`graphFailureText` in `src/commands/referenceGraphCommands.ts` matches the same string).
+// ADR-0503 d7 · ADR-0059
+pub const NO_EMPTY_SLOT_REASON: &str = "no-empty-slot";
+
 /// Opens a Reference Graph viewer in an empty slot of main's active tab (`referenceGraph.show` when no viewer is open) —
 /// the slot `resolve_spawn_slot` picks with no slot given. Refused, with nothing changed, once `deadline` has passed
 /// (the bridge's instant for that request id; `None` = a call from inside the window) or when that tab has no empty
-/// slot. When a Reference Graph is open by the time the lock is taken (another first call opened one), that viewer
-/// ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing changes — two concurrent first
-/// calls never open two viewers.
+/// slot ([`OpenGraphError::NoEmptySlot`]). When a Reference Graph is open by the time the lock is taken (another first
+/// call opened one), that viewer ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing
+/// changes — two concurrent first calls never open two viewers.
 // ADR-0427
 pub fn open_reference_graph(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
     events: &dyn LayoutEvents,
     deadline: Option<std::time::Instant>,
-) -> Result<GraphViewerOpened, String> {
+) -> Result<GraphViewerOpened, OpenGraphError> {
+    let refused = |e: &dyn Display| OpenGraphError::Refused(e.to_string());
     let (opened, layout, tabs) = {
-        let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
-        graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| e.to_string())?;
+        let mut mgr = state.0.lock().map_err(|e| refused(&e))?;
+        graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| refused(&e))?;
         if let Some((window, slot)) = mgr.chosen_graph_slot() {
             return Ok(GraphViewerOpened {
                 window,
@@ -765,15 +833,16 @@ pub fn open_reference_graph(
         }
         let view = mgr
             .list_tabs(MAIN_WINDOW_LABEL)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| refused(&e))?
             .active;
-        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {
-            format!(
+        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| match e {
+            super::manager::SpawnSlotError::NoEmptySlot => OpenGraphError::NoEmptySlot(format!(
                 "{e} — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph"
-            )
+            )),
+            other => refused(&other),
         })?;
         mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| refused(&e))?;
         let layout = mgr.snapshot(view).ok();
         let tabs = owner_tabs(&mgr, view);
         subs.resync(&mgr);
@@ -789,6 +858,326 @@ pub fn open_reference_graph(
     };
     notify(events, layout, tabs);
     Ok(opened)
+}
+
+// ── Unique slots (ADR-0428) and find-and-focus (ADR-0493) ─────────────────────────────
+
+/// A slot `slot.openUnique` · `slot.focusLast` · `libraryView.open` · `libraryView.reveal` · `agentPresets.open` showed:
+/// `reused` = an open slot was shown and no content written · `pending` = its window was waiting for its first paint, so the
+/// raise did nothing (`window_ctl::Applied::pending`) · `rows` = that tab's layout rows taken under the lock that showed it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotShown {
+    pub window: NewWindow,
+    pub view: ViewId,
+    pub slot: Uuid,
+    pub reused: bool,
+    pub pending: bool,
+    pub rows: Vec<LayoutRow>,
+}
+
+/// Why a slot was not shown. `NotRaised` = the slot is written and shown but its window could not be brought forward — the
+/// change stands, so it is no refusal (as `OpenSettingsError::NotRaised`).
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ShowSlotError {
+    #[error(transparent)]
+    Target(#[from] TargetError),
+    /// The view-state part refused (`libraryView.reveal`) — nothing changed.
+    #[error(transparent)]
+    View(ViewRefused),
+    #[error("{0}")]
+    NotRaised(String),
+}
+
+impl From<ViewRefused> for ShowSlotError {
+    fn from(e: ViewRefused) -> Self {
+        ShowSlotError::View(e)
+    }
+}
+
+// Under the lock, before notices: what one showing step changed.
+struct Revealed {
+    shown: SlotShown,
+    layout: Option<ViewSnapshot>,
+    tabs: Option<WindowTabsPayload>,
+    news: ViewNews,
+}
+
+/// Where a slot opened with no target goes: the first empty area of main's visible tab (`resolve_spawn_slot`, as
+/// `open_reference_graph`).
+fn default_place(mgr: &ViewManager, what: &str) -> Result<(ViewId, Uuid), TargetError> {
+    let view = mgr.list_tabs(MAIN_WINDOW_LABEL).map_err(applied)?.active;
+    let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {
+        TargetError::Apply(format!(
+            "{e} — main's visible tab has no empty area for {what}; give view_id · slot_id or at to put it in an area"
+        ))
+    })?;
+    Ok((view, slot))
+}
+
+/// The target's area, else [`default_place`].
+fn place_for(
+    mgr: &ViewManager,
+    target: Option<&Target>,
+    what: &str,
+) -> Result<(ViewId, Uuid), TargetError> {
+    match target {
+        Some(target) => locate_slot(mgr, target).map(|(at, slot)| (at.view, slot)),
+        None => default_place(mgr, what),
+    }
+}
+
+/// Under the lock: makes the slot's tab its window's visible one, puts the focus on it (as `slot.focus`) and records it in the
+/// find-and-focus record at `now_ms` — a slot the shell shows counts as focused.
+fn reveal_slot(
+    mgr: &mut ViewManager,
+    subs: &dyn SubscriptionSync,
+    view: ViewId,
+    slot: Uuid,
+    reused: bool,
+    now_ms: u64,
+) -> Result<Revealed, TargetError> {
+    let label = mgr
+        .owner_of(view)
+        .cloned()
+        .ok_or_else(|| TargetError::Apply(format!("tab {view} is in no window")))?;
+    if mgr.list_tabs(&label).map_err(applied)?.active != view {
+        mgr.switch_tab(&label, view).map_err(applied)?;
+    }
+    mgr.set_focused_slot(view, slot).map_err(applied)?;
+    mgr.touch_slot(slot, now_ms);
+    subs.resync(mgr);
+    let window = NewWindow::in_model(mgr, &label)
+        .ok_or_else(|| TargetError::Apply(format!("window not found: {label}")))?;
+    let news = ViewNews {
+        selection: mgr.selection_news(),
+        ..ViewNews::default()
+    };
+    Ok(Revealed {
+        shown: SlotShown {
+            window,
+            view,
+            slot,
+            reused,
+            pending: false,
+            rows: rows::rows_of_views(mgr, &[view]),
+        },
+        layout: mgr.snapshot(view).ok(),
+        tabs: tabs_payload(mgr, &label),
+        news,
+    })
+}
+
+/// After the lock: notices, then the window brought forward (never stealing the foreground from another app).
+fn finish_reveal(
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    control: &dyn WindowControl,
+    revealed: Revealed,
+) -> Result<SlotShown, ShowSlotError> {
+    notify(events, revealed.layout, revealed.tabs);
+    library_view::tell(view_events, &revealed.news);
+    let shown = revealed.shown;
+    match control.apply(&shown.window.window, WindowAction::Raise) {
+        Ok(applied) => Ok(SlotShown {
+            pending: applied.pending,
+            ..shown
+        }),
+        Err(e) => Err(ShowSlotError::NotRaised(format!(
+            "slot {} is shown in window {}, but that window could not be brought forward: {e}",
+            shown.slot, shown.window.number
+        ))),
+    }
+}
+
+/// The live slot showing the same content as `content` — the same kind, and for a library the same number, for an agent or
+/// agent preset slot the same agent; the first in window-number order → tab row → tree preorder.
+fn same_content_slot(mgr: &ViewManager, content: &SlotContent) -> Option<(ViewId, Uuid)> {
+    let same = |held: &SlotContent| match (content, held) {
+        (SlotContent::Agent { agent_id: a }, SlotContent::Agent { agent_id: b }) => a == b,
+        _ => match (Identity::of(content), Identity::of(held)) {
+            (Some(want), Some(have)) => want == have,
+            (None, None) => std::mem::discriminant(content) == std::mem::discriminant(held),
+            _ => false,
+        },
+    };
+    target::windows_in_order(mgr)
+        .into_iter()
+        .find_map(|(_, window)| {
+            target::tabs_of(mgr, window).find_map(|(_, view)| {
+                tree::slot_ids(&view.layout)
+                    .into_iter()
+                    .find(|slot| {
+                        mgr.unknown_content(view.id, *slot).is_none()
+                            && tree::find_slot(&view.layout, *slot).is_some_and(|held| same(held))
+                    })
+                    .map(|slot| (view.id, slot))
+            })
+        })
+}
+
+/// `slot.openUnique` (and `libraryView.open`): if a live slot already shows `content` (any window), that slot is shown —
+/// its tab made visible, focus on it, its window brought forward; otherwise `content` is written into `target` (none = the
+/// first empty area of main's visible tab) and shown. `Empty` has no identity and is the caller's refusal. The check and the
+/// write share one lock, so two calls never open two. With no UI it is refused before anything changes (ADR-0447 — a show
+/// command needs a window), as are the other show commands below.
+// ADR-0428 · ADR-0447
+#[allow(clippy::too_many_arguments)]
+pub fn open_unique(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    content: SlotContent,
+    target: Option<&Target>,
+    now_ms: u64,
+) -> Result<SlotShown, ShowSlotError> {
+    content.check_write().map_err(TargetError::Apply)?;
+    host.require_ui().map_err(TargetError::Apply)?;
+    let revealed = {
+        let mut mgr = lock_for(state)?;
+        match same_content_slot(&mgr, &content) {
+            Some((view, slot)) => reveal_slot(&mut mgr, subs, view, slot, true, now_ms)?,
+            None => {
+                let (view, slot) = place_for(&mgr, target, "that slot")?;
+                mgr.set_slot_content(view, slot, content).map_err(applied)?;
+                reveal_slot(&mut mgr, subs, view, slot, false, now_ms)?
+            }
+        }
+    };
+    finish_reveal(events, view_events, control, revealed)
+}
+
+/// `agentPresets.open`: one more agent preset slot for `agent_id` (PRD R30 — even when one is open) in `target` (none = the
+/// first empty area of main's visible tab), shown and focused.
+// ADR-0428
+#[allow(clippy::too_many_arguments)]
+pub fn open_agent_presets(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    agent_id: String,
+    target: Option<&Target>,
+    now_ms: u64,
+) -> Result<SlotShown, ShowSlotError> {
+    host.require_ui().map_err(TargetError::Apply)?;
+    let revealed = {
+        let mut mgr = lock_for(state)?;
+        let (view, slot) = place_for(&mgr, target, "the preset slot")?;
+        mgr.set_slot_content(view, slot, SlotContent::AgentPresets { agent_id })
+            .map_err(applied)?;
+        reveal_slot(&mut mgr, subs, view, slot, false, now_ms)?
+    };
+    finish_reveal(events, view_events, control, revealed)
+}
+
+/// `slot.focusLast`: the shared find-and-focus choice among the live slots matching `wanted` (`exclude` left out) — the most
+/// recently focused or touched, else the first in window order — shown and focused; `Ok(None)` when none matches (the
+/// caller's own fallback follows — PRD R59 ②). `exact` = only that slot may be the choice (`None` when it is gone or holds
+/// other content) — the caller already knows the slot it means and wants no recency pick.
+// ADR-0493 · ADR-0503 d8
+#[allow(clippy::too_many_arguments)]
+pub fn focus_last(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    wanted: &Wanted,
+    exclude: Option<Uuid>,
+    exact: Option<Uuid>,
+    now_ms: u64,
+) -> Result<Option<SlotShown>, ShowSlotError> {
+    host.require_ui().map_err(TargetError::Apply)?;
+    let revealed = {
+        let mut mgr = lock_for(state)?;
+        let found = match exact {
+            None => mgr.choose_slot(wanted, exclude),
+            Some(slot) => mgr
+                .candidates(wanted, exclude)
+                .into_iter()
+                .find(|c| c.slot == slot),
+        };
+        match found {
+            None => return Ok(None),
+            Some(found) => reveal_slot(&mut mgr, subs, found.view, found.slot, true, now_ms)?,
+        }
+    };
+    finish_reveal(events, view_events, control, revealed).map(Some)
+}
+
+/// `libraryView.reveal`: goes to `path` in library `number` — the folders above it opened, its folder shown (a recorded change
+/// of place), the item selected — and shows that library slot. No number = the find-and-focus choice among the open library
+/// slots, else the first closed number. A closed number opens in the first empty area of main's visible tab. `preset` = `path` is
+/// a preset its editor shows: the choice prefers an area whose editor is not locked, and the state part may unlock the chosen one
+/// (`library_reveal_state`) — all under one lock, so a refused reveal changes nothing (ADR-0524).
+// ADR-0428
+#[allow(clippy::too_many_arguments)]
+pub fn reveal_in_library(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    number: Option<u8>,
+    path: &str,
+    preset: bool,
+    now_ms: u64,
+) -> Result<(u8, SlotShown), ShowSlotError> {
+    host.require_ui().map_err(TargetError::Apply)?;
+    let (number, revealed) = {
+        let mut mgr = lock_for(state)?;
+        let number = match number {
+            Some(n) => n,
+            None => {
+                let wanted = Wanted {
+                    prefer_unlocked: preset,
+                    ..Wanted::kind(super::find_focus::FocusKind::Library)
+                };
+                match mgr.choose_slot(&wanted, None) {
+                    Some(Candidate {
+                        identity: Identity::Library(n),
+                        ..
+                    }) => n,
+                    _ => mgr.closed_library_number().ok_or_else(|| {
+                        TargetError::Apply("no library number is free".to_string())
+                    })?,
+                }
+            }
+        };
+        let open = mgr.library_slot(number);
+        let (view, slot, reused) = match open {
+            Some(slot) => {
+                let (_, view) = mgr
+                    .slot_place(slot)
+                    .ok_or_else(|| TargetError::Apply(format!("slot {slot} is in no window")))?;
+                (view, slot, true)
+            }
+            None => {
+                let (view, slot) = default_place(&mgr, &format!("Library {number}"))?;
+                (view, slot, false)
+            }
+        };
+        let state_news = mgr.library_reveal_state(number, path, preset)?;
+        if !reused {
+            mgr.set_slot_content(view, slot, SlotContent::Library { number })
+                .map_err(applied)?;
+        }
+        let mut revealed = reveal_slot(&mut mgr, subs, view, slot, reused, now_ms)?;
+        // The state notice is taken again after the slot is open, so the window that now shows the number hears it.
+        revealed.news.view = state_news.view.map(|_| mgr.library_view_notice(number));
+        if revealed.news.selection.is_none() {
+            revealed.news.selection = state_news.selection.or_else(|| mgr.selection_news());
+        }
+        (number, revealed)
+    };
+    finish_reveal(events, view_events, control, revealed).map(|shown| (number, shown))
 }
 
 /// What [`open_settings`] showed — `window` = the identity of the window holding the settings slot (as a new window's answer),
@@ -1053,7 +1442,7 @@ pub fn set_usage_slot(
     Ok(())
 }
 
-// ★spawn_into (D-7)★: spawn + tab creation (if needed) + slot assignment in one go. On success, the new agent id.
+// ★spawn_into (D-7)★: spawn + tab creation (if needed) + slot assignment in one go. On success, the started agent with its launch notices.
 //
 // ## ★ordering (ADR-0006 concurrency contract — CRITICAL)★
 // Spawn is a daemon round trip (async), so it finishes first **without holding the ViewManager lock**. Only afterwards is the lock taken and (tab/slot resolution + occupancy check + assignment + re-sync) run as one critical section; notifications go out after the lock is dropped.
@@ -1064,22 +1453,15 @@ pub fn set_usage_slot(
 // ## ★Failure visibility (§5 — spawn-first)★
 // Even if the later placement fails (occupied slot · invalid view/window · lock acquisition failure), **the agent is not killed** (no hard rollback): it is alive in the daemon and can be re-attached by listing. Every early-return after the spawn embeds the living agent id with `alive_err`, so no agent is invisible.
 //
-// ## backend — the shell blocks only unknown words (a typo net)
-// A typo (`codx`) would otherwise cost one spawn round trip before the daemon rejects it, and an old daemon would ignore the field
-// and quietly start a different backend (ADR-0058 protects against exactly that). The net is not a promise that the backend comes
-// up (the daemon decides). The vocabulary is asked from the wire vocabulary itself, not written by hand, so it cannot diverge.
-// An unspecified backend is not blocked here: the daemon refuses absence and issues the text naming the field to fill.
+// ## harness — the daemon decides, the shell forwards
+// The id goes to the daemon as typed: it folds it and refuses an id it does not accept now with the unknown-harness wording
+//   ("unknown harness '…' (…). Not spawned.") before anything starts — the one authority, so no list here can go stale
+//   (ADR-0441; the shell's own typo net was removed). An unspecified harness is refused by the daemon too, with the text
+//   naming the field to fill.
 //
-// ## ★The policy axis (even for a known word, is it created now) is not in the shell — the daemon's `SpawnByCwd` handler bears it★
-// The daemon asks the backend creation policy (agent's `LLM_BACKEND_POLICY`) before the spawn (ADR-0279); that rejection returns through the `?` of 1) the spawn step, never reaches 2) placement, and the layout does not change. The daemon's text goes without a prefix.
-// ★Do not revive the policy check here★: it would make the shell depend on the agent crate again (ADR-0270 decision 1 · CI gate `shell gate 1`).
-// ★Do not lump the two rejections into one text★: the daemon's policy rejection says "a known word, but … not created", this net says "does not know …"; lumped, the caller would try to fix a typo that is not there.
-/// Typo net — ★the vocabulary is not written by hand★: the decision and the "what works" text both come from the wire enum (serde's unknown-variant error lists the expected words), so this and the daemon cannot diverge.
-// ADR-0270 · ADR-0279 (TRD §6)
-fn parse_backend(word: &str) -> Result<AgentBackendKind, String> {
-    serde_json::from_value::<AgentBackendKind>(serde_json::Value::String(word.to_string()))
-        .map_err(|e| format!("unknown backend '{word}' ({e}). Not spawned."))
-}
+// ## ★Every refusal of the spawn is the daemon's — the shell checks nothing about the harness★
+// The daemon's `SpawnByCwd` handler refuses before anything starts (an unknown id, a missing one, a mode the harness does not launch in — ADR-0279 · ADR-0441 · ADR-0448); that rejection returns through the `?` of 1) the spawn step, never reaches 2) placement, and the layout does not change. The daemon's text goes without a prefix.
+// ★Do not add a harness check here★: it would make the shell depend on the agent crate again (ADR-0270 decision 1 · CI gate `shell gate 1`).
 
 pub async fn spawn_into(
     state: &LayoutState,
@@ -1089,9 +1471,9 @@ pub async fn spawn_into(
     window: &str,
     tab: Option<Uuid>,
     slot: Option<Uuid>,
-    backend: Option<String>,
+    harness: Option<String>,
     cwd: String,
-) -> Result<String, SpawnRefusal> {
+) -> Result<SpawnedAgent, SpawnRefusal> {
     spawn_into_placed(
         state,
         subs,
@@ -1100,11 +1482,12 @@ pub async fn spawn_into(
         Some(window),
         tab,
         slot,
-        backend,
+        harness,
+        None,
         cwd,
     )
     .await
-    .map(|placed| placed.out.id)
+    .map(|placed| placed.out)
 }
 
 /// The outcome form of [`spawn_into`] — the started agent (`out`, with its launch notices), where it was placed and
@@ -1119,14 +1502,12 @@ pub async fn spawn_into_placed(
     window: Option<&str>,
     tab: Option<Uuid>,
     slot: Option<Uuid>,
-    backend: Option<String>,
+    harness: Option<String>,
+    mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 0) Pre-spawn validation (before the agent exists, so alive_err is unnecessary) ──────────────
-    let backend = match backend.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        None => None,
-        Some(word) => Some(parse_backend(word)?),
-    };
+    let choice = SpawnChoice::of(harness, mode);
     if tab.is_none() && slot.is_some() {
         return Err(
             "cannot specify a particular slot for a tab that will be newly created — omit slot or specify tab. Not spawned."
@@ -1141,7 +1522,7 @@ pub async fn spawn_into_placed(
     };
     let window = window.as_str();
 
-    spawn_then_place(state, subs, events, spawner, window, backend, cwd, |mgr| {
+    spawn_then_place(state, subs, events, spawner, window, choice, cwd, |mgr| {
         let view_id = match tab {
             Some(v) => {
                 if mgr.owner_of(v).map(|l| l.as_str()) != Some(window) {
@@ -1205,13 +1586,11 @@ pub async fn spawn_into_at(
     spawner: &dyn AgentSpawner,
     window: &str,
     at: SpatialToken,
-    backend: Option<String>,
+    harness: Option<String>,
+    mode: Option<AgentOutputFormat>,
     cwd: String,
 ) -> Result<Wrote<SpawnedAgent>, SpawnAtError> {
-    let backend = match backend.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        None => None,
-        Some(word) => Some(parse_backend(word).map_err(|e| SpawnAtError::Failed(e.into()))?),
-    };
+    let choice = SpawnChoice::of(harness, mode);
     let target = Target::At {
         token: at,
         window: Some(window.to_string()),
@@ -1220,7 +1599,7 @@ pub async fn spawn_into_at(
         let mgr = lock_for(state).map_err(SpawnAtError::Unplaced)?;
         spawn_slot_at(&mgr, &target).map_err(SpawnAtError::Unplaced)?
     };
-    spawn_then_place(state, subs, events, spawner, window, backend, cwd, |mgr| {
+    spawn_then_place(state, subs, events, spawner, window, choice, cwd, |mgr| {
         let now = spawn_slot_at(mgr, &target).map_err(|e| e.to_string())?;
         if now != checked {
             return Err(format!(
@@ -1256,12 +1635,12 @@ async fn spawn_then_place(
     events: &dyn LayoutEvents,
     spawner: &dyn AgentSpawner,
     window: &str,
-    backend: Option<AgentBackendKind>,
+    choice: Option<SpawnChoice>,
     cwd: String,
     place: impl FnOnce(&mut ViewManager) -> Result<(ViewId, Uuid), String>,
 ) -> Result<Wrote<SpawnedAgent>, SpawnRefusal> {
     // ── 1) Spawn (async, no lock — daemon round trip) ──────────────────────────────────────────
-    let spawned = spawner.spawn_by_cwd(cwd, backend).await?;
+    let spawned = spawner.spawn_by_cwd(cwd, choice).await?;
     let agent_id = spawned.id.clone();
 
     // ── 2) Placement (one critical section under the lock) ────────────────────────────────────────────────────────
@@ -1455,6 +1834,28 @@ fn move_slot<T>(
             }
         };
 
+        // ADR-0428: a library slot moves its number — the source must still show it and no other live slot may, checked under
+        //   this lock before the attach; otherwise the copy goes back (and a window opened for it) and nothing moved. The MOVE→COPY
+        //   degradation below would leave two holders.
+        if let SlotContent::Library { number } = src_content {
+            let source_holds = matches!(
+                mgr.slot_content(view_id, slot_id),
+                Ok(ref c) if *c == src_content
+            );
+            let elsewhere = mgr.library_holder(number, Some(slot_id));
+            if !source_holds || elsewhere.is_some() {
+                mgr.drop_detached_view(tmp_view);
+                subs.resync(&mgr);
+                drop(mgr);
+                if is_new_window {
+                    withdraw_new_window(host, &target_label, claim.as_ref());
+                }
+                tracing::warn!(view = %view_id, slot = %slot_id, number, "slot MOVE: library number changed hands during window creation — rolled back");
+                return Err(TargetError::Apply(format!(
+                    "Library {number} changed while the window was being made (the slot was replaced or the number opened elsewhere) — nothing moved; look with layout.get and retry"
+                )));
+            }
+        }
         let inserted = if is_new_window {
             mgr.attach_view_as_new_window(&target_label, tmp_view)
         } else {
@@ -1473,7 +1874,7 @@ fn move_slot<T>(
             )));
         }
 
-        // ★MOVE→COPY degradation is an intended best-effort★: if the source slot is reassigned during phase B (unlocked), still_ours=false and the close is skipped. "Not deleting reassigned wrong content" has top priority, at the price of the original content remaining in both the target tab and the source slot; harmless because the model allows two Views with the same content (progress independent — ADR-0046), so no strict rollback. The same comparison applies when what moved is an empty area: if it was filled in between it mismatches and the filled content survives (ADR-0228).
+        // ★MOVE→COPY degradation is an intended best-effort★ (never for a library slot — its number was revalidated above, ADR-0428): if the source slot is reassigned during phase B (unlocked), still_ours=false and the close is skipped. "Not deleting reassigned wrong content" has top priority, at the price of the original content remaining in both the target tab and the source slot; harmless because the model allows two Views with the same content (progress independent — ADR-0046), so no strict rollback. The same comparison applies when what moved is an empty area: if it was filled in between it mismatches and the filled content survives (ADR-0228).
         // ★load-bearing★: if the source View itself vanished in the gap (tab/window closed), `slot_content` gives `Err`, the comparison fails and the close is skipped; this prevents a malfunction/panic from closing an already-vanished source (do not modify).
         let still_ours = matches!(
             mgr.slot_content(view_id, slot_id),

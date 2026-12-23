@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { areaChain, chainTargetArgs, matchArea } from './areas'
+import { areaChain, chainTargetArgs, isTypingTarget, matchArea } from './areas'
 
 function html(markup: string): void {
   document.body.innerHTML = markup
@@ -66,6 +66,25 @@ describe('areaChain — DOM fixtures', () => {
     expect(areas(q('#refresh'))).toEqual(['slot', 'global'])
     expect(areas(document.body)).toEqual(['global'])
     expect(areas(null)).toEqual(['global'])
+  })
+
+  it('a library slot and the preset editor in it: presetEditor → libraryScreen → slot; the editor card in the top layer: presetEditor alone', () => {
+    html(
+      `${FRAME('S-lib', false, '<div data-library-slot="2"><button id="lib">l</button><input id="search" /><div data-focus-scope="preset-editor"><button id="row">r</button></div></div>')}
+       <div data-focus-scope="preset-editor"><button id="card">c</button></div>
+       <div data-focus-scope="other"><button id="other">o</button></div>`,
+    )
+    expect(areas(q('#lib'))).toEqual(['libraryScreen', 'slot', 'global'])
+    expect(areas(q('#search'))).toEqual(['textInput', 'libraryScreen', 'slot', 'global'])
+    expect(areas(q('#row'))).toEqual(['presetEditor', 'libraryScreen', 'slot', 'global'])
+    expect(areas(q('#card'))).toEqual(['presetEditor', 'global'])
+    expect(areas(q('#other'))).toEqual(['global'])
+  })
+
+  it('isTypingTarget: a text input and anything inside a terminal; not a button, not nothing', () => {
+    html(LAYOUT)
+    expect(['#chat-input', '#toggle', '#xterm-helper'].map(s => isTypingTarget(q(s)))).toEqual([true, true, true])
+    expect([q('#refresh'), null].map(isTypingTarget)).toEqual([false, false])
   })
 
   it('contenteditable counts by isContentEditable (an editable element yes, a "false" island no)', () => {

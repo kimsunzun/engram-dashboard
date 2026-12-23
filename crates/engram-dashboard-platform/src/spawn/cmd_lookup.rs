@@ -45,22 +45,6 @@ fn cmd_target<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
     (plain && !builtin).then_some(target)
 }
 
-/// The value of the env the child will receive — order `env_set` (last wins) → `env_remove` → this process's own value; case-insensitive
-///   per Windows name rules.
-fn child_env(env_set: &[(String, String)], env_remove: &[String], key: &str) -> Option<OsString> {
-    if let Some((_, value)) = env_set
-        .iter()
-        .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-    {
-        return Some(value.into());
-    }
-    if env_remove.iter().any(|k| k.eq_ignore_ascii_case(key)) {
-        return None;
-    }
-    std::env::var_os(key)
-}
-
 /// Lookup of the target of `cmd.exe /c <target>` — the env the child received (`PATH`, `PATHEXT`) and the working folder are captured at
 ///   startup.
 #[derive(Clone)]
@@ -84,8 +68,8 @@ impl CmdLookup {
         Some(Self {
             target: cmd_target(program, args)?.to_owned(),
             cwd: cwd.to_path_buf(),
-            path: child_env(env_set, env_remove, "PATH"),
-            pathext: child_env(env_set, env_remove, "PATHEXT"),
+            path: crate::env::child_env(env_set, env_remove, "PATH"),
+            pathext: crate::env::child_env(env_set, env_remove, "PATHEXT"),
         })
     }
 

@@ -889,17 +889,17 @@ mod tests {
         peer_state: Arc<crate::peer_state::PeerStateHub>,
     ) -> AgentConnections {
         use engram_dashboard_agent::profile::{
-            AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+            ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
         };
         use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 
         struct NoStore;
         impl ProfileStore for NoStore {
-            fn save(&self, _: &[AgentProfile]) -> Result<(), StoreError> {
+            fn save(&self, _: &StoredProfiles) -> Result<(), StoreError> {
                 Ok(())
             }
-            fn load(&self) -> Vec<AgentProfile> {
-                Vec::new()
+            fn load(&self) -> StoredProfiles {
+                Vec::new().into()
             }
         }
 
@@ -1044,7 +1044,7 @@ mod tests {
     #[tokio::test]
     async fn a_force_false_stop_daemon_during_a_stop_joins_although_an_agent_runs() {
         use engram_dashboard_agent::profile::{
-            AgentCommand as ProfileCommand, AgentProfile, SpawnMode,
+            AgentLaunch as ProfileCommand, AgentProfile, SpawnMode,
         };
         use engram_dashboard_agent::types::AgentStatus;
 
@@ -1052,7 +1052,7 @@ mod tests {
         let mut signal = factory.shutdown_tx.subscribe();
         let profile = AgentProfile::new(
             "running".into(),
-            ProfileCommand::Shell {
+            ProfileCommand::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -1632,8 +1632,8 @@ mod tests {
         use crate::usage_service::clock::ManualUsageClock;
         use crate::usage_service::fakes;
         use crate::usage_service::watch::{deliver, Target};
-        use engram_dashboard_agent::backend::usage_probe_for;
-        use engram_dashboard_agent::usage::{UsageObservation, UsageProbe, UsageSource, WindowObs};
+        use engram_dashboard_agent::backend::usage_vendor_key;
+        use engram_dashboard_agent::usage::{UsageObservation, UsageSource, WindowObs};
         use engram_dashboard_protocol::{AgentBackendKind, RequestId, UsageVendorState};
         use std::time::Duration;
 
@@ -1644,13 +1644,9 @@ mod tests {
         /// 5-hour window utilization the fake probe returns.
         const PROBED_PCT: f64 = 37.5;
 
-        fn probe_of(kind: AgentBackendKind) -> &'static dyn UsageProbe {
-            let word = serde_json::to_value(kind).expect("wire word");
-            usage_probe_for(word.as_str().expect("string")).expect("probe")
-        }
-
         fn key_of(kind: AgentBackendKind) -> UsageVendorKey {
-            probe_of(kind).key()
+            let word = serde_json::to_value(kind).expect("wire word");
+            usage_vendor_key(word.as_str().expect("string")).expect("a usage key")
         }
 
         fn keys(kinds: &[AgentBackendKind]) -> BTreeSet<UsageVendorKey> {
@@ -1692,7 +1688,7 @@ mod tests {
         /// `reply_wait` = ⟳ reply wait cap; `None` means the production cap.
         fn rig_waiting(reply_wait: Option<Duration>) -> Rig {
             let clock = Arc::new(ManualUsageClock::new(Duration::from_secs(100), T0));
-            let (probe, gate) = fakes::gated_probe(probe_of(Claude), PROBED_PCT, FAR_RESET);
+            let (probe, gate) = fakes::gated_probe(key_of(Claude), PROBED_PCT, FAR_RESET);
             let service = match reply_wait {
                 Some(wait) => fakes::service_with_wait(vec![probe], clock.clone(), wait),
                 None => fakes::service(vec![probe], clock.clone()),

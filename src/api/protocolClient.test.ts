@@ -15,10 +15,12 @@ import {
   BusCommandError,
   CommandDeadlineError,
   INPUT_LOCKED_REFUSAL,
+  LaunchRefusedError,
   OutcomeUnknownError,
   PEER_COMMAND_DEADLINE_MS,
   type ConnectionState,
   type OutputChunk,
+  type RuntimeReading,
   type UsageSnapshotPull,
 } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
@@ -174,15 +176,157 @@ describe('request_id pending matching', () => {
     const c = new ProtocolClient(t)
     const p = c.spawnAgent('C:/work', 'codex')
     await Promise.resolve()
-    const sent = t.lastSent<{ request_id: string; cwd: string; backend: string }>('SpawnByCwd')!
-    expect(sent.cwd).toBe('C:/work')
-    // The picked word must be carried in the envelope — otherwise the daemon refuses (no default).
-    expect(sent.backend).toBe('codex')
-    // The webview does not show `Spawned.notices` yet, so it must not ask the daemon to record them as shown
-    // (ADR-0348 — absent = false; TRD S25 step 20 §7-1, step 11 turns it on).
-    expect(sent).not.toHaveProperty('deliver_notices')
+    const sent = t.lastSent<{ request_id: string; cwd: string; launch: unknown }>('SpawnByCwd')!
+    // The whole packet as the v10 wire reads it: the picked harness rides in `launch` (no default — the daemon refuses a missing one), no mode
+    //   = the harness's default. ADR-0491: the screen's popup records the set by acknowledging it — never the reply (a lost window would
+    //   consume it).
+    expect(sent).toEqual({
+      cwd: 'C:/work',
+      launch: { kind: 'Harness', harness: 'codex', extra_args: [] },
+      request_id: sent.request_id,
+      delivery: 'PopupAcknowledged',
+    })
     t.control({ Spawned: { request_id: sent.request_id, agent: { id: 'a1' } } })
-    expect(await p).toEqual({ id: 'a1' })
+    expect(await p).toEqual({ agent: { id: 'a1' }, notices: [], noticeToken: null, noticesChanged: false })
+  })
+
+  // ADR-0491 decision 3 · 4: both webview activations resolve the acknowledgement token and the changed flag with the answer.
+  it('Spawned carries notice_token and notices_changed to spawnAgent and spawnProfile — parsing a token-bearing answer, one without rows included (the daemon sends no token for an empty set, ADR-0503 d2)', async () => {
+    const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: …' }
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const byCwd = c.spawnAgent('C:/work', 'claude')
+    await Promise.resolve()
+    const cwdRid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+    t.control({ Spawned: { request_id: cwdRid, agent: { id: 'a1' }, notices: [row], notice_token: 'tok-1', notices_changed: true } })
+    expect(await byCwd).toEqual({ agent: { id: 'a1' }, notices: [row], noticeToken: 'tok-1', noticesChanged: true })
+    const byProfile = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const profileRid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Spawned: { request_id: profileRid, agent: { id: 'p1' }, notice_token: 'tok-2', notices_changed: true } })
+    expect(await byProfile).toEqual({ agent: { id: 'p1' }, notices: [], noticeToken: 'tok-2', noticesChanged: true })
+  })
+
+  it('a notice_token that is not a string is dropped with a warning — nothing to acknowledge', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Spawned: { request_id: rid, agent: { id: 'p1' }, notice_token: 7, notices_changed: 'yes' } })
+    expect(await p).toEqual({ agent: { id: 'p1' }, notices: [], noticeToken: null, noticesChanged: false })
+    expect(warn).toHaveBeenCalledWith('[launchReply] notice_token is not a string; dropped type=number')
+  })
+
+  // ADR-0348 · ADR-0491: the double-click path resolves the launch notices with the agent — a row that does not read is dropped.
+  it('spawnProfile resolves the agent and the readable launch notice rows of Spawned', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    const row = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: 3, text: 'Notice: …' }
+    t.control({ Spawned: { request_id: rid, agent: { id: 'p1' }, notices: [row, { code: 7 }] } })
+    expect(await p).toEqual({ agent: { id: 'p1' }, notices: [row], noticeToken: null, noticesChanged: false })
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  // ADR-0348: the structured part of a refused activation survives as a typed rejection.
+  it('a refused activation with block reasons or a created-asleep agent rejects with LaunchRefusedError', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: ['team/p.yaml'], code: 'yaml-syntax', args: { message: 'bad' } }
+    const p = c.spawnAgent('C:/work', 'claude')
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+    t.control({
+      Error: { request_id: rid, message: 'launch refused', launch_blocked: { reasons: [reason] }, created_agent_id: 'a9' },
+    })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(LaunchRefusedError)
+    const refused = err as LaunchRefusedError
+    expect(refused.message).toBe('launch refused')
+    expect(refused.blocked).toEqual({ reasons: [reason] })
+    expect(refused.createdAgentId).toBe('a9')
+    // ADR-0491: the bus agent.spawn refusal's code and args — created and asleep = INTERNAL with the agent and the reasons.
+    expect(refused.code).toBe('INTERNAL')
+    expect(refused.args).toEqual({ reasons: [reason], agent_id: 'a9' })
+  })
+
+  it('a refusal without block reasons or a created agent stays a plain Error', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Error: { request_id: rid, message: 'NOT_FOUND: no such agent' } })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(LaunchRefusedError)
+    expect((err as Error).message).toBe('NOT_FOUND: no such agent')
+  })
+
+  // ADR-0348: either structured field alone makes the typed rejection, and the other stays empty.
+  it('a refusal with only block reasons, or only a created-asleep agent, rejects with LaunchRefusedError', async () => {
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    for (const [fields, blocked, created] of [
+      [{ launch_blocked: { reasons: [reason] } }, { reasons: [reason] }, null],
+      [{ created_agent_id: 'a9' }, null, 'a9'],
+    ] as const) {
+      const t = new MockTransport()
+      const c = new ProtocolClient(t)
+      const p = c.spawnAgent('C:/work', 'claude')
+      await Promise.resolve()
+      const rid = t.lastSent<{ request_id: string }>('SpawnByCwd')!.request_id
+      t.control({ Error: { request_id: rid, message: 'launch refused', ...fields } })
+      const err = await p.then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(err).toBeInstanceOf(LaunchRefusedError)
+      expect((err as LaunchRefusedError).blocked).toEqual(blocked)
+      expect((err as LaunchRefusedError).createdAgentId).toBe(created)
+      // Nothing created = CONFLICT with the reasons; created asleep = INTERNAL with its id.
+      expect((err as LaunchRefusedError).code).toBe(created === null ? 'CONFLICT' : 'INTERNAL')
+      expect((err as LaunchRefusedError).args).toEqual(created === null ? { reasons: [reason] } : { agent_id: created })
+    }
+  })
+
+  // ADR-0348: a reason whose item, chain or conflict items do not read would break the block's wording, so it is dropped —
+  //   with one warning that carries no row content (args can hold a pass-through override).
+  it('a block reason whose item, via or items do not read is dropped with one warning; the rest stay', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const good = { kind: 'broken', item: 'team/p.yaml', via: ['team/p.yaml'], code: 'yaml-syntax', args: {} }
+    const secret = { arg: 'hooks.Stop=SECRET' }
+    const bad = [
+      { kind: 'broken', item: 42, code: 'codex-passthrough-hooks', args: secret },
+      { kind: 'broken', item: 'team/p.yaml', via: 'team/p.yaml', code: 'yaml-syntax', args: secret },
+      { kind: 'broken', item: 'team/p.yaml', via: [7], code: 'yaml-syntax', args: secret },
+      { kind: 'conflict', items: [{ item: 7, via: [] }], code: 'skill-name-conflict', args: secret },
+      { kind: 'conflict', items: [{ item: 'team/a', via: 'team/p.yaml' }], code: 'skill-name-conflict', args: secret },
+      { kind: 'conflict', items: 'team/a', code: 'skill-name-conflict', args: secret },
+    ]
+    const p = c.spawnProfile('p1', false)
+    await Promise.resolve()
+    const rid = t.lastSent<{ request_id: string }>('SpawnProfile')!.request_id
+    t.control({ Error: { request_id: rid, message: 'launch refused', launch_blocked: { reasons: [good, ...bad] } } })
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((err as LaunchRefusedError).blocked).toEqual({ reasons: [good] })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET')
   })
 
   it('killAgent → resolves void on Ack{request_id}', async () => {
@@ -321,43 +465,51 @@ describe('profile rename (wire command/reply matching)', () => {
 //
 // ★Does not overlap `agentCommands.test.ts`★ — that one mocks the client and never sees the `CreateProfile` envelope assembled here; whether the backend word and mode go out to the socket is measured only here.
 describe('profile creation (CreateProfile envelope)', () => {
-  it('createCodexProfile(outputFormat) → carries backend=codex + the picked mode as is', async () => {
+  it('createHarnessProfile → the whole v10 packet: the harness, its mode and extra args inside launch', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
     const profile = { id: 'p1' } as AgentProfile
-    const p = c.createCodexProfile('n', 'C:/work', ['--foo'], [], false, 'StreamJson')
+    const p = c.createHarnessProfile('n', 'C:/work', 'codex', ['--foo'], [['K', 'v']], true, 'StreamJson')
     await Promise.resolve()
-    const sent = t.lastSent<{
-      request_id: string
-      backend: string
-      output_format: string
-      extra_args: string[]
-    }>('CreateProfile')!
-    expect(sent.backend).toBe('codex')
-    expect(sent.output_format).toBe('StreamJson')
-    expect(sent.extra_args).toEqual(['--foo'])
+    const sent = t.lastSent<{ request_id: string }>('CreateProfile')!
+    expect(sent).toEqual({
+      name: 'n',
+      cwd: 'C:/work',
+      env: [['K', 'v']],
+      auto_restore: true,
+      launch: { kind: 'Harness', harness: 'codex', mode: 'StreamJson', extra_args: ['--foo'] },
+      request_id: sent.request_id,
+    })
     t.control({ Created: { request_id: sent.request_id, profile } })
     await expect(p).resolves.toEqual(profile)
   })
 
-  // An old caller giving no mode — if this loses `Terminal`, that caller silently switches to app-server.
-  it('createCodexProfile (mode omitted) → output_format=Terminal', async () => {
+  // A mode the caller leaves out is left out of the packet — the daemon fills `CreateProfile`'s default (`Terminal`); an empty or made-up mode would be refused.
+  it('createHarnessProfile (mode omitted) → launch carries no mode key', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
-    void c.createCodexProfile('n', 'C:/work', [], [], false)
+    void c.createHarnessProfile('n', 'C:/work', 'claude', [], [], false)
     await Promise.resolve()
-    expect(t.lastSent<{ output_format: string }>('CreateProfile')!.output_format).toBe('Terminal')
+    const launch = t.lastSent<{ launch: Record<string, unknown> }>('CreateProfile')!.launch
+    expect(launch).toEqual({ kind: 'Harness', harness: 'claude', extra_args: [] })
+    expect(launch).not.toHaveProperty('mode')
   })
+})
 
-  // Sibling — these two together catch an edit that wrongly pins one side's word on the other.
-  it('createClaudeProfile(outputFormat) → backend=claude + the picked mode', async () => {
+// ── the v9 packet shape never goes out (PROTOCOL_VERSION 10) ───────────────────────────────────
+// The v9 create packets put `backend` · `output_format` · `extra_args` beside `cwd`; a v10 daemon ignores those keys and refuses the packet
+//   for its missing `launch` — the app could not create agents while every type still checked. This walks both create packets.
+describe('create packets carry no v9 keys', () => {
+  it.each([
+    ['SpawnByCwd', (c: ProtocolClient): unknown => c.spawnAgent('C:/work', 'claude', 'Terminal')],
+    ['CreateProfile', (c: ProtocolClient): unknown => c.createHarnessProfile('n', 'C:/work', 'claude', [], [], false, 'Terminal')],
+  ] as const)('%s', async (name, send) => {
     const t = new MockTransport()
-    const c = new ProtocolClient(t)
-    void c.createClaudeProfile('n', 'C:/work', [], [], false, 'StreamJson')
+    send(new ProtocolClient(t))
     await Promise.resolve()
-    const sent = t.lastSent<{ backend: string; output_format: string }>('CreateProfile')!
-    expect(sent.backend).toBe('claude')
-    expect(sent.output_format).toBe('StreamJson')
+    const sent = t.lastSent<Record<string, unknown>>(name)!
+    for (const v9 of ['backend', 'output_format', 'extra_args']) expect(sent).not.toHaveProperty(v9)
+    expect(sent.launch).toEqual({ kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] })
   })
 })
 
@@ -1750,6 +1902,28 @@ describe('event routing (eventBus common surface)', () => {
     expect([first, second]).toEqual([2, 3])
   })
 
+  // ADR-0475: the push reaches onRuntimeChanged with the shell's socket marker; a daemon frame of the direct carrier has none (0 = unknown).
+  it('RuntimeChanged → onRuntimeChanged with the snapshot and the socket marker the carrier added (0 when none)', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const seen: RuntimeReading[] = []
+    const off = c.onRuntimeChanged((r) => seen.push(r))
+    const snapshot = {
+      revision: 1,
+      node: { state: 'Queued', reason: null, url: null, path: null, bytes: null, total: null },
+      adapters: [],
+    }
+    t.control({ RuntimeChanged: { snapshot, socketEpoch: 4 } })
+    t.control({ RuntimeChanged: { snapshot } })
+    expect(seen).toEqual([
+      { snapshot, socketEpoch: 4 },
+      { snapshot, socketEpoch: 0 },
+    ])
+    off()
+    t.control({ RuntimeChanged: { snapshot, socketEpoch: 4 } })
+    expect(seen).toHaveLength(2)
+  })
+
   it('does not piggyback on a broadcast AgentListUpdated while getAgents is in progress', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)
@@ -2424,5 +2598,112 @@ describe('busCommand — one Command envelope, settled by its CommandReply', () 
     await sent(t)
     t.setState('reconnecting')
     await expect(p).rejects.toThrow('connection lost')
+  })
+})
+
+// ── ADR-0475: a preparing agent is not subscribed; runtime.status answers are marked with their connection ──────────
+describe('a preparing agent — no Subscribe until the roster lists it opened', () => {
+  const preparing = { type: 'Preparing', runtime: { plugin: 'claude', adapter: 'claude-agent-acp' } }
+
+  it('a view mounted on a preparing agent stays detached and sends nothing; the roster listing it running attaches it', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7, status: preparing }] } })
+    const states: string[] = []
+    await c.subscribeOutput(V1, AGENT, () => {}, (s) => states.push(s))
+    expect(t.replayCalls).toEqual([])
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+
+    // The same entry listed again while it waits (a list update for another agent) sends nothing either.
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7, status: preparing }, { id: 'other', epoch: 1, status: { type: 'Running' } }] } })
+    expect(t.replayCalls).toEqual([])
+
+    // Opened under the same epoch — the attach rule (detached → buffering) asks the replay.
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 7, status: { type: 'Running' } }] } })
+    expect(t.replayCalls.map((r) => r.agentId)).toEqual([AGENT])
+    expect(states).toEqual(['detached', 'buffering'])
+    t.output(AGENT, 7, 0)
+    await Promise.resolve()
+    t.marker(AGENT, 7, t.replayCalls[0].gen)
+    expect(c.getViewOutputState(V1)?.phase).toBe('live')
+  })
+
+  it('a live view whose agent turns preparing (stopped and woken again) is detached, and the reopened incarnation is a new session', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    let resets = 0
+    await c.subscribeOutput(V1, AGENT, () => {}, undefined, () => (resets += 1))
+    t.output(AGENT, 1, 0)
+    t.marker(AGENT, 1, t.replayCalls[0].gen)
+    expect(c.getViewOutputState(V1)?.phase).toBe('live')
+
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 2, status: preparing }] } })
+    expect(c.getViewOutputState(V1)?.phase).toBe('detached')
+    expect(t.replayCalls).toHaveLength(1)
+
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 2, status: { type: 'Running' } }] } })
+    expect(t.replayCalls).toHaveLength(2)
+    await Promise.resolve()
+    t.marker(AGENT, 2, t.replayCalls[1].gen)
+    expect(resets).toBe(1)
+  })
+})
+
+describe('runtimeStatus — the bus runtime.status answer in the push shape, with the reply\'s socket marker', () => {
+  async function envelope(t: MockTransport): Promise<{ name: string; request_id: string; args: unknown }> {
+    for (let i = 0; i < 10 && t.lastSent('Command') === undefined; i++) await Promise.resolve()
+    return t.lastSent<{ envelope: { name: string; request_id: string; args: unknown } }>('Command')!.envelope
+  }
+
+  it('sends runtime.status and answers the snapshot with absent fields as null and the socket marker of the reply', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.runtimeStatus()
+    const { name, request_id, args } = await envelope(t)
+    expect([name, args]).toEqual(['runtime.status', {}])
+    t.control({
+      CommandReply: {
+        socketEpoch: 6,
+        reply: {
+          request_id,
+          outcome: {
+            Ok: {
+              revision: 4,
+              node: { state: 'Ready', path: 'C:/node' },
+              adapters: [{ plugin: 'claude', adapter: 'claude-agent-acp', entry: { state: 'Downloading', bytes: 10, total: 40 } }],
+            },
+          },
+        },
+      },
+    })
+    await expect(p).resolves.toEqual({
+      socketEpoch: 6,
+      snapshot: {
+        revision: 4,
+        node: { state: 'Ready', reason: null, url: null, path: 'C:/node', bytes: null, total: null },
+        adapters: [
+          {
+            plugin: 'claude',
+            adapter: 'claude-agent-acp',
+            entry: { state: 'Downloading', reason: null, url: null, path: null, bytes: 10, total: 40 },
+          },
+        ],
+      },
+    })
+  })
+
+  it('a reply with no marker answers 0 (unknown), and a plain busCommand still resolves the bare value', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const p = c.runtimeStatus()
+    const { request_id } = await envelope(t)
+    t.control({ CommandReply: { reply: { request_id, outcome: { Ok: { revision: 0, node: { state: 'Queued' }, adapters: [] } } } } })
+    expect((await p).socketEpoch).toBe(0)
+
+    const q = c.busCommand('harness.list', {})
+    await Promise.resolve()
+    const rid = t.lastSent<{ envelope: { request_id: string } }>('Command')!.envelope.request_id
+    t.control({ CommandReply: { socketEpoch: 6, reply: { request_id: rid, outcome: { Ok: { harnesses: [] } } } } })
+    await expect(q).resolves.toEqual({ harnesses: [] })
   })
 })

@@ -1,6 +1,6 @@
 //
 // Strategy: the actions of viewStore.getState() are injected as hoisted spies (the command calls getState().split(...)).
-//   agentClient·plugin-dialog are stubbed too. registry/slotMenu are the real modules (the registration side effect is observed).
+//   agentClient·the folder picker (pickFolder) are stubbed too. registry/slotMenu are the real modules (the registration side effect is observed).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,7 +16,7 @@ vi.mock('../store/viewStore', () => ({
 }))
 
 const clientMock = vi.hoisted(() => ({
-  spawnAgent: vi.fn(async () => ({ id: 'spawned' })),
+  spawnAgent: vi.fn(async (): Promise<unknown> => ({ agent: { id: 'spawned' }, notices: [], noticeToken: null, noticesChanged: false })),
   killAgent: vi.fn(async () => undefined),
 }))
 vi.mock('../api/clientFactory', () => ({
@@ -27,9 +27,9 @@ vi.mock('../api/clientFactory', () => ({
   getAgentClient: vi.fn(),
 }))
 
-const dialogMock = vi.hoisted(() => ({ open: vi.fn(async () => null as string | null) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: (...a: unknown[]) => dialogMock.open(...(a as [])),
+const pickMock = vi.hoisted(() => ({ pickFolder: vi.fn(async (_title: string) => null as string | null) }))
+vi.mock('../api/localOs', () => ({
+  pickFolder: (title: string) => pickMock.pickFolder(title),
 }))
 
 import './slotCommands' // side-effect register
@@ -45,7 +45,7 @@ beforeEach(() => {
   vs.split.mockClear(); vs.closeSlot.mockClear(); vs.assignAgent.mockClear()
   vs.setSlotContent.mockClear(); vs.moveSlotToWindow.mockClear()
   clientMock.spawnAgent.mockClear(); clientMock.killAgent.mockClear()
-  dialogMock.open.mockClear(); dialogMock.open.mockResolvedValue(null)
+  pickMock.pickFolder.mockClear(); pickMock.pickFolder.mockResolvedValue(null)
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -103,16 +103,20 @@ describe('core content (slotContentCommands) routing', () => {
     expect(vs.setSlotContent).not.toHaveBeenCalled()
   })
 
-  it('slot.createAgentHere: cwd picked in the dialog → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
-    dialogMock.open.mockResolvedValue('C:/picked')
-    clientMock.spawnAgent.mockResolvedValueOnce({ id: 'brand-new' })
-    await run('slot.createAgentHere', CTX)
-    expect(dialogMock.open).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: false }))
+  it('slot.createAgentHere: cwd picked in the shell folder picker → spawnAgent → assignAgent(viewId, slotId, id)', async () => {
+    pickMock.pickFolder.mockResolvedValue('C:/picked')
+    const row = { code: 'folder-listing-partial', args: { folder: 'D:/big' }, line: null, text: 'Notice: …' }
+    clientMock.spawnAgent.mockResolvedValueOnce({ agent: { id: 'brand-new' }, notices: [row], noticeToken: null, noticesChanged: false })
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    // ADR-0491 · failure-reporting rule e: the LLM caller reads the notice rows a person sees, once the agent is placed.
+    await expect(run('slot.createAgentHere', CTX)).resolves.toEqual({ agent: { id: 'brand-new' }, notices: [row] })
+    info.mockRestore()
+    expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/picked', 'claude')
     expect(vs.assignAgent).toHaveBeenCalledWith('v1', 's1', 'brand-new')
   })
-  it('slot.createAgentHere: dialog cancelled (null) → no spawn/assign (no-op)', async () => {
-    dialogMock.open.mockResolvedValue(null)
+  it('slot.createAgentHere: picker cancelled (null) → no spawn/assign (no-op)', async () => {
+    pickMock.pickFolder.mockResolvedValue(null)
     await run('slot.createAgentHere', CTX)
     expect(clientMock.spawnAgent).not.toHaveBeenCalled()
     expect(vs.assignAgent).not.toHaveBeenCalled()
@@ -142,6 +146,14 @@ describe('core content (slotContentCommands) routing', () => {
       'slot.fill.agentList',
       'slot.fill.usage',
       'slot.fill.referenceGraph',
+      'container:slot.newContent.library',
+    ])
+    // ADR-0514: Library 1–4 one level deeper.
+    expect(items[1].children?.[3].children?.map(c => c.id)).toEqual([
+      'slot.fill.library1',
+      'slot.fill.library2',
+      'slot.fill.library3',
+      'slot.fill.library4',
     ])
     expect(items[1].children?.map(c => c.id)).not.toContain('slot.createAgentHere')
     expect(items.map(i => i.id)).not.toContain('slot.empty')
@@ -168,24 +180,25 @@ describe('language switch — slot menu and list() titles', () => {
 
   type Shape = { id: string; title: string; children?: Shape[] }
   const shape = (items: ReturnType<typeof buildSlotMenu>): Shape[] =>
-    items.map(i => ({
-      id: i.id,
-      title: i.title,
-      ...(i.children ? { children: i.children.map(c => ({ id: c.id, title: c.title })) } : {}),
-    }))
+    items.map(i => ({ id: i.id, title: i.title, ...(i.children ? { children: shape(i.children) } : {}) }))
 
   it('the empty-slot menu: same ids in the same order, titles in the current language', () => {
     const before = shape(buildSlotMenu('empty'))
     setLanguage('ko')
     const after = shape(buildSlotMenu('empty'))
 
-    const ids = (s: Shape[]) => s.map(i => [i.id, i.children?.map(c => c.id)])
+    type Ids = [string, Ids[] | undefined]
+    const ids = (s: Shape[]): Ids[] => s.map(i => [i.id, i.children && ids(i.children)])
     expect(ids(after)).toEqual(ids(before))
     const container = before.find(i => i.id === 'container:slot.newContent')!
     expect(container.title).toBe('New content')
-    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph'])
+    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Open reference graph', 'Library'])
+    expect(container.children![3].children!.map(c => c.title)).toEqual(['Library 1', 'Library 2', 'Library 3', 'Library 4'])
     expect(before.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
-    expect(after.find(i => i.id === 'container:slot.newContent')!.title).toBe('새 콘텐츠') // hangul-ok
+    const afterContainer = after.find(i => i.id === 'container:slot.newContent')!
+    expect(afterContainer.title).toBe('새 콘텐츠') // hangul-ok
+    expect(afterContainer.children![3].title).toBe('라이브러리') // hangul-ok
+    expect(afterContainer.children![3].children![1].title).toBe('라이브러리 2') // hangul-ok
   })
 
   it('list() returns titles in the current language', () => {

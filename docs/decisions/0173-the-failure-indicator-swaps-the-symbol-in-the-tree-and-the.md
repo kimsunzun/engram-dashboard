@@ -1,7 +1,7 @@
 # ADR-0173: The failure indicator swaps the symbol in the tree, and the slot layers onto the existing exit screen
 
-- Status: Accepted (2026-08-19, basis: user decision + code investigation 2026-08-19) · partly replaced by ADR-0165 (slot clause (screen shows only an icon, the reason only on tree hover))
-- Related: ADR-0172 (what is recorded) · ADR-0149 (slot's 3 states) · ADR-0082 §Impact (the place where the corpse's visual display was deferred) · Amended by ADR-0165 (the slot clause (the screen shows only an icon, the reason only on tree hover))
+- Status: Accepted (2026-08-19, basis: user decision + code investigation 2026-08-19) · partly replaced by ADR-0165 (slot clause (screen shows only an icon, the reason only on tree hover)) · partly replaced by ADR-0503 (one symbol per entry, a running codex terminal row adds the omission mark)
+- Related: ADR-0172 (what is recorded) · ADR-0149 (slot's 3 states) · ADR-0082 §Impact (the place where the corpse's visual display was deferred) · Amended by ADR-0165 (the slot clause (the screen shows only an icon, the reason only on tree hover)) · Amended by ADR-0503 (one symbol per entry, a running codex terminal row adds the omission mark)
 
 ## Context
 

@@ -6,7 +6,7 @@ import type { MoveHandler } from 'react-arborist'
 
 // ── clientFactory stub ──────────────────────────────────────────────────────────
 const clientMock = vi.hoisted(() => ({
-  spawnProfile: vi.fn(async () => ({ id: 'a' })),
+  spawnProfile: vi.fn(async () => ({ agent: { id: 'a' }, notices: [] })),
   killAgent: vi.fn(async () => undefined),
   deleteProfile: vi.fn(async () => undefined),
   renameProfile: vi.fn(async () => undefined),
@@ -19,6 +19,13 @@ vi.mock('../../api/clientFactory', () => ({
     deleteProfile: (...a: unknown[]) => clientMock.deleteProfile(...(a as [])),
     renameProfile: (...a: unknown[]) => clientMock.renameProfile(...(a as [])),
     reparentProfile: (...a: unknown[]) => clientMock.reparentProfile(...(a as [])),
+    // The roster summary the marks read (`useRosterSummary`) — no rows here.
+    busCommand: async () => ({ agents: [] }),
+    connectionState: 'connected',
+    onConnectionStateChange: () => () => {},
+    onLibraryChanged: () => () => {},
+    onAgentListUpdated: () => () => {},
+    onProfileListUpdated: () => () => {},
   },
   getAgentClient: vi.fn(),
 }))
@@ -62,9 +69,9 @@ import type { AgentProfile } from '../../api/types'
 function profile(id: string, cwd: string, createdAt = 0, parentId: string | null = null): AgentProfile {
   return {
     id, name: '', display_name: null, parent_id: parentId,
-    command: { kind: 'Claude', extra_args: [], output_format: 'Terminal' },
+    command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
     cwd, env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false,
-    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null,
+    restart_policy: 'Never', restart_count: 0, failed_reason: null, last_failure: null, last_failure_reason: null,
     created_at: createdAt,
     last_active: 0, last_start_at: null,
   }

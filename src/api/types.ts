@@ -1,6 +1,14 @@
 // Rust backend type mirror — LLD §3 / frontend-integration-lld.md §1; discriminated unions match the backend #[serde(tag="type")].
 
+import type { AgentSpawnCommand } from '../../crates/engram-dashboard-protocol/bindings/AgentSpawnCommand'
+import type { RuntimeRef } from '../../crates/engram-dashboard-protocol/bindings/RuntimeRef'
+import type { RuntimeSnapshot } from '../../crates/engram-dashboard-protocol/bindings/RuntimeSnapshot'
+
+export type { RuntimeRef, RuntimeSnapshot }
+
 export type AgentStatus =
+  /** A chat launch waiting for its runtime adapter to be installed — the agent has no session yet, so there is no output to subscribe to (ADR-0475). */
+  | { type: 'Preparing'; runtime: RuntimeRef }
   | { type: 'Running' }
   | { type: 'Exiting' }
   | { type: 'Exited'; code: number | null }
@@ -87,17 +95,14 @@ export interface AgentStatusChanged {
 export type AgentOutputFormat = 'Terminal' | 'StreamJson'
 
 /**
- * Agent launch command — matches the backend #[serde(tag="kind")].
- * ★Name collision★: the Rust `protocol` has a same-named type meaning something else (the wire command to the daemon). The counterpart of this type is `AgentSpawnCommand` — import `AgentSpawnCommand.ts`, not `AgentCommand.ts`, when wiring generated bindings (tsc catches it only if a test fixture builds this value).
+ * What an agent launches — an agent harness by id or a plain program. A harness `mode` left out is filled by the daemon per packet (`SpawnByCwd` the harness's default, `CreateProfile` `Terminal`); a stored profile carries it. The profile's `command` and the two create packets (`SpawnByCwd.launch` · `CreateProfile.launch`) carry it.
+ * The generated wire type itself (`AgentSpawnCommand` — not the protocol's `AgentCommand`, which is the command to the daemon).
+ * ★Not for renderer selection★ — `capabilities.output.structured` alone decides which slot launches (terminal · rich · DOM). Labelling **within** one renderer (title · mark · tint) reads the harness id here through `harness-display/`.
  */
-export type AgentCommand =
-  | { kind: 'Claude'; extra_args: string[]; output_format: AgentOutputFormat }
-  | { kind: 'Shell'; program: string; args: string[] }
-  | { kind: 'Codex'; extra_args: string[]; output_format: AgentOutputFormat }
+export type AgentLaunch = AgentSpawnCommand
 
 /**
- * The backend a spawn packet picks — mirror of wire `AgentBackendKind`. ★Absence is an error, not a default★: the daemon refuses a spawn packet without this word (not picking is told apart from picking claude).
- * ★Not for renderer selection★ — `capabilities.output.structured` alone decides which slot launches (terminal · rich · DOM); branching here would make two places decide the same capability. Backend labelling **within** one renderer (title · mark · tint) is not banned, but it uses the profile's `command.kind` (`components/slot/richBranding.ts`), not this type — this is the value the spawn packet carries, not what the screen reads.
+ * The usage wire's vendor word (`UsageSubscribe` · `UsageLimitSnapshot.vendor` · `RefreshUsageLimits`) — mirror of wire `AgentBackendKind`, a closed vocabulary until the usage wire is rewritten. The spawn packets carry harness ids ([`AgentLaunch`]), not this.
  */
 export type AgentBackendKind = 'claude' | 'codex'
 
@@ -111,6 +116,7 @@ export type AgentFailureKind =
   | 'SpawnFailed'
   | 'EarlyExitAfterResume'
   | 'Other'
+  | 'RuntimeFailed'
 
 /** Persistent profile — the daemon profile file unit. No credentials in env (stored in plain text) */
 export interface AgentProfile {
@@ -120,7 +126,7 @@ export interface AgentProfile {
   display_name: string | null
   /** Parent profile id of the tree hierarchy (ADR-0072): Some(pid) → child of pid, null → root. One level only (the parent must be a root) — validated by backend ProfileRegistry::try_reparent + write boundary normalization. Mirror of wire `AgentProfile.parent_id` (#[serde(default)] — null when the key is absent). */
   parent_id: string | null
-  command: AgentCommand
+  command: AgentLaunch
   cwd: string
   env: [string, string][]
   backend_session_id: string | null
@@ -134,6 +140,8 @@ export interface AgentProfile {
   failed_reason: string | null
   /** Kind of this entry's last activation failure (ADR-0172); null = none. Lives only in daemon memory — not in the profile file, lost on daemon restart (survives an app window restart). Mirror of wire `AgentProfile.last_failure` (#[serde(default)]). Kind→{retryable · text · action} table = `src/components/agent/failureKinds.ts`. */
   last_failure: AgentFailureKind | null
+  /** The reason text of `last_failure` when its producer has one (a preparing launch's failure); null otherwise. Same lifetime and incarnation scope as `last_failure`. Mirror of wire `AgentProfile.last_failure_reason`. */
+  last_failure_reason: string | null
   created_at: number
   last_active: number
   /** Last process launch time (for records/debugging, not used for reset decisions) */
@@ -147,6 +155,8 @@ export type RestoreOutcome =
   | { type: 'FreshFallback'; old_sid: string | null; new_sid: string; reason: string }
   | { type: 'Blocked'; reason: string }
   | { type: 'Failed'; reason: string }
+  /** The launch waits for its runtime adapter (a preparing row); it opens on its own once the adapter is installed. */
+  | { type: 'Preparing' }
 
 /** The `result` field of the restore-result Tauri event payload */
 export interface RestoreReport {

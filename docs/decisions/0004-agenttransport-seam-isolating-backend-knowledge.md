@@ -1,7 +1,7 @@
 # ADR-0004: AgentTransport seam + isolating backend knowledge
 
-- Status: Accepted (S10)
-- Related: CLAUDE.md 「백엔드 확장」 · `transport/mod.rs` · `backend/{mod,claude}.rs` · `types.rs::CommandSpec`
+- Status: Accepted (S10) · partly replaced by ADR-0436 (command assembly in backend/ as the one home of backend knowledge)
+- Related: CLAUDE.md 「백엔드 확장」 · `transport/mod.rs` · `backend/{mod,claude}.rs` · `types.rs::CommandSpec` · Amended by ADR-0436 (command assembly in backend/ as the one home of backend knowledge)
 
 ## Context
 Multiple backends (claude/codex console + API) must be unified behind one interface. If per-backend argument assembly (claude `--session-id`/`--resume`) and the transport method (PTY/HTTP) leak into the core, coupling results.

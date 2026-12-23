@@ -7,8 +7,9 @@
 //!
 //! - **Link policy (U1 (a))**: only a mount's folder itself may be a link. A walk never enters a link below it
 //!   (folder or file) and never lists it; it reports it in [`ScanListing::skipped_links`]. A partial scan whose `under`
-//!   is a link or lies below one walks nothing ([`LibraryStore::first_link`] — the one component test for a path below
-//!   the folder).
+//!   is a link or lies below one walks nothing ([`LibraryStore::first_link`] — the component test for a path below the
+//!   folder; a detail read resolves its target by the same rule through base's containment check, which the app's
+//!   re-check before an OS open shares — [`LibraryStore::resolve_within`], ADR-0492).
 //! - **Names**: [`admits`] is the name rule every way into the catalog shares — no name starting with `.` (so a mount's
 //!   `.trash` is never walked) and no base temp name. Nothing here deletes or rewrites a leftover temp file (ADR-0335);
 //!   the only temp files touched are base `write_atomic`'s own (made create-new, a taken name never opened — ADR-0486),
@@ -68,12 +69,13 @@ use std::time::SystemTime;
 
 use engram_dashboard_agent::launch::escape_controls;
 use engram_dashboard_base::file::{
-    copy_atomic, is_temp_name, read_capped_bytes, write_atomic, OsHooks, BUSY_PAUSE, BUSY_RETRIES,
+    copy_atomic, is_temp_name, read_capped_bytes, resolve_within, write_atomic, Containment,
+    OsHooks, BUSY_PAUSE, BUSY_RETRIES,
 };
 use engram_dashboard_platform::fs::{
     file_identity, is_busy, make_entries_removable, make_entry_removable, make_removable,
-    open_read_no_follow, opened_identity, rename_no_replace, retry_busy, set_folder_modified,
-    sync_dir, FileIdentity, Retry,
+    open_read_no_follow, opened_identity, rename_no_replace, retry_busy, same_path,
+    set_folder_modified, sync_dir, FileIdentity, Retry,
 };
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
@@ -114,6 +116,38 @@ pub trait LibraryStore: Send + Sync {
     /// The bytes of the file at `path`, at most `cap` bytes — a longer file is `InvalidData` (base `read_capped`'s
     /// rule), read only up to `cap + 1`.
     fn read(&self, path: &Path, cap: u64) -> io::Result<Vec<u8>>;
+    /// Streams the first `cap` bytes of the file at `path` to `each`, a chunk at a time, until `each` answers `false`
+    /// (stop) — see [`Streamed`] for what it answers. Default: [`LibraryStore::read`] with no cap, cut to `cap` and
+    /// streamed as one chunk (a store without a disk).
+    // ADR-0492 decision 5
+    fn read_chunks(
+        &self,
+        path: &Path,
+        cap: u64,
+        each: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<Streamed> {
+        let bytes = self.read(path, u64::MAX)?;
+        let kept = usize::try_from(cap).map_or(bytes.len(), |cap| cap.min(bytes.len()));
+        each(&bytes[..kept]);
+        Ok(Streamed {
+            size: bytes.len() as u64,
+            at_end: kept == bytes.len(),
+        })
+    }
+    /// Where `rel` leads from the mount folder `root` by the containment rule the app's re-check before an OS open
+    /// shares (base `file::resolve_within` with platform's name rule): no link below `root`, the canonical path below
+    /// `canonical_root` (`root` in `std::fs::canonicalize`'s form, made by the caller) and named there as `rel`.
+    /// Default: the disk.
+    // ADR-0492 decision 2
+    fn resolve_within(
+        &self,
+        root: &Path,
+        canonical_root: &Path,
+        rel: &MountPath,
+    ) -> io::Result<Containment> {
+        let names: Vec<&str> = rel.as_str().split('/').collect();
+        resolve_within(root, canonical_root, &names, same_path)
+    }
     fn tag(&self, path: &Path) -> io::Result<ContentTag>;
     /// Atomic write (base `write_atomic`). The parent folder must exist: a missing parent is `NotFound` and nothing
     /// is created (base would create it).
@@ -228,6 +262,26 @@ pub trait LibraryStore: Send + Sync {
     /// The entries of the folder `path` with their kinds, nothing followed (a link to a folder is a link), in no set
     /// order. `NotADirectory` = `path` is a file or a link.
     fn list(&self, path: &Path) -> io::Result<Vec<(OsString, EntryKind)>>;
+    /// At most `cap` entries of the folder `path`, as [`LibraryStore::list`] — `None` = it holds more, found by
+    /// reading one entry past `cap` and no further; an entry's kind `None` = a special entry (a FIFO, a socket or a
+    /// device — neither a folder, a regular file nor a link). `read` gains every entry taken from the folder: the one
+    /// past `cap` and those taken before a failure too. Default: [`LibraryStore::list`], cut (a store without a disk).
+    // ADR-0492 decision 6
+    fn list_capped(
+        &self,
+        path: &Path,
+        cap: usize,
+        read: &mut usize,
+    ) -> io::Result<Option<Vec<Listed>>> {
+        let entries = self.list(path)?;
+        *read += entries.len().min(cap.saturating_add(1));
+        Ok((entries.len() <= cap).then(|| {
+            entries
+                .into_iter()
+                .map(|(name, kind)| (name, Some(kind)))
+                .collect()
+        }))
+    }
     /// Removes the folder `path` only when it is empty, never through a link: a link or a file at `path` is
     /// `NotADirectory` and stays; a folder with anything in it stays (an error, `DirectoryNotEmpty` or the OS's own).
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
@@ -388,6 +442,22 @@ pub trait LibraryStore: Send + Sync {
         }
     }
 }
+
+/// One entry of [`LibraryStore::list_capped`]: its name and kind, `None` for a special entry.
+pub type Listed = (OsString, Option<EntryKind>);
+
+/// What [`LibraryStore::read_chunks`] streamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Streamed {
+    /// The file's size: the bytes streamed when `at_end`, else the larger of the size the open file reported before
+    /// its bytes and the bytes seen — those streamed plus the byte read past the cap (a file that grew meanwhile).
+    pub size: u64,
+    /// The read reached the end of the file — not the cap, nor a stop `each` asked for.
+    pub at_end: bool,
+}
+
+/// The chunk [`FsStore::read_chunks`] reads at a time.
+const READ_CHUNK: usize = 64 * 1024;
 
 /// What one entry is, seen without following a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -718,6 +788,52 @@ impl LibraryStore for FsStore {
         Ok(bytes)
     }
 
+    fn read_chunks(
+        &self,
+        path: &Path,
+        cap: u64,
+        each: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<Streamed> {
+        // Only the open is retried: a chunk already handed to `each` is never handed again.
+        let mut opened = None;
+        (OS_HOOKS.retry)(&mut || {
+            opened = Some(fs::File::open(path)?);
+            Ok(())
+        })?;
+        let mut file = opened.expect("the retry answers Ok only after an open succeeded");
+        let size = file.metadata()?.len();
+        let mut chunk = vec![0; READ_CHUNK];
+        let mut streamed = 0u64;
+        // The byte read past the cap: it counts toward the size, never handed to `each`.
+        let mut probed = 0u64;
+        let at_end = loop {
+            let room =
+                usize::try_from(cap - streamed).map_or(chunk.len(), |room| room.min(chunk.len()));
+            // At the cap, one byte more tells the end of the file from a file that goes on.
+            let want = room.max(1);
+            match file.read(&mut chunk[..want]) {
+                Ok(0) => break true,
+                Ok(read) if room == 0 => {
+                    probed = read as u64;
+                    break false;
+                }
+                Ok(read) => {
+                    streamed += read as u64;
+                    if !each(&chunk[..read]) {
+                        break false;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        };
+        let size = match at_end {
+            true => streamed,
+            false => size.max(streamed + probed),
+        };
+        Ok(Streamed { size, at_end })
+    }
+
     fn tag(&self, path: &Path) -> io::Result<ContentTag> {
         let meta = fs::metadata(path)?;
         content_tag(meta.modified()?, meta.len(), file_identity(path))
@@ -775,6 +891,32 @@ impl LibraryStore for FsStore {
             entries.push((entry.file_name(), entry_kind(entry.file_type()?)));
         }
         Ok(entries)
+    }
+
+    fn list_capped(
+        &self,
+        path: &Path,
+        cap: usize,
+        read: &mut usize,
+    ) -> io::Result<Option<Vec<Listed>>> {
+        if self.stat(path)? != EntryKind::Folder {
+            return Err(not_a_folder(path));
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(path)? {
+            *read += 1;
+            let entry = entry?;
+            if entries.len() == cap {
+                return Ok(None);
+            }
+            let kind = entry.file_type()?;
+            let kind = match entry_kind(kind) {
+                EntryKind::File if !kind.is_file() => None,
+                kind => Some(kind),
+            };
+            entries.push((entry.file_name(), kind));
+        }
+        Ok(Some(entries))
     }
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
@@ -3228,6 +3370,128 @@ mod tests {
             "a failed stat is not an absence"
         );
         assert!(store.check_names(Path::new("/lib"), &lib("a.md")).is_err());
+    }
+
+    /// The capped listing reads one entry past its cap and answers `None`, keeps a link a link, and is the same listing
+    /// at or under the cap (ADR-0492 decision 6).
+    #[test]
+    fn list_capped_answers_none_past_the_cap_and_never_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        for name in ["a.md", "b.md", "c.md"] {
+            write(&root, name, "x");
+        }
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        link_dir(&outside, &root.join("link")).unwrap();
+        let mut read = 0;
+        assert_eq!(FsStore.list_capped(&root, 3, &mut read).unwrap(), None);
+        assert_eq!(read, 4, "one entry past the cap");
+        let mut read = 0;
+        let mut listed = FsStore
+            .list_capped(&root, 4, &mut read)
+            .unwrap()
+            .expect("four fit");
+        assert_eq!(read, 4);
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        let names: Vec<(String, Option<EntryKind>)> = listed
+            .into_iter()
+            .map(|(name, kind)| (name.into_string().unwrap(), kind))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("a.md".to_owned(), Some(EntryKind::File)),
+                ("b.md".to_owned(), Some(EntryKind::File)),
+                ("c.md".to_owned(), Some(EntryKind::File)),
+                ("link".to_owned(), Some(EntryKind::Link)),
+            ]
+        );
+        assert_eq!(
+            FsStore
+                .list_capped(&root.join("link"), 10, &mut 0)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotADirectory
+        );
+        engram_dashboard_platform::fs::unlink_dir(&root.join("link")).unwrap();
+    }
+
+    /// The chunks streamed are the file's first `cap` bytes, in order, and the size is the whole file's; `at_end` tells
+    /// the end of the file from the cap (a file exactly the cap long ends there) and from a stop `each` asked for.
+    #[test]
+    fn read_chunks_streams_the_first_cap_bytes_and_answers_the_whole_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes: Vec<u8> = (0..READ_CHUNK * 2 + 10).map(|i| (i % 251) as u8).collect();
+        let len = bytes.len() as u64;
+        let file = dir.path().join("f.bin");
+        fs::write(&file, &bytes).unwrap();
+        for (cap, at_end) in [
+            (0, false),
+            (5, false),
+            (READ_CHUNK as u64 + 3, false),
+            (len - 1, false),
+            (len, true),
+            (u64::MAX, true),
+        ] {
+            let mut streamed = Vec::new();
+            let answer = FsStore
+                .read_chunks(&file, cap, &mut |chunk| {
+                    streamed.extend_from_slice(chunk);
+                    true
+                })
+                .unwrap();
+            assert_eq!(answer, Streamed { size: len, at_end }, "{cap}");
+            let kept = usize::try_from(cap).map_or(bytes.len(), |cap| cap.min(bytes.len()));
+            assert_eq!(streamed, bytes[..kept], "{cap}");
+        }
+        let mut chunks = 0;
+        let stopped = FsStore
+            .read_chunks(&file, u64::MAX, &mut |_| {
+                chunks += 1;
+                false
+            })
+            .unwrap();
+        assert_eq!(
+            (chunks, stopped),
+            (
+                1,
+                Streamed {
+                    size: len,
+                    at_end: false
+                }
+            )
+        );
+    }
+
+    /// A file that grows past the cap while it is read: the byte read past the cap counts toward the size (cap + 1 at
+    /// least), and `each` never gets it.
+    #[test]
+    fn read_chunks_counts_the_byte_read_past_the_cap_of_a_file_grown_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.bin");
+        fs::write(&file, b"0123456789").unwrap();
+        let mut streamed = Vec::new();
+        let mut grown = false;
+        let answer = FsStore
+            .read_chunks(&file, 10, &mut |chunk| {
+                streamed.extend_from_slice(chunk);
+                if !grown {
+                    let mut appended = fs::OpenOptions::new().append(true).open(&file).unwrap();
+                    appended.write_all(b"ab").unwrap();
+                    grown = true;
+                }
+                true
+            })
+            .unwrap();
+        assert_eq!(streamed, b"0123456789");
+        assert_eq!(
+            answer,
+            Streamed {
+                size: 11,
+                at_end: false
+            }
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ import './slotCommands'
 import './slotContentCommands'
 import './renderModeCommands'
 import './agentCommands'
+import './agentTreeCommands'
 import './scrollCommands'
 import './chatCommands'
 import './usageCommands'
@@ -19,8 +20,15 @@ import './referenceGraphCommands'
 import './settingsCommands'
 import './keybindingsCommands'
 import '../keymap/coreBindings'
+import { registerPresetEditorCommands } from '../components/preset/presetEditorCommands'
+import { registerListCommands } from '../slots/library/list/listCommands'
 
 import { validateSlotMenuContributions } from './slotMenu'
+
+// The library list and the preset editor also register these when they mount (a window without this manifest); a user key row naming one
+//   is judged against the registry at boot (`keymap/rows.ts`), before any of them is on screen.
+registerListCommands()
+registerPresetEditorCommands()
 
 // FIX-1 (ADR-0064): full check after every command and contribution module is imported (= register done). If a contributed commandId is
 //   not in the registry, it is caught right at boot with console.error (without waiting for buildSlotMenu's skip+log at

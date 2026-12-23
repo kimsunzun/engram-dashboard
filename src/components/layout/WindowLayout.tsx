@@ -43,6 +43,8 @@ import { reportFirstPaint } from '../../theme/firstPaint'
 import { confirmLeave } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { t } from '../../i18n'
+import { closeAsking, tabCanvas } from '../preset/draftClose'
+import { useUnsavedTabs } from '../preset/draftViews'
 
 interface WindowLayoutProps {
   /** This window's label (main·slot-popup-N). */
@@ -66,6 +68,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   const switchTab = useViewStore(s => s.switchTab)
   const createTab = useViewStore(s => s.createTab)
   const closeTab = useViewStore(s => s.closeTab)
+  const unsavedTabs = useUnsavedTabs()
   const renameTab = useViewStore(s => s.renameTab)
 
   const closingRef = useRef(false)
@@ -293,16 +296,18 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             active={active}
             onSwitch={viewId => void switchTab(label, viewId).catch(e => console.error('[switchTab]', e))}
             onCreate={() => void createTab(label).catch(e => console.error('[createTab]', e))}
-            // ADR-0512: the tab ✕ is an in-page leave — asked through the same seam as the registry's leave commands.
+            // ADR-0512 · ADR-0338 decision 10: the tab ✕ asks twice when both apply — first the unsaved settings edits, through the same seam
+            //   as the registry's leave commands, then the dirty preset drafts that tab shows. Cancel in either keeps the tab.
             onClose={viewId =>
               void confirmLeave(tabSlotIds(viewId))
-                .then(leave => (leave ? closeTab(label, viewId) : undefined))
+                .then(leave => (leave ? closeAsking(tabCanvas(viewId), () => closeTab(label, viewId)) : undefined))
                 .catch(e => console.error('[closeTab]', e))
             }
             onRename={(viewId, name) =>
               void renameTab(viewId, name).catch(e => console.error('[renameTab]', e))
             }
             canvas={canvasOf}
+            unsaved={unsavedTabs}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
             pullFrame={normal}
           />

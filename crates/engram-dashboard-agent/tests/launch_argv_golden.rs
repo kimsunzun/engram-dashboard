@@ -5,6 +5,10 @@
 //! ★Measures argv only (calls `build_command_spec` directly)★ — whether the manager's spawn paths (activation · wake-up · on-the-spot
 //! creation) produce the same argv is checked against this golden by the manager-level Noop regression (`src/manager/prelaunch.rs` tests) (TRD S25 §5-2 4).
 //!
+//! ★The terminal cases of the built-in ids are fixed answers★ — plugin-host `tests/builtin.rs` replays them against the built-in
+//! plugin. This file pins the program launch; regeneration keeps the recorded terminal cases. (Chat launches of the built-in ids
+//! go over ACP and have no argv here.)
+//!
 //! The two things the OS decides are written OS-neutral in the golden — console wrapping (the `console` field · re-wrapped with platform
 //! `console_command` when comparing) and the PATH separator (written as `;`). Fixed paths use only `/`, the same text on both OSes. So
 //! regeneration works only on the OS where wrapping is visible (Windows).
@@ -13,9 +17,9 @@
 use std::path::PathBuf;
 
 use engram_dashboard_agent::backend;
-use engram_dashboard_agent::commands::NEW_AGENT_OUTPUT_FORMAT;
 use engram_dashboard_agent::launch::LaunchArtifacts;
-use engram_dashboard_agent::profile::{AgentCommand, AgentOutputFormat, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, SpawnMode};
+use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::types::{CommandSpec, ControlEndpoint, ToolGrant};
 use engram_dashboard_platform::shell::console_command;
 use serde::{Deserialize, Serialize};
@@ -44,93 +48,22 @@ struct GoldenCase {
 /// (case name, command, per control-channel shape (name suffix, shape)) — the shape without a control channel (`no-endpoint`) is taken by every command separately.
 type Command = (
     &'static str,
-    AgentCommand,
+    AgentLaunch,
     Vec<(&'static str, ControlEndpoint)>,
 );
 
 fn commands() -> Vec<Command> {
     let strings = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let claude_endpoints = || {
-        vec![
-            ("endpoint", full_endpoint()),
-            ("endpoint-mcp-grant-only", claude_mcp_grant_only_endpoint()),
-        ]
-    };
     vec![
-        (
-            "claude-terminal",
-            AgentCommand::Claude {
-                extra_args: strings(&["--model", "golden-model"]),
-                output_format: AgentOutputFormat::Terminal,
-            },
-            claude_endpoints(),
-        ),
-        (
-            "claude-json",
-            AgentCommand::Claude {
-                extra_args: strings(&["--model", "golden-model"]),
-                output_format: AgentOutputFormat::StreamJson,
-            },
-            claude_endpoints(),
-        ),
-        (
-            "codex-terminal",
-            AgentCommand::Codex {
-                extra_args: strings(&["-c", "model=golden-model"]),
-                output_format: AgentOutputFormat::Terminal,
-            },
-            vec![("endpoint", codex_endpoint())],
-        ),
-        (
-            "codex-json",
-            AgentCommand::Codex {
-                extra_args: strings(&["-c", "model=golden-model"]),
-                output_format: AgentOutputFormat::StreamJson,
-            },
-            vec![("endpoint", codex_endpoint())],
-        ),
         // shell gets no control channel in production (`supports_control_channel` = false, so the daemon does not provision one).
         //   This `endpoint` shape is not a production shape but a marker guarding 「shell ignores the control channel」.
         (
             "shell",
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: "golden-shell".to_string(),
                 args: strings(&["--login", "-i"]),
             },
             vec![("endpoint", full_endpoint())],
-        ),
-    ]
-}
-
-/// The command shape of the on-the-spot creation paths (wire `SpawnByCwd` — `commands::create_and_start` → `AgentManager::create_and_activate`
-/// Fresh · smoke bin — a profile not in the roster spawned Fresh with `spawn_agent`). The env is
-/// empty, so only the `no-endpoint` control-channel shape is generated — when a control channel puts the CLI entry on PATH it reads this
-/// process's PATH, which is not deterministic.
-// TRD S25 §5-2 4 「put those two paths in the golden」
-fn spawn_path_commands() -> Vec<(&'static str, AgentCommand)> {
-    vec![
-        // The default command of `commands::create_and_start` — the received backend · the common default mode · no args.
-        (
-            "spawn-by-cwd/claude",
-            AgentCommand::Claude {
-                extra_args: Vec::new(),
-                output_format: NEW_AGENT_OUTPUT_FORMAT,
-            },
-        ),
-        (
-            "spawn-by-cwd/codex",
-            AgentCommand::Codex {
-                extra_args: Vec::new(),
-                output_format: NEW_AGENT_OUTPUT_FORMAT,
-            },
-        ),
-        // Harness bins (`saturation_pilot` etc.) — claude JSON carrying `--model <m>`.
-        (
-            "smoke-bin/claude-json",
-            AgentCommand::Claude {
-                extra_args: vec!["--model".to_string(), "golden-model".to_string()],
-                output_format: AgentOutputFormat::StreamJson,
-            },
         ),
     ]
 }
@@ -142,8 +75,7 @@ fn mcp_send_grant() -> ToolGrant {
     }
 }
 
-/// Every field filled. The CLI grant is not in production's claude branch (a backend that takes the MCP config gets no
-/// CLI grant — the daemon's `build_grants`).
+/// Every field filled.
 fn full_endpoint() -> ControlEndpoint {
     ControlEndpoint {
         agent_id: AGENT_ID,
@@ -162,24 +94,6 @@ fn full_endpoint() -> ControlEndpoint {
     }
 }
 
-/// The shape the daemon gives claude — the MCP send grant only (the daemon's `control/mod.rs` provision).
-fn claude_mcp_grant_only_endpoint() -> ControlEndpoint {
-    ControlEndpoint {
-        grants: vec![mcp_send_grant()],
-        ..full_endpoint()
-    }
-}
-
-/// The shape the daemon gives codex — a backend that takes no file (`writes_mcp_config_file` = false), so the config
-/// path is empty.
-fn codex_endpoint() -> ControlEndpoint {
-    ControlEndpoint {
-        config_path: None,
-        grants: vec![mcp_send_grant()],
-        ..full_endpoint()
-    }
-}
-
 // PATH is set for determinism — without it the CLI entry injection reads this process's PATH.
 fn profile_env() -> Vec<(String, String)> {
     let path = std::env::join_paths(["/golden/sys", "/golden/tools"])
@@ -192,47 +106,56 @@ fn profile_env() -> Vec<(String, String)> {
     ]
 }
 
+/// Whether a golden case is a terminal launch of a built-in id — the built-in plugin's (replayed in plugin-host
+///   `tests/builtin.rs`), no longer recorded natively.
+fn plugin_case(case: &str) -> bool {
+    case.starts_with("claude-terminal/") || case.starts_with("codex-terminal/")
+}
+
 /// The shape the manager passes per case as is (the two session id fields are split by backend-axis dispatch).
 fn actual_cases() -> Vec<(String, CommandSpec)> {
     let mut out = Vec::new();
     for (name, command, endpoints) in commands() {
+        if plugin_case(&format!("{name}/")) {
+            continue;
+        }
         for (mode_name, mode) in [("fresh", SpawnMode::Fresh), ("resume", SpawnMode::Resume)] {
             let controls = std::iter::once(("no-endpoint", None))
                 .chain(endpoints.iter().map(|(n, ep)| (*n, Some(ep.clone()))));
             for (endpoint_name, control) in controls {
-                let session_id = backend::assigns_session_id(&command).then_some(match mode {
+                let session_id = backend::assigns_session_id(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
+                    &command,
+                )
+                .then_some(match mode {
                     SpawnMode::Fresh => FRESH_SID,
                     SpawnMode::Resume => STORED_SID,
                 });
                 let resume_session_id = (mode == SpawnMode::Resume
-                    && backend::can_resume_stored_session(&command))
+                    && backend::can_resume_stored_session(
+                        engram_dashboard_agent::backend::native::native_harness(&command)
+                            .expect("a native launch"),
+                        &command,
+                    ))
                 .then_some(STORED_SID);
                 let spec = backend::build_command_spec(
+                    engram_dashboard_agent::backend::native::native_harness(&command)
+                        .expect("a native launch"),
                     &command,
                     mode,
-                    session_id,
-                    resume_session_id,
+                    session_id.map(SessionId::from),
+                    resume_session_id.map(SessionId::from),
                     PathBuf::from("/golden/work"),
                     profile_env(),
                     control,
                     &LaunchArtifacts::default(),
-                );
+                    &engram_dashboard_agent::backend::CallCtx::capped(),
+                )
+                .expect("a native harness builds its spec");
                 out.push((format!("{name}/{mode_name}/{endpoint_name}"), spec));
             }
         }
-    }
-    for (name, command) in spawn_path_commands() {
-        let spec = backend::build_command_spec(
-            &command,
-            SpawnMode::Fresh,
-            backend::assigns_session_id(&command).then_some(FRESH_SID),
-            None,
-            PathBuf::from("/golden/work"),
-            Vec::new(),
-            None,
-            &LaunchArtifacts::default(),
-        );
-        out.push((format!("{name}/fresh/no-endpoint"), spec));
     }
     out
 }
@@ -305,16 +228,39 @@ fn matches(golden: &GoldenCase, spec: &CommandSpec) -> bool {
 }
 
 fn render() -> String {
-    let cases: Vec<GoldenCase> = actual_cases()
+    let golden: Vec<GoldenCase> = serde_json::from_str(GOLDEN).expect("the golden is JSON");
+    let mut actual = actual_cases()
         .iter()
         .map(|(name, spec)| record(name, spec))
+        .collect::<Vec<_>>()
+        .into_iter();
+    // The recorded terminal cases stay where they are; every other case is recorded again, in order.
+    let cases: Vec<GoldenCase> = golden
+        .iter()
+        .map(|g| {
+            if plugin_case(&g.case) {
+                g.clone()
+            } else {
+                actual
+                    .next()
+                    .expect("as many native cases as the golden holds")
+            }
+        })
         .collect();
+    assert!(
+        actual.next().is_none(),
+        "a native case the golden does not hold"
+    );
     serde_json::to_string_pretty(&cases).expect("serialize") + "\n"
 }
 
 #[test]
 fn noop_argv_matches_the_golden() {
     let golden: Vec<GoldenCase> = serde_json::from_str(GOLDEN).expect("the golden is JSON");
+    let golden: Vec<GoldenCase> = golden
+        .into_iter()
+        .filter(|g| !plugin_case(&g.case))
+        .collect();
     let actual = actual_cases();
     assert_eq!(
         golden.iter().map(|g| g.case.as_str()).collect::<Vec<_>>(),

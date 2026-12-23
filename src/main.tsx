@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import LaunchBlockedPage, { LAUNCH_BLOCKED_ROUTE } from "./pages/LaunchBlockedPage";
+import { RootErrorBoundary } from "./components/ui/RootErrorBoundary";
 import "./index.css";
 import { useThemeStore } from "./store/themeStore";
 import { useAgentStore } from "./store/agentStore";
@@ -42,8 +44,18 @@ if (import.meta.env.DEV) {
   };
 }
 
+// A launch-block window renders only its own page, which boots just what its agent editor reads through — none of the tab windows'
+// boot in `App` (`pages/LaunchBlockedPage.tsx`).
+const isLaunchBlocked = window.location.hash.startsWith(LAUNCH_BLOCKED_ROUTE);
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    {isLaunchBlocked ? (
+      <RootErrorBoundary>
+        <LaunchBlockedPage />
+      </RootErrorBoundary>
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 );

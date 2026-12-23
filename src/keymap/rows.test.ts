@@ -152,6 +152,12 @@ describe('every default row names a registered command', () => {
     }
     expect(defaults.some(r => r.key === 'enter' && r.area === 'referenceGraph' && r.command === 'referenceGraph.activateNode')).toBe(true)
     expect(defaults.some(r => r.key === 'space' && r.area === 'referenceGraph' && r.command === 'referenceGraph.focusNode')).toBe(true)
+    expect(defaults.filter(r => r.area === 'libraryScreen' || r.area === 'presetEditor').map(r => [r.area, r.key, r.command])).toEqual(
+      expect.arrayContaining([
+        ['libraryScreen', 'f5', 'libraryScreen.refresh'],
+        ['presetEditor', 'escape', 'presetEditor.closeCard'],
+      ]),
+    )
     const chatRows = defaults.filter(r => r.area === 'chat' || r.area === 'chat > textInput').map(r => [r.area, r.key, r.command])
     expect(chatRows.sort()).toEqual([
       ['chat > textInput', 'alt+enter', 'chat.send'],

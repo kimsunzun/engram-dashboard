@@ -9,9 +9,11 @@
 //! The exit code when ending is supplied by the caller (ADR-0275 decision 12). No trait objects in the public API — a test fake is the
 //!   caller's small trait implemented on this concrete type (ADR-0266 decision 5).
 //!
-//! ★Neither logging nor locks★ — [`PinnedMember::terminate_raw`], [`PinnedMember::classify`] and [`GroupRef::is_gone`] are called by the
-//!   caller holding a lock, and the OS calls in that lock are bundled into a single terminate
-//! (ADR-0262 decision 8). Do not let this crate's `tracing` allowance (ADR-0266 decision 9) spread into this module.
+//! ★No logging, and no lock in the calls a caller makes holding its own★ — [`PinnedMember::terminate_raw`], [`PinnedMember::classify`]
+//!   and [`GroupRef::is_gone`] are called by the caller holding a lock, and the OS calls in that lock are bundled into a single
+//! terminate (ADR-0262 decision 8). The one lock here is the Windows owner's kill state, a leaf taken only inside
+//!   [`GroupOwner::terminate`] and [`GroupOwner::confirm_gone`] (ADR-0454). Do not let this crate's `tracing` allowance (ADR-0266
+//!   decision 9) spread into this module.
 // ADR-0262, ADR-0266, ADR-0275
 
 use std::io;
@@ -21,7 +23,7 @@ use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::OnceLock;
 #[cfg(windows)]
-use std::sync::Weak;
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -62,6 +64,10 @@ pub const OWNER_KILL_ENDS_MEMBERS: bool = cfg!(windows);
 pub struct GroupOwner {
     #[cfg(windows)]
     job: Arc<windows::JobObjectHandle>,
+    /// What [`Self::terminate`] listed and pinned before each ending — [`Self::confirm_gone`] proves exit by these pins.
+    // ADR-0454
+    #[cfg(windows)]
+    kills: Mutex<crate::spawn::KillState<PinnedMember>>,
     #[cfg(unix)]
     leader: OnceLock<Leader>,
     /// Set once the group has been ended — by `terminate`, the drop or a successful [`LeaderExitSweep::end_rest`]; shared with the
@@ -86,6 +92,7 @@ impl GroupOwner {
         {
             Ok(Self {
                 job: Arc::new(windows::JobObjectHandle::new()?),
+                kills: Mutex::new(crate::spawn::KillState::new()),
             })
         }
         #[cfg(unix)]
@@ -117,6 +124,8 @@ impl GroupOwner {
 
     /// Ends all members with `exit_code` — it only starts the ending and returns. A member has ended only once a wait on a handle
     ///   pinned to it says so ([`PinnedMember::exited`]); the group's count reaches 0 before the members exit (ADR-0454).
+    /// Windows: first lists the members once and pins each (kept until the owner drops; a later call adds its own) for
+    ///   [`Self::confirm_gone`]; the ending runs whatever the listing and pinning answered, and `Err` is the ending's.
     /// Unix: `SIGKILL` to the recorded group (signals carry no exit code; `exit_code` is unused); nothing recorded, or the group
     ///   already ended (an earlier `terminate` or a successful [`LeaderExitSweep::end_rest`]) = `Ok` without any system call. It never signals group 1 or this process's own group, and checks the leader's number first: nobody holds it
     ///   (the usual case after the caller reaped the leader) → signal, since a number in use as a live group's id is never handed to
@@ -128,7 +137,7 @@ impl GroupOwner {
     pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
         #[cfg(windows)]
         {
-            self.job.terminate(exit_code)
+            crate::spawn::kill_group(self, &mut self.lock_kills(), exit_code)
         }
         #[cfg(unix)]
         {
@@ -173,6 +182,46 @@ impl GroupOwner {
             #[cfg(unix)]
             ended: Arc::clone(&self.ended),
         }
+    }
+
+    /// Whether the group is confirmed gone after a [`Self::terminate`] that returned `Ok` — what a caller waits for before it
+    ///   starts a successor on the same work. Windows: every member [`Self::terminate`] pinned has exited and the Job's count is 0
+    ///   (the Job holds every descendant, so `root_reaped` and `cli` are not read; before any terminate the count alone decides);
+    ///   after a terminate that could not list or pin every member, `false` until a listing here pins every member again
+    ///   (`crate::spawn::confirm_exit`). Unix: the group was ended, the
+    ///   caller reaped the leader (`root_reaped`) and the pinned CLI, when one is given, has exited; a descendant that left the group
+    ///   is not seen (ADR-0430). `Err` = the OS could not answer, which the caller reads as not confirmed.
+    // ADR-0430
+    // ADR-0454: exit is proven by the pinned handles, never by the count alone.
+    pub fn confirm_gone(&self, root_reaped: bool, cli: Option<&PinnedMember>) -> io::Result<bool> {
+        #[cfg(windows)]
+        {
+            let _ = (root_reaped, cli);
+            Ok(crate::spawn::confirm_exit(self, &mut self.lock_kills()))
+        }
+        #[cfg(unix)]
+        {
+            if !self.ended.load(Ordering::Acquire) || !root_reaped {
+                return Ok(false);
+            }
+            match cli {
+                Some(cli) => cli.exited(),
+                None => Ok(true),
+            }
+        }
+    }
+
+    /// Ends all members with `exit_code` without listing or pinning them — for a caller that pins on its own ([`crate::spawn::TreeRoot`]).
+    // ADR-0454
+    #[cfg(windows)]
+    pub(crate) fn end_members_unpinned(&self, exit_code: u32) -> io::Result<()> {
+        self.job.terminate(exit_code)
+    }
+
+    /// The kill state — pins are only added, so a lock a panic poisoned is used as is.
+    #[cfg(windows)]
+    fn lock_kills(&self) -> MutexGuard<'_, crate::spawn::KillState<PinnedMember>> {
+        self.kills.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A weak handle that does not hold the group. `None` = this OS hands out no weak handle (outside Windows — a placeholder there,
@@ -594,6 +643,19 @@ impl BirthPort {
             match self.os {}
         }
     }
+
+    /// Makes a [`Self::next`] in progress, or the next one, return at once with `Other` — a packet that is not a Job notification.
+    ///   For a reader that must notice a request without waiting out its read. `Err` = the OS refused the packet.
+    pub fn wake(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.os.wake()
+        }
+        #[cfg(not(windows))]
+        {
+            match self.os {}
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -624,6 +686,25 @@ mod tests {
     use std::io;
 
     use super::{GroupRef, GROUP_GONE};
+
+    /// Windows reads the Job's count before any terminate, so an empty Job is confirmed at once; unix needs the group ended and the
+    ///   leader reaped.
+    #[test]
+    fn an_empty_group_is_confirmed_gone_by_its_own_rule() {
+        let owner = super::GroupOwner::new().expect("group");
+        if cfg!(windows) {
+            assert!(owner.confirm_gone(false, None).expect("confirm"));
+        } else {
+            assert!(!owner
+                .confirm_gone(true, None)
+                .expect("confirm before terminate"));
+            owner.terminate(1).expect("terminate");
+            assert!(!owner
+                .confirm_gone(false, None)
+                .expect("confirm before the reap"));
+            assert!(owner.confirm_gone(true, None).expect("confirm"));
+        }
+    }
 
     /// The answer given by a handle with no owner — no members, nothing pinnable, no port (`start` not called); only the kind differs per OS.
     #[test]
@@ -1067,6 +1148,32 @@ mod tests {
         let _ = root.wait();
     }
 
+    /// ADR-0454: a terminate pins the member before it ends the group, and the owner confirms the group gone only once that
+    ///   member has exited.
+    #[cfg(windows)]
+    #[test]
+    fn a_terminate_pins_its_members_and_confirms_only_their_exit() {
+        let (owner, _group) = new_group();
+        let mut ping = spawn_lone_ping();
+        owner.adopt(ping.id()).expect("join the group");
+        owner.terminate(EXIT_CODE).expect("end the group");
+        assert_eq!(
+            owner.lock_kills().pinned(),
+            1,
+            "the member was not pinned before the ending"
+        );
+        wait_until("the group confirmed gone", || {
+            owner
+                .confirm_gone(false, None)
+                .expect("every member was pinned")
+                .then_some(())
+        });
+        assert!(
+            ping.try_wait().expect("status").is_some(),
+            "confirmed gone while the member had not exited"
+        );
+    }
+
     /// ③ A live process of another group is not pinned (regression net for the incident in survey §4).
     #[cfg(windows)]
     #[test]
@@ -1172,6 +1279,29 @@ mod tests {
 
         let _ = ping.kill();
         let _ = ping.wait();
+    }
+
+    /// A wake makes a waiting read return at once with `Other` — a packet that is not a Job notification.
+    #[cfg(windows)]
+    #[test]
+    fn a_wake_ends_a_waiting_read_with_other() {
+        let (_job, group) = new_group();
+        let mut held = None;
+        group
+            .watch_births(|port| {
+                held = Some(port);
+                Ok(())
+            })
+            .expect("attach");
+        let port = held.expect("start received the port");
+        let reader = {
+            let port = std::sync::Arc::clone(&port);
+            std::thread::spawn(move || port.next(Duration::from_secs(30)))
+        };
+        port.wake().expect("wake");
+        let read = reader.join().expect("the reader").expect("take out");
+        assert_eq!(read, PortOutcome::Other, "the read was not woken");
+        group.unwatch_births().expect("detach");
     }
 
     /// ① A parent that has ended but whose handle holds it (zombie) — it drops out of the group list and the list becomes complete (a

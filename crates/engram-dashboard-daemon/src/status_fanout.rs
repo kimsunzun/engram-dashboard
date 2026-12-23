@@ -9,7 +9,9 @@
 // ADR-0005
 // ADR-0028
 
-use engram_dashboard_agent::profile::RestoreReport as CoreRestoreReport;
+use engram_dashboard_agent::profile::{
+    AgentProfile as CoreProfile, RestoreReport as CoreRestoreReport,
+};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, StatusSink,
 };
@@ -17,7 +19,8 @@ use engram_dashboard_protocol::AgentEvent;
 
 use crate::conn_port::FrameFanout;
 use crate::connection_core::{
-    core_agents_to_wire, core_report_to_wire, core_status_to_wire, event_json,
+    core_agents_to_wire, core_profiles_to_wire, core_report_to_wire, core_status_to_wire,
+    event_json,
 };
 use std::sync::Arc;
 
@@ -62,6 +65,16 @@ impl StatusSink for DaemonStatusSink {
             self.fanout.broadcast_text(text);
         }
     }
+
+    // ADR-0475: a preparing launch's failure record reaches every window through the profile list.
+    fn profiles_changed(&self, profiles: Vec<CoreProfile>) {
+        let ev = AgentEvent::ProfileListUpdated {
+            profiles: core_profiles_to_wire(profiles),
+        };
+        if let Some(text) = event_json(&ev) {
+            self.fanout.broadcast_text(text);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -73,6 +86,29 @@ mod tests {
         Capabilities, ControlCaps, InputCaps, ModelCaps, OutputCaps, SessionCaps,
     };
     use serde_json::json;
+
+    /// ★A preparing launch's failure record goes out as the whole profile list, reason included★ (ADR-0475) — the record has no
+    ///   caller to announce it.
+    #[test]
+    fn profiles_changed_sends_the_profile_list_with_the_failure_reason() {
+        use engram_dashboard_agent::failure::AgentFailureKind;
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat};
+        let (sink, fanout) = sink_with_fanout();
+        let mut profile = CoreProfile::new(
+            "p".into(),
+            AgentLaunch::harness("claude", AgentOutputFormat::StreamJson, vec![]),
+            std::path::PathBuf::from("C:/work"),
+            vec![],
+            true,
+        );
+        profile.last_failure = Some(AgentFailureKind::RuntimeFailed);
+        profile.last_failure_reason = Some("p/a: download failed".into());
+        sink.profiles_changed(vec![profile]);
+        let ev = sole_event(&fanout);
+        let row = &ev["ProfileListUpdated"]["profiles"][0];
+        assert_eq!(row["last_failure"], "RuntimeFailed");
+        assert_eq!(row["last_failure_reason"], "p/a: download failed");
+    }
 
     fn sink_with_fanout() -> (DaemonStatusSink, Arc<RecordingFanout>) {
         let fanout = Arc::new(RecordingFanout::new());
@@ -218,6 +254,11 @@ mod tests {
         let cases = vec![
             (CoreRestoreOutcome::Resumed, json!({ "type": "Resumed" })),
             (CoreRestoreOutcome::Started, json!({ "type": "Started" })),
+            // ADR-0475
+            (
+                CoreRestoreOutcome::Preparing,
+                json!({ "type": "Preparing" }),
+            ),
             (
                 CoreRestoreOutcome::Blocked {
                     reason: "auto_restore=false".into(),
@@ -232,8 +273,8 @@ mod tests {
             ),
             (
                 CoreRestoreOutcome::FreshFallback {
-                    old_sid: Some(old),
-                    new_sid: new,
+                    old_sid: Some(engram_dashboard_agent::session_id::SessionId::from(old)),
+                    new_sid: engram_dashboard_agent::session_id::SessionId::from(new),
                     reason: "resume exited early".into(),
                 },
                 json!({

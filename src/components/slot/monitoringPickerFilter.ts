@@ -40,7 +40,7 @@ export function filterMonitoringCandidates(
     .map(a => {
       const profile = profileById.get(a.id)
       // ★The same chain as the tree (AgentList)★: profile.name is not used — in this app's profiles name is the cwd
-      //   string (createClaudeProfile name=cwd) so the full path would show, which is worse than basename.
+      //   string (createHarnessProfile name=cwd) so the full path would show, which is worse than basename.
       const name = profile?.display_name ?? basename(a.cwd)
       return { id: a.id, name, cwd: a.cwd }
     })

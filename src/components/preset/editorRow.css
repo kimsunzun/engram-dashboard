@@ -1,0 +1,12 @@
+/* C11 · R10: an editor row's selection stays when the focus leaves it, drawn with the inactive fill until a row of the same editor
+   (its `preset-editor` focus scope) holds the focus, itself or a control on it. Focus elsewhere in the editor (a section's "+", Save) is
+   not the rows holding it. */
+
+[data-row-key][data-selected] {
+  background: var(--row-selected-inactive-bg);
+  font-weight: var(--row-selected-font-weight);
+}
+
+[data-focus-scope='preset-editor']:has([data-row-key]:focus-within) [data-row-key][data-selected] {
+  background: var(--row-selected-bg);
+}

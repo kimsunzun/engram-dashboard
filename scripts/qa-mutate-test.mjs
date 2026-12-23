@@ -12,7 +12,8 @@
 // The command builds (cargo test compiles the broken line; vitest transforms on load) in the tree's own target/ — in an
 //   isolated copy, the copy's target/. No --target-dir: mutate.mjs passes only <pkg> and <name>.
 // The shell package rebuilds the daemon exe first: its tests launch <target>/debug/engram-dashboard-daemon.exe, and cargo
-//   does not rebuild another package's binary for a test.
+//   does not rebuild another package's binary for a test. It is built with `runtime-fixtures` (ADR-0469): stop_smoke refuses
+//   a daemon without that feature's marker unrun, which would read as the mutation caught.
 // Exit: 0 = the named test ran and passed · 1 = it ran and failed · 2 = bad arguments · 3 = no test ran (wrong name or
 //   target) · 4 = build failure or no test result. The last line is the summary: "qa-mutate-test: <outcome> ran=.. passed=.. failed=..".
 import fs from 'node:fs';
@@ -74,7 +75,7 @@ function runCargo(spec, name) {
 	if (pkg === SHELL_PKG) {
 		// Cargo.toml turns the built-in lib test target off; picking it with --lib builds an exe that dies at load.
 		if (target === undefined || target === 'lib') usage(`${SHELL_PKG} needs a test target (lib unit tests = ${SHELL_PKG}/lib_unit)`);
-		const pre = run('cargo', ['build', '-p', DAEMON_PKG]);
+		const pre = run('cargo', ['build', '-p', DAEMON_PKG, '--features', 'runtime-fixtures']);
 		if (pre.status !== 0) finish(4, 'build-or-run-error');
 	}
 	const { status, out } = run('cargo', ['test', '-p', pkg, ...select, '--', '--exact', name, '--include-ignored', '--test-threads=1']);

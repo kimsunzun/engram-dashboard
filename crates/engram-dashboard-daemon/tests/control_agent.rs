@@ -5,6 +5,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{
     BlockReason, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan, LaunchPorts,
     NoopLaunchKits, PrepareError, Reason,
@@ -12,7 +14,7 @@ use engram_dashboard_agent::launch::{
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::manager::MAX_ROSTER_SIZE;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentProfile, ProfileRegistry, ProfileStore, StoreError,
+    AgentLaunch, AgentProfile, ProfileRegistry, ProfileStore, StoreError, StoredProfiles,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
@@ -32,6 +34,8 @@ use engram_dashboard_daemon::control::mcp_server::{
     RosterBroadcastSlot,
 };
 use engram_dashboard_daemon::control::registry::ControlRegistry;
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_plugin_host::{HarnessRegistry, HostEngine, PluginFolders};
 use futures_util::future::BoxFuture;
 
 // ── harness ────────────────────────────────────────────────────────────────────────
@@ -133,12 +137,12 @@ struct MemProfileStore {
     saved: Mutex<Vec<AgentProfile>>,
 }
 impl ProfileStore for MemProfileStore {
-    fn save(&self, profiles: &[AgentProfile]) -> Result<(), StoreError> {
-        *self.saved.lock().expect("poisoned") = profiles.to_vec();
+    fn save(&self, profiles: &StoredProfiles) -> Result<(), StoreError> {
+        *self.saved.lock().expect("poisoned") = profiles.profiles.clone();
         Ok(())
     }
-    fn load(&self) -> Vec<AgentProfile> {
-        self.saved.lock().expect("poisoned").clone()
+    fn load(&self) -> StoredProfiles {
+        self.saved.lock().expect("poisoned").clone().into()
     }
 }
 
@@ -311,14 +315,20 @@ async fn fixture(tag: &str) -> Fixture {
 
 /// `with_table = false` reproduces an assembly where the table is not yet plugged in (the 503 contract); otherwise the table is plugged in as in production.
 async fn fixture_with_table(tag: &str, with_table: bool) -> Fixture {
-    fixture_assembled(tag, with_table, None).await
+    fixture_assembled(tag, with_table, None, Arc::new(StandInHarnesses)).await
 }
 
 /// Builds the launch-kit source of a fixture from its profile registry (a race needs to change it mid-check).
 type KitsOf = Box<dyn FnOnce(Arc<ProfileRegistry>) -> Arc<dyn LaunchKitSource>>;
 
-/// `kits` = the manager's launch-kit source (`None` = the Noop default, today's launch).
-async fn fixture_assembled(tag: &str, with_table: bool, kits: Option<KitsOf>) -> Fixture {
+/// `kits` = the manager's launch-kit source (`None` = the Noop default, today's launch). `harnesses` = the harness
+/// registry port `harness.list` reads.
+async fn fixture_assembled(
+    tag: &str,
+    with_table: bool,
+    kits: Option<KitsOf>,
+    harnesses: Arc<dyn HarnessLookup>,
+) -> Fixture {
     let registry = Arc::new(ControlRegistry::new());
     let manager_slot = Arc::new(ManagerSlot::new());
     let broadcast = Arc::new(CountingBroadcast::default());
@@ -360,7 +370,10 @@ async fn fixture_assembled(tag: &str, with_table: bool, kits: Option<KitsOf>) ->
             Arc::new(|_, _| {}),
         )),
         control,
-    );
+    )
+    .with_harnesses(Arc::new(
+        engram_dashboard_agent::backend::stand_in::StandInHarnesses,
+    ));
     if let Some(kits) = kits {
         manager = manager.with_launch_ports(LaunchPorts {
             kits: kits(profiles),
@@ -377,6 +390,10 @@ async fn fixture_assembled(tag: &str, with_table: bool, kits: Option<KitsOf>) ->
             Arc::new(NoInputLeases),
             Arc::new(NoUsageLimits),
             Arc::new(NoLibrary),
+            harnesses,
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         )));
     }
 
@@ -406,7 +423,7 @@ fn seed_shell_agent(manager: &Arc<AgentManager>, name: &str) -> AgentId {
     let cwd = std::env::temp_dir();
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -491,7 +508,7 @@ async fn new_registers_a_sleeping_agent_and_refreshes_the_clients() {
     let f = fixture("new").await;
     let cwd = std::env::temp_dir().to_string_lossy().to_string();
     let (status, body) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "fresh-one", "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "fresh-one", "harness": "Claude" }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK);
     // The success body is flat — the return is declared per command so it is not wrapped one more level (ADR-0155).
@@ -527,14 +544,14 @@ async fn new_falls_back_to_the_folder_name_and_appends_a_number_when_it_is_taken
     let cwd = dir.to_string_lossy().to_string();
 
     let (_, first) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "harness": "Claude" }))
         .await;
     assert_eq!(
         first["name"], base,
         "with no name given it is the folder name: {first}"
     );
     let (_, second) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "harness": "Claude" }))
         .await;
     // Returns the confirmed name, not the requested one (ADR-0120/0123) — otherwise it diverges from the screen and the address.
     assert_eq!(
@@ -609,7 +626,7 @@ async fn spawn_with_cwd_registers_once_and_announces_once_after_the_start() {
     let f = fixture("spawn-create").await;
     let cwd = std::env::temp_dir().to_string_lossy().to_string();
     let (status, body) = f
-        .post(serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "newborn" }))
+        .post(serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "newborn", "harness": "claude" }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
     // Once, after the activation, whether the start succeeded or not — the failure branch needs it most (the
@@ -844,7 +861,7 @@ async fn a_duplicate_name_is_refused_rather_than_guessed() {
     for _ in 0..2 {
         let mut p = AgentProfile::new(
             "twin".to_string(),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -1173,7 +1190,7 @@ async fn creating_agents_stops_at_the_runaway_ceiling() {
     for i in 0..(MAX_ROSTER_SIZE - 1) {
         let mut p = AgentProfile::new(
             format!("filler-{i}"),
-            AgentCommand::Shell {
+            AgentLaunch::Program {
                 program: engram_dashboard_platform::shell::default_shell().to_string(),
                 args: vec![],
             },
@@ -1192,14 +1209,14 @@ async fn creating_agents_stops_at_the_runaway_ceiling() {
 
     // The last slot passes — also checks the boundary blocks at "greater or equal", not "less than".
     let (_, last) = f
-        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "last-one", "backend": "Claude" }))
+        .post(serde_json::json!({ "verb": "new", "cwd": cwd, "name": "last-one", "harness": "Claude" }))
         .await;
     assert_eq!(last["name"], "last-one", "{last}");
     assert_eq!(f.manager.roster().len(), MAX_ROSTER_SIZE);
 
     for body in [
-        serde_json::json!({ "verb": "new", "cwd": cwd, "name": "one-too-many", "backend": "Claude" }),
-        serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "one-too-many" }),
+        serde_json::json!({ "verb": "new", "cwd": cwd, "name": "one-too-many", "harness": "Claude" }),
+        serde_json::json!({ "verb": "spawn", "cwd": cwd, "name": "one-too-many", "harness": "claude" }),
     ] {
         let (status, resp) = f.post(body.clone()).await;
         assert_eq!(status, reqwest::StatusCode::OK);
@@ -1288,16 +1305,23 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "agent.detachPreset",
             "agent.duplicate",
             "agent.interrupt",
+            "agent.launchBlocks",
             "agent.list",
             "agent.listQueuedInputs",
             "agent.move",
             "agent.new",
+            "agent.newAgentPreset",
+            "agent.newProgram",
+            "agent.noticesShown",
             "agent.presets",
             "agent.rename",
             "agent.reorderPresets",
             "agent.resolve",
+            "agent.rosterSummary",
+            "agent.setNewAgentPreset",
             "agent.setWorkspace",
             "agent.spawn",
+            "harness.list",
             "library.addMount",
             "library.copy",
             "library.delete",
@@ -1316,15 +1340,21 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "library.rename",
             "library.renameMount",
             "library.restore",
+            "library.restoreDefault",
+            "library.restoreDeletedDefaults",
+            "library.skillMember",
+            "library.skillMembers",
             "library.status",
             "preset.add",
             "preset.check",
             "preset.get",
+            "preset.harnessTags",
             "preset.previewFolder",
             "preset.remove",
             "preset.reorder",
             "preset.save",
-            "preset.setBackend",
+            "preset.setHarness",
+            "runtime.status",
             "tab.create",
             "usage.get",
             "usage.refresh"
@@ -1511,7 +1541,7 @@ async fn the_catalog_routes_refuse_a_body_past_the_limit() {
             .header("Authorization", format!("Bearer {}", f.token))
             // If the cap does not apply this body creates one agent — the roster comparison below catches it.
             .body(format!(
-                r#"{{"name":"agent.new","args":{{"cwd":"C:/","name":"past-the-limit","backend":"Claude"}},"pad":"{over}"}}"#
+                r#"{{"name":"agent.new","args":{{"cwd":"C:/","name":"past-the-limit","harness":"Claude"}},"pad":"{over}"}}"#
             ))
             .send()
             .await;
@@ -1550,7 +1580,7 @@ async fn a_full_name_call_runs_a_daemon_owned_command() {
     let (status, body) = f
         .call(serde_json::json!({
             "name": "agent.new",
-            "args": { "cwd": cwd, "name": "by-full-name", "backend": "Claude" }
+            "args": { "cwd": cwd, "name": "by-full-name", "harness": "Claude" }
         }))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
@@ -2024,6 +2054,7 @@ mod resolver_alignment {
                 id: *id,
                 canonical_name: name.clone(),
                 live: None,
+                failed: None,
                 cwd: String::new(),
                 parent: None,
             })
@@ -2171,6 +2202,7 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
                 line: Some(3),
             },
         }],
+        launch_only: Vec::new(),
     };
     let blocking = blocked.clone();
     let cases: [(&str, KitsOf, Option<serde_json::Value>, &str); 2] = [
@@ -2188,7 +2220,7 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
         ),
     ];
     for (tag, kits, args, ending) in cases {
-        let f = fixture_assembled(tag, true, Some(kits)).await;
+        let f = fixture_assembled(tag, true, Some(kits), Arc::new(StandInHarnesses)).await;
         seed_shell_agent(&f.manager, "worker");
 
         let (status, body) = f
@@ -2210,4 +2242,176 @@ async fn a_refused_launch_is_a_conflict_without_a_roster_tail() {
         );
         f.shutdown_agents();
     }
+}
+
+// ── agent harnesses (`harness.list` — ADR-0439) ────────────────────────────────────────────
+
+/// Copies plugin-host's test plugins into a data folder's `plugins/`. A wasm plugin whose component is not built fails the
+/// test — run `node scripts/build-plugins.mjs`.
+fn plant_test_plugins(data_root: &std::path::Path, names: &[&str]) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../engram-dashboard-plugin-host/tests/plugins");
+    for name in names {
+        let from = source.join(name);
+        let to = data_root.join("plugins").join(name);
+        std::fs::create_dir_all(&to).unwrap();
+        let manifest = std::fs::read_to_string(from.join("plugin.toml")).unwrap();
+        std::fs::write(to.join("plugin.toml"), &manifest).unwrap();
+        if manifest.lines().any(|line| line.starts_with("wasm = ")) {
+            let wasm = from.join("plugin.wasm");
+            assert!(
+                wasm.is_file(),
+                "{} is missing — run: node scripts/build-plugins.mjs",
+                wasm.display()
+            );
+            std::fs::copy(&wasm, to.join("plugin.wasm")).unwrap();
+        }
+    }
+}
+
+/// The daemon's start-up order over one data folder: scan, then compile the modules and read the icons (here waited for).
+fn scanned_registry(data_root: &std::path::Path) -> Arc<HarnessRegistry> {
+    let registry = Arc::new(HarnessRegistry::scan(
+        &PluginFolders {
+            install: None,
+            data: data_root.join("plugins"),
+            data_root: data_root.to_path_buf(),
+        },
+        engram_dashboard_plugin_host::Trust::All,
+    ));
+    registry.load_modules(&HostEngine::new(None).expect("engine"));
+    registry.load_icons();
+    registry
+}
+
+fn harness_rows(body: &serde_json::Value) -> Vec<(String, String)> {
+    body["harnesses"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no rows: {body}"))
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_owned(),
+                row["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// AC7 on the control plane: `harness.list` through the production table lists the scanned plugins (good ones ready;
+/// broken ones — a bad manifest, a panic, a compute spin, an import loop, a memory grow — in error with their reason),
+/// the daemon keeps answering other commands, and a restart over the same folder reads it again.
+#[tokio::test]
+async fn harness_list_answers_the_scanned_plugins_and_a_restart_reads_the_folder_again() {
+    let data_root =
+        std::env::temp_dir().join(format!("engram-harness-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_root);
+    plant_test_plugins(
+        &data_root,
+        &[
+            "ok",
+            "manifest-only",
+            "bad-manifest",
+            "panic",
+            "spin",
+            "spin-imports",
+            "grow",
+        ],
+    );
+
+    let registry = tokio::task::spawn_blocking({
+        let data_root = data_root.clone();
+        move || scanned_registry(&data_root)
+    })
+    .await
+    .unwrap();
+    let f = fixture_assembled(
+        "harness-list",
+        true,
+        None,
+        Arc::new(DaemonHarnesses(registry.clone())),
+    )
+    .await;
+    let (status, body) = f.call(serde_json::json!({ "name": "harness.list" })).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let rows = harness_rows(&body);
+    for (id, state) in [
+        ("ok-a", "Ready"),
+        ("ok-b", "Ready"),
+        ("manifest-only", "Ready"),
+        ("bad-manifest", "Error"),
+        ("panic", "Error"),
+        ("spin", "Error"),
+        ("spin-imports", "Error"),
+        ("grow", "Error"),
+    ] {
+        assert!(
+            rows.contains(&(id.to_owned(), state.to_owned())),
+            "{id} {state}: {body}"
+        );
+    }
+    let error_of = |id: &str| {
+        body["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .and_then(|r| r["error"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Each reason names its cause: the panic trapped, fuel ran out, the grow hit the memory limit. The import loop is
+    //   cut by the 5 s wall-clock cap ("interrupt") — unless the guest's own work between the calls burns its fuel
+    //   first: past 100 messages a call the log import returns at once, so a fast machine may get there. Either trap
+    //   stops it.
+    for (id, causes) in [
+        ("panic", &["trapped"][..]),
+        ("spin", &["fuel"]),
+        ("spin-imports", &["interrupt", "fuel"]),
+        ("grow", &["forcing trap when growing memory"]),
+    ] {
+        let error = error_of(id);
+        assert!(
+            causes.iter().any(|cause| error.contains(cause)),
+            "{id}: {error}"
+        );
+    }
+    assert!(
+        body["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["icon"].is_null()),
+        "{body}"
+    );
+    // A broken plugin did not take the daemon down: other commands still answer.
+    let (status, listed) = f.call(serde_json::json!({ "name": "agent.list" })).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{listed}");
+    assert!(listed["agents"].is_array(), "{listed}");
+    registry.shutdown();
+    drop(f);
+
+    // A restart scans the folder again: a plugin added meanwhile is listed.
+    plant_test_plugins(&data_root, &["trap-call"]);
+    let registry = tokio::task::spawn_blocking({
+        let data_root = data_root.clone();
+        move || scanned_registry(&data_root)
+    })
+    .await
+    .unwrap();
+    let f = fixture_assembled(
+        "harness-list-2",
+        true,
+        None,
+        Arc::new(DaemonHarnesses(registry.clone())),
+    )
+    .await;
+    let (_, body) = f.call(serde_json::json!({ "name": "harness.list" })).await;
+    assert!(
+        harness_rows(&body).contains(&("trap-call".to_owned(), "Ready".to_owned())),
+        "{body}"
+    );
+    registry.shutdown();
+    drop(f);
+    let _ = std::fs::remove_dir_all(&data_root);
 }

@@ -9,9 +9,8 @@
   "replace": {
     // The tool cannot find the license file names (LICENSE_MIT · LICENSE_APACHE-2.0). Of the dual license, MIT is picked — the same priority as the Rust side.
     "@tauri-apps/api@2.11.0": "../../node_modules/@tauri-apps/api/LICENSE_MIT",
-    // These two carry only an SPDX metadata document (LICENSE.spdx) instead of a license file, and the tool picks that as the text. The LICENSE_MIT that the Rust
-    //   crates of the same version (tauri-plugin-dialog · tauri-plugin-opener) carry is identical, letter for letter, to the one of @tauri-apps/api above (measured 2026-10-15).
-    "@tauri-apps/plugin-dialog@2.7.1": "../../node_modules/@tauri-apps/api/LICENSE_MIT",
+    // This one carries only an SPDX metadata document (LICENSE.spdx) instead of a license file, and the tool picks that as the text. The LICENSE_MIT that the Rust
+    //   crate of the same version (tauri-plugin-opener) carries is identical, letter for letter, to the one of @tauri-apps/api above (measured 2026-10-15).
     "@tauri-apps/plugin-opener@2.5.4": "../../node_modules/@tauri-apps/api/LICENSE_MIT",
     // The platform binary packages have no license file — the one of the main package installed alongside at the same version (esbuild · rollup) is used.
     "@esbuild/win32-x64@0.25.12": "../../node_modules/esbuild/LICENSE.md",
@@ -32,6 +31,14 @@
     "remark-math@6.0.0": "npm/remark-math.txt",
     // react-compiler-runtime 1.0.0 (pulled in by @xyflow/react) has no license file in its npm package and its folder in the
     //   monorepo has none either — the root license of github.com/facebook/react @ 5c15c1cd3442f28044217703b5625f98c40042ee : LICENSE
-    "react-compiler-runtime@1.0.0": "npm/react-compiler-runtime.txt"
+    "react-compiler-runtime@1.0.0": "npm/react-compiler-runtime.txt",
+    // standardwebhooks 1.3.0 (in the bundled claude adapter's tree, reached only as a peer — ADR-0516) has no license file in its npm package; its
+    //   folder (libraries/javascript) has none either, and the repository root's LICENSE is Apache-2.0 while the package declares MIT. The MIT
+    //   license of the libraries folder is used = github.com/standard-webhooks/standard-webhooks @ daee8284cfe9d4e435ec16e3e68a8f30084d6aaf : libraries/LICENSE
+    "standardwebhooks@1.3.0": "npm/standardwebhooks.txt",
+    // @openai/codex 0.172.0 (in the bundled codex adapter's tree — ADR-0516; its platform binary packages are optional and not installed) has no license
+    //   file in its npm package — the repository root's file at the commit of its tag rust-v0.172.0 =
+    //   github.com/openai/codex @ 3d86e43b075adeba2193ec5c22ac92f55afd82e6 : LICENSE
+    "@openai/codex@0.172.0": "npm/openai-codex.txt"
   }
 }

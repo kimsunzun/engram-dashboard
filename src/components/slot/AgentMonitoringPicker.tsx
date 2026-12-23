@@ -11,12 +11,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
 import { Modal } from '../ui/Modal'
+import { returnFocus } from '../ui/returnFocus'
 import { ScrollArea } from '../ui/scroll-area'
 import { useAgentStore } from '../../store/agentStore'
 import { useMonitoringPickerStore, type MonitoringPickerTarget } from '../../store/monitoringPickerStore'
 import { useViewStore } from '../../store/viewStore'
 import { filterMonitoringCandidates } from './monitoringPickerFilter'
-import { returnFocus } from './SlotContextMenu'
 import { t } from '../../i18n'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 

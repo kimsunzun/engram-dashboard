@@ -817,9 +817,14 @@ describe('DEEPER matches the chain areaChain derives (review R4)', () => {
     FRAME('<div data-rich-live data-agent-id="a"><textarea id="t"></textarea></div>'),
     FRAME('<div data-agent-id="a"><div class="xterm"><textarea id="t"></textarea></div></div>'),
     FRAME('<div data-agent-list><input id="t" /></div>'),
-    FRAME('<div data-agent-list><div data-engram-overlay="1"><button id="t">x</button></div></div>'),
+    // The tree's row menu and S25's popups sit in the window's top layer, outside their slot.
+    '<div data-engram-overlay="1"><button id="t">x</button></div>',
     FRAME('<div data-engram-overlay="1"><input id="t" type="checkbox" /></div>'),
     FRAME('<div data-reference-graph><div id="t" tabindex="0"></div></div>'),
+    FRAME('<div data-library-slot="1"><input id="t" /></div>'),
+    FRAME('<div data-library-slot="1"><div data-focus-scope="preset-editor"><input id="t" /></div></div>'),
+    // The editor's detail card, in the window's top layer.
+    '<div data-focus-scope="preset-editor"><button id="t">x</button></div>',
     FRAME('<input id="t" />'),
     '<div data-window-label="main"><input id="t" /></div>',
   ]

@@ -19,7 +19,7 @@
 //!
 //! ## Flags (test-only knobs — not production switches)
 //! - `--builtin-dir <dir>` — the built-in folder the launch reads (absolute as is, relative under the repo root).
-//!   Unset = the repo `builtin\`. A priming variant is a separately copied folder with its own
+//!   Unset = the repo `defaults\`. A priming variant is a separately copied folder with its own
 //!   `instructions\priming.md` (ADR-0370); a no-priming run = a copy with an empty priming file. The library reads
 //!   the folder once, when the service is built, so a variant is fixed for the run.
 //! - `--model <name>` — default sonnet.
@@ -31,10 +31,12 @@
 //! ## Exit labels (stdout and stderr — no silent skip)
 //! - `SKIPPED` exit 0 — `claude --version` could not start or exited unsuccessfully (the claude CLI is absent) — asked
 //!   once before any spawn (after the config gates), and again when an agent does not start.
-//! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built).
+//! - `SETUP-SKIP` exit 1 — infrastructure the case requires is missing (a CLI path but the control plane CLI is not built;
+//!   the built-in plugin module is not built — `node scripts/build-plugins.mjs`; it answers the built-in ids' settings;
+//!   the adapter runtime is not usable within its install cap — the first run downloads it).
 //! - `SETUP-FAIL` exit 1 — an argument error (before any spawn) · a launch that would not carry the built-in priming:
 //!   a blocked launch check, any `builtin-unavailable` notice (a missing or unreadable priming file, or a partial
-//!   `--builtin-dir` that would launch unprimed or without its settings — ADR-0361 stand-ins), or a plan without the
+//!   `--builtin-dir` that would launch unprimed or without its settings — ADR-0361), or a plan without the
 //!   priming · `claude --version` not exiting within `CLAUDE_PROBE_DEADLINE` (the CLI is there but misbehaves) · an
 //!   agent that did not start while the claude CLI is there (a launch-kit prepare, store or folder failure)
 //!   · an A/B output subscription failure · a failed B task turn · A or B process death · a refused seed ACK. An empty
@@ -68,26 +70,29 @@
 // ADR-0092
 // ADR-0370
 
+#[path = "shared/harness_wiring.rs"]
+mod harness_wiring;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{
     notice_text, LaunchKitSource, LaunchPorts, StdLaunchFs, BUILTIN_UNAVAILABLE,
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
-    AgentCommand, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
+    AgentLaunch, AgentOutputFormat, AgentProfile, ProfileRegistry, SpawnMode,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, OutputEvent, OutputFrame, OutputPayload,
-    OutputSink, SinkError, SinkId, StatusSink, CLI_EXE_NAME,
+    OutputSink, SinkError, SinkId, StatusSink, TurnOutcome, CLI_EXE_NAME,
 };
 
-use engram_dashboard_asset_library::builtin::file_of;
-use engram_dashboard_asset_library::path::BuiltinId;
+use engram_dashboard_asset_library::path::WellKnown;
 use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand, SendContract};
 use engram_dashboard_daemon::control::mcp_server::{
     start_mcp_server_with_help, CommandTableSlot, ManagerSlot, MessagingSlot, RosterBroadcastSlot,
@@ -95,6 +100,7 @@ use engram_dashboard_daemon::control::mcp_server::{
 use engram_dashboard_daemon::control::priming::mentions_mail_cli_surface;
 use engram_dashboard_daemon::control::registry::{BoundIdentity, ControlRegistry};
 use engram_dashboard_daemon::control::DaemonControlChannel;
+use engram_dashboard_daemon::harnesses::DaemonHarnesses;
 use engram_dashboard_daemon::messaging_host::messaging_for_manager;
 use engram_dashboard_daemon::{build_library_service, LibraryHost, LibraryStart};
 use engram_dashboard_messaging::envelope::{DeliveryObservation, DeliveryObserver, Entrance};
@@ -122,7 +128,7 @@ const TASK_PROMPT_B: &str =
 /// ★Seed A→B (ADR-0092 — a natural teammate question, not a mechanical "use tool X")★: an ordinary collaboration
 ///   question in which A asks B for status, so that handing the answer back to A is the natural reaction. How to send
 ///   (tool / CLI) is taught by the **priming variant**, not the body (default = the repo
-///   `builtin\instructions\priming.md`, which teaches only eg_send since ADR-0126 decision 1).
+///   `defaults\instructions\priming.md`, which teaches only eg_send since ADR-0126 decision 1).
 const SEED_A_TO_B: &str =
     "Can you share the status of the auth module? If you're stuck anywhere on the login path, tell me what you need too.";
 
@@ -189,9 +195,9 @@ fn under_root(value: &str, repo_root: &Path) -> PathBuf {
     }
 }
 
-/// The built-in folder of this run: `--builtin-dir` resolved by [`under_root`], unset = the repo `builtin\`.
+/// The built-in folder of this run: `--builtin-dir` resolved by [`under_root`], unset = the repo `defaults\`.
 fn resolve_builtin_dir(selector: Option<&str>, repo_root: &Path) -> PathBuf {
-    under_root(selector.unwrap_or("builtin"), repo_root)
+    under_root(selector.unwrap_or("defaults"), repo_root)
 }
 
 /// What the run's library service starts with: `library.json` read from `<data_dir>\state` (none there — the root stays
@@ -200,26 +206,30 @@ fn resolve_builtin_dir(selector: Option<&str>, repo_root: &Path) -> PathBuf {
 fn library_start(data_dir: &Path) -> LibraryStart {
     LibraryStart {
         config: engram_dashboard_asset_library::config::load(&data_dir.join("state")),
+        shipped_digests: Default::default(),
         default_root: data_dir.join("default_library"),
         daemon_id: uuid::Uuid::new_v4().to_string(),
         root_generation_base: engram_dashboard_daemon::root_generation_base(),
     }
 }
 
-/// The priming file under `builtin_dir` — the file the library reads it from.
+/// The priming file under `builtin_dir` — the well-known priming's path inside the built-in mount, the file a launch
+/// reads it from.
 fn priming_file(builtin_dir: &Path) -> PathBuf {
-    file_of(BuiltinId::Priming)
+    WellKnown::Priming
+        .spelling()
         .split('/')
+        .skip(1)
         .fold(builtin_dir.to_path_buf(), |dir, part| dir.join(part))
 }
 
 /// Whether the launch materials of `profiles` carry the built-in priming, checked before anything is spawned — `Err`
 /// = why the run cannot pass as a primed one (a SETUP-FAIL reason).
 ///
-/// `Err` when `kits` blocks any of `profiles`; when a plan carries a `builtin-unavailable` notice (a built-in the
-/// library stood in for — ADR-0361: a missing or unreadable priming file, a missing default preset or settings); or
-/// when a plan is not real or does not include the priming (a default preset that does not list `engram/priming`
-/// tells nothing). An empty priming file passes.
+/// `Err` when `kits` blocks any of `profiles`; when a plan carries a `builtin-unavailable` notice (a well-known
+/// built-in path that cannot be used — ADR-0361: a missing or unreadable priming file, a missing default preset or
+/// settings); or when a plan is not real or does not include the priming (a default preset that does not list
+/// `built-in/instructions/priming.md` tells nothing). An empty priming file passes.
 fn check_builtin(kits: &dyn LaunchKitSource, profiles: &[&AgentProfile]) -> Result<(), String> {
     for profile in profiles {
         let plan = kits
@@ -301,8 +311,9 @@ fn probe_verdict(end: ProbeEnd) -> ProbeVerdict {
         ProbeEnd::WaitFailed(e) => {
             ProbeVerdict::Broken(format!("waiting on `claude --version` failed: {e}"))
         }
-        ProbeEnd::TimedOut { deadline, .. } => ProbeVerdict::Broken(format!(
-            "`claude --version` timed out after {deadline:?} and was ended — the CLI is there but does not answer"
+        ProbeEnd::TimedOut { deadline, reaped } => ProbeVerdict::Broken(format!(
+            "`claude --version` timed out after {deadline:?} and was ended{} — the CLI is there but does not answer",
+            if reaped { "" } else { " (it did not exit after the kill)" }
         )),
     }
 }
@@ -522,7 +533,7 @@ async fn run() -> i32 {
         return setup_fail(reason);
     }
 
-    let repo_root = repo_root_from_manifest();
+    let repo_root = harness_wiring::repo_root();
     let builtin_dir = resolve_builtin_dir(args.builtin_dir.as_deref(), &repo_root);
     let case_label = args.builtin_dir.as_deref().unwrap_or("repo-builtin");
     // Nothing has been spawned yet, so a failure return has nothing to clean up.
@@ -558,12 +569,26 @@ async fn run() -> i32 {
     let profiles = Arc::new(ProfileRegistry::new(Arc::new(FileProfileStore::new(
         profile_dir.clone(),
     ))));
+    let registry = Arc::new(ControlRegistry::new());
+    // The built-in plugin registry answers the library's settings views of the built-in ids and is the manager's harness port,
+    //   as the daemon wires it.
+    let plugins = match harness_wiring::builtin_registry(&data_dir, registry.clone(), "roundtrip") {
+        Ok(plugins) => plugins,
+        Err(why) => {
+            remove_dirs(&dirs);
+            return setup_skip(&format!("{why} (case={case_label})"));
+        }
+    };
+    let harnesses: Arc<dyn HarnessLookup> = Arc::new(DaemonHarnesses(plugins.clone()));
+    // The harness mounts the built-in folder itself — no copy, so no shipped originals apart from it.
     let library = Arc::new(build_library_service(
         profiles.clone(),
         Some(builtin_dir.clone()),
+        None,
         data_dir.join("launch"),
         LibraryHost::process(),
         library_start(&data_dir),
+        harnesses.clone(),
     ));
     let profile_a = agent_profile(NAME_A, &args.model, &ws_a);
     let profile_b = agent_profile(NAME_B, &args.model, &ws_b);
@@ -573,8 +598,17 @@ async fn run() -> i32 {
         return setup_fail(&format!("{reason} (case={case_label})"));
     }
     let priming_path = priming_file(&builtin_dir);
-    // The text the launches merge in — read once, by the service, when it was built.
-    let priming_text = library.builtin_priming_text().to_owned();
+    // The text the launches merge in — the file each launch reads (ADR-0520 decision 2).
+    let priming_text = match std::fs::read_to_string(&priming_path) {
+        Ok(text) => text,
+        Err(e) => {
+            remove_dirs(&dirs);
+            return setup_fail(&format!(
+                "the priming {} could not be read: {e} (case={case_label})",
+                priming_path.display()
+            ));
+        }
+    };
     eprintln!(
         "[roundtrip] priming = {} (case={case_label})",
         priming_path.display()
@@ -617,12 +651,21 @@ async fn run() -> i32 {
             return setup_fail(&why);
         }
     }
+    // After the probe, so a run without claude does not wait on the adapter download. The handle is held to the end of the run;
+    //   dropping it stops the store.
+    let (runtime, _runtime_handle) =
+        match harness_wiring::adapter_runtime(&plugins, "roundtrip").await {
+            Ok(store) => store,
+            Err(why) => {
+                remove_dirs(&dirs);
+                return setup_skip(&format!("{why} (case={case_label})"));
+            }
+        };
     // Set before the control channel exists, so both agents (A · B) are provisioned with the same grant set.
     if args.disallow_mcp {
         std::env::set_var("ENGRAM_DISALLOW_MCP_SEND", "1");
         eprintln!("[roundtrip] --disallow-mcp → MCP send grant removed (CLI-only measurement, ENGRAM_DISALLOW_MCP_SEND=1)");
     }
-    let registry = Arc::new(ControlRegistry::new());
     let observer = Arc::new(CapturingObserver::new());
     registry.set_delivery_observer(observer.clone());
 
@@ -677,12 +720,14 @@ async fn run() -> i32 {
         Arc::new(|_, _| {}),
     ));
     let manager = Arc::new(
-        AgentManager::new_with_control(sink, profiles, tracker, control).with_launch_ports(
-            LaunchPorts {
+        AgentManager::new_with_control(sink, profiles, tracker, control)
+            .with_harnesses(harnesses.clone())
+            .with_runtime(runtime)
+            .with_attach_watch(registry.clone())
+            .with_launch_ports(LaunchPorts {
                 kits: library.clone(),
                 fs: Arc::new(StdLaunchFs),
-            },
-        ),
+            }),
     );
     slot.set(manager.clone());
     // ADR-0380: the production order — the manager goes into the library as its profile-edit port before the table
@@ -696,6 +741,10 @@ async fn run() -> i32 {
             Arc::new(engram_dashboard_daemon::control::commands::NoInputLeases),
             Arc::new(engram_dashboard_daemon::control::commands::NoUsageLimits),
             library,
+            harnesses.clone(),
+            Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
+                "no runtime store in this assembly",
+            )),
         ),
     ));
     // MessagingService assembly (3-way send branch · flush), wrapping the manager as a DeliveryPort. No flush sink is wired (NoopStatus), so parking scenarios take only the direct path; the seed goes to a live recipient (delivered).
@@ -753,13 +802,12 @@ async fn run() -> i32 {
 
     // ── 1) B original task turn (working teammate context) ────────────────────────────────────────────
     // ★Do not revert to warn-and-continue★: it would report `B_SENT=false` as a normal negative without the teammate context, mistaking a setup failure for an experiment result.
-    if !send_and_wait(&manager, agent_b.id, &obs_b, &task_prompt_b) {
+    let ended = send_and_wait(&manager, agent_b.id, &obs_b, &task_prompt_b);
+    if let Some(why) = setup_turn_failure(ended, obs_b.last_outcome().as_ref()) {
         if !is_agent_alive(&manager, agent_b.id) {
             fail_setup!("B exited during the original task turn (process death) — teammate context setup failed");
         }
-        fail_setup!(
-            "B original task turn gave no end signal within the cap — teammate context setup failed (not a valid negative)"
-        );
+        fail_setup!(&why);
     }
     eprintln!(
         "[roundtrip] --- B task turn ---\n{}\n--- end ---",
@@ -1077,16 +1125,6 @@ fn print_delivery_census(observer: &CapturingObserver) {
     }
 }
 
-/// This harness always runs inside the source tree via `cargo run`, so `CARGO_MANIFEST_DIR` can be trusted (unlike the production daemon's exe walk-up).
-fn repo_root_from_manifest() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")); // .../crates/engram-dashboard-daemon
-    manifest
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .unwrap_or(manifest)
-}
-
 fn sibling_send_exe() -> Option<PathBuf> {
     engram_dashboard_platform::env::sibling_exe(CLI_EXE_NAME).filter(|cand| cand.is_file())
 }
@@ -1106,10 +1144,11 @@ fn agent_profile(name: &str, model: &str, workspace: &Path) -> AgentProfile {
     // (ADR-0101 WYSIWYA).
     let mut profile = AgentProfile::new(
         name.to_string(),
-        AgentCommand::Claude {
-            extra_args: vec!["--model".to_string(), model.to_string()],
-            output_format: AgentOutputFormat::StreamJson,
-        },
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::StreamJson,
+            vec!["--model".to_string(), model.to_string()],
+        ),
         workspace.to_path_buf(),
         vec![],
         false,
@@ -1187,6 +1226,21 @@ fn wait_for_matching_reply(
     }
 }
 
+/// Why B's original task turn does not set up the teammate context — `None` = it ended `Completed`. A failed end (an ACP
+///   stop such as max_tokens or refusal) is a setup failure, not a valid negative.
+fn setup_turn_failure(ended: bool, outcome: Option<&TurnOutcome>) -> Option<String> {
+    match (ended, outcome) {
+        (false, _) => Some(
+            "B original task turn gave no end signal within the cap — teammate context setup failed (not a valid negative)"
+                .to_string(),
+        ),
+        (true, Some(TurnOutcome::Completed)) => None,
+        (true, outcome) => Some(format!(
+            "B original task turn ended without success ({outcome:?}) — teammate context setup failed (not a valid negative)"
+        )),
+    }
+}
+
 fn send_and_wait(
     manager: &Arc<AgentManager>,
     id: AgentId,
@@ -1230,6 +1284,8 @@ impl StatusSink for NoopStatus {
 struct TurnState {
     text: String,
     done_count: u64,
+    /// The outcome of the last turn end since [`TurnObserver::begin_turn`].
+    last_outcome: Option<TurnOutcome>,
 }
 
 struct TurnObserver {
@@ -1245,12 +1301,18 @@ impl TurnObserver {
             state: Mutex::new(TurnState {
                 text: String::new(),
                 done_count: 0,
+                last_outcome: None,
             }),
             cv: Condvar::new(),
         }
     }
     fn begin_turn(&self) {
-        self.state.lock().unwrap().text.clear();
+        let mut g = self.state.lock().unwrap();
+        g.text.clear();
+        g.last_outcome = None;
+    }
+    fn last_outcome(&self) -> Option<TurnOutcome> {
+        self.state.lock().unwrap().last_outcome.clone()
     }
     fn done_snapshot(&self) -> u64 {
         self.state.lock().unwrap().done_count
@@ -1284,9 +1346,10 @@ impl OutputSink for TurnObserver {
             OutputEvent::TextDelta { text, .. } => {
                 self.state.lock().unwrap().text.push_str(text);
             }
-            OutputEvent::MessageDone { .. } => {
+            OutputEvent::TurnEnd { outcome, .. } => {
                 let mut g = self.state.lock().unwrap();
                 g.done_count += 1;
+                g.last_outcome = Some(outcome.clone());
                 drop(g);
                 self.cv.notify_all();
             }
@@ -1435,7 +1498,7 @@ mod tests {
     #[test]
     fn resolve_builtin_dir_unset_is_the_repo_builtin() {
         let root = PathBuf::from(if cfg!(windows) { "C:\\repo" } else { "/repo" });
-        assert_eq!(resolve_builtin_dir(None, &root), root.join("builtin"));
+        assert_eq!(resolve_builtin_dir(None, &root), root.join("defaults"));
     }
 
     #[test]
@@ -1482,7 +1545,7 @@ mod tests {
     }
 
     fn repo_builtin() -> PathBuf {
-        repo_root_from_manifest().join("builtin")
+        harness_wiring::repo_root().join("defaults")
     }
 
     /// A built-in folder under `root` holding the repo built-ins named in `copied` and the priming text `priming`
@@ -1510,13 +1573,29 @@ mod tests {
         build_library_service(
             profiles,
             Some(builtin_dir.to_path_buf()),
+            None,
             root.join("launch"),
             LibraryHost {
                 home: Some(root.join("home")),
                 env: Arc::new(|_| None),
             },
             library_start(root),
+            test_harnesses(root),
         )
+    }
+
+    /// The built-in plugin registry as `run` builds it, over `root` — one per test, never shared: a plugin admits at most
+    ///   `MAX_WAITING` calls at once and answers the rest busy, which a launch check reports as `agent-harness-unavailable`.
+    fn test_harnesses(
+        root: &Path,
+    ) -> Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup> {
+        let plugins = harness_wiring::builtin_registry(
+            &root.join("plugin-data"),
+            Arc::new(ControlRegistry::new()),
+            "roundtrip",
+        )
+        .expect("the built-in harnesses");
+        Arc::new(DaemonHarnesses(plugins))
     }
 
     /// `check_builtin` over `kits` for the run's two agents, as `run` calls it.
@@ -1533,7 +1612,25 @@ mod tests {
         check_with(&root.0, &library).expect("the repo builtin passes");
         let shipped = std::fs::read_to_string(priming_file(&repo_builtin()))
             .expect("read the shipped priming");
-        assert_eq!(library.builtin_priming_text(), shipped);
+        assert!(!shipped.trim().is_empty());
+        let alice = agent_profile(NAME_A, "sonnet", &root.0.join("ws"));
+        let plan = library.check(&alice).expect("checked");
+        let kit = library.prepare(plan, alice.id, 1).expect("prepared");
+        let merged = kit
+            .instructions_file
+            .as_deref()
+            .map(std::fs::read_to_string)
+            .transpose()
+            .expect("read the merged instructions");
+        library.release(alice.id, 1);
+        assert_eq!(
+            merged,
+            Some(engram_dashboard_asset_library::launch::merge_instructions(
+                Some(&shipped),
+                &[]
+            )),
+            "the launch carries the shipped priming text"
+        );
     }
 
     #[test]
@@ -1548,7 +1645,7 @@ mod tests {
             .err()
             .expect("a missing priming fails");
         assert!(err.contains(BUILTIN_UNAVAILABLE), "{err}");
-        assert!(err.contains("engram/priming"), "{err}");
+        assert!(err.contains("built-in/instructions/priming.md"), "{err}");
     }
 
     #[test]
@@ -1563,7 +1660,7 @@ mod tests {
             .err()
             .expect("a stood-in default preset fails");
         assert!(err.contains(BUILTIN_UNAVAILABLE), "{err}");
-        assert!(err.contains("engram/default"), "{err}");
+        assert!(err.contains("built-in/presets/default.yaml"), "{err}");
     }
 
     #[test]
@@ -1577,7 +1674,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("presets")).expect("create presets");
         std::fs::write(
             dir.join("presets").join("default.yaml"),
-            "kind: preset\nversion: 1\nsettings:\n  - engram/settings/default\n",
+            "kind: preset\nversion: 1\nsettings:\n  - built-in/settings/default.yaml\n",
         )
         .expect("write the preset");
         let err = check_with(&root.0, &library_over(&root.0, &dir))
@@ -1596,7 +1693,57 @@ mod tests {
         );
         let library = library_over(&root.0, &dir);
         check_with(&root.0, &library).expect("an empty priming passes");
-        assert_eq!(library.builtin_priming_text(), "");
+        assert_eq!(std::fs::read_to_string(priming_file(&dir)).unwrap(), "");
+    }
+
+    /// B's setup turn counts only when it ended `Completed`: a failed end (an ACP stop such as max_tokens or refusal), an
+    ///   interrupted or unknown one, or no end at all is a setup failure.
+    #[test]
+    fn the_setup_turn_counts_only_a_completed_end() {
+        assert_eq!(
+            setup_turn_failure(true, Some(&TurnOutcome::Completed)),
+            None
+        );
+        for outcome in [
+            TurnOutcome::Failed {
+                detail: Some("max_tokens".to_string()),
+            },
+            TurnOutcome::Interrupted,
+            TurnOutcome::Unknown,
+        ] {
+            let why = setup_turn_failure(true, Some(&outcome)).expect("a setup failure");
+            assert!(why.contains("ended without success"), "{why}");
+        }
+        let why = setup_turn_failure(false, Some(&TurnOutcome::Completed)).expect("no end");
+        assert!(why.contains("no end signal"), "{why}");
+    }
+
+    /// The observer keeps the outcome of the turn's end, and `begin_turn` forgets the last turn's.
+    #[test]
+    fn the_observer_keeps_the_turn_end_outcome_until_the_next_turn() {
+        let obs = TurnObserver::new();
+        let failed = OutputEvent::TurnEnd {
+            turn_id: None,
+            outcome: TurnOutcome::Failed {
+                detail: Some("refusal".to_string()),
+            },
+        };
+        obs.send(OutputFrame {
+            agent_id: AgentId::nil(),
+            epoch: 0,
+            seq: 0,
+            payload: OutputPayload::Event(&failed),
+        })
+        .expect("send");
+        assert_eq!(obs.done_snapshot(), 1);
+        assert_eq!(
+            obs.last_outcome(),
+            Some(TurnOutcome::Failed {
+                detail: Some("refusal".to_string())
+            })
+        );
+        obs.begin_turn();
+        assert_eq!(obs.last_outcome(), None);
     }
 
     /// A launch-kit source whose every check is refused.
@@ -1606,6 +1753,7 @@ mod tests {
         fn check(&self, _profile: &AgentProfile) -> Result<LaunchPlan, LaunchBlocked> {
             Err(LaunchBlocked {
                 reasons: Vec::new(),
+                launch_only: Vec::new(),
             })
         }
         fn prepare(
@@ -1714,6 +1862,14 @@ mod tests {
             panic!("a timeout is a misbehaving CLI, not an absent one");
         };
         assert!(why.contains("timed out after 10s"), "{why}");
+        assert!(!why.contains("did not exit"), "{why}");
+        let ProbeVerdict::Broken(why) = probe_verdict(ProbeEnd::TimedOut {
+            deadline: Duration::from_secs(10),
+            reaped: false,
+        }) else {
+            panic!("a timeout is a misbehaving CLI, not an absent one");
+        };
+        assert!(why.contains("it did not exit after the kill"), "{why}");
     }
 
     /// A real long-lived child (through the same console wrapping — on Windows `ping` is a grandchild under `cmd.exe`)

@@ -45,7 +45,7 @@ use crate::path::{ItemOrigin, PresetItem};
 
 /// The new content of the six lists.
 ///
-/// Caller contract: the lists and `drop_unmodeled` come from [`parse_preset`] on the same text passed to
+/// Caller contract: the lists come from [`parse_preset`] on the same text passed to
 /// [`rewrite_lists`], list by list; an item the caller keeps carries the `origin` it was read with. An item without an
 /// origin is matched to an original entry only by an unchanged spelling — so a kept item whose path changes must carry
 /// its origin, or it is written as a new item and loses its map's other keys.
@@ -57,9 +57,14 @@ pub struct PresetLists {
     pub hooks: Vec<PresetItem>,
     pub settings: Vec<PresetItem>,
     pub folders: Vec<FolderItem>,
-    /// Unmodeled entries ([`super::read::Unmodeled`]) the caller removes on purpose, as `(list, index)`; every other
-    /// unmodeled entry is kept.
-    pub drop_unmodeled: Vec<(ListName, u32)>,
+    /// The lists whose unmodeled entries ([`super::read::Unmodeled`]) keep their original index — the lists a
+    /// `preset.save` supplies. In every other list each follows the nearest original entry before it that is still
+    /// listed. Every unmodeled entry is kept either way.
+    // ADR-0523
+    pub unmodeled_at_index: Vec<ListName>,
+    /// Entries whose leftover `backend` key (the tag's old name, ADR-0448) the caller drops because it writes their tag
+    /// on purpose (`setHarness`), as `(list, index)` of the entry as read; every other entry keeps the key.
+    pub drop_old_tag_key: Vec<(ListName, u32)>,
 }
 
 /// One folder entry to write: `path` as it is to be stored. The caller passes an untouched entry's original spelling
@@ -447,13 +452,21 @@ impl<'de> Visitor<'de> for ScanVisitor {
 
 /// Replaces the six list nodes of the top-level map `entries` (see [`rewrite_lists`] for absent and `null` keys).
 fn replace_lists(entries: &mut Vec<(Node, Node)>, doc: &PresetDoc, lists: &PresetLists) {
-    let dropped: HashSet<(ListName, u32)> = lists.drop_unmodeled.iter().copied().collect();
-    let kept = |list: ListName| -> Vec<u32> {
-        doc.unmodeled
-            .iter()
-            .filter(|entry| entry.list == list && !dropped.contains(&(list, entry.index)))
-            .map(|entry| entry.index)
-            .collect()
+    let old_tag_keys: HashSet<(ListName, u32)> = lists.drop_old_tag_key.iter().copied().collect();
+    let kept = |list: ListName| -> KeptUnmodeled {
+        KeptUnmodeled {
+            indices: {
+                let mut indices: Vec<u32> = doc
+                    .unmodeled
+                    .iter()
+                    .filter(|entry| entry.list == list)
+                    .map(|entry| entry.index)
+                    .collect();
+                indices.sort_unstable();
+                indices
+            },
+            at_index: lists.unmodeled_at_index.contains(&list),
+        }
     };
     let position = |entries: &[(Node, Node)], list: ListName| {
         entries
@@ -487,10 +500,17 @@ fn replace_lists(entries: &mut Vec<(Node, Node)>, doc: &PresetDoc, lists: &Prese
             );
             let wanted = wanted
                 .iter()
-                .map(|item| Wanted {
-                    origin: item.origin,
-                    spelling: item.target.spelling(),
-                    render: Box::new(move |base| item_node(base, item, list.takes_tags())),
+                .map(|item| {
+                    let drop_old_tag_key = item
+                        .origin
+                        .is_some_and(|origin| old_tag_keys.contains(&(list, origin.index)));
+                    Wanted {
+                        origin: item.origin,
+                        spelling: item.target.spelling(),
+                        render: Box::new(move |base| {
+                            item_node(base, item, list.takes_tags(), drop_old_tag_key)
+                        }),
+                    }
                 })
                 .collect();
             (
@@ -551,6 +571,13 @@ fn modeled_spellings(
     modeled
 }
 
+/// The unmodeled entries of one list, by original index (ascending), and where they go: at that index, or after the
+/// nearest original entry before them that is still listed.
+struct KeptUnmodeled {
+    indices: Vec<u32>,
+    at_index: bool,
+}
+
 /// One entry of a new list: its origin, its spelling (the identity rule for an entry without an origin) and how it is
 /// written from its original node (`None` = a new entry).
 struct Wanted<'a> {
@@ -560,12 +587,14 @@ struct Wanted<'a> {
 }
 
 /// The new entries of one list: each wanted entry written from the original node it is identified with, and every
-/// kept unmodeled entry copied after the nearest original entry before it that is still in the list (at the head when
-/// none is), in original order. Linear apart from the ordered set of taken entries (log n per lookup).
+/// unmodeled entry copied in original order — at its original index, the wanted entries filling the other places and
+/// an entry past the new end going to the end (`at_index`, ADR-0523); otherwise after the nearest original entry before
+/// it that is still in the list (at the head when none is). Linear apart from the ordered set of taken entries (log n
+/// per lookup).
 fn build_list(
     original: &[Node],
     modeled: &[(u32, String)],
-    kept_unmodeled: &[u32],
+    kept_unmodeled: &KeptUnmodeled,
     wanted: Vec<Wanted<'_>>,
 ) -> Vec<Node> {
     let modeled_set: HashSet<u32> = modeled.iter().map(|(index, _)| *index).collect();
@@ -600,8 +629,20 @@ fn build_list(
     }
 
     let node_at = |index: u32| original.get(index as usize);
+    if kept_unmodeled.at_index {
+        let mut out: Vec<Node> = Vec::with_capacity(wanted.len() + kept_unmodeled.indices.len());
+        let mut pinned = kept_unmodeled.indices.iter().copied().peekable();
+        for (entry, slot) in wanted.iter().zip(&assigned) {
+            while let Some(index) = pinned.next_if(|&index| index as usize <= out.len()) {
+                out.extend(node_at(index).cloned());
+            }
+            out.push((entry.render)(slot.and_then(node_at)));
+        }
+        out.extend(pinned.filter_map(|index| node_at(index).cloned()));
+        return out;
+    }
     let mut anchored: HashMap<Option<u32>, Vec<u32>> = HashMap::new();
-    for &index in kept_unmodeled {
+    for &index in &kept_unmodeled.indices {
         let anchor = taken.range(..index).next_back().copied();
         anchored.entry(anchor).or_default().push(index);
     }
@@ -622,20 +663,28 @@ fn build_list(
     out
 }
 
-/// An item written from its original node: a map keeps every key in order with `path` and `backend` set from the item
-/// (`backend` added after `path`, or removed — a map left with only `path` after losing its tag becomes a string); a
-/// string node or no node gives the item's spelling, or `{path, backend}` with a tag.
+/// An item written from its original node: a map keeps every key in order with `path` and `harness` set from the item
+/// (`harness` added after `path`, or removed — a map left with only `path` after losing its tag becomes a string); a
+/// string node or no node gives the item's spelling, or `{path, harness}` with a tag. `drop_old_tag_key` drops a
+/// leftover `backend` key (the tag's old name — the reader's `tag-key-renamed` line problem, ADR-0448): only a tag the
+/// caller writes on purpose does; any other rewrite keeps it, so the entry stays a line problem instead of turning
+/// untagged.
 ///
-/// In a list that takes no tags (`tags_modeled = false` — `presets` · `settings`) the item's `backend` is not written
-/// and the original node's `backend` key is left as it is: the reader models such a tag as `None` (a line problem),
+/// In a list that takes no tags (`tags_modeled = false` — `presets` · `settings`) the item's tag is not written
+/// and the original node's `harness` key is left as it is: the reader models such a tag as `None` (a line problem),
 /// and a rewrite must not drop it (ADR-0358 — only formatting may be lost).
-fn item_node(base: Option<&Node>, item: &PresetItem, tags_modeled: bool) -> Node {
+fn item_node(
+    base: Option<&Node>,
+    item: &PresetItem,
+    tags_modeled: bool,
+    drop_old_tag_key: bool,
+) -> Node {
     let spelling = Node::Str(item.target.spelling());
     let find = |entries: &[(Node, Node)], key: &str| {
         entries.iter().position(|(k, _)| k.as_str() == Some(key))
     };
     // A modeled map entry always has a `path`; anything else is written as a new item.
-    let Some((mut entries, path_at)) = (match base {
+    let Some((mut entries, mut path_at)) = (match base {
         Some(Node::Map(original)) => find(original, "path").map(|at| (original.clone(), at)),
         _ => None,
     }) else {
@@ -643,7 +692,7 @@ fn item_node(base: Option<&Node>, item: &PresetItem, tags_modeled: bool) -> Node
             None => spelling,
             Some(word) => Node::Map(vec![
                 (Node::Str("path".to_owned()), spelling),
-                (Node::Str("backend".to_owned()), Node::Str(word.clone())),
+                (Node::Str("harness".to_owned()), Node::Str(word.clone())),
             ]),
         };
     };
@@ -651,19 +700,30 @@ fn item_node(base: Option<&Node>, item: &PresetItem, tags_modeled: bool) -> Node
     if !tags_modeled {
         return Node::Map(entries);
     }
-    match (&item.backend, find(&entries, "backend")) {
+    let mut removed = false;
+    if drop_old_tag_key {
+        if let Some(at) = find(&entries, "backend") {
+            entries.remove(at);
+            removed = true;
+            if at < path_at {
+                path_at -= 1;
+            }
+        }
+    }
+    match (&item.backend, find(&entries, "harness")) {
         (Some(word), Some(at)) => entries[at].1 = Node::Str(word.clone()),
         (Some(word), None) => entries.insert(
             path_at + 1,
-            (Node::Str("backend".to_owned()), Node::Str(word.clone())),
+            (Node::Str("harness".to_owned()), Node::Str(word.clone())),
         ),
         (None, Some(at)) => {
             entries.remove(at);
-            if entries.len() == 1 {
-                return spelling;
-            }
+            removed = true;
         }
         (None, None) => {}
+    }
+    if removed && entries.len() == 1 {
+        return spelling;
     }
     Node::Map(entries)
 }
@@ -718,7 +778,8 @@ mod tests {
                     origin: folder.origin,
                 })
                 .collect(),
-            drop_unmodeled: Vec::new(),
+            unmodeled_at_index: Vec::new(),
+            drop_old_tag_key: Vec::new(),
         }
     }
 
@@ -807,7 +868,7 @@ mod tests {
         assert_eq!(
             tagged,
             golden(
-                "instructions:\n- path: rules/a.md\n  backend: codex\n- path: rules/b.md\n  backend: claude\n  note: keep me\n",
+                "instructions:\n- path: rules/a.md\n  harness: codex\n- path: rules/b.md\n  harness: claude\n  note: keep me\n",
                 untouched_skills(),
                 &untouched_folders()
             )
@@ -826,6 +887,37 @@ mod tests {
         );
     }
 
+    /// A leftover `backend` key (the tag's old name, ADR-0448) goes only when the caller drops it on purpose
+    /// (`drop_old_tag_key` — it writes the tag); any other rewrite keeps it, also on an entry that already has a
+    /// `harness` tag, so the entry stays the reader's line problem instead of turning untagged.
+    #[test]
+    fn a_leftover_backend_key_goes_only_when_the_caller_drops_it() {
+        let text = "kind: preset\nversion: 1\ninstructions:\n- {backend: codex, path: rules/a.md, note: keep}\n- {path: rules/c.md, harness: claude, backend: codex}\n- rules/b.md\n";
+        let mut lists = as_read(text);
+        lists.instructions.rotate_left(1);
+        assert_eq!(
+            write(text, &lists),
+            "kind: preset\nversion: 1\ninstructions:\n- path: rules/c.md\n  harness: claude\n  backend: codex\n- rules/b.md\n- backend: codex\n  path: rules/a.md\n  note: keep\n",
+            "a reorder keeps both leftover keys"
+        );
+        let mut lists = as_read(text);
+        lists.instructions[0].backend = Some("codex".to_owned());
+        assert!(
+            write(text, &lists)
+                .contains("- backend: codex\n  path: rules/a.md\n  harness: codex\n"),
+            "a tag change without the drop keeps the leftover key: {}",
+            write(text, &lists)
+        );
+        lists.drop_old_tag_key = vec![(ListName::Instructions, 0), (ListName::Instructions, 1)];
+        let dropped = write(text, &lists);
+        assert_eq!(
+            dropped,
+            "kind: preset\nversion: 1\ninstructions:\n- path: rules/a.md\n  harness: codex\n  note: keep\n- path: rules/c.md\n  harness: claude\n- rules/b.md\n",
+            "the drop removes the old key, with or without a tag change"
+        );
+        assert!(doc(&dropped).line_problems.is_empty());
+    }
+
     #[test]
     fn an_item_s_unknown_key_survives_a_save_style_list_without_origins() {
         let mut lists = as_read(&base());
@@ -836,7 +928,7 @@ mod tests {
         assert_eq!(
             write(&base(), &lists),
             golden(
-                "instructions:\n- path: rules/b.md\n  backend: codex\n  note: keep me\n- rules/a.md\n",
+                "instructions:\n- path: rules/b.md\n  harness: codex\n  note: keep me\n- rules/a.md\n",
                 untouched_skills(),
                 &untouched_folders()
             )
@@ -891,7 +983,7 @@ mod tests {
 
     #[test]
     fn a_map_losing_its_tag_stays_a_map_only_with_other_keys() {
-        let text = "kind: preset\nversion: 1\nskills:\n- path: c\n  backend: codex\n  note: m\n- {path: d, backend: codex}\n- {path: e}\n";
+        let text = "kind: preset\nversion: 1\nskills:\n- path: c\n  harness: codex\n  note: m\n- {path: d, harness: codex}\n- {path: e}\n";
         let mut lists = as_read(text);
         for item in &mut lists.skills {
             item.backend = None;
@@ -906,41 +998,41 @@ mod tests {
     fn a_tag_in_presets_survives_an_edit_and_a_path_change() {
         // The reader models a tagged `presets` entry with no backend (a tag is not allowed there); the writer keeps the
         // original node, so the tag survives.
-        let text = "kind: preset\nversion: 1\npresets:\n- {path: p.yaml, backend: codex, k: 1}\n- q.yaml\n";
+        let text = "kind: preset\nversion: 1\npresets:\n- {path: p.yaml, harness: codex, k: 1}\n- q.yaml\n";
         let mut lists = as_read(text);
         assert_eq!(lists.presets[0].backend, None);
         lists.presets.reverse();
         assert_eq!(
             write(text, &lists),
-            "kind: preset\nversion: 1\npresets:\n- q.yaml\n- path: p.yaml\n  backend: codex\n  k: 1\n"
+            "kind: preset\nversion: 1\npresets:\n- q.yaml\n- path: p.yaml\n  harness: codex\n  k: 1\n"
         );
         lists.presets[1].target = AssetRef::parse("moved/p.yaml").unwrap();
         assert_eq!(
             write(text, &lists),
-            "kind: preset\nversion: 1\npresets:\n- q.yaml\n- path: moved/p.yaml\n  backend: codex\n  k: 1\n"
+            "kind: preset\nversion: 1\npresets:\n- q.yaml\n- path: moved/p.yaml\n  harness: codex\n  k: 1\n"
         );
     }
 
     #[test]
     fn a_tag_in_settings_survives_an_edit_and_a_path_change() {
-        let text = "kind: preset\nversion: 1\nsettings:\n- path: s.yaml\n  backend: claude\n";
+        let text = "kind: preset\nversion: 1\nsettings:\n- path: s.yaml\n  harness: claude\n";
         let mut lists = as_read(text);
         assert_eq!(lists.settings[0].backend, None);
         lists.settings.push(new_item("t.yaml", None));
         assert_eq!(
             write(text, &lists),
-            "kind: preset\nversion: 1\nsettings:\n- path: s.yaml\n  backend: claude\n- t.yaml\n"
+            "kind: preset\nversion: 1\nsettings:\n- path: s.yaml\n  harness: claude\n- t.yaml\n"
         );
         lists.settings[0].target = AssetRef::parse("moved/s.yaml").unwrap();
         assert_eq!(
             write(text, &lists),
-            "kind: preset\nversion: 1\nsettings:\n- path: moved/s.yaml\n  backend: claude\n- t.yaml\n"
+            "kind: preset\nversion: 1\nsettings:\n- path: moved/s.yaml\n  harness: claude\n- t.yaml\n"
         );
     }
 
     // ── unmodeled entries ──────────────────────────────────────────────────────
 
-    const UNMODELED: &str = "kind: preset\nversion: 1\nskills:\n- s1\n- 42\n- s2\n- {path: s3, backend: fakebe, x: 1}\n- s4\n";
+    const UNMODELED: &str = "kind: preset\nversion: 1\nskills:\n- s1\n- 42\n- s2\n- {path: s3, harness: fakebe, x: 1}\n- s4\n";
 
     #[test]
     fn unmodeled_entries_keep_their_node_and_anchor_after_a_reorder() {
@@ -949,7 +1041,7 @@ mod tests {
         lists.skills.rotate_right(1);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s4\n- s1\n- 42\n- s2\n- path: s3\n  backend: fakebe\n  x: 1\n"
+            "kind: preset\nversion: 1\nskills:\n- s4\n- s1\n- 42\n- s2\n- path: s3\n  harness: fakebe\n  x: 1\n"
         );
     }
 
@@ -959,30 +1051,97 @@ mod tests {
         lists.skills.remove(0);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- 42\n- s2\n- path: s3\n  backend: fakebe\n  x: 1\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- 42\n- s2\n- path: s3\n  harness: fakebe\n  x: 1\n- s4\n"
         );
         let mut lists = as_read(UNMODELED);
         lists.skills.remove(1);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s1\n- 42\n- path: s3\n  backend: fakebe\n  x: 1\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- s1\n- 42\n- path: s3\n  harness: fakebe\n  x: 1\n- s4\n"
         );
     }
 
+    // ADR-0523 decision 2
     #[test]
-    fn unmodeled_entries_go_only_when_listed_to_drop() {
+    fn in_a_list_kept_at_index_unmodeled_entries_keep_their_index_and_the_items_fill_the_rest() {
         let mut lists = as_read(UNMODELED);
-        lists.drop_unmodeled = vec![(ListName::Skills, 1)];
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        let s4 = lists.skills.remove(2);
+        lists.skills.insert(0, s4);
+        lists.skills.remove(2);
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s1\n- s2\n- path: s3\n  backend: fakebe\n  x: 1\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- s4\n- 42\n- s1\n- path: s3\n  harness: fakebe\n  x: 1\n"
         );
-        lists.drop_unmodeled.push((ListName::Skills, 3));
-        // A drop naming another list leaves this one's entries alone.
-        lists.drop_unmodeled.push((ListName::Instructions, 1));
+    }
+
+    // ADR-0523 decision 2
+    #[test]
+    fn in_a_list_kept_at_index_new_items_flow_around_unmodeled_entries() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        lists.skills = ["n1", "n2", "n3", "n4", "n5"]
+            .into_iter()
+            .map(|path| new_item(path, None))
+            .collect();
         assert_eq!(
             write(UNMODELED, &lists),
-            "kind: preset\nversion: 1\nskills:\n- s1\n- s2\n- s4\n"
+            "kind: preset\nversion: 1\nskills:\n- n1\n- 42\n- n2\n- path: s3\n  harness: fakebe\n  x: 1\n- n3\n- n4\n- n5\n"
+        );
+    }
+
+    // ADR-0523 decision 2: past the new end = to the end, in original order; a list kept at index with no item left holds
+    //   only its unmodeled entries.
+    #[test]
+    fn in_a_list_kept_at_index_entries_past_the_new_end_go_to_the_end_in_original_order() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        lists.skills.truncate(1);
+        assert_eq!(
+            write(UNMODELED, &lists),
+            "kind: preset\nversion: 1\nskills:\n- s1\n- 42\n- path: s3\n  harness: fakebe\n  x: 1\n"
+        );
+        lists.skills.clear();
+        assert_eq!(
+            write(UNMODELED, &lists),
+            "kind: preset\nversion: 1\nskills:\n- 42\n- path: s3\n  harness: fakebe\n  x: 1\n"
+        );
+    }
+
+    // ADR-0523: the at-index placement sorts the unmodeled indices itself — it does not lean on the order they come in.
+    #[test]
+    fn placement_at_index_does_not_depend_on_the_order_of_the_unmodeled_entries() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Skills];
+        lists.skills.truncate(1);
+        let run = |doc: &PresetDoc| {
+            let mut tree = parse_tree(UNMODELED).unwrap();
+            let Node::Map(entries) = &mut tree else {
+                panic!("not a map")
+            };
+            replace_lists(entries, doc, &lists);
+            serialize(&tree).unwrap()
+        };
+        let read = doc(UNMODELED);
+        let mut reversed = read.clone();
+        reversed.unmodeled.reverse();
+        assert_eq!(run(&reversed), run(&read));
+        assert!(
+            run(&read).contains("skills:\n- s1\n- 42\n- path: s3\n"),
+            "{}",
+            run(&read)
+        );
+    }
+
+    // ADR-0523: the placement is per list — one list kept at index leaves another list's entries on their anchors.
+    #[test]
+    fn a_list_not_kept_at_index_keeps_the_anchor_rule() {
+        let mut lists = as_read(UNMODELED);
+        lists.unmodeled_at_index = vec![ListName::Instructions];
+        lists.skills.remove(0);
+        assert_eq!(
+            write(UNMODELED, &lists),
+            "kind: preset\nversion: 1\nskills:\n- 42\n- s2\n- path: s3\n  harness: fakebe\n  x: 1\n- s4\n"
         );
     }
 
@@ -1240,7 +1399,7 @@ mod tests {
             assert_eq!(
                 tagged,
                 format!(
-                    "kind: preset\nversion: 1\nk: v\n{key}:\n- {key}/1\n- path: {key}/2\n  backend: codex\nz: 9\n",
+                    "kind: preset\nversion: 1\nk: v\n{key}:\n- {key}/1\n- path: {key}/2\n  harness: codex\nz: 9\n",
                     key = list.key()
                 ),
                 "{list:?}"

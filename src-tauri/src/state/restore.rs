@@ -690,9 +690,13 @@ impl RestoreCoordinator {
     }
 
     fn prepare(&self, copy: &CrashCopy) -> Result<Prepared, String> {
-        let Restored { layout, warnings } =
-            ViewManager::from_persisted(copy.file.windows.clone(), self.labels.as_ref());
+        let Restored {
+            mut layout,
+            warnings,
+        } = ViewManager::from_persisted(copy.file.windows.clone(), self.labels.as_ref());
         warnings.iter().for_each(report_restore_warning);
+        // ADR-0428: accepting the copy brings back its library view state too (`adopt_restored` takes it).
+        layout.restore_panels(copy.file.panels.clone());
         if let Some(RestoreWarning::Internal(reason)) = warnings
             .iter()
             .find(|w| matches!(w, RestoreWarning::Internal(_)))
@@ -976,6 +980,7 @@ mod tests {
             text: "raw".into(),
             hash: hash.into(),
             file: StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 1234,
                 clean_exit: false,
@@ -1466,6 +1471,7 @@ mod tests {
             text: "raw".into(),
             hash: "h".into(),
             file: StateFile {
+                panels: Default::default(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: false,

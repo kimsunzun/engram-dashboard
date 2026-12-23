@@ -1,0 +1,99 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>편집기 잠금</title><style>
+:root{--bg:#15171c;--panel:#1d2027;--panel2:#232731;--line:#2e333d;--fg:#dde1e8;--mute:#9aa1ad;--accent:#5b9cff;--lock:#f2b84b;--bad:#ff8f9c;color-scheme:dark;--sans:"Segoe UI","Malgun Gothic",system-ui,sans-serif}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--panel:#fff;--panel2:#f0f2f5;--line:#d9dde4;--fg:#1d2128;--mute:#5d6572;--accent:#2563eb;--lock:#b7791f;--bad:#b4232f;color-scheme:light}}
+[hidden]{display:none!important}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--sans);padding-block:28px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:1040px;margin:0 auto;display:grid;gap:30px}
+h1{font-size:22px;margin:0;text-wrap:balance}h2{font-size:16px;margin:0 0 10px}h3{font-size:14px;margin:0 0 6px}
+.lead{margin:6px 0 0;font-size:16px}.mute{color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:18px}
+@media (max-width:520px){.grid{grid-template-columns:1fr}}
+.scene{display:grid;gap:8px;min-width:0}
+.slot{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.slot .tab{font-size:12px;color:var(--mute);padding:5px 10px;border-bottom:1px solid var(--line)}
+.split{display:grid;grid-template-columns:150px 1fr;min-height:150px}
+.list{border-right:1px solid var(--line);padding:8px;display:grid;gap:3px;align-content:start}
+.it{padding:2px 8px;border-radius:4px;font-size:14px}
+.sel{background:color-mix(in srgb,var(--accent) 28%,transparent);outline:1px solid var(--accent)}
+.ed{padding:8px 10px;display:grid;gap:4px;align-content:start;min-width:0}
+.head{display:flex;align-items:center;gap:6px;font-weight:600;border-bottom:1px solid var(--line);padding-bottom:5px}
+.head .sp{flex:1}
+.ib{font-weight:400;font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 6px;color:var(--mute);line-height:20px;position:relative}
+.ib.lk{color:var(--lock);border-color:var(--lock)}
+.ib.hot{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 35%,transparent)}
+.sec{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-top:4px}
+.b{border:1px solid var(--accent);color:var(--accent);border-radius:4px;padding:0 6px;font-size:12px;line-height:18px;position:relative}
+.b.off{opacity:.35}.b.hot{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 35%,transparent)}
+.tip{position:absolute;left:0;top:24px;white-space:nowrap;background:var(--fg);color:var(--bg);font-size:12px;padding:2px 8px;border-radius:4px;z-index:2;font-weight:400}
+.new{color:var(--accent)}
+.cap{font-size:13.5px;color:var(--mute);margin:0}
+.cap b{color:var(--fg)}
+.step{display:inline-block;min-width:22px;height:22px;border-radius:11px;background:var(--accent);color:var(--bg);text-align:center;font-size:12px;line-height:22px;font-weight:700;margin-right:6px}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{color:var(--mute);font-weight:600}
+a{color:var(--accent)}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.box ul{margin:0;padding-left:18px}.box li{margin:3px 0}
+</style><main>
+<header>
+<h1>편집기 잠금</h1>
+<p class="lead">preset 편집기 머리에 <b>🔒 버튼</b>을 두고, 누르면 편집기가 지금 preset에 고정됩니다. 그 상태로 <b>같은 목록에서 다른 항목을 골라 ⇐로 넣을 수 있습니다.</b> Unity Inspector·Unreal Details 패널의 Lock, Blender Properties의 Pin과 같은 기능입니다.</p>
+<p class="mute" style="margin:4px 0 0">제안입니다. 아직 없는 기능입니다.</p>
+</header>
+
+<section>
+<h2>장면 — 같은 칸 안에서 A에 B 넣기</h2>
+<div class="grid">
+<div class="scene"><div class="slot"><div class="tab">Library2</div><div class="split"><div class="list"><div class="it sel">A</div><div class="it">B</div><div class="it">C</div></div>
+<div class="ed"><div class="head"><span class="ib">🔓</span><span>A</span><span class="sp"></span><span class="ib">↶</span><span class="ib">↷</span><span class="ib">Save</span></div>
+<div class="sec"><span>Presets</span><span style="display:flex;gap:5px"><span class="b">+</span><span class="b off">⇐</span></span></div>
+<div class="it">X</div></div></div></div>
+<p class="cap"><span class="step">1</span>목록에서 A를 고르면 지금처럼 옆에 A 편집기가 뜹니다. 잠기지 않은 상태라 목록 선택을 따라갑니다. 이때 ⇐는 흐립니다 — 고른 게 A 자기 자신이라서요.</p></div>
+<div class="scene"><div class="slot"><div class="tab">Library2</div><div class="split"><div class="list"><div class="it sel">A</div><div class="it">B</div><div class="it">C</div></div>
+<div class="ed"><div class="head"><span class="ib lk hot">🔒<span class="tip">잠김 — 다른 걸 골라도 A를 계속 보여 줍니다</span></span><span>A</span><span class="sp"></span><span class="ib">↶</span><span class="ib">↷</span><span class="ib">Save</span></div>
+<div class="sec"><span>Presets</span><span style="display:flex;gap:5px"><span class="b">+</span><span class="b off">⇐</span></span></div>
+<div class="it">X</div></div></div></div>
+<p class="cap"><span class="step">2</span>머리 왼쪽, 이름 앞의 🔓를 누르면 🔒로 바뀝니다. <b>바뀌는 건 아이콘뿐</b>이고 편집기 모양은 그대로입니다(Unity·Blender와 같음).</p></div>
+<div class="scene"><div class="slot"><div class="tab">Library2</div><div class="split"><div class="list"><div class="it">A</div><div class="it sel">B</div><div class="it">C</div></div>
+<div class="ed"><div class="head"><span class="ib lk">🔒</span><span>A</span><span class="sp"></span><span class="ib">↶</span><span class="ib">↷</span><span class="ib">Save</span></div>
+<div class="sec"><span>Presets</span><span style="display:flex;gap:5px"><span class="b">+</span><span class="b hot">⇐<span class="tip">선택한 프리셋 추가 — B</span></span></span></div>
+<div class="it">X</div></div></div></div>
+<p class="cap"><span class="step">3</span>목록에서 B를 골라도 <b>편집기는 A 그대로</b>입니다. 이제 ⇐가 켜지고, 누르면 B가 A에 들어갑니다.</p></div>
+<div class="scene"><div class="slot"><div class="tab">Library2</div><div class="split"><div class="list"><div class="it">A</div><div class="it sel">B</div><div class="it">C</div></div>
+<div class="ed"><div class="head"><span class="ib lk">🔒</span><span>A ●</span><span class="sp"></span><span class="ib">↶</span><span class="ib">↷</span><span class="ib">Save</span></div>
+<div class="sec"><span>Presets</span><span style="display:flex;gap:5px"><span class="b">+</span><span class="b">⇐</span></span></div>
+<div class="it">X</div><div class="it new">B</div></div></div></div>
+<p class="cap"><span class="step">4</span>B가 들어가고 저장 안 됨 표시 ●가 붙습니다. 이어서 C도 골라 넣을 수 있습니다.</p></div>
+<div class="scene"><div class="slot"><div class="tab">Library2</div><div class="split"><div class="list"><div class="it">A</div><div class="it sel">B</div><div class="it">C</div></div>
+<div class="ed"><div class="head"><span class="ib">🔓</span><span>B</span><span class="sp"></span><span class="ib">↶</span><span class="ib">↷</span><span class="ib">Save</span></div>
+<div class="sec"><span>Presets</span><span style="display:flex;gap:5px"><span class="b">+</span><span class="b off">⇐</span></span></div>
+<div class="it">X</div></div></div></div>
+<p class="cap"><span class="step">5</span>🔒를 다시 눌러 풀면 <b>편집기가 지금 고른 B로 넘어갑니다</b>(Blender·Godot 제안과 같음). A에서 고친 내용은 preset별 수정본으로 남습니다(ADR-0522 — 정했지만 아직 안 만듦).</p></div>
+</div>
+</section>
+
+<section class="box">
+<h2>정할 세부 — 관례를 따른 기본값</h2>
+<ul>
+<li><b>위치:</b> 편집기 머리 <b>왼쪽, 이름 앞</b>. 잠금은 "이 칸이 무엇을 보여 주나"를 정하는 칸 상태라 ↶ ↷ Save(문서 명령) 묶음과 떼어 둠 — Unreal Details 패널은 잠금이 이름·검색보다 앞, Unity는 문서 버튼 줄이 아닌 창 머리에 둠. Save 바로 뒤(맨 오른쪽)는 문서 명령처럼 읽혀 피함. 잠금과 ↶ ↷ Save를 한 줄에 둔 선례는 못 찾음 — 이 배치는 관례를 바탕으로 한 판단.</li>
+<li><b>잠긴 표시:</b> 아이콘만 🔓 → 🔒. 칸 전체 색이나 제목을 바꾸는 선례는 못 찾음.</li>
+<li><b>풀면:</b> 지금 목록에서 고른 항목으로 넘어감. 잠긴 채로 계속 남는 선례 없음.</li>
+<li><b>잠근 preset이 지워지면:</b> 잠금이 저절로 풀림(Godot PR). 다른 도구는 확인 못 함.</li>
+<li><b>창마다 따로:</b> Library 칸마다 자기 잠금 — Unity는 Inspector 창마다, Unreal은 Details 1~4마다 따로 잠금.</li>
+<li><b>이름:</b> Unity·Unreal은 Lock(자물쇠), Blender는 Pin(핀). Godot 제안자는 "Lock은 읽기 전용처럼 들린다"며 Pin을 권함. 기본값은 <b>자물쇠 아이콘 + 툴팁 「이 프리셋 고정」</b> — 쓰시는 Unreal과 같은 모양이고, 툴팁에서 읽기 전용이 아님을 밝힘.</li>
+<li><b>⇐ 가져오는 곳:</b> '가장 최근에 선택을 바꾼 Library 칸'(자기 칸 포함). 잠기지 않았으면 자기 칸 선택은 편집 중인 preset 자신이라 저절로 흐려짐.</li>
+</ul>
+</section>
+
+<section>
+<h2>다른 도구</h2>
+<div class="tw"><table>
+<tr><th>도구</th><th>이름 · 위치</th><th>잠긴 표시</th><th>풀면</th><th>확실도 · 출처</th></tr>
+<tr><td>Unity Inspector</td><td>Lock · 오른쪽 위 자물쇠, 탭 메뉴에도 있음</td><td>아이콘이 잠긴 모양으로</td><td>공식 문서에 없음(현재 선택으로 간다고 기억 — 미확인)</td><td>확실 — <a href="https://docs.unity3d.com/2020.1/Documentation/Manual/InspectorOptions.html">Unity Manual</a></td></tr>
+<tr><td>Unreal Details</td><td>Lock · 자물쇠(위치는 자료마다 다름)</td><td>—</td><td>자료 없음</td><td>가능성 높음 — <a href="https://docs.unrealengine.com/4.27/en-US/BuildingWorlds/LevelEditor/Details/Interface">UE 4.27 문서</a>(검색 요약)</td></tr>
+<tr><td>Blender Properties</td><td>Pin · 편집기 머리의 핀</td><td>핀 아이콘 켜짐</td><td>다시 현재 항목을 따라감</td><td>가능성 높음 — <a href="https://docs.blender.org/manual/en/latest/editors/properties_editor.html">Blender Manual</a>(검색 요약)</td></tr>
+<tr><td>Godot (제안·PR, 출시 안 됨)</td><td>잠금 토글 · Inspector 아래(위치에 이견)</td><td>초록 / 흰색</td><td>현재 선택으로 돌아감 · 대상 삭제 시 자동 해제</td><td>확실(제안 내용) — <a href="https://github.com/godotengine/godot/pull/109060">PR #109060</a>, <a href="https://github.com/godotengine/godot-proposals/issues/13684">#13684</a></td></tr>
+</table></div>
+<p class="cap" style="margin-top:8px">조사 보고서: <code>docs/research/ue-use-selected-asset-button-2026-12-20.md</code> — Unreal·Blender 공식 페이지는 접근이 막혀(403) 검색 요약으로만 확인.</p>
+</section>
+</main>

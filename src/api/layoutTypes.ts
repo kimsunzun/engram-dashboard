@@ -34,3 +34,6 @@ export type { GraphViewerOpened } from '../../src-tauri/bindings/GraphViewerOpen
 // ADR-0462: the settings tabs the shell accepts on a write, and where `open_settings` (⚙) showed the settings slot.
 export type { SettingsTabId } from '../../src-tauri/bindings/SettingsTabId'
 export type { SettingsShown } from '../../src-tauri/bindings/SettingsShown'
+// ADR-0348: the answer and the refusal of `spawn_into` — the started agent's notices, the block reasons, the created-asleep id.
+export type { SpawnIntoAnswer } from '../../src-tauri/bindings/SpawnIntoAnswer'
+export type { SpawnIntoRefusal } from '../../src-tauri/bindings/SpawnIntoRefusal'

@@ -60,7 +60,7 @@ describe('graphModel', () => {
 
   it('severalMounts counts mounts of items that are not built in', () => {
     const one = indexGraph({
-      nodes: [node('lib/a', 'Instruction'), node('engram/default', 'Preset', { mount: 'engram', builtin: true })],
+      nodes: [node('lib/a', 'Instruction'), node('built-in/presets/default.yaml', 'Preset', { mount: 'built-in', builtin: true })],
       edges: [],
     })
     expect(severalMounts(one)).toBe(false)

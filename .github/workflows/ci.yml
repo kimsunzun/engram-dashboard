@@ -23,7 +23,7 @@ on:
     # ★It is an exclusion list (denylist)★ — the first line `'**'` puts everything in (the same as the default behavior with no path filter) and the `!` lines
     # take things out, so any unknown path falls to "runs". With an inclusion list, missing one item makes the gate on that path
     # **quietly disappear**; with an exclusion list, missing one only **runs it once more**. The paths that reach CI are scattered and cannot be
-    # seen from their names alone (things like `prompts/` · `builtin/` · `rust-toolchain.toml` · `vitest.config.ts`).
+    # seen from their names alone (things like `prompts/` · `defaults/` · `rust-toolchain.toml` · `vitest.config.ts`).
     # It is `paths` rather than `paths-ignore` because of the reviving line — the docs recommend `paths-ignore` when only excluding, and `paths` with `!` when mixing
     # inclusion and exclusion, and the two cannot sit together on one event (GitHub docs "Workflow
     # syntax" — the `paths`/`paths-ignore` section).
@@ -33,7 +33,7 @@ on:
     # revive that file at the end★. A push that changes only excluded paths is seen by no gate.
     # ★Do not widen this to `**/*.md`★ — the daemon reads `prompts/engram-help.md` at run time as the help screen and
     # a daemon test reads it (`crates/engram-dashboard-daemon/src/control/help.rs`); tests read the priming
-    # `builtin/instructions/priming.md` (daemon `control/priming.rs` · asset-library `builtin.rs`); and both ship in the
+    # `defaults/instructions/priming.md` (daemon `control/priming.rs` · asset-library `builtin.rs`); and both ship in the
     # release (`scripts/build-release.ps1` manifest — `$ExpectedPrompts` · `$ExpectedBuiltins`). Neither is told apart
     # from a doc by its extension.
     # Path filters are not evaluated on tag pushes (same section) — the `v*` release trigger above runs regardless of this list.
@@ -131,6 +131,23 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: backend
+
+      # The runtime store tests drive the real npm (runtime_npm.rs): pin Node 24 like the gates and frontend jobs — the runner's
+      #   own Node 22 / npm 10 let a git-spec install succeed that the test expects to fail (it passes on npm 11; mechanism unconfirmed).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      # ADR-0439: the plugin-host integration tests load the test plugins' wasm modules, which are build output (gitignored)
+      #   — without this step they fail with "run: node scripts/build-plugins.mjs". Both test steps that run them (the
+      #   workspace regression and `plugin-host gate 1`) come after it. The script also reads every module's
+      #   `engram:api-version` section and fails unless each copy equals the API crate's `API_VERSION` — the check that a
+      #   real guest built through `export_harness_plugin!` carries it (ADR-0438). Node = the setup-node step above (24); the
+      #   wasm32-wasip2 target comes from rust-toolchain.toml. It also builds the built-in
+      #   plugin's module (`plugins/builtin-agent-harnesses/harnesses.wasm`, ADR-0436).
+      - name: 'build-plugins: the test plugins and the built-in plugin module (node scripts/build-plugins.mjs)'
+        shell: bash
+        run: node scripts/build-plugins.mjs --locked
 
       # `--locked` goes on everything below: when the committed Cargo.lock is stale, it fails instead of quietly re-resolving.
       #
@@ -302,6 +319,12 @@ jobs:
         shell: bash
         run: cargo test --locked -p engram-dashboard-agent
 
+      # ADR-0439 (gate 1 of 3): the wasm plugin host crate stands on its own feature set too — the same stand-alone axis
+      #   as the crates above. Its integration tests need the modules the build-plugins step at the top of this job wrote.
+      - name: 'plugin-host gate 1: cargo test -p engram-dashboard-plugin-host'
+        shell: bash
+        run: cargo test --locked -p engram-dashboard-plugin-host
+
       # ADR-0311 decision 6 (gate 1 of 4): the asset-library crate stands up on its own — its dependency rule (exactly agent ·
       #   platform · command · base, no test feature) is its reason to be a separate crate. Invariants and gates = that
       #   crate's lib.rs header.
@@ -469,12 +492,30 @@ jobs:
         shell: bash
         run: cargo build --locked
 
+      # The guest side of the agent harness plugin API (ADR-0436 · ADR-0438) only compiles for the plugin target — the host
+      #   build above never enables the `guest` feature, so without this step a broken WIT world or guest module goes unseen.
+      #   The target comes from `targets` in rust-toolchain.toml (rustup installs it with the pinned toolchain).
+      - name: 'agent-harness-api: cargo build --target wasm32-wasip2 --features guest'
+        shell: bash
+        run: cargo build --locked -p engram-dashboard-agent-harness-api --target wasm32-wasip2 --features guest
+
+      # ADR-0436: the built-in plugin's policy code on the host target — its unit tests and the replay of the native
+      #   goldens (`crates/engram-dashboard-agent/tests/fixtures/harness-golden`). The crate is outside the repo workspace
+      #   with its own Cargo.lock, so the regression above never runs it. Its wasm build is the build-plugins step at the
+      #   top of this job (which also checks its `engram:api-version` section). `target/wasm` = the target dir that step
+      #   uses (short path, LNK1104 — `scripts/build-plugins.mjs`).
+      - name: 'built-in plugin: cargo test --locked (plugins/builtin-agent-harnesses, host target)'
+        shell: bash
+        working-directory: plugins/builtin-agent-harnesses
+        run: cargo test --locked --target-dir ../../target/wasm
+
   # ── Format + isolation gates ───────────────────────────────────────────────────────
-  # No compiling, so it finishes fast in parallel with the backend job (the cargo tree gates only resolve dependencies).
+  # Runs in parallel with the backend job. The cargo tree gates only resolve dependencies; the one compile is the runtime-bundle
+  #   builder near the end (ADR-0516), which the third-party notice gate after it reads.
   gates:
     name: fmt + isolation gates
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -541,10 +582,23 @@ jobs:
         shell: bash
         run: cargo fmt --check
 
+      # The built-in plugin is its own workspace (ADR-0436), so the step above does not reach it.
+      - name: 'built-in plugin: cargo fmt --check (plugins/builtin-agent-harnesses)'
+        shell: bash
+        run: cargo fmt --check --manifest-path plugins/builtin-agent-harnesses/Cargo.toml
+
       # Hangul stays out of code and config (ADR-0383) — rules and allowlist live in scripts/check-hangul.mjs.
       - name: Hangul check
         shell: bash
         run: node scripts/check-hangul.mjs
+
+      # ADR-0441 · ADR-0448: agent harness ids (`claude` · `codex`) stay out of the code outside the places that exist for them — the
+      #   scope, the comment and test-code rules and the exception list format live in scripts/harness-word-gate.mjs; the list itself is
+      #   scripts/harness-word-gate.txt (each entry = path · reason · the stage that ends it). Exit 1 = an uncovered occurrence or an entry
+      #   that covers nothing; exit 2 = the list or the file walk failed — both fail the step.
+      - name: 'harness-word gate: no harness id outside the excepted places'
+        shell: bash
+        run: node scripts/harness-word-gate.mjs
 
       # ★The common trap of all grep gates below — the exit code is inverted★
       # rg ends with "0 if it finds a match, 1 if not, 2 or more on error". But the passing condition of these gates
@@ -588,17 +642,34 @@ jobs:
             *) echo "FAIL — rg errored (exit $rc)"; exit 1 ;;
           esac
 
+      # ADR-0439 decision 1 (gate 3 of 3) · ADR-0003: the plugin-host crate is Tauri-free — the headless daemon links it.
+      #   Same check and limits as `asset-library gate 4` above; a direct `tauri*` dependency is caught by gate 2.
+      - name: 'plugin-host gate 3: no `use tauri` line in the plugin-host crate src'
+        shell: bash
+        run: |
+          set +e
+          d=crates/engram-dashboard-plugin-host/src
+          if [ ! -d "$d" ]; then echo "FAIL — gate target directory is missing: $d (renamed or moved?)"; exit 1; fi
+          hits=$(rg "^\s*use tauri" "$d/")
+          rc=$?
+          set -e
+          case "$rc" in
+            1) echo "PASS — 0 matches" ;;
+            0) echo "FAIL — expected 0 matches, found:"; printf '%s\n' "$hits"; exit 1 ;;
+            *) echo "FAIL — rg errored (exit $rc)"; exit 1 ;;
+          esac
+
       # ADR-0134: if a new crate name (`command`) is not in the alternation, messaging using the tool crate goes uncaught.
       #   ADR-0175's `base` · ADR-0266's `platform` · ADR-0177's `transport` are put in the alternation for the same reason.
       #   ★Every time a new workspace crate appears, add its name here, and remove deleted crates★ (the hand-written
       #   alternation is this regex's biggest hole, and the ceiling gate below covers that hole).
-      #   `asset_library` = ADR-0311 decision 6 (asset-library gate 3 of 4).
+      #   `asset_library` = ADR-0311 decision 6 (asset-library gate 3 of 4). `plugin_host` = ADR-0439.
       #   But a bin-only member with no lib target (`engram-dashboard-cli` · `engram-dashboard-tray-launch`) is not added — it is not a crate that can be called (ADR-0285). The day such a member gets a lib, add its name here.
       - name: 'Gate: messaging kernel isolation — no workspace crate refs'
         shell: bash
         run: |
           set +e
-          hits=$(rg "engram_dashboard_(agent|asset_library|base|daemon|protocol|command|platform|transport)" crates/engram-dashboard-messaging/src/)
+          hits=$(rg "engram_dashboard_(agent|agent_harness_api|asset_library|base|daemon|plugin_host|protocol|command|platform|transport)" crates/engram-dashboard-messaging/src/)
           rc=$?
           set -e
           case "$rc" in
@@ -675,6 +746,28 @@ jobs:
         run: |
           set +e
           tree=$(cargo tree --locked -p engram-dashboard-base --depth 1 --prefix none -e normal,dev,build --target all --all-features)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          out=$(printf '%s\n' "$tree" | rg "^engram-dashboard" | sort -u)
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          if [ -z "$out" ]; then n=0; else n=$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]'); fi
+          echo "found $n direct workspace dep(s):"
+          printf '%s\n' "$out"
+          if [ "$n" -ne 1 ]; then echo "FAIL — expected exactly 1 (itself) — a workspace crate dependency was brought in"; exit 1; fi
+          echo "PASS"
+
+      # ADR-0438 decision 1: a plugin module links the agent harness plugin API crate, so it holds no workspace crate (host internals
+      #   must not leak into the plugin API — the `crates/engram-dashboard-agent-harness-api/src/lib.rs` header is canonical). The same form
+      #   and flags as the base gate above — `--all-features` takes the `guest` feature's dependencies in too.
+      - name: 'agent-harness-api gate 1: direct workspace deps ceiling (exactly 1 = self)'
+        shell: bash
+        run: |
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-agent-harness-api --depth 1 --prefix none -e normal,dev,build --target all --all-features)
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree exited $rc"; printf '%s\n' "$tree"; exit 1; fi
@@ -895,6 +988,101 @@ jobs:
           if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — did the feature name change? (then the 0-expectations above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
           echo "PASS"
 
+      # ADR-0439 · the same axis as the base · platform test-support steps above: plugin-host's test feature `test-support` (its
+      #   tests' load hold and file-import delay — `HarnessRegistry::hold_loads` · `delay_file_imports`) is turned on only by
+      #   that crate's self-dev-dependency. The workspace uses `resolver = "2"`, so the dev graph's feature does not reach a
+      #   production build — this step catches someone turning it on in a `[dependencies]` line or a feature. It reads the
+      #   normal · build graphs (resolved, not a manifest grep) of the daemon, which links plugin-host, and of the shell, whose
+      #   resolve holds it only through dev edges ("nothing to print" today; shell gate 1 keeps it out). `--all-features` = a
+      #   daemon or shell feature that turned it on is caught too; the 0 check is crate-qualified because the daemon's own
+      #   `test-support` feature shows up in that inverted tree.
+      # No cli line: the cli resolve never holds plugin-host — `-i` exits 101 there (measured 2026-12-04).
+      # ★Do not drop the pair (plugin-host dev graph → at least 1)★ — if the feature is renamed, the 0 checks lose their word and
+      #   pass blind.
+      # ★Limit★ — same as the base · platform steps: one cargo call that builds lib and test targets together (`--all-targets`,
+      #   or the workspace test run) unifies the feature into that call's plugin-host build; the resolved graph does not show it.
+      - name: 'Gate: plugin-host test-support stays out of release graphs (daemon · shell = 0, plugin-host dev >= 1)'
+        shell: bash
+        run: |
+          for pkg in engram-dashboard-daemon engram-dashboard; do
+            set +e
+            tree=$(cargo tree --locked -p "$pkg" -e normal,build,features -i engram-dashboard-plugin-host --target all --all-features)
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p $pkg exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+            set +e
+            hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-plugin-host feature "test-support"')
+            rgrc=$?
+            set -e
+            case "$rgrc" in
+              1) echo "PASS — $pkg normal graph: 0 matches" ;;
+              0) echo "FAIL — plugin-host test-support is on in the $pkg production graph:"; printf '%s\n' "$tree"; exit 1 ;;
+              *) echo "FAIL — rg errored (exit $rgrc)"; exit 1 ;;
+            esac
+          done
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-plugin-host -e normal,dev,features -i engram-dashboard-plugin-host --target all)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p engram-dashboard-plugin-host exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-plugin-host feature "test-support"')
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          if [ -z "$hits" ]; then n=0; else n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]'); fi
+          echo "plugin-host dev graph: $n match(es)"
+          if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — was the feature renamed? (then the 0 checks above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
+          echo "PASS"
+
+      # ADR-0469 · the same axis as the base · platform · plugin-host test-support steps above: the agent's test feature
+      #   `test-support` (the runtime lock parsers accept `http` on a loopback IP — the tests' local servers; the downloader's
+      #   test client `HttpFetcher::for_tests` takes a custom trust anchor, turns ureq's https-only off and follows `http` hops
+      #   on a loopback IP) is turned on only by that crate's self-dev-dependency. The workspace uses `resolver = "2"`, so the dev graph's feature does not reach a
+      #   production build — this step catches someone turning it on in a `[dependencies]` line or a default feature. It reads
+      #   the normal · build graphs (resolved, not a manifest grep) of the three that produce production binaries: the daemon and
+      #   the CLI link the agent, and the shell must not hold it at all ("nothing to print" — shell gate 1 keeps it out). No
+      #   `--all-features`, as in the base · platform steps: the daemon's test-only feature that forwards this one (S52.4 chunk 6)
+      #   is a dev switch too, and a default-feature leak is what this step is for. The 0 check is crate-qualified because the
+      #   daemon's own `test-support` feature shows up in that inverted tree.
+      # ★Do not drop the pair (agent dev graph → at least 1)★ — if the feature is renamed, the 0 checks lose their word and pass
+      #   blind.
+      # ★Limit★ — same as the steps above: one cargo call that builds lib and test targets together (`--all-targets`, or the
+      #   workspace test run) unifies the feature into that call's agent build; the resolved graph does not show it.
+      - name: 'Gate: agent test-support stays out of release graphs (daemon · shell · cli = 0, agent dev >= 1)'
+        shell: bash
+        run: |
+          for pkg in engram-dashboard-daemon engram-dashboard engram-dashboard-cli; do
+            set +e
+            tree=$(cargo tree --locked -p "$pkg" -e normal,build,features -i engram-dashboard-agent --target all)
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p $pkg exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+            set +e
+            hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-agent feature "test-support"')
+            rgrc=$?
+            set -e
+            case "$rgrc" in
+              1) echo "PASS — $pkg normal graph: 0 matches" ;;
+              0) echo "FAIL — agent test-support is on in the $pkg production graph:"; printf '%s\n' "$tree"; exit 1 ;;
+              *) echo "FAIL — rg errored (exit $rgrc)"; exit 1 ;;
+            esac
+          done
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-agent -e normal,dev,features -i engram-dashboard-agent --target all)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree -p engram-dashboard-agent exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          hits=$(printf '%s\n' "$tree" | rg 'engram-dashboard-agent feature "test-support"')
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          if [ -z "$hits" ]; then n=0; else n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]'); fi
+          echo "agent dev graph: $n match(es)"
+          if [ "$n" -lt 1 ]; then echo "FAIL — expected >= 1 — was the feature renamed? (then the 0 checks above pass blind)"; printf '%s\n' "$tree"; exit 1; fi
+          echo "PASS"
+
       # TRD S26-window-chrome §8-4 (user decision Q1 2026-10-24): the snap layout overlay feature `snap-overlay` is off by default and no production
       #   build turns it on. PASS only if the shell's (`engram-dashboard`) normal · build graph has 0 lines of platform's feature — if someone puts it in the shell's
       #   `[features] default` or writes the feature on the platform dependency line, it turns red. It reads the resolved graph (not a manifest grep).
@@ -949,23 +1137,27 @@ jobs:
       # ★Do not delete the pair (daemon → 1 or more lines)★ — if agent is renamed, its prefix changes or the pattern gets a typo, the 0-expectation line
       #   loses the name to match and passes blind. If the shell package is renamed, `cargo tree -p` dies and it is a FAIL.
       # ★Do not drop the `^…␣` anchor (trailing space)★ — without it other names with the same prefix get caught (the same as platform gate ⑦).
-      - name: 'shell gate 1: no agent crate in the shell release graph (shell = 0, daemon >= 1)'
+      # ADR-0439: the plugin-host crate (the wasm host — wasmtime) is held to the same rule and checked the same way, each
+      #   crate with its own pair: the shell owns no agents and no harnesses; the daemon wires the harness registry.
+      - name: 'shell gate 1: no agent or plugin-host crate in the shell release graph (shell = 0, daemon >= 1)'
         shell: bash
         run: |
           shell_agent_gate() {
-            local tree hits n rc
-            tree=$(cargo tree --locked -p engram-dashboard -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard errored"; return 1; }
-            rc=0; hits=$(printf '%s\n' "$tree" | rg '^engram-dashboard-agent ') || rc=$?
-            [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
-            if [ -n "$hits" ]; then echo "FAIL — the shell production graph (normal · build) has agent (ADR-0270 — the shell does not depend on agent):"; printf '%s\n' "$hits"; return 1; fi
-            echo "shell normal/build graph: 0 agent line(s)"
-            tree=$(cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard-daemon errored"; return 1; }
-            rc=0; hits=$(printf '%s\n' "$tree" | rg '^engram-dashboard-agent ') || rc=$?
-            [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
-            if [ -z "$hits" ]; then echo "FAIL — pair: 0 agent lines in the daemon production graph too — did the crate name change or is the pattern broken? (then the 0-expectation above passes blind)"; return 1; fi
-            n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]')
-            echo "daemon normal/build graph: $n agent line(s)"
-            echo "PASS — no agent in the shell production graph (pair: daemon $n lines)"
+            local shell_tree daemon_tree crate hits n rc
+            shell_tree=$(cargo tree --locked -p engram-dashboard -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard errored"; return 1; }
+            daemon_tree=$(cargo tree --locked -p engram-dashboard-daemon -e normal,build --target all --all-features --prefix none) || { echo "FAIL — cargo tree -p engram-dashboard-daemon errored"; return 1; }
+            for crate in engram-dashboard-agent engram-dashboard-plugin-host; do
+              rc=0; hits=$(printf '%s\n' "$shell_tree" | rg "^$crate ") || rc=$?
+              [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
+              if [ -n "$hits" ]; then echo "FAIL — the shell production graph (normal · build) has $crate (ADR-0270 · ADR-0439 — the shell depends on neither):"; printf '%s\n' "$hits"; return 1; fi
+              echo "shell normal/build graph: 0 $crate line(s)"
+              rc=0; hits=$(printf '%s\n' "$daemon_tree" | rg "^$crate ") || rc=$?
+              [ "$rc" -le 1 ] || { echo "FAIL — rg errored (exit $rc)"; return 1; }
+              if [ -z "$hits" ]; then echo "FAIL — pair: 0 $crate lines in the daemon production graph too — did the crate name change or is the pattern broken? (then the 0-expectation above passes blind)"; return 1; fi
+              n=$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]')
+              echo "daemon normal/build graph: $n $crate line(s)"
+            done
+            echo "PASS — no agent or plugin-host in the shell production graph (pairs: daemon >= 1 each)"
           }
           shell_agent_gate
 
@@ -1320,6 +1512,51 @@ jobs:
           esac
           echo "PASS"
 
+      # ADR-0439 decision 1 (gate 2 of 3): the plugin-host package's direct workspace dependencies are exactly
+      #   agent · agent-harness-api · base · platform · plugin-host (itself), and the same tree holds no direct `tauri*` package
+      #   (the headless daemon links this crate). The agent crate is on the list because the host implements its
+      #   `AgentHarness`; the agent crate never depends on this one — it reaches the registry through a port it defines.
+      #   Same shape and flags as `asset-library gate 2`; a name-set match, not a line count.
+      - name: 'plugin-host gate 2: direct workspace deps — exactly agent · agent-harness-api · base · platform · plugin-host, no tauri'
+        shell: bash
+        run: |
+          set +e
+          tree=$(cargo tree --locked -p engram-dashboard-plugin-host --depth 1 --prefix none -e normal,dev,build --target all --all-features)
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then echo "FAIL — cargo tree exited $rc"; printf '%s\n' "$tree"; exit 1; fi
+          set +e
+          lines=$(printf '%s\n' "$tree" | rg "^engram-dashboard")
+          rgrc=$?
+          set -e
+          if [ "$rgrc" -gt 1 ]; then echo "FAIL — rg errored (exit $rgrc)"; exit 1; fi
+          got=$(printf '%s\n' "$lines" | awk 'NF { print $1 }' | sort -u)
+          want=$(sort -u <<'PLUGIN_HOST_DEPS'
+          engram-dashboard-agent
+          engram-dashboard-agent-harness-api
+          engram-dashboard-base
+          engram-dashboard-platform
+          engram-dashboard-plugin-host
+          PLUGIN_HOST_DEPS
+          )
+          echo "found direct workspace dep(s):"
+          printf '%s\n' "$got"
+          if [ "$got" != "$want" ]; then
+            echo "FAIL — expected exactly these names(first column):"
+            printf '%s\n' "$want"
+            exit 1
+          fi
+          set +e
+          tauri=$(printf '%s\n' "$tree" | rg "^tauri")
+          trc=$?
+          set -e
+          case "$trc" in
+            1) echo "no direct tauri package" ;;
+            0) echo "FAIL — expected no direct tauri package, found:"; printf '%s\n' "$tauri"; exit 1 ;;
+            *) echo "FAIL — rg errored (exit $trc)"; exit 1 ;;
+          esac
+          echo "PASS"
+
       # ADR-0266 invariant 「production OS branching only inside the platform crate」 — PASS only if the list of `.rs` files outside platform that use OS cfg predicates
       #   is exactly the list below (pair: the same matcher hits 1 or more files inside platform). ★The list (heredoc) · the regex
       #   (`os_cfg_re`) · the file finder function (`os_cfg_files`) live only here★ — the local substitute (`.claude/skill-bindings/qa-verify.md` 「gates 잡」) runs this step as is. # hangul-ok
@@ -1345,22 +1582,15 @@ jobs:
           actual=$(os_cfg_files crates src-tauri -g '*.rs' -g '!crates/engram-dashboard-platform/**') || { echo "FAIL — rg errored"; exit 1; }
           expected=$(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' <<'OS_CFG_FILES' | LC_ALL=C sort
           # test branches only
-          crates/engram-dashboard-agent/src/backend/claude/leftover.rs
-          crates/engram-dashboard-agent/src/backend/claude/mod.rs
-          crates/engram-dashboard-agent/src/backend/claude/usage_probe.rs
-          crates/engram-dashboard-agent/src/backend/codex/cmdline.rs
-          crates/engram-dashboard-agent/src/backend/codex/launch.rs
-          crates/engram-dashboard-agent/src/backend/codex/mod.rs
-          crates/engram-dashboard-agent/src/backend/codex/settings.rs
-          crates/engram-dashboard-agent/src/backend/codex/thread_lock.rs
-          crates/engram-dashboard-agent/src/backend/codex/transport.rs
+          crates/engram-dashboard-agent/src/acp/births.rs
+          crates/engram-dashboard-agent/src/acp/tests.rs
           crates/engram-dashboard-agent/src/backend/mod.rs
           crates/engram-dashboard-agent/src/manager.rs
-          crates/engram-dashboard-agent/src/session.rs
+          crates/engram-dashboard-agent/src/mechanisms/held_file.rs
+          crates/engram-dashboard-agent/src/runtime/npm.rs
           crates/engram-dashboard-agent/src/transport/process_group.rs
           crates/engram-dashboard-agent/src/transport/pty.rs
           crates/engram-dashboard-agent/src/transport/spawn.rs
-          crates/engram-dashboard-agent/src/transport/stdio.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/file.rs
@@ -1370,18 +1600,18 @@ jobs:
           crates/engram-dashboard-daemon/src/instance.rs
           crates/engram-dashboard-daemon/src/messaging_host.rs
           crates/engram-dashboard-daemon/src/portfile.rs
+          crates/engram-dashboard-plugin-host/src/settings_view.rs
           src-tauri/src/discovery/tests.rs
           # integration tests (`tests/`)
           crates/engram-dashboard-agent/tests/activation.rs
-          crates/engram-dashboard-agent/tests/backend_contract.rs
-          crates/engram-dashboard-agent/tests/codex_launch_live.rs
           crates/engram-dashboard-agent/tests/common/mod.rs
           crates/engram-dashboard-agent/tests/pump_panic_cli_cleanup.rs
           crates/engram-dashboard-agent/tests/reaper.rs
-          crates/engram-dashboard-agent/tests/stdio_smoke.rs
+          crates/engram-dashboard-agent/tests/runtime_npm.rs
           crates/engram-dashboard-daemon/tests/launch_kits_live.rs
           crates/engram-dashboard-daemon/tests/ws_e2e.rs
           crates/engram-dashboard-daemon/tests/ws_spawn_by_cwd.rs
+          crates/engram-dashboard-plugin-host/tests/adapter.rs
           crates/engram-dashboard-transport/tests/ws_dial.rs
           src-tauri/tests/stop_smoke.rs
           # test harness bins · examples
@@ -1463,16 +1693,13 @@ jobs:
           }
           list=$(cat <<'STD_OS_FILES'
           # test branches only (inside `#[cfg(test)]` modules)
-          crates/engram-dashboard-agent/src/backend/claude/usage_probe.rs
-          crates/engram-dashboard-agent/src/backend/codex/launch.rs
-          crates/engram-dashboard-agent/src/backend/codex/settings.rs
           crates/engram-dashboard-agent/src/usage/process.rs
           crates/engram-dashboard-agent/src/usage/scratch.rs
           crates/engram-dashboard-base/src/file.rs
           crates/engram-dashboard-base/src/logging/mod.rs
           crates/engram-dashboard-daemon/src/instance.rs
+          crates/engram-dashboard-plugin-host/src/settings_view.rs
           # integration tests (`tests/`)
-          crates/engram-dashboard-agent/tests/codex_launch_live.rs
           # examples
           crates/engram-dashboard-agent/examples/spike_breakaway.rs
           STD_OS_FILES
@@ -1596,8 +1823,9 @@ jobs:
           esac
 
       # TRD S21 trd-3 §2-4 (edge vocabulary gate ①, daemon half — 3-3 U6 · ADR-0129 · ADR-0310): the daemon's network row
-      #   (`crates/engram-dashboard-daemon/src/link/`) names neither the agent crate, the asset library nor the messaging
-      #   kernel — it reaches the upper layers only through the `conn_port` contract. It takes over the deleted net gates 1
+      #   (`crates/engram-dashboard-daemon/src/link/`) names neither the agent crate, the asset library, the messaging
+      #   kernel nor the plugin host (ADR-0439) — it reaches the upper layers only through the `conn_port` contract. A new
+      #   upper-layer crate joins the alternation below. It takes over the deleted net gates 1
       #   (no daemon · messaging names) and 2b (no agent runtime) for the code that moved out of net. PASS = 0 matches.
       # ★Comments are in scope (intended)★ — vocabulary leaks first through comments and test helpers. A comment that must
       #   name the wall writes the name with a parenthesized letter (`engram_dashboard_(a)gent`).
@@ -1605,13 +1833,13 @@ jobs:
       #   directory. A missing directory fails the same check.
       # ★Known limit★ — the wall is on crate names: a path through another daemon module (`crate::agent_conn::…`) is not
       #   caught, as in the shell half (`shell gate 4`).
-      - name: 'daemon gate 1: link vocabulary — no agent, asset-library or messaging crate names in daemon link'
+      - name: 'daemon gate 1: link vocabulary — no agent, asset-library, messaging or plugin-host crate names in daemon link'
         shell: bash
         run: |
           set +e
           d=crates/engram-dashboard-daemon/src/link
           if [ ! -f "$d/mod.rs" ]; then echo "FAIL — module root is not $d/mod.rs (moved or renamed? a root outside the directory escapes the scan)"; exit 1; fi
-          hits=$(rg -n "engram_dashboard_(agent|asset_library|messaging)" "$d/")
+          hits=$(rg -n "engram_dashboard_(agent|asset_library|messaging|plugin_host)" "$d/")
           rc=$?
           set -e
           case "$rc" in
@@ -1648,7 +1876,11 @@ jobs:
       #      dependencies, so this one line covers all three.
       #   2. cli → 0 lines — a synchronous CLI; leaving the daemon package was about not pulling tokio in (ADR-0273). On top
       #      of what the agent line covers, it covers the CLI's own direct third-party dependencies (serde_json today).
-      #   3. Pair: transport → at least 1 line (ADR-0278 form) — its tokio dependency is unconditional.
+      #   3. agent-harness-api → 0 lines, all features — the plugin API a plugin module links (ADR-0438); `--all-features` takes in
+      #      the `guest` feature's dependencies, the side that reaches the module.
+      #   4. Pair: transport → at least 1 line (ADR-0278 form) — its tokio dependency is unconditional.
+      #   Not a target: plugin-host — the wasm host carries tokio through `wasmtime-wasi` (ADR-0439); it is a crate of its
+      #   own so that line 1 stays at 0.
       #   Targets · scope · limits canonical = the `crates/engram-dashboard-platform/src/lib.rs` header gate ⑦.
       # ★Do not drop the `^…␣` anchor (with its trailing space)★: as a bare substring the pattern catches ter(mio)s, the
       #   expectation stops being 0, and a person has to judge every run (= the gate is dead).
@@ -1656,7 +1888,7 @@ jobs:
       #   lines they would match and pass blind; the pair turns that blind pass red. Renaming a target crate makes
       #   `cargo tree -p` die = FAIL.
       # ADR-0282
-      - name: 'platform gate 7: no async-runtime ingress (agent · cli = 0, transport >= 1)'
+      - name: 'platform gate 7: no async-runtime ingress (agent · cli · agent-harness-api = 0, transport >= 1)'
         shell: bash
         run: |
           # $1 = expectation (zero = 0 lines · some = 1 or more lines) · the rest = the target arguments of `cargo tree`.
@@ -1677,6 +1909,7 @@ jobs:
           }
           async_ingress zero -p engram-dashboard-agent
           async_ingress zero -p engram-dashboard-cli
+          async_ingress zero -p engram-dashboard-agent-harness-api --all-features
           async_ingress some -p engram-dashboard-transport
 
       # ── Third-party notice — run the same generator release-build calls on every push and discard the result ──
@@ -1716,10 +1949,46 @@ jobs:
         shell: bash
         run: npm ci
 
-      # ADR-0294
+      # ── The built-in runtime bundle (ADR-0516 decision 11) — the release's runtime/, built on every push so that a lock bump that breaks
+      #   the offline install fails here, not after a tag. The output is cached under a key over everything that can change it
+      #   (scripts/runtime-bundle-cache-key.mjs: the locks, the npm pairs, Cargo.lock, rust-toolchain.toml and the sources of the
+      #   builder's workspace crates, derived from cargo metadata) plus the runner OS and architecture. A miss builds it (the builder
+      #   checks its own output before publishing it); a hit runs only the self-check on the cached copy. The release job builds it
+      #   cold through build-release.ps1 instead.
+      - name: 'runtime bundle: cache key'
+        id: bundle-key
+        shell: bash
+        run: |
+          key=$(node scripts/runtime-bundle-cache-key.mjs)
+          if [ -z "$key" ]; then echo "FAIL — the runtime bundle cache key is empty"; exit 1; fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: 'runtime bundle: restore the cached output'
+        id: bundle-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/runtime-bundle
+          key: runtime-bundle-${{ runner.os }}-${{ runner.arch }}-${{ steps.bundle-key.outputs.key }}
+
+      - name: 'runtime bundle: build the builder (cargo build --bin runtime-bundle)'
+        shell: bash
+        run: cargo build --locked --release -p engram-dashboard-agent --bin runtime-bundle
+
+      # Downloads Node.js and the adapters' npm packages (verified against the locks) — nodejs.org and registry.npmjs.org.
+      - name: 'runtime bundle: build and self-check (cache miss)'
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: target/release/runtime-bundle build --out "$RUNNER_TEMP/runtime-bundle"
+
+      - name: 'runtime bundle: self-check the cached output (cache hit)'
+        if: steps.bundle-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: target/release/runtime-bundle check "$RUNNER_TEMP/runtime-bundle"
+
+      # ADR-0294 · ADR-0516: the second argument is the bundle — its Node.js and adapter npm packages are in the notice the release ships.
       - name: 'Gate: third-party license notice generates (output discarded)'
         shell: bash
-        run: node scripts/gen-third-party-licenses.mjs "$RUNNER_TEMP/THIRD_PARTY_LICENSES.txt"
+        run: node scripts/gen-third-party-licenses.mjs "$RUNNER_TEMP/THIRD_PARTY_LICENSES.txt" "$RUNNER_TEMP/runtime-bundle"
 
   # ── Frontend ───────────────────────────────────────────────────────────────────
   frontend:
@@ -1818,7 +2087,7 @@ jobs:
             *..*) echo "FAIL — the tag has '..' (moves up the path)"; exit 1 ;;
             *.)   echo "FAIL — the tag ends with '.' (Windows trims a trailing dot from file names)"; exit 1 ;;
           esac
-          # Headroom for the path length limit. It is a safety limit so that RUNNER_TEMP + the staging folder + builtin/instructions/priming.md do not exceed
+          # Headroom for the path length limit. It is a safety limit so that RUNNER_TEMP + the staging folder + defaults/instructions/priming.md do not exceed
           # MAX_PATH, not a version format rule.
           if [ "${#TAG}" -gt 64 ]; then echo "FAIL — the tag is longer than 64 characters (${#TAG})"; exit 1; fi
           echo "PASS — tag name is usable as a path/file name"
@@ -1933,7 +2202,7 @@ jobs:
           fi
           echo "PASS — toolchain $actual matches rust-toolchain.toml"
 
-      # Called by stage (0) of build-release.ps1 (third-party notice generation). It is only downloaded and unpacked here, not run.
+      # Called by stage (0.2) of build-release.ps1 (third-party notice generation). It is only downloaded and unpacked here, not run.
       # The same body as the gates job's step of the same name — change one, change both (the pinned values are in the top-level env).
       # ADR-0294
       - name: Install cargo-about (pinned, checksum-verified)
@@ -1991,7 +2260,7 @@ jobs:
       # process exit code. $ErrorActionPreference does not catch native exit codes, so there is an explicit check too.
       #
       # Why -OutDir is given: the staging folder name becomes the zip's root folder name. Staging into a folder with the version in its name
-      # means that when users unzip it, the 4 exes + prompts/ · builtin/ land together in one folder
+      # means that when users unzip it, the 4 exes + runtime.lock.toml + prompts/ · defaults/ · plugins/ · runtime/ land together in one folder
       # (= ADR-0100 co-location does not break in the user's hands).
       - name: Package portable release (scripts/build-release.ps1)
         shell: pwsh

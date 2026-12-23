@@ -7,44 +7,24 @@ use std::time::Duration;
 
 use crate::launch::Notice;
 use crate::output_core::OutputCore;
-use crate::types::{InputEvent, OutputEvent, PtyError, TransportCaps, TurnInput, Withdraw};
+use crate::types::{InputEvent, PtyError, TransportCaps, TurnInput, Withdraw};
 
 pub mod api;
 pub mod input_queue;
 pub(crate) mod process_group;
 pub mod pty;
 pub(crate) mod spawn;
-pub mod stdio;
 
-/// Output bytes → OutputEvent refinement seam (backend-agnostic — ADR-0004/0045).
-///
-/// ★Why (ADR-0004)★: the transport (StdioTransport) is a **dumb pipe** and must not know the child stdout schema (claude stream-json /
-///   codex protocol / plain text), yet json mode needs structured OutputEvents; that parsing knowledge is the backend's (claude:
-///   `ClaudeStreamDecoder`, in backend/claude/ alone). It hides behind this trait and **the transport applies an injected one "without
-///   knowing which"**.
-/// ★State (owned solely by the pump thread)★: the decoder holds **mutable state** (partial-line buffer) owned exclusively by the single
-///   pump thread via `&mut` — `Send` only, not `Sync`. A new epoch = new transport = new decoder, so reset is automatic.
-/// Produces only agent domain types (OutputEvent) — no Serialize (ADR-0003: the agent does not know the wire).
-pub trait OutputDecoder: Send {
-    /// Push in byte chunks of any size; return only the events **completed** by this chunk. An incomplete tail (a partial line without
-    ///   newline) stays in the implementation's buffer and joins the next chunk.
-    fn decode(&mut self, chunk: &[u8]) -> Vec<OutputEvent>;
-
-    /// Called at most once at stream end — handles the remaining line not terminated by a newline.
-    fn flush(&mut self) -> Vec<OutputEvent>;
-
-    /// **Take out and empty** the usage-limit observations collected so far (arrival order). The output pump calls it right after every
-    ///   `decode` · `flush`, so the pile is one chunk's worth.
-    /// ★Default = empty vector★: decoders of streams without usage do not implement it.
-    /// ★Not an `OutputEvent`★: usage is account-level state and must not ride per-agent replay · subscriber fan-out — the pump passes it
-    ///   through [`crate::types::StatusSink::usage_observed`].
-    /// ★A wrapping decoder must pass this through too★ — the default body compiles even if missed, then a pass-through wrapper silently
-    ///   loses observations and a blocking wrapper ([`crate::usage::UsageGate`]) never empties the inside, growing the vector for the
-    ///   agent's lifetime.
-    fn take_usage(&mut self) -> Vec<crate::usage::UsageObservation> {
-        Vec::new()
-    }
+/// Test seam for a crate outside this one that checks what reaches a child of the piped spawn path — the one the chat link
+///   over ACP spawns its adapter with. The child, in a group of its own, ends when the returned value drops.
+#[cfg(feature = "test-support")]
+pub fn spawn_piped_for_tests(spec: &crate::types::CommandSpec) -> Result<PipedForTests, PtyError> {
+    spawn::spawn_piped(spec, "test").map(PipedForTests)
 }
+
+/// What [`spawn_piped_for_tests`] hands over — the child, its pipes and its group, ended on drop.
+#[cfg(feature = "test-support")]
+pub struct PipedForTests(#[allow(dead_code)] spawn::PipedChild);
 
 // ★Do not revive the seam that flows PTY output bytes into a backend closure (ADR-0217/ADR-0218)★ — its only consumer was codex's TUI
 //   status-line scanner, withdrawn when recovery moved from screen reading to **lock ownership** (now not through the path at all).
@@ -58,17 +38,17 @@ pub trait AgentTransport: Send + Sync {
     fn start(&self, core: Arc<OutputCore>);
 
     /// ★Acceptance means **「received」, not 「gone」**★: `Ok` = all accepted with order fixed, `Err` = not accepted (a partial acceptance is
-    ///   never `Ok`). All three implementations put it into a bounded queue drained by a dedicated writer, so **this call does not wait
+    ///   never `Ok`). Every implementation puts it into a bounded queue drained by a dedicated writer, so **this call does not wait
     ///   for the OS write** — the
     ///   point of this seam (a child not reading stdin does not hang the caller).
     /// ★Price: a write that fails after acceptance cannot return to this caller★ — it appears as **the next call's `Err`**, the log, and
-    ///   usually the terminal transition. Contract · cap · handling: the [`input_queue`] module header (console family) and the codex
-    ///   path's `send_input` doc.
+    ///   usually the terminal transition. Contract · cap · handling: the [`input_queue`] module header (console family) and the ACP
+    ///   link's `send_input` doc (`acp/link.rs`).
     fn send_input(&self, input: InputEvent) -> Result<(), PtyError>;
 
     /// Hand over one turn with its origin — the session calls it only under `MidTurnPolicy::TransportOwned`; acceptance meaning as
     ///   [`AgentTransport::send_input`].
-    /// ★Default = the `send_input(Raw)` body★ — paths that do not classify turns (PTY · stdio) do not implement it. Adding an `InputEvent`
+    /// ★Default = the `send_input(Raw)` body★ — paths that do not classify turns (PTY) do not implement it. Adding an `InputEvent`
     ///   variant was rejected: it would break those paths' irrefutable pattern (`let InputEvent::Raw(b) = input`).
     // ADR-0231
     fn send_turn(&self, turn: TurnInput) -> Result<(), PtyError> {
@@ -87,8 +67,7 @@ pub trait AgentTransport: Send + Sync {
     ///   overlays them as `unconfirmed`); that transition has no list event, so the registry keeps `Queued`.
     /// ★Path state at the query moment★ — not atomic with the registry snapshot; the caller calls it **after** releasing the registry lock
     ///   (locks never overlap — ADR-0006).
-    /// ★Default = empty list; no path overrides it today★ — the codex path also withdrew the acceptance-unknown stage (ADR-0235). This
-    ///   verb and the list word `unconfirmed` stay dormant.
+    /// ★Default = empty list; no path overrides it today (ADR-0235)★. This verb and the list word `unconfirmed` stay dormant.
     // ADR-0231
     fn unconfirmed_inputs(&self) -> Vec<String> {
         Vec::new()
@@ -131,7 +110,7 @@ pub trait AgentTransport: Send + Sync {
     fn capabilities(&self) -> TransportCaps;
 }
 
-/// The place where this path **delivers** the connection outcome. `None` = there is no connection to establish (PTY · stdio are usable
+/// The place where this path **delivers** the connection outcome. `None` = there is no connection to establish (a PTY is usable
 ///   once the process is up).
 ///
 /// ★★Not put in a cell to **wait to be read** — the reason this port exists★★: the old shape kept connection state in a cell the
@@ -161,7 +140,7 @@ pub type LinkSink = Arc<dyn Fn(LinkResolution) + Send + Sync>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkResolution {
     /// The peer **signaled that it is ready to receive input** = activation established (user decision).
-    /// `notices` = run notices the link raised while setting up (codex: the post-open hook check) — the manager appends
+    /// `notices` = run notices the link raised while setting up (ACP: the handshake's notices) — the manager appends
     ///   them to the launch's notices, outside the notice fingerprint, so they are given on every launch they occur
     ///   (ADR-0341 decision 5 as amended by ADR-0420). Empty for most links and launches.
     // ADR-0420
@@ -248,7 +227,7 @@ mod tests {
     }
 }
 
-/// A fake shared by the containment tests of the three pumps (PTY · stdio · codex reader) — a subscriber panicking on the first frame
+/// A fake shared by the containment tests of the pumps — a subscriber panicking on the first frame
 ///   raises a panic contained inside the pump body and records the marker then and when `finish` announces the state.
 // ADR-0292
 #[cfg(test)]

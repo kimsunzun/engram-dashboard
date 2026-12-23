@@ -576,22 +576,26 @@ async fn command_round_trips_and_their_failures_read_as_the_shell_texts() {
     );
 }
 
-/// The spawn adapters over a real link (ADR-0348): the bus spawner (`OwnedSpawner`) asks the daemon to record the
-/// notices as shown, the webview's (`deliver_notices: false`) does not; `Spawned` keeps its notices (`[]` when absent);
-/// a daemon `Error` keeps its block reasons and created-agent id next to its text.
+/// The spawn adapters over a real link (ADR-0348 · ADR-0491): the bus spawner (`OwnedSpawner`) asks for the record on
+/// the reply, the webview's (`PopupAcknowledged`) for the record on the popup's acknowledgement; `Spawned` keeps its
+/// notices (`[]` when absent), its token and its changed flag; a daemon `Error` keeps its block reasons and
+/// created-agent id next to its text.
 #[tokio::test]
-async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structure() {
+async fn the_spawn_adapters_ask_for_their_delivery_mode_and_keep_the_reply_structure() {
     use crate::commands::layout::{DaemonSpawner, OwnedSpawner};
     use crate::daemon_client::test_support::wire_agent;
-    use crate::layout::{AgentSpawner, SpawnRefusal, SpawnedAgent};
-    use engram_dashboard_protocol::AgentBackendKind;
+    use crate::layout::{AgentSpawner, SpawnChoice, SpawnRefusal, SpawnedAgent};
+    use engram_dashboard_protocol::SpawnDelivery;
 
     let h = Harness::new(live());
     let endpoint = h.connected().await;
     let spawn = |bus: bool| {
         let client = h.client.clone();
         tokio::spawn(async move {
-            let backend = Some(AgentBackendKind::Claude);
+            let backend = Some(SpawnChoice {
+                harness: "claude".into(),
+                mode: None,
+            });
             if bus {
                 OwnedSpawner { client }
                     .spawn_by_cwd("C:/work".into(), backend)
@@ -599,7 +603,7 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
             } else {
                 DaemonSpawner {
                     client: &client,
-                    deliver_notices: false,
+                    delivery: SpawnDelivery::PopupAcknowledged,
                 }
                 .spawn_by_cwd("C:/work".into(), backend)
                 .await
@@ -609,43 +613,61 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
     let sent = |command: AgentCommand| match command {
         AgentCommand::SpawnByCwd {
             request_id,
-            deliver_notices,
+            delivery,
             ..
-        } => (request_id, deliver_notices),
+        } => (request_id, delivery),
         other => panic!("expected SpawnByCwd, got {other:?}"),
     };
     let agent = AgentId::new_v4();
     let row = serde_json::json!({ "code": "skipped-field", "args": {}, "text": "t" });
 
     let task = spawn(true);
-    let (rid, deliver) = sent(h.command(&endpoint).await);
-    assert!(deliver, "the bus spawner shows the notices");
+    let (rid, delivery) = sent(h.command(&endpoint).await);
+    assert_eq!(
+        delivery,
+        SpawnDelivery::ReplyRecorded,
+        "the bus spawner's reply records the notices"
+    );
     endpoint.push(text(&AgentEvent::Spawned {
         request_id: rid,
         agent: wire_agent(agent, "a"),
         notices: Some(vec![row.clone()]),
+        notice_token: None,
+        notices_changed: true,
     }));
     assert_eq!(
         joined("spawned with notices", task).await,
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: vec![row],
+            notice_token: None,
+            notices_changed: true,
+            runtime: None,
         })
     );
 
     let task = spawn(false);
-    let (rid, deliver) = sent(h.command(&endpoint).await);
-    assert!(!deliver, "the webview spawner does not show them yet");
+    let (rid, delivery) = sent(h.command(&endpoint).await);
+    assert_eq!(
+        delivery,
+        SpawnDelivery::PopupAcknowledged,
+        "the webview spawner leaves the record to its popup"
+    );
     endpoint.push(text(&AgentEvent::Spawned {
         request_id: rid,
         agent: wire_agent(agent, "a"),
         notices: None,
+        notice_token: Some("t-1".into()),
+        notices_changed: true,
     }));
     assert_eq!(
-        joined("spawned without notices", task).await,
+        joined("parsing a token-bearing answer without rows (the daemon sends no token for an empty set — ADR-0503 d2)", task).await,
         Ok(SpawnedAgent {
             id: agent.to_string(),
             notices: Vec::new(),
+            notice_token: Some("t-1".into()),
+            notices_changed: true,
+            runtime: None,
         })
     );
 
@@ -668,6 +690,35 @@ async fn the_spawn_adapters_ask_for_delivery_as_built_and_keep_the_reply_structu
             created_agent_id: Some(agent),
             live_agent_id: None,
             notices: Vec::new(),
+        })
+    );
+
+    // ADR-0475: a preparing agent's adapter rides the answer.
+    let runtime = engram_dashboard_protocol::RuntimeRef {
+        plugin: "builtin-agent-harnesses".into(),
+        adapter: "claude-acp".into(),
+    };
+    let mut preparing = wire_agent(agent, "a");
+    preparing.status = engram_dashboard_protocol::AgentStatus::Preparing {
+        runtime: runtime.clone(),
+    };
+    let task = spawn(true);
+    let (rid, _) = sent(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Spawned {
+        request_id: rid,
+        agent: preparing,
+        notices: None,
+        notice_token: None,
+        notices_changed: false,
+    }));
+    assert_eq!(
+        joined("spawned preparing", task).await,
+        Ok(SpawnedAgent {
+            id: agent.to_string(),
+            notices: Vec::new(),
+            notice_token: None,
+            notices_changed: false,
+            runtime: Some(runtime),
         })
     );
 }
@@ -2305,6 +2356,8 @@ impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
     fn restore_result(&self, _: &engram_dashboard_protocol::RestoreReport) {}
     fn profile_list_updated(&self, _: &[engram_dashboard_protocol::AgentProfile]) {}
     fn library_changed(&self) {}
+    fn harnesses_changed(&self, _: u64) {}
+    fn runtime_changed(&self, _: &engram_dashboard_protocol::RuntimeSnapshot, _: u64) {}
     fn usage_limits_updated(
         &self,
         _: &engram_dashboard_protocol::UsageLimitSnapshot,
@@ -2844,6 +2897,53 @@ async fn a_waiting_command_woken_only_after_the_next_connection_opened_fails_and
     assert_eq!(h.labels(&endpoint, 1).await, [m]);
 }
 
+// ADR-0525 decision 2: a round trip bound to a generation carries that one value through its wait for the open — when that
+//   connection ends and the next opens, the call is refused as a changed link and writes nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::await_holding_lock)] // Holding the usage lock is the device: it stops the actor in its `LinkUp` step.
+async fn a_bound_round_trip_waiting_for_its_open_is_refused_when_the_next_connection_opens() {
+    let h = Harness::new(live());
+    let connect = h.connect();
+    let (old, _) = h.next_link().await;
+    let usage = h.client.usage_interest().lock();
+    old.push(hello());
+    wait_for("the peer is live", || {
+        h.peer_state() == Some(PeerState::Live)
+    })
+    .await;
+    let live = h
+        .link()
+        .registry
+        .get(h.link().key.peer_id())
+        .expect("the peer")
+        .generation();
+    let mut call = Box::pin(h.link().send_command_on(list(), Some(live.0)));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(
+        call.as_mut().poll(&mut cx).is_pending(),
+        "waits for its connection to open"
+    );
+
+    old.close();
+    drop(usage);
+    joined("connect", connect).await.expect("connected");
+    h.advance_until("the redial", || h.net.open_endpoints() > 0)
+        .await;
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("the next connection opened", || {
+        published(h.link()).is_some_and(|opened| opened.generation > live)
+    })
+    .await;
+
+    assert!(matches!(
+        call.as_mut().poll(&mut cx),
+        Poll::Ready(Err(PinnedFailure::LinkChanged))
+    ));
+    let m = marker(&h.client);
+    assert_eq!(h.labels(&endpoint, 1).await, [m]);
+}
+
 // The gate's pending list is bounded at the caller, as the old command channel was; on `LinkUp` the pending ones go
 // out in the order sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2958,6 +3058,73 @@ async fn a_pending_fire_and_forget_of_a_lost_connection_does_not_hold_back_the_n
     endpoint.push(text(&AgentEvent::Ack { request_id: rid }));
     assert!(joined("the round trip", request).await.is_ok());
     assert!(pending(&h.link().gate).is_empty());
+}
+
+// ADR-0525 decision 2: a round trip bound to a connection is refused, with nothing written, once another connection is the
+//   live one; the opened generation tells the two apart even when the status watch shows no gap.
+#[tokio::test]
+async fn a_round_trip_bound_to_a_replaced_connection_is_refused_before_anything_is_written() {
+    let h = Harness::new(live());
+    let old = h.connected().await;
+    wait_for("opened", || published(h.link()).is_some()).await;
+    let first = h.client.opened_generation().expect("opened");
+    let rid = RequestId::new();
+    let bound = {
+        let client = h.client.clone();
+        tokio::spawn(async move {
+            client
+                .send_command_on(AgentCommand::ListAgents { request_id: rid }, None)
+                .await
+        })
+    };
+    assert_eq!(h.labels(&old, 1).await, ["list"]);
+    old.push(text(&AgentEvent::Ack { request_id: rid }));
+    let (on, _) = joined("the bound round trip", bound)
+        .await
+        .expect("answered");
+    assert_eq!(on, first, "it answers the connection it went out on");
+
+    old.close();
+    wait_for("Reconnecting", || {
+        h.client.state() == ConnectionState::Reconnecting
+    })
+    .await;
+    h.advance_until("the redial", || h.net.open_endpoints() > 0)
+        .await;
+    let (endpoint, _) = h.next_link().await;
+    endpoint.push(hello());
+    wait_for("opened again", || published(h.link()).is_some()).await;
+    let second = h.client.opened_generation().expect("opened");
+    assert_ne!(second, first);
+
+    let refused = h
+        .client
+        .send_command_on(
+            AgentCommand::ListAgents {
+                request_id: RequestId::new(),
+            },
+            Some(first),
+        )
+        .await;
+    assert!(matches!(refused, Err(PinnedFailure::LinkChanged)));
+    let rid = RequestId::new();
+    let current = {
+        let client = h.client.clone();
+        tokio::spawn(async move {
+            client
+                .send_command_on(AgentCommand::ListAgents { request_id: rid }, Some(second))
+                .await
+        })
+    };
+    assert_eq!(
+        h.labels(&endpoint, 1).await,
+        ["list"],
+        "only the call bound to the live connection went out"
+    );
+    endpoint.push(text(&AgentEvent::Ack { request_id: rid }));
+    assert!(joined("the round trip on the live connection", current)
+        .await
+        .is_ok());
 }
 
 // On an opened connection one caller's fire-and-forget and round trip go out in the order made.
@@ -3145,7 +3312,9 @@ async fn a_frontend_command_whose_reply_never_comes_fails_after_30_s_with_the_re
     let client = h.client.clone();
     let cmd = serde_json::to_value(list()).unwrap();
     let forward =
-        tokio::spawn(async move { crate::commands::agent::forward_to_daemon(&client, cmd).await });
+        tokio::spawn(
+            async move { crate::commands::agent::forward_to_daemon(&client, cmd, None).await },
+        );
     assert!(matches!(
         h.command(&endpoint).await,
         AgentCommand::ListAgents { .. }
@@ -3452,7 +3621,7 @@ async fn forward_drops_a_webview_usage_subscribe() {
     })
     .unwrap();
     assert_eq!(
-        crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+        crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
         Ok(None)
     );
     let m = marker(&h.client);
@@ -3472,7 +3641,7 @@ async fn forward_drops_a_webview_peer_subscribe() {
     let endpoint = h.connected().await;
     let cmd = serde_json::to_value(AgentCommand::PeerSubscribe { subscribed: true }).unwrap();
     assert_eq!(
-        crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+        crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
         Ok(None)
     );
     let m = marker(&h.client);
@@ -3498,7 +3667,7 @@ async fn forward_refuses_a_webview_stop_daemon_and_writes_nothing() {
         })
         .unwrap();
         assert_eq!(
-            crate::commands::agent::forward_to_daemon(&h.client, cmd).await,
+            crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await,
             Err(crate::commands::agent::WEBVIEW_STOP_REFUSED.to_string())
         );
     }
@@ -3517,7 +3686,7 @@ async fn forward_refuses_a_webview_stop_daemon_and_writes_nothing() {
 async fn assert_forward_refuses_and_writes_nothing(cmd: serde_json::Value) {
     let h = Harness::new(live());
     let endpoint = h.connected().await;
-    let refused = crate::commands::agent::forward_to_daemon(&h.client, cmd).await;
+    let refused = crate::commands::agent::forward_to_daemon(&h.client, cmd, None).await;
     assert!(
         matches!(&refused, Err(m) if m.starts_with("failed to parse the AgentCommand command field")),
         "{refused:?}"
@@ -5709,8 +5878,8 @@ type Sent = JoinHandle<Result<(), String>>;
 
 /// `Spawn` · `SpawnByCwd` · `SpawnProfile` wait the launch deadline from every sender — the typed `send_command`
 /// (`agent_spawn`), the webview/bus spawner (`DaemonSpawner`) and the webview's forward (`forward_to_daemon`) — while
-/// every other request keeps the shared 30 s, a bus envelope included even when it names a launch verb (the shell does
-/// not learn a daemon-owned name's class). Each expiry reports its own wait.
+/// every other request keeps the shared 30 s, a bus envelope included even when it names a launch verb (the shell
+/// learns only the library file writes' class — the next test). Each expiry reports its own wait.
 #[tokio::test]
 async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_other_request_keeps_30_s(
 ) {
@@ -5724,7 +5893,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
     let forward = |cmd: AgentCommand| -> Sent {
         let client = h.client.clone();
         let cmd = serde_json::to_value(cmd).unwrap();
-        tokio::spawn(async move { forward_to_daemon(&client, cmd).await.map(|_| ()) })
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, None).await.map(|_| ()) })
     };
     let typed_spawn: Sent = {
         let client = h.client.clone();
@@ -5743,7 +5912,7 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
         tokio::spawn(async move {
             DaemonSpawner {
                 client: &client,
-                deliver_notices: false,
+                delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
             }
             .spawn_by_cwd("C:/work".into(), None)
             .await
@@ -5758,9 +5927,9 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
             "forward SpawnByCwd",
             forward(AgentCommand::SpawnByCwd {
                 cwd: "C:/work".into(),
-                backend: None,
+                launch: None,
                 request_id: RequestId::new(),
-                deliver_notices: false,
+                delivery: engram_dashboard_protocol::SpawnDelivery::PopupAcknowledged,
             }),
         ),
         (
@@ -5821,6 +5990,335 @@ async fn launch_requests_wait_the_launch_deadline_from_every_sender_and_every_ot
             "{sender} — the expiry reports the launch wait, not the shared one"
         );
     }
+}
+
+/// [`advance_keeping_alive`] for a current_thread test, acknowledged instead of slept: each step returns once the link
+/// supervisor has read the daemon's keepalive and parked again on its one timer on the clock (`h.clock.sleepers() == 1`).
+/// The move drops the supervisor's timer if it came due; the supervisor arms the next one only after it has run
+/// everything due by the new time — the reply deadlines included — and a timer that did not come due means nothing of
+/// its was due. One `yield_now` then lets a request task the step answered finish: on the current_thread runtime a task
+/// woken before the yield is polled before the yielding one resumes. No real time passes.
+async fn advance_acknowledged(h: &Harness, endpoint: &MemoryEndpoint, by: Duration) {
+    use engram_dashboard_transport::testing::settle_until;
+
+    let parked = || h.clock.sleepers() == 1;
+    let step = Duration::from_secs(20);
+    assert!(step * 2 < link_policy().idle_timeout);
+    settle_until("the link supervisor parked", parked).await;
+    let mut left = by;
+    while !left.is_zero() {
+        let now = left.min(step);
+        h.clock.advance(now);
+        endpoint.push(Frame::Keepalive);
+        settle_until("the link supervisor acknowledged the step", || {
+            endpoint.unread() == 0 && parked()
+        })
+        .await;
+        tokio::task::yield_now().await;
+        left -= now;
+    }
+}
+
+/// The bus envelopes of the library file writes (`LAUNCH_CLASS_ENVELOPES`) wait the launch deadline from the webview's
+/// forward, while a library read (`library.listTrash`) keeps the shared 30 s — a slow cross-volume move is not cut off
+/// at 30 s while the daemon still runs it: its reply past 30 s is the answer, and with none the wait ends at the launch
+/// deadline.
+// ADR-0419
+#[tokio::test]
+async fn the_library_file_write_envelopes_wait_the_launch_deadline_and_a_library_read_keeps_30_s() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::daemon_client::link::errors::reply_timeout_text;
+    use crate::daemon_client::LAUNCH_CLASS_ENVELOPES;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let forward = |name: &str| {
+        let (request_id, request) = command_request(name);
+        let AgentEvent::CommandRequest { envelope } = request else {
+            panic!("{request:?}");
+        };
+        let cmd = serde_json::to_value(AgentCommand::Command { envelope }).unwrap();
+        let client = h.client.clone();
+        let task = tokio::spawn(async move { forward_to_daemon(&client, cmd, None).await });
+        (request_id, task)
+    };
+    let writes: Vec<_> = LAUNCH_CLASS_ENVELOPES
+        .iter()
+        .map(|name| (*name, forward(name).1))
+        .collect();
+    let read = forward("library.listTrash").1;
+    let (slow_id, slow) = forward("library.move");
+    let sent = h.commands(&endpoint, writes.len() + 2).await;
+    assert_eq!(sent.len(), writes.len() + 2, "{sent:?}");
+
+    advance_acknowledged(&h, &endpoint, REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+    assert_eq!(
+        joined("library.listTrash", read).await.map(|_| ()),
+        Err(reply_timeout_text(REQUEST_TIMEOUT))
+    );
+    for (name, task) in &writes {
+        assert!(!task.is_finished(), "{name} waits past the shared timeout");
+    }
+    assert!(
+        !slow.is_finished(),
+        "the slow move waits past the shared timeout"
+    );
+
+    let reply =
+        serde_json::to_value(BusReply::ok(slow_id, serde_json::json!({ "moved": 1 }))).unwrap();
+    let answer = AgentEvent::CommandReply {
+        reply: serde_json::value::RawValue::from_string(reply.to_string()).unwrap(),
+    };
+    endpoint.push(text(&answer));
+    let mut expected = serde_json::to_value(&answer).unwrap();
+    expected["CommandReply"]["socket_epoch"] = usage_socket(&h.client).into();
+    assert_eq!(
+        joined("the slow move", slow).await,
+        Ok(Some(expected)),
+        "a reply past 30 s is the answer"
+    );
+
+    let elapsed = REQUEST_TIMEOUT + Duration::from_secs(1);
+    advance_acknowledged(
+        &h,
+        &endpoint,
+        LAUNCH_CALLER_WAIT - elapsed - Duration::from_secs(1),
+    )
+    .await;
+    for (name, task) in &writes {
+        assert!(!task.is_finished(), "{name}: not before the launch wait");
+    }
+    advance_acknowledged(&h, &endpoint, Duration::from_secs(1)).await;
+    for (name, task) in writes {
+        assert_eq!(
+            joined(name, task).await.map(|_| ()),
+            Err(reply_timeout_text(LAUNCH_CALLER_WAIT)),
+            "{name} — the expiry reports the launch wait"
+        );
+    }
+}
+
+/// A forwarded activation the daemon refuses with block reasons or a created-asleep id goes up to the webview as the
+/// daemon's `Error` event with those fields and the request's id, so the webview's reader gets them; a refusal without
+/// them stays the invoke failure with the daemon's text.
+// ADR-0348
+#[tokio::test]
+async fn the_forward_passes_a_structured_launch_refusal_up_as_the_error_event() {
+    use crate::commands::agent::forward_to_daemon;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let forward = || {
+        let client = h.client.clone();
+        let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+            profile_id: uuid::Uuid::new_v4(),
+            resume: false,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, None).await })
+    };
+    let request_of = |cmd: AgentCommand| match cmd {
+        AgentCommand::SpawnProfile { request_id, .. } => request_id,
+        other => panic!("expected SpawnProfile, got {other:?}"),
+    };
+    let blocked = serde_json::json!({ "reasons": [{ "kind": "broken", "code": "yaml-syntax" }] })
+        .as_object()
+        .cloned();
+    let created = AgentId::new_v4();
+
+    for (launch_blocked, created_agent_id) in [
+        (blocked.clone(), None),
+        (None, Some(created)),
+        (blocked.clone(), Some(created)),
+    ] {
+        let task = forward();
+        let rid = request_of(h.command(&endpoint).await);
+        let refusal = AgentEvent::Error {
+            request_id: Some(rid),
+            message: "launch refused".into(),
+            launch_blocked,
+            created_agent_id,
+        };
+        endpoint.push(text(&refusal));
+        assert_eq!(
+            joined("structured refusal", task).await,
+            Ok(Some(serde_json::to_value(&refusal).unwrap()))
+        );
+    }
+
+    let task = forward();
+    let rid = request_of(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Error {
+        request_id: Some(rid),
+        message: "no such agent".into(),
+        launch_blocked: None,
+        created_agent_id: None,
+    }));
+    assert_eq!(
+        joined("plain refusal", task).await,
+        Err("no such agent".to_owned())
+    );
+}
+
+/// The webview's forward shows each activation's reply to the block-reason store it is given: a block keeps that agent's
+/// rows, a later start of it clears them; a forward given no store (`None`) keeps nothing.
+#[tokio::test]
+async fn the_forward_keeps_a_screen_launchs_block_reasons_until_that_agent_starts() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::launch_block::LaunchBlockedReasons;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let store = Arc::new(LaunchBlockedReasons::default());
+    let agent = AgentId::new_v4();
+    let forward = |store: Option<Arc<LaunchBlockedReasons>>| {
+        let client = h.client.clone();
+        let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+            profile_id: agent,
+            resume: false,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, store.as_deref()).await })
+    };
+    let request_of = |cmd: AgentCommand| match cmd {
+        AgentCommand::SpawnProfile { request_id, .. } => request_id,
+        other => panic!("expected SpawnProfile, got {other:?}"),
+    };
+    let row = serde_json::json!({ "kind": "broken", "code": "yaml-syntax", "args": {} });
+    let refuse = |rid| AgentEvent::Error {
+        request_id: Some(rid),
+        message: "launch refused".into(),
+        launch_blocked: serde_json::json!({ "reasons": [row.clone()] })
+            .as_object()
+            .cloned(),
+        created_agent_id: None,
+    };
+
+    let task = forward(None);
+    endpoint.push(text(&refuse(request_of(h.command(&endpoint).await))));
+    joined("refused, no store", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), None);
+
+    let task = forward(Some(Arc::clone(&store)));
+    endpoint.push(text(&refuse(request_of(h.command(&endpoint).await))));
+    joined("refused", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), Some(vec![row.clone()]));
+
+    let task = forward(Some(Arc::clone(&store)));
+    let rid = request_of(h.command(&endpoint).await);
+    endpoint.push(text(&AgentEvent::Spawned {
+        request_id: rid,
+        agent: wire_agent(agent, "a"),
+        notices: None,
+        notice_token: None,
+        notices_changed: false,
+    }));
+    joined("started", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), None);
+}
+
+/// A refusal that reaches the forward after the daemon's list showed the agent running (a later start by the CLI) is older
+/// than that start: the forward's mark, taken before the send, drops it.
+#[tokio::test]
+async fn a_screen_launchs_refusal_older_than_the_agents_start_is_not_kept() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::launch_block::LaunchBlockedReasons;
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let store = Arc::new(LaunchBlockedReasons::default());
+    let agent = AgentId::new_v4();
+    let task = {
+        let client = h.client.clone();
+        let store = Arc::clone(&store);
+        let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+            profile_id: agent,
+            resume: false,
+            request_id: RequestId::new(),
+        })
+        .unwrap();
+        tokio::spawn(async move { forward_to_daemon(&client, cmd, Some(&store)).await })
+    };
+    let rid = match h.command(&endpoint).await {
+        AgentCommand::SpawnProfile { request_id, .. } => request_id,
+        other => panic!("expected SpawnProfile, got {other:?}"),
+    };
+    // The launch is on the wire; the agent is then seen running before its refusal comes back.
+    store.forget_started([agent.to_string().as_str()]);
+    endpoint.push(text(&AgentEvent::Error {
+        request_id: Some(rid),
+        message: "launch refused".into(),
+        launch_blocked: serde_json::json!({ "reasons": [{ "kind": "broken", "code": "yaml-syntax", "args": {} }] })
+            .as_object()
+            .cloned(),
+        created_agent_id: None,
+    }));
+    joined("refused", task).await.unwrap();
+    assert_eq!(store.held(&agent.to_string()), None);
+}
+
+/// A start seen while the screen launch still waited for its connection to open is older than that launch: the mark is taken
+/// as the launch goes out, so the refusal that comes back is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::await_holding_lock)] // Holding the usage lock is the device: it stops the actor in its `LinkUp` step.
+async fn a_screen_launchs_refusal_is_kept_over_a_start_seen_while_it_waited_to_be_sent() {
+    use crate::commands::agent::forward_to_daemon;
+    use crate::launch_block::LaunchBlockedReasons;
+
+    let h = Harness::new(live());
+    let connect = h.connect();
+    let (endpoint, _) = h.next_link().await;
+    let usage = h.client.usage_interest().lock();
+    endpoint.push(hello());
+    wait_for("the peer is live", || {
+        h.peer_state() == Some(PeerState::Live)
+    })
+    .await;
+
+    let store = LaunchBlockedReasons::default();
+    let agent = AgentId::new_v4();
+    let cmd = serde_json::to_value(AgentCommand::SpawnProfile {
+        profile_id: agent,
+        resume: false,
+        request_id: RequestId::new(),
+    })
+    .unwrap();
+    let mut call = Box::pin(forward_to_daemon(&h.client, cmd, Some(&store)));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(
+        call.as_mut().poll(&mut cx).is_pending(),
+        "waits for its connection to open"
+    );
+    // The agent is seen running while the launch has not gone out yet.
+    store.forget_started([agent.to_string().as_str()]);
+    drop(usage);
+    joined("connect", connect).await.expect("connected");
+
+    let row = serde_json::json!({ "kind": "broken", "code": "yaml-syntax", "args": {} });
+    let answer = async {
+        let rid = match h
+            .command_until(&endpoint, |cmd| {
+                matches!(cmd, AgentCommand::SpawnProfile { .. })
+            })
+            .await
+        {
+            AgentCommand::SpawnProfile { request_id, .. } => request_id,
+            other => panic!("expected SpawnProfile, got {other:?}"),
+        };
+        endpoint.push(text(&AgentEvent::Error {
+            request_id: Some(rid),
+            message: "launch refused".into(),
+            launch_blocked: serde_json::json!({ "reasons": [row.clone()] })
+                .as_object()
+                .cloned(),
+            created_agent_id: None,
+        }));
+    };
+    let (forwarded, ()) = tokio::join!(call, answer);
+    forwarded.unwrap();
+    assert_eq!(store.held(&agent.to_string()), Some(vec![row]));
 }
 
 /// A launch first waits the shared timeout for its connection to open, then its own reply deadline (ADR-0369) — the open
@@ -5950,6 +6448,8 @@ async fn the_relayed_spawn_goes_out_with_no_open_wait_and_waits_the_launch_deadl
         request_id,
         agent: wire_agent(agent, "a"),
         notices: None,
+        notice_token: None,
+        notices_changed: false,
     }));
     let outcome = match h
         .command_until(&endpoint, |cmd| {
@@ -6026,4 +6526,225 @@ async fn a_launch_whose_connection_does_not_open_within_the_shared_timeout_gives
     }
     drop(usage);
     joined("connect", connect).await.expect("connected");
+}
+
+// ── agent.list name feed ──
+
+/// A bus reply to `request_id` with `outcome` as its JSON outcome.
+fn bus_reply(
+    request_id: engram_dashboard_command::RequestId,
+    outcome: serde_json::Value,
+) -> AgentEvent {
+    let reply = serde_json::json!({ "request_id": request_id, "outcome": outcome });
+    AgentEvent::CommandReply {
+        reply: serde_json::value::to_raw_value(&reply).unwrap(),
+    }
+}
+
+/// An `agent.list` answer in the producer's shape (`verb_list` in the agent crate).
+fn roster_answer(rows: &[(&str, &str, &str)]) -> serde_json::Value {
+    let agents: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, name, state)| {
+            serde_json::json!({ "id": id, "name": name, "state": state, "cwd": "C:/w", "parent": null })
+        })
+        .collect();
+    serde_json::json!({
+        "agents": agents,
+        "store": { "agents": { "state": "Writable", "reason": null, "file_version": null } },
+    })
+}
+
+#[test]
+fn agent_list_names_reads_the_id_and_name_of_every_row() {
+    let rid = engram_dashboard_command::RequestId::new();
+    let answer = bus_reply(
+        rid,
+        serde_json::json!({ "Ok": roster_answer(&[("a1", "live-one", "live"), ("a2", "agentcwd", "sleeping")]) }),
+    );
+    assert_eq!(
+        agent_list_names(Ok(ShellIn::Event(answer))),
+        Ok(vec![
+            ("a1".to_owned(), "live-one".to_owned()),
+            ("a2".to_owned(), "agentcwd".to_owned())
+        ])
+    );
+}
+
+#[test]
+fn agent_list_names_refuses_what_is_not_a_roster() {
+    let rid = engram_dashboard_command::RequestId::new();
+    let refused = bus_reply(
+        rid,
+        serde_json::json!({ "Err": { "code": "INTERNAL", "message": "no", "retry": null } }),
+    );
+    let misshapen = bus_reply(rid, serde_json::json!({ "Ok": { "rows": [] } }));
+    let daemon_error = AgentEvent::Error {
+        request_id: None,
+        message: "unknown command".into(),
+        launch_blocked: None,
+        created_agent_id: None,
+    };
+    for answer in [refused, misshapen, daemon_error] {
+        assert!(agent_list_names(Ok(ShellIn::Event(answer))).is_err());
+    }
+}
+
+// Every connect asks `agent.list` and hands the answer to the names port; a relayed profile list asks again with a newer number.
+#[tokio::test]
+async fn a_connect_and_every_profile_list_ask_agent_list_and_the_answer_reaches_the_names_port() {
+    let h = Harness::new(live());
+    h.events.take_roster();
+    let endpoint = h.connected().await;
+
+    let AgentCommand::Command { envelope } = h.command(&endpoint).await else {
+        panic!("the connect asks agent.list");
+    };
+    let envelope = protocol_state::envelope_from_wire(&envelope).expect("a readable envelope");
+    assert_eq!(envelope.name, "agent.list");
+    endpoint.push(text(&bus_reply(
+        envelope.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[("a2", "agentcwd", "sleeping")]) }),
+    )));
+    wait_for("the answer reaches the port", || {
+        h.events
+            .seen()
+            .iter()
+            .any(|line| line == "roster:1:a2=agentcwd")
+    })
+    .await;
+
+    endpoint.push(text(&AgentEvent::ProfileListUpdated { profiles: vec![] }));
+    let AgentCommand::Command { envelope } = h.command(&endpoint).await else {
+        panic!("a profile list asks agent.list again");
+    };
+    let envelope = protocol_state::envelope_from_wire(&envelope).expect("a readable envelope");
+    assert_eq!(envelope.name, "agent.list");
+    endpoint.push(text(&bus_reply(
+        envelope.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[]) }),
+    )));
+    wait_for("the second answer reaches the port", || {
+        h.events.seen().iter().any(|line| line == "roster:2:")
+    })
+    .await;
+}
+
+// Asks are numbered when sent, so two in flight whose answers come back in reverse order keep their own numbers (the ledger then
+//   drops the older one — `ViewManager::update_roster_names`). Only the connect's ask is a new link's.
+#[tokio::test]
+async fn two_asks_in_flight_keep_their_numbers_when_answered_in_reverse_order() {
+    let h = Harness::new(live());
+    h.events.take_roster();
+    let endpoint = h.connected().await;
+    let AgentCommand::Command { envelope: first } = h.command(&endpoint).await else {
+        panic!("the connect asks agent.list");
+    };
+    endpoint.push(text(&AgentEvent::ProfileListUpdated { profiles: vec![] }));
+    let AgentCommand::Command { envelope: second } = h.command(&endpoint).await else {
+        panic!("a profile list asks agent.list again");
+    };
+    let first = protocol_state::envelope_from_wire(&first).expect("a readable envelope");
+    let second = protocol_state::envelope_from_wire(&second).expect("a readable envelope");
+
+    endpoint.push(text(&bus_reply(
+        second.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[("a1", "new", "sleeping")]) }),
+    )));
+    wait_for("the second answer reaches the port", || {
+        h.events.seen().iter().any(|line| line == "roster:2:a1=new")
+    })
+    .await;
+    endpoint.push(text(&bus_reply(
+        first.request_id,
+        serde_json::json!({ "Ok": roster_answer(&[("a1", "old", "sleeping")]) }),
+    )));
+    wait_for("the first answer reaches the port", || {
+        h.events.seen().iter().any(|line| line == "roster:1:a1=old")
+    })
+    .await;
+
+    let asks: Vec<String> = h
+        .events
+        .seen()
+        .into_iter()
+        .filter(|line| line.starts_with("ask:"))
+        .collect();
+    assert_eq!(asks, ["ask:1:true", "ask:2:false"]);
+}
+
+/// ADR-0475: the runtime push reaches every window as `runtime-changed`, stamped with the marker of the socket it came on — the
+/// usage pull's marker for that socket.
+#[tokio::test]
+async fn a_runtime_push_reaches_the_windows_with_its_socket_marker() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_ne!(socket, 0);
+
+    endpoint.push(text(&AgentEvent::RuntimeChanged {
+        snapshot: engram_dashboard_protocol::RuntimeSnapshot {
+            revision: 5,
+            node: engram_dashboard_protocol::RuntimeEntry {
+                state: engram_dashboard_protocol::RuntimeState::Ready,
+                reason: None,
+                url: None,
+                path: Some("node".into()),
+                bytes: None,
+                total: None,
+            },
+            adapters: vec![],
+        },
+    }));
+    wait_for("the runtime notice", || h.events.seen().len() >= 2).await;
+    assert_eq!(
+        h.events.seen(),
+        [
+            "status:connected:none".to_owned(),
+            format!("runtime_changed:5:{socket}"),
+        ]
+    );
+}
+
+/// ADR-0475: a webview bus reply carries the marker of the socket it came on next to `reply` (`socket_epoch`) — the usage pull's
+/// marker for that socket, so a `runtime.status` answer and the runtime push share one revision floor.
+#[tokio::test]
+async fn a_forwarded_bus_reply_carries_its_socket_marker() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_ne!(socket, 0);
+
+    let (request_id, request) = command_request("runtime.status");
+    let AgentEvent::CommandRequest { envelope } = request else {
+        unreachable!()
+    };
+    let client = h.client.clone();
+    let cmd = serde_json::to_value(AgentCommand::Command { envelope }).unwrap();
+    let forward =
+        tokio::spawn(
+            async move { crate::commands::agent::forward_to_daemon(&client, cmd, None).await },
+        );
+    assert!(matches!(
+        h.command(&endpoint).await,
+        AgentCommand::Command { .. }
+    ));
+    let reply = serde_json::value::to_raw_value(&BusReply::ok(
+        request_id,
+        serde_json::json!({ "revision": 3 }),
+    ))
+    .unwrap();
+    endpoint.push(text(&AgentEvent::CommandReply { reply }));
+
+    let value = joined("the forward", forward)
+        .await
+        .expect("the reply")
+        .expect("a reply to raise");
+    let reply = &value["CommandReply"];
+    assert_eq!(reply["socket_epoch"], socket, "{value}");
+    assert_eq!(reply["reply"]["outcome"]["Ok"]["revision"], 3, "{value}");
 }

@@ -10,7 +10,6 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'main', close: vi.fn(async () => undefined) }),
 }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 vi.mock('../api/clientFactory', () => ({
   agentClient: new Proxy({}, { get: () => vi.fn(async () => undefined) }),
   getAgentClient: vi.fn(),
@@ -24,7 +23,7 @@ import { offeredCommands } from './viewCommandBridge'
  * All the screen commands that go on the bus today — fix this line when adding or removing one.
  * ★It must not be empty★: otherwise the shell has no screen share to put on the registry and **the whole webview delivery path goes unverified** (left by ADR-0167 removing the two theme commands — these two took their place).
  */
-const ON_THE_BUS = ['keybindings.list', 'keybindings.reset', 'keybindings.set', 'referenceGraph.show', 'slot.empty', 'tab.next']
+const ON_THE_BUS = ['agentTree.select', 'keybindings.list', 'keybindings.reset', 'keybindings.set', 'referenceGraph.show', 'slot.empty', 'tab.next']
 
 describe('screen commands that go on the bus', () => {
   it('the list is exactly these', () => {

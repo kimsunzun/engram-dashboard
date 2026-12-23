@@ -14,7 +14,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 vi.mock('../api/clientFactory', () => {
-  const agentClient = new Proxy({}, { get: () => vi.fn(async () => ({ id: 'stand-in-agent' })) })
+  const agentClient = new Proxy({}, { get: () => vi.fn(async () => ({ id: 'stand-in-agent', agent: { id: 'stand-in-agent' }, notices: [] })) })
   const getDaemonControl = () => new Proxy({}, { get: () => vi.fn(async () => undefined) })
   return { agentClient, getDaemonControl, attachDaemonAtBoot: vi.fn(async () => {}) }
 })
@@ -219,7 +219,7 @@ describe('every window-only command that throws on a missing argument declares i
     expect(declared('agent.interrupt')).toEqual(['agentId'])
     expect(declared('agent.cancelQueuedInput')).toEqual(['agentId', 'inputId'])
     expect(declared('agent.rename')).toEqual(['id'])
-    expect(declared('agent.spawn')).toEqual(['cwd'])
+    expect(declared('agent.spawn')).toEqual(['cwd', 'harness'])
     expect(declared('agent.kill')).toEqual(['agentId'])
     expect(declared('chat.toolGroup.setExpanded')).toEqual(['slotId', 'groupKey', 'expanded'])
   })
@@ -230,7 +230,17 @@ describe('every window-only command that throws on a missing argument declares i
       .filter(id => getCommand(id)?.placesContent)
       .sort()
     expect(places).toEqual(
-      ['slot.assignRunningAgent', 'slot.createAgentHere', 'slot.fill.agentList', 'slot.fill.referenceGraph', 'slot.fill.usage'].sort(),
+      [
+        'slot.assignRunningAgent',
+        'slot.createAgentHere',
+        'slot.fill.agentList',
+        'slot.fill.library1',
+        'slot.fill.library2',
+        'slot.fill.library3',
+        'slot.fill.library4',
+        'slot.fill.referenceGraph',
+        'slot.fill.usage',
+      ].sort(),
     )
   })
 })

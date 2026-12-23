@@ -188,6 +188,11 @@ describe('installKeybindings — when gate', () => {
     expect(e.defaultPrevented).toBe(false)
   })
 
+  it('ctrl+tab with tab.next unregistered falls through', () => {
+    install()
+    expect(fire(document.body).defaultPrevented).toBe(false)
+  })
+
   it('a command bound with when:()=>true fires normally (FIX-5)', () => {
     const spy = vi.fn()
     register({ id: 'tab.next', title: () => 'next', when: () => true, run: spy })

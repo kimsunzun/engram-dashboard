@@ -17,7 +17,8 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{is_separator, Component, Path, PathBuf, Prefix, MAIN_SEPARATOR_STR};
 
-/// Win32's `MAX_PATH`; a longer verbatim path keeps its prefix (without it Win32 would refuse the path).
+/// Win32's `MAX_PATH`, which counts the terminating NUL — a plain path holds at most 259 units (Microsoft "Maximum Path Length
+/// Limitation"). A verbatim path whose plain form would reach it keeps its prefix (without it Win32 would refuse the path).
 const MAX_PATH: usize = 260;
 /// The longest name Win32 accepts, in UTF-16 units.
 const MAX_NAME: usize = 255;
@@ -88,7 +89,7 @@ impl std::error::Error for NotAbsolute {}
 ///    `\\?\UNC\srv\share\x` → `\\srv\share\x`. It is kept — and the path returned as spelled — when a name ends in `.`
 ///    or a space, holds a character Win32 refuses in a name (`/` included), is a reserved device name
 ///    ([`is_reserved_device_name`]) or longer than 255 units, a name is `.` or `..` (literal names in a verbatim path),
-///    or the path is longer than 260 units. Other verbatim forms (`\\?\Volume{…}`) are returned as spelled. A verbatim
+///    or the path without its prefix is 260 units or longer. Other verbatim forms (`\\?\Volume{…}`) are returned as spelled. A verbatim
 ///    prefix with nothing to name (`\\?\` · `\\?\UNC\` · `\\?\UNC\srv` without a share) is refused ([`NotAbsolute`]).
 /// 2. A path that is not absolute is refused ([`NotAbsolute`]) — it is not resolved against any folder.
 /// 3. Separators become the OS separator (`\` on Windows, `/` elsewhere). A UNC server named `?` (`//?/D:/x`,
@@ -145,6 +146,18 @@ pub fn normalize_folder(path: &Path) -> Result<PathBuf, NotAbsolute> {
     Ok(PathBuf::from(root))
 }
 
+/// The spelling of the absolute path `path` an app takes, for a path the caller holds in the verbatim form (`std::fs::canonicalize`
+/// on Windows): a verbatim disk or UNC prefix stripped by [`normalize_folder`]'s step 1 rules — `\\?\D:\x` → `D:\x` ·
+/// `\\?\UNC\srv\share\x` → `\\srv\share\x`. A path with no verbatim prefix (every path elsewhere than Windows) comes back as is.
+/// `None` = only the verbatim form names it: a name Win32 would trim, refuse or read as a device, `.` or `..`, a plain form of 260
+/// units or more, another verbatim form (`\\?\Volume{…}`), or a verbatim prefix that names nothing. Lexical only.
+pub fn plain_path(path: &Path) -> Option<PathBuf> {
+    match plain_spelling(path) {
+        Spelling::Plain(plain) => Some(PathBuf::from(plain)),
+        Spelling::KeepVerbatim | Spelling::Refused => None,
+    }
+}
+
 enum Spelling {
     /// The path to normalize: `path` itself, or a verbatim disk / UNC path rewritten to its plain form.
     Plain(OsString),
@@ -175,12 +188,6 @@ fn plain_spelling(path: &Path) -> Spelling {
         },
         _ => return unchanged(),
     };
-    let too_long = path
-        .to_str()
-        .map_or(true, |text| text.encode_utf16().count() > MAX_PATH);
-    if too_long {
-        return Spelling::KeepVerbatim;
-    }
     plain.push("\\");
     let mut first = true;
     for component in components {
@@ -195,7 +202,14 @@ fn plain_spelling(path: &Path) -> Spelling {
         plain.push(component.as_os_str());
         first = false;
     }
-    Spelling::Plain(plain)
+    // Measured on the plain form: the prefix it drops (`\\?\` · `\\?\UNC\`) is no part of what Win32 then reads.
+    let too_long = plain
+        .to_str()
+        .map_or(true, |text| text.encode_utf16().count() >= MAX_PATH);
+    match too_long {
+        true => Spelling::KeepVerbatim,
+        false => Spelling::Plain(plain),
+    }
 }
 
 /// Whether `name` means the same with and without a verbatim prefix: Win32 neither trims it, refuses it nor reads it as
@@ -494,5 +508,54 @@ mod tests {
             assert_eq!(key("/rules"), key("/x/../rules/."));
             assert_ne!(key("/Rules"), key("/rules"));
         }
+    }
+
+    #[test]
+    fn plain_path_strips_a_safe_verbatim_disk_or_unc_prefix_and_keeps_every_other_path() {
+        let plain = |text: &str| plain_path(Path::new(text)).map(PathBuf::into_os_string);
+        let long = format!(r"\\?\D:\{}\f.md", "n".repeat(300));
+        let long_unc = format!(r"\\?\UNC\srv\share\{}\f.md", "n".repeat(300));
+        let cases: [(&str, Option<&str>); 9] = [
+            (r"\\?\D:\lib\a.md", Some(r"D:\lib\a.md")),
+            (r"\\?\UNC\srv\share\lib\a.md", Some(r"\\srv\share\lib\a.md")),
+            (r"\\?\UNC\srv\share\lib\con.md", None),
+            (r"\\?\UNC\srv\share\lib\a.md.", None),
+            (r"\\?\D:\lib\a ", None),
+            (r"\\?\Volume{0}\a.md", None),
+            (r"\\?\UNC\srv", None),
+            (&long, None),
+            (&long_unc, None),
+        ];
+        for (input, windows) in cases {
+            // Elsewhere than Windows no prefix is parsed: the path comes back as is.
+            let expected = on_this_os(windows, Some(input)).map(OsString::from);
+            assert_eq!(plain(input), expected, "{input}");
+        }
+        assert_eq!(plain("/lib/a.md"), Some(OsString::from("/lib/a.md")));
+
+        // The limit is on the plain form: 259 units pass, 260 keep the prefix — for the drive and the UNC form alike.
+        // Names of at most 100 units (a name may hold 255), joined under the root to exactly `units`.
+        let plain_of = |units: usize, root: &str| {
+            let mut text = root.to_owned();
+            while text.len() < units {
+                let left = units - text.len() - 1;
+                text.push('\\');
+                text.push_str(&"n".repeat(left.clamp(1, 100)));
+            }
+            text
+        };
+        for (verbatim_root, plain_root) in
+            [(r"\\?\D:", "D:"), (r"\\?\UNC\srv\share", r"\\srv\share")]
+        {
+            for (units, passes) in [(255, true), (259, true), (260, false), (261, false)] {
+                let plain_text = plain_of(units, plain_root);
+                assert_eq!(plain_text.len(), units);
+                let input = format!("{verbatim_root}{}", &plain_text[plain_root.len()..]);
+                let windows = passes.then_some(plain_text.as_str());
+                let expected = on_this_os(windows, Some(&input)).map(OsString::from);
+                assert_eq!(plain(&input), expected, "{units} units under {plain_root}");
+            }
+        }
+        assert_eq!(plain(r"D:\lib\a.md"), Some(OsString::from(r"D:\lib\a.md")));
     }
 }

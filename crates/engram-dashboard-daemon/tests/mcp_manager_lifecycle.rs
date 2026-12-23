@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
-use engram_dashboard_agent::profile::{AgentCommand, AgentProfile, ProfileRegistry, SpawnMode};
+use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile, ProfileRegistry, SpawnMode};
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, ControlChannel, ControlChannelNeeds, StatusSink,
@@ -143,13 +143,18 @@ fn make_manager_with_injected(
         },
         Arc::new(|_, _| {}),
     ));
-    let manager = AgentManager::new_with_control(sink, profiles, tracker, control);
+    let manager = AgentManager::new_with_control(sink, profiles, tracker, control).with_harnesses(
+        Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+    );
 
     (manager, registry, data_dir, handle)
 }
 
 // ── round-2 F3: claude (consumes the control channel) spawn ──
-// ★No claude binary needed★: provision Err returns early via `?` before the real process spawn — is_err() cannot turn green by accident as "claude not installed".
+// ★No claude binary needed★: provision Err returns early via `?` before the real process spawn, and the error must carry the
+//   provision failure — so neither "claude not installed" nor another refusal can turn it green. Chat mode: the manager's
+//   default port is the native one, which serves chat only (a terminal launch would end in its refusal had provisioning
+//   been skipped).
 #[tokio::test]
 async fn claude_spawn_fails_closed_when_provision_errors() {
     use engram_dashboard_agent::types::{AgentId as CoreAgentId, ControlEndpoint, ProvisionError};
@@ -171,19 +176,26 @@ async fn claude_spawn_fails_closed_when_provision_errors() {
         make_manager_with_control_channel("claude-fail-closed", Arc::new(FailingControl)).await;
     let profile = AgentProfile::new(
         "claude-fail-closed".into(),
-        AgentCommand::Claude {
-            extra_args: vec![],
-            output_format: engram_dashboard_agent::profile::AgentOutputFormat::Terminal,
-        },
+        AgentLaunch::harness(
+            "claude",
+            engram_dashboard_agent::profile::AgentOutputFormat::StreamJson,
+            vec![],
+        ),
         PathBuf::from("."),
         vec![],
         false,
     );
 
     let res = manager.spawn_agent(&profile, SpawnMode::Fresh);
+    let error = format!(
+        "{:?}",
+        res.expect_err(
+            "claude consumes the control channel, so it fails closed on provision Err (spawn aborted)"
+        )
+    );
     assert!(
-        res.is_err(),
-        "claude consumes the control channel, so it fails closed on provision Err (spawn aborted)"
+        error.contains("injected provision failure"),
+        "the spawn failed for another reason than the provision failure: {error}"
     );
     assert!(
         manager.list_agents().is_empty(),
@@ -216,7 +228,7 @@ async fn shell_spawn_succeeds_with_failing_control_channel() {
         make_manager_with_control_channel("shell-succeeds", Arc::new(FailingControl)).await;
     let profile = AgentProfile::new(
         "shell-succeeds".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },
@@ -302,7 +314,7 @@ async fn kill_revokes_token_before_pump_join() {
 
     let profile = AgentProfile::new(
         "kill-revoke".into(),
-        AgentCommand::Shell {
+        AgentLaunch::Program {
             program: engram_dashboard_platform::shell::default_shell().to_string(),
             args: vec![],
         },

@@ -54,3 +54,14 @@ describe('agentStore — agentsLoaded', () => {
     expect(useAgentStore.getState().agents).toEqual([])
   })
 })
+
+// ADR-0475: a status notice of another incarnation (a late one of the old session, or one ahead of the list that names the new) is dropped.
+describe('agentStore — onStatusChanged takes only the listed incarnation', () => {
+  it('a notice whose epoch is not the listed agent\'s leaves the status as listed', () => {
+    useAgentStore.getState().setAgents([{ ...agent('a1'), epoch: 7 }])
+    useAgentStore.getState().onStatusChanged('a1', { type: 'Exited', code: 0 }, 6)
+    expect(useAgentStore.getState().agents[0].status).toEqual({ type: 'Running' })
+    useAgentStore.getState().onStatusChanged('a1', { type: 'Exited', code: 0 }, 7)
+    expect(useAgentStore.getState().agents[0].status).toEqual({ type: 'Exited', code: 0 })
+  })
+})

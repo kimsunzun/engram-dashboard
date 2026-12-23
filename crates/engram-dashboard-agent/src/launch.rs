@@ -19,7 +19,8 @@ use engram_dashboard_platform::fs::same_path;
 use serde_json::{Map, Number, Value};
 
 use crate::backend::hooks::HookRef;
-use crate::profile::{AgentCommand, AgentProfile};
+use crate::backend::CallCtx;
+use crate::profile::{AgentLaunch, AgentProfile, PROGRAM_WORD};
 use crate::types::AgentId;
 
 // ── plan · materials ───────────────────────────────────────────────────────────────
@@ -128,7 +129,7 @@ fn cmp_number(a: &Number, b: &Number) -> Ordering {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRef {
     /// Where the source comes from, in one of three forms: a library path from the root (`/`-separated), a built-in
-    /// `engram/…` reference, or for a folder entry `folder:` + the normalized absolute folder path (e.g.
+    /// `built-in/…` reference, or for a folder entry `folder:` + the normalized absolute folder path (e.g.
     /// `folder:D:\rules\company`) — then [`SourceRef::file`] is the instruction file chosen inside that folder.
     /// A `folder:` string must not be matched against a library path (a folder inside the library is still a folder).
     // ADR-0341
@@ -149,7 +150,7 @@ pub struct SkillRef {
 pub struct RawSetting {
     pub preset: String,
     /// The settings asset it came from (its library path or built-in spelling) and the line of its raw field — the
-    /// origin of each argument [`crate::backend::SettingsCheck::command_line_args`] gives for `value`, the same
+    /// origin of each argument [`crate::backend::SettingsView::command_line_args`] gives for `value`, the same
     /// origin the launch check passes in [`crate::backend::settings_check::CommandLine::config_origins`].
     // ADR-0420
     pub source: String,
@@ -160,9 +161,9 @@ pub struct RawSetting {
 /// The launch plan [`LaunchKitSource::check`] produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    /// The agent backend word — the serde `kind` tag of [`AgentCommand`] in lowercase (`claude` · `codex` ·
-    /// `shell`). Every [`LaunchKitSource`] implementation fills it only through [`backend_word`] — building it per implementation would
-    /// split one backend into words differing in case · spelling.
+    /// The agent harness id (`claude` · `codex`), or `shell` for a program launch. Every [`LaunchKitSource`] implementation fills
+    /// it only through [`backend_word`] — building it per implementation would split one harness into words differing in case ·
+    /// spelling.
     pub backend: String,
     /// Instructions sources — in merge order.
     pub instructions: Vec<SourceRef>,
@@ -174,20 +175,20 @@ pub struct LaunchPlan {
     /// that backend's [`crate::backend::settings_check::NoticeCodes::hooks_omitted`] notice instead).
     // ADR-0420
     pub hooks: Vec<HookRef>,
-    /// Whether the merged instructions take 「Default」's priming (the shipped `builtin\`). Meaningful only when
+    /// Whether the merged instructions take 「Default」's priming (the shipped `defaults\`). Meaningful only when
     /// [`LaunchPlan::real`] — otherwise nobody reads it, and the launch carries no priming at all (ADR-0370).
     pub include_priming: bool,
     pub notices: Vec<Notice>,
     /// Real materials? `false` → the backend translation carries no material at all (the Noop argv golden,
     /// `tests/launch_argv_golden.rs`).
     pub real: bool,
-    /// Folder entries — absolute normalized paths in expansion order, deduplicated. Only `backend/claude` reads them
+    /// Folder entries — absolute normalized paths in expansion order, deduplicated. Only the claude harness reads them
     /// (the backend loads each folder itself). Empty in a Noop plan.
     // ADR-0341
     pub folders: Vec<PathBuf>,
     /// Extra skill roots that codex JSON appends to its skill roots as they are (the folder entries' `.agents/skills`
     /// and `.codex/skills` that exist). Roots, not named skills — they join neither [`LaunchPlan::skills`] nor the
-    /// conflict check. Only `backend/codex` reads them. Empty in a Noop plan.
+    /// conflict check. Only the codex harness reads them. Empty in a Noop plan.
     // ADR-0341
     pub extra_skill_roots: Vec<PathBuf>,
     /// What the check read of the plan's sources, for [`LaunchKitSource::prepare`] to tell a changed source
@@ -210,7 +211,7 @@ pub struct LaunchKit {
     pub instructions_hash: Option<String>,
     /// The hash of the instructions the agent's conversation last received
     /// ([`AgentProfile::last_applied_instructions_hash`]). [`LaunchKitSource::prepare`] leaves it `None`; the manager
-    /// fills it from the registry re-read right after `prepare`. Read only by `backend/codex` (the resume context).
+    /// fills it from the registry re-read right after `prepare`. Read by the harness's translation (the resume context).
     // ADR-0337
     pub last_applied_instructions_hash: Option<String>,
 }
@@ -267,6 +268,10 @@ pub const FOLDER_ITEM_PREFIX: &str = "folder:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchBlocked {
     pub reasons: Vec<BlockReason>,
+    /// The rows of `reasons` only the launch check finds — the working folder and the command-line fit, which a
+    /// resolution of the agent's presets (`agent.rosterSummary`) does not check; what
+    /// [`crate::profile::AgentProfile::last_refusal`] keeps.
+    pub launch_only: Vec<BlockReason>,
 }
 
 impl fmt::Display for LaunchBlocked {
@@ -388,8 +393,9 @@ pub(crate) fn put_reason(row: &mut Map<String, Value>, reason: &Reason) {
 }
 
 /// Notice code: codex terminal mode does not load the preset instructions and skills. `args` =
-/// `{instructions: [library paths], skills: [names]}`.
+/// `{instructions: [library paths], skills: [names], skill_paths: [library paths of the same skills]}`.
 // ADR-0337
+// ADR-0503 d4
 pub const CODEX_TERMINAL_OMITTED: &str = "codex-terminal-omitted";
 
 /// Notice code: codex terminal mode does not load a folder entry. `args` = `{folder, items: [relative paths]}`.
@@ -447,8 +453,9 @@ pub const FOLDER_LISTING_SKIPPED: &str = "folder-listing-skipped";
 /// How many of [`FOLDER_LISTING_SKIPPED`]'s paths its sentence names; the rest are counted.
 const FOLDER_LISTING_SKIPPED_NAMED: usize = 3;
 
-/// Notice code: a built-in asset could not be read, so the resolution applied an empty stand-in for it. `args` =
-/// `{path, why}` — `path` = the built-in's spelling (`engram/default`), `why` = why it could not be read.
+/// Notice code: a well-known built-in path (the default preset, the priming, the default settings) could not be used —
+/// missing, unreadable, broken or of another kind — so the resolution went on with nothing from it. `args` =
+/// `{path, why}` — `path` = its spelling (`built-in/presets/default.yaml`), `why` = why it could not be used.
 // ADR-0361
 // ADR-0364
 pub const BUILTIN_UNAVAILABLE: &str = "builtin-unavailable";
@@ -468,6 +475,27 @@ pub const MISSING_ITEM_SKIPPED: &str = "missing-item-skipped";
 // ADR-0387
 // ADR-0400 decision 19
 pub const LIBRARY_UNAVAILABLE_SKIPPED: &str = "library-unavailable-skipped";
+
+/// The reason a launch check or a preset edit gives when the agent's harness could not answer its settings questions
+/// (loading past the wait, failed, switched off) — `args` = `{harness, why}`. A launch fails closed on it; it is never
+/// read as an unknown word.
+// ADR-0441
+pub const AGENT_HARNESS_UNAVAILABLE: &str = "agent-harness-unavailable";
+
+/// Run notice code: the ACP agent does not advertise a system prompt, so a chat launch's instructions were not sent (nothing
+///   taught — ADR-0209 decision 3). `args` = `{}`.
+// ADR-0475 decision 5
+pub const ACP_NO_SYSTEM_PROMPT: &str = "acp-no-system-prompt";
+
+/// Run notice code: a reopened ACP chat sent changed instructions, which the agent applies at its next compaction, not at
+///   the reopen. `args` = `{}`.
+// ADR-0475
+pub const ACP_INSTRUCTIONS_DEFERRED: &str = "acp-instructions-deferred";
+
+/// Run notice code: a cold wake reopened the ACP session with `session/resume` (the agent cannot load), which replays no
+///   history, so the slot starts empty. `args` = `{}`.
+// ADR-0475 decision 8
+pub const ACP_RESUMED_WITHOUT_HISTORY: &str = "acp-resumed-without-history";
 
 /// Whether a notice code reports an item a launch left out because it was absent — the manager logs those at `warn`,
 /// every other notice at `info`.
@@ -492,6 +520,7 @@ pub fn reports_launch_skip(code: &str) -> bool {
 ///   the last preset of `via` and the line when there is one, or "attached to this agent" for an empty `via`.
 /// - [`LIBRARY_UNAVAILABLE_SKIPPED`] — the mount, the message and the items left out; an empty list ends after the
 ///   first sentence.
+/// - [`ACP_NO_SYSTEM_PROMPT`], [`ACP_INSTRUCTIONS_DEFERRED`], [`ACP_RESUMED_WITHOUT_HISTORY`] — a fixed sentence each.
 ///
 /// When their `args` do not have the shape the constant documents (not an object, a string field missing or not
 /// a string, a list that is not a list of strings, an empty `paths`, an absent `via`), they fall back to the generic wording; any other
@@ -526,6 +555,18 @@ pub fn notice_text(notice: &Notice) -> String {
 fn own_wording(notice: &Notice) -> Option<String> {
     let args = notice.args.as_object()?;
     match notice.code.as_str() {
+        // ADR-0475
+        ACP_NO_SYSTEM_PROMPT => Some(
+            "Notice: this agent takes no instructions in chat; the instructions were not sent.".to_string(),
+        ),
+        ACP_INSTRUCTIONS_DEFERRED => Some(
+            "Notice: changed instructions take effect at the agent's next compaction, not in this reopened session."
+                .to_string(),
+        ),
+        ACP_RESUMED_WITHOUT_HISTORY => Some(
+            "Notice: the agent reopened the conversation without its history; earlier messages are not shown."
+                .to_string(),
+        ),
         CODEX_TERMINAL_OMITTED => {
             let mut parts = Vec::new();
             for (key, label) in [("instructions", "instructions"), ("skills", "skills")] {
@@ -671,7 +712,7 @@ fn own_wording(notice: &Notice) -> Option<String> {
             let path = escape_controls(args.get("path")?.as_str()?);
             let why = escape_controls(args.get("why")?.as_str()?);
             Some(format!(
-                "Notice: could not read built-in {path}; applied it with empty content. Reason: {why}"
+                "Notice: could not read the built-in item {path}; went on without it. Reason: {why}"
             ))
         }
         MISSING_ITEM_SKIPPED => {
@@ -844,7 +885,8 @@ impl std::error::Error for PrepareError {}
 /// The four scope methods ([`LaunchKitSource::begin_launch`] · [`LaunchKitSource::check_in`] ·
 /// [`LaunchKitSource::prepare_in`] · [`LaunchKitSource::working_folder`]) are overridden all together or not at all,
 /// and a wrapper forwards all four. [`LaunchKitSource::stat_folder`] is outside a launch — the manager's working-folder
-/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too.
+/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too, as it does
+/// [`LaunchKitSource::default_preset_present`].
 // ADR-0334
 // ADR-0324
 // ADR-0386
@@ -894,12 +936,16 @@ pub trait LaunchKitSource: Send + Sync + 'static {
         LaunchScope::default()
     }
 
-    /// [`LaunchKitSource::check`] inside one launch. The default ignores the scope and calls `check` — a source whose
-    /// `check` delegates here must override this, or the two recurse.
+    /// [`LaunchKitSource::check`] inside one launch. `ctx` = the activation's launch budget: every harness question the
+    /// check asks answers within it, so the check never runs past the activation's deadline (ADR-0441). The default ignores
+    /// the scope and the budget and calls `check` — a source whose `check` delegates here must override this, or the two
+    /// recurse.
+    // ADR-0441
     fn check_in(
         &self,
         _scope: &LaunchScope,
         profile: &AgentProfile,
+        _ctx: &CallCtx,
     ) -> Result<LaunchPlan, LaunchBlocked> {
         self.check(profile)
     }
@@ -937,6 +983,15 @@ pub trait LaunchKitSource: Send + Sync + 'static {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err("missing".to_owned()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Whether the default preset ([`crate::profile::DEFAULT_PRESET_PATH`]) is there for a new agent's Default slot —
+    /// the creation-time judgement every creation path shares: without it the new agent gets no Default slot, while an
+    /// existing agent keeps its slot and is told at launch. Asked outside any launch, waiting for no scan. The default
+    /// answers `true`: a source with no library (the Noop kits — tests and harnesses) has nothing to judge it by.
+    // ADR-0520 decision 6
+    fn default_preset_present(&self) -> bool {
+        true
     }
 }
 
@@ -1013,17 +1068,15 @@ impl LaunchKitSource for NoopLaunchKits {
     fn release(&self, _id: AgentId, _epoch: u32) {}
 }
 
-/// The only way to fill [`LaunchPlan::backend`] — `command`'s serde `kind` tag in lowercase.
-// No backend name is written here (ADR-0004).
-pub fn backend_word(command: &AgentCommand) -> String {
-    serde_json::to_value(command)
-        .ok()
-        .and_then(|v| {
-            v.get("kind")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-        })
-        .unwrap_or_default()
+/// The only way to fill [`LaunchPlan::backend`] — the harness id of a harness launch, [`PROGRAM_WORD`] for a program (which
+///   matches no settings view).
+// No harness name is written here (ADR-0004).
+// ADR-0441
+pub fn backend_word(command: &AgentLaunch) -> String {
+    match command {
+        AgentLaunch::Harness { harness, .. } => harness.clone(),
+        AgentLaunch::Program { .. } => PROGRAM_WORD.to_owned(),
+    }
 }
 
 // ── placement port ─────────────────────────────────────────────────────────────────
@@ -1293,17 +1346,6 @@ impl LaunchFs for VolatileOnly<'_> {
     }
 }
 
-/// Where a backend placement links the kit's skills: `<volatile>/<SKILL_LINKS_PARENT>/<SKILL_LINKS_DIR>/<name>`, one
-/// directory link (Windows: a junction) per skill. claude passes `<volatile>/<SKILL_LINKS_PARENT>` as its plugin
-/// folder; codex passes `<volatile>/<SKILL_LINKS_PARENT>/<SKILL_LINKS_DIR>` as one extra skill root. One definition,
-/// so the links of both backends sit at the same depth. A release outside this crate cannot see these constants;
-/// it must detach every directory link under the volatile folder whatever its depth.
-// ADR-0316
-// ADR-0337
-pub(crate) const SKILL_LINKS_PARENT: &str = "engram";
-/// See [`SKILL_LINKS_PARENT`].
-pub(crate) const SKILL_LINKS_DIR: &str = "skills";
-
 /// The result of backend placement — the paths and argument pieces that backend puts on its command line · channel. Default = nothing to carry.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchArtifacts {
@@ -1351,8 +1393,7 @@ pub struct LaunchArtifacts {
     // ADR-0337
     pub instructions_override: Option<String>,
     /// codex JSON: the merged instructions text (read from [`LaunchKit::instructions_file`]). `None` = none or blank.
-    /// Sent as `developerInstructions` on `thread/start`, and on a `thread/resume` when the transport's version gate
-    /// lets it through (`RESUME_INSTRUCTIONS_FLOOR` in `backend/codex/transport.rs`).
+    /// The harness's chat launch hands it to the agent.
     // ADR-0337
     pub instructions_text: Option<String>,
     /// codex JSON: there is instructions text ([`LaunchArtifacts::instructions_text`] is `Some`), and the kit's
@@ -1593,7 +1634,7 @@ mod tests {
 
     use crate::profile::AgentOutputFormat;
 
-    fn profile(command: AgentCommand) -> AgentProfile {
+    fn profile(command: AgentLaunch) -> AgentProfile {
         AgentProfile::new(
             "golden".to_string(),
             command,
@@ -1603,11 +1644,29 @@ mod tests {
         )
     }
 
-    fn claude() -> AgentCommand {
-        AgentCommand::Claude {
-            extra_args: vec!["--x".to_string()],
-            output_format: AgentOutputFormat::Terminal,
+    fn claude() -> AgentLaunch {
+        AgentLaunch::harness(
+            "claude",
+            AgentOutputFormat::Terminal,
+            vec!["--x".to_string()],
+        )
+    }
+
+    /// The plan's word is the harness id — the same for both modes and any stored spelling — and the program word for a
+    /// `Program` launch, which no settings view answers (ADR-0441).
+    #[test]
+    fn backend_word_is_the_harness_id_or_the_program_word() {
+        for mode in [AgentOutputFormat::Terminal, AgentOutputFormat::StreamJson] {
+            assert_eq!(
+                backend_word(&AgentLaunch::harness(" Codex ", mode, vec![])),
+                "codex"
+            );
         }
+        assert_eq!(backend_word(&claude()), "claude");
+        assert_eq!(
+            backend_word(&AgentLaunch::program("cmd.exe", vec![])),
+            crate::profile::PROGRAM_WORD
+        );
     }
 
     fn reason(code: &str, args: Value, line: Option<u32>) -> Reason {
@@ -1645,11 +1704,8 @@ mod tests {
 
     #[test]
     fn noop_check_plans_no_real_kit_and_names_the_command_variant() {
-        let codex = AgentCommand::Codex {
-            extra_args: Vec::new(),
-            output_format: AgentOutputFormat::StreamJson,
-        };
-        let shell = AgentCommand::Shell {
+        let codex = AgentLaunch::harness("codex", AgentOutputFormat::StreamJson, Vec::new());
+        let shell = AgentLaunch::Program {
             program: "sh".to_string(),
             args: Vec::new(),
         };
@@ -1851,6 +1907,7 @@ mod tests {
                     reason: reason("library-unavailable", Value::Null, None),
                 },
             ],
+            launch_only: Vec::new(),
         };
         assert_eq!(
             blocked.to_string(),
@@ -1878,6 +1935,7 @@ mod tests {
                     items: vec![("x\r/s".to_string(), Vec::new())],
                 },
             ],
+            launch_only: Vec::new(),
         };
         let line = blocked.to_string();
         assert_eq!(
@@ -2625,12 +2683,12 @@ mod tests {
     fn the_builtin_unavailable_notice_gives_its_own_wording_and_falls_back_on_another_shape() {
         for (args, text) in [
             (
-                json!({ "path": "engram/default", "why": "yaml-syntax: bad" }),
-                "Notice: could not read built-in engram/default; applied it with empty content. Reason: yaml-syntax: bad",
+                json!({ "path": "built-in/presets/default.yaml", "why": "yaml-syntax: bad" }),
+                "Notice: could not read the built-in item built-in/presets/default.yaml; went on without it. Reason: yaml-syntax: bad",
             ),
             (
-                json!({ "path": "engram/priming", "why": "a\nb\u{1b}" }),
-                "Notice: could not read built-in engram/priming; applied it with empty content. Reason: a\\nb\\u{1b}",
+                json!({ "path": "built-in/instructions/priming.md", "why": "a\nb\u{1b}" }),
+                "Notice: could not read the built-in item built-in/instructions/priming.md; went on without it. Reason: a\\nb\\u{1b}",
             ),
         ] {
             let rendered = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
@@ -2638,11 +2696,11 @@ mod tests {
             assert_eq!(rendered, text, "{args}");
         }
         for args in [
-            json!({ "path": "engram/default" }),
+            json!({ "path": "built-in/presets/default.yaml" }),
             json!({ "why": "no `kind`" }),
-            json!({ "path": "engram/default", "why": 1 }),
-            json!({ "path": ["engram/default"], "why": "x" }),
-            json!("engram/default"),
+            json!({ "path": "built-in/presets/default.yaml", "why": 1 }),
+            json!({ "path": ["built-in/presets/default.yaml"], "why": "x" }),
+            json!("built-in/presets/default.yaml"),
         ] {
             let text = notice_text(&reason(BUILTIN_UNAVAILABLE, args.clone(), None));
             assert!(
@@ -2940,7 +2998,7 @@ mod tests {
         assert!(scope.get::<u32>().is_none(), "the default scope is empty");
         let p = profile(claude());
 
-        let plan = kits.check_in(&scope, &p).unwrap();
+        let plan = kits.check_in(&scope, &p, &CallCtx::capped()).unwrap();
         assert_eq!(plan, NoopLaunchKits.check(&p).unwrap());
         assert_eq!(*kits.checks.lock().unwrap(), 1);
 
@@ -3024,6 +3082,7 @@ mod tests {
                     reason: reason("no-library", json!({}), None),
                 },
             ],
+            launch_only: Vec::new(),
         };
         let args = blocked.to_args();
         assert_eq!(args.len(), 1, "only `reasons` — callers add their own keys");

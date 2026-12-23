@@ -14,13 +14,14 @@ import { invoke } from '@tauri-apps/api/core'
 
 import { BusCommandError } from '../api/agentClient'
 import { agentClient } from '../api/clientFactory'
+import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import type { GraphShowRequest, GraphViewerOpened, LayoutNode, ViewSnapshot } from '../api/layoutTypes'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { registerWidgetCommand } from '../keymap/widgetHandlers'
 import type { WindowTabsPayload } from '../store/viewStore'
-import { CommandFailure, register, type CommandArgs, type RunContext } from './registry'
+import { CommandFailure, register, runAsHuman, type CommandArgs, type RunContext } from './registry'
 
 const ID = 'referenceGraph.show'
 
@@ -116,11 +117,30 @@ export function chooseViewer(places: ViewerPlace[], lastTouched: string | null):
   return places.find(p => p.slot === lastTouched) ?? places[0] ?? null
 }
 
+/**
+ * The `reason` of the shell's `CONFLICT` when main's visible tab has no empty area for a new viewer
+ * (`NO_EMPTY_SLOT_REASON` in `src-tauri/src/layout/apply.rs` — the two strings are a pair).
+ */
+// ADR-0503 d7 · ADR-0059
+const NO_EMPTY_SLOT = 'no-empty-slot'
+
+/**
+ * One shell invoke. A refusal comes as a string or as `{code, message, args?}` (`reference_graph_open`); only the no-empty-area
+ * `CONFLICT` stays typed (`CommandFailure`, the shell's text as is — the LLM reads it, the screen words it with
+ * `graphFailureText`), anything else is a plain error (`INTERNAL` at the bridge).
+ */
 async function shell<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(cmd, args)
   } catch (e) {
-    throw new Error(`[${ID}] ${e instanceof Error ? e.message : String(e)}`)
+    if (e !== null && typeof e === 'object' && 'message' in e && typeof e.message === 'string') {
+      const refusal = e as { code?: unknown; message: string; args?: { reason?: unknown } | null }
+      if (refusal.code === 'CONFLICT' && refusal.args?.reason === NO_EMPTY_SLOT) {
+        throw new CommandFailure('CONFLICT', refusal.message, { reason: NO_EMPTY_SLOT })
+      }
+      throw new Error(`[${ID}] ${refusal.message}`)
+    }
+    throw new Error(`[${ID}] ${String(e)}`)
   }
 }
 
@@ -172,7 +192,8 @@ export interface ShowReply {
   node: string | null
 }
 
-export async function showInReferenceGraph(args: CommandArgs | undefined, context: RunContext | undefined): Promise<ShowReply> {
+/** The registered command's body (`referenceGraph.show`) — the screens go through `showInReferenceGraph` below. */
+export async function runShowCommand(args: CommandArgs | undefined, context: RunContext | undefined): Promise<ShowReply> {
   const parsed = parseShowArgs(args)
   const node = parsed.target === null ? null : await resolveNode(parsed.target)
   const requestId = context?.requestId ?? null
@@ -202,7 +223,7 @@ register({
   category: 'referenceGraph',
   help: {
     summary:
-      "Shows a node in the Reference Graph viewer the user touched last (any window; else the first open one; none open = opens one in main's visible tab): select or focus an agent's or a library item's node, search, fit. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not the viewer's state.",
+      "Shows a node in the Reference Graph viewer the user touched last (any window; else the first open one; none open = opens one in an empty area of main's visible tab — with none there it answers CONFLICT (args.reason no-empty-slot) and opens nothing): select or focus an agent's or a library item's node, search, fit. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not the viewer's state.",
     effect: 'write',
     args: {
       agent: { type: 'string', description: "An agent (name or id) — that agent's node. Not with item." },
@@ -219,7 +240,7 @@ register({
       fit: { type: 'boolean', description: 'true = fit the visible graph to the view.' },
     },
   },
-  run: (args, context) => showInReferenceGraph(args, context),
+  run: (args, context) => runShowCommand(args, context),
 })
 
 // ADR-0505: a key on a focused graph node — the viewer provides both handlers on its node container (`ReferenceGraphSlot.tsx`); clicks stay
@@ -234,3 +255,56 @@ registerDefaultKeybindings([
     command: 'referenceGraph.focusNode',
   })),
 ])
+
+/**
+ * Every screen's "Show in reference graph" (PRD OD6): the library detail pane's Graph button, the library list and tree menus, the
+ * agent preset slot's Graph button and the agent tree row menu. Two steps:
+ * (1) the command the LLM calls (`referenceGraph.show {agent}` / `{item}`) on the human path (`runAsHuman`) — it only chooses a
+ *     viewer (touched last, else the first open, none open = a new graph slot) and queues the request there; (2) the find-and-focus
+ *     brings exactly that viewer forward (`slot.focusLast {kind: ReferenceGraph, slot_id}` — its tab made visible, the focus on it,
+ *     its window brought forward; ADR-0493), which a person pressing "Show" expects (PRD R59②).
+ * ★Step 2 is the human path's only★ — the LLM path (the registry's `run`) never moves the user's focus (ADR-0302).
+ * Rejects with the failing step's error (`CONFLICT` / `NOT_FOUND` as `CommandFailure`), or `NOT_FOUND` reason `viewer-closed` when step 2
+ * finds the viewer gone (the request was queued but nothing came forward — the person who pressed waits for a line, failure-reporting
+ * rule a); the caller words it with `graphFailureText`.
+ */
+export async function showInReferenceGraph(target: ShowTargetWord): Promise<void> {
+  const reply = (await runAsHuman(ID, 'agent' in target ? { agent: target.agent } : { item: target.item })) as Partial<ShowReply> | undefined
+  // ADR-0503 d8: the viewer the request went to, not a recency pick that could rank another viewer first.
+  const shown = await runLibraryScreenCommand(
+    'slot.focusLast',
+    reply?.slot !== undefined ? { kind: 'ReferenceGraph', slot_id: reply.slot } : { kind: 'ReferenceGraph' },
+  )
+  if (!shown.found) {
+    console.warn(`[${ID}] the viewer sent to (${String(reply?.slot)}) could not be brought forward — it is no longer open`)
+    throw new CommandFailure('NOT_FOUND', `[${ID}] the viewer sent to is no longer open`, { reason: VIEWER_CLOSED })
+  }
+}
+
+/** The `reason` `showInReferenceGraph` rejects with when the viewer it sent to closed before step 2 (screen path only). */
+const VIEWER_CLOSED = 'viewer-closed'
+
+/**
+ * The line a screen shows when `showInReferenceGraph` rejected for `name`: an item the daemon finds no node for (`NOT_FOUND`) says
+ * only that it is not in the graph — nothing more is known (nothing may refer to it, or its file may be gone); no empty area for a
+ * new viewer says so (nothing opened — ADR-0503 d7 · ADR-0059); a viewer closed before it came forward says so; anything else is
+ * the failure with its reason.
+ */
+export function graphFailureText(target: ShowTargetWord, name: string, error: unknown, why: (e: unknown) => string): string {
+  // Checked before the item NOT_FOUND line: a closed viewer is also NOT_FOUND, but the item is in the graph.
+  if (error instanceof CommandFailure && error.code === 'NOT_FOUND' && error.args?.reason === VIEWER_CLOSED) return t('graphLinks.viewerClosed')
+  if ('item' in target && error instanceof CommandFailure && error.code === 'NOT_FOUND') return t('graphLinks.notInGraph')
+  if (error instanceof CommandFailure && error.code === 'CONFLICT' && error.args?.reason === NO_EMPTY_SLOT) return t('graphLinks.noEmptySlot')
+  return t('graphLinks.graphFailed', { name, why: why(error) })
+}
+
+/**
+ * Whether a library item of `kind` (a `library.list` row kind) is a node of the graph — the rows that carry "Show in reference
+ * graph" (PRD OD6, main's default Q10). A skill's or a hook's own file stands for its folder's node; a plain folder, a mount and a
+ * file of no kind are no node.
+ */
+export function isGraphItemKind(kind: string | null | undefined): boolean {
+  return kind != null && GRAPH_ITEM_KINDS.has(kind)
+}
+
+const GRAPH_ITEM_KINDS: ReadonlySet<string> = new Set(['Instruction', 'Skill', 'SkillFile', 'Hook', 'HookFile', 'Settings', 'Preset'])

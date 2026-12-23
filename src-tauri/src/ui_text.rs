@@ -248,6 +248,16 @@ pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
     }
 }
 
+/// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
+/// last). Built once, when the window opens.
+pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
+    let content = match lang {
+        Lang::En => "Launch blocked",
+        Lang::Ko => "실행 막힘",
+    };
+    format!("{content} - {agent} - Engram")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabWord {
     EmptySlot,
@@ -257,6 +267,10 @@ pub enum TabWord {
     ReferenceGraph,
     /// The settings slot, whatever tab it shows (ADR-0462).
     Settings,
+    /// A library slot — the tab name adds its number ("Library 1").
+    Library,
+    /// An agent preset slot — the tab name adds the agent ("Presets - <agent>", PRD SD42: content first).
+    Presets,
     /// A slot holding content this build does not know — not a `SlotContent` variant (the in-memory content is `Empty`, the
     /// raw value sits in a side table).
     Foreign,
@@ -264,13 +278,15 @@ pub enum TabWord {
 
 impl TabWord {
     // Add a new variant here too — a word missing from this list passes `tab_name::is_word` and is seeded as an agent name.
-    pub const ALL: [TabWord; 7] = [
+    pub const ALL: [TabWord; 9] = [
         TabWord::EmptySlot,
         TabWord::AgentUnknown,
         TabWord::AgentTree,
         TabWord::Usage,
         TabWord::ReferenceGraph,
         TabWord::Settings,
+        TabWord::Library,
+        TabWord::Presets,
         TabWord::Foreign,
     ];
 }
@@ -285,6 +301,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::En, TabWord::Usage) => "Usage",
         (Lang::En, TabWord::ReferenceGraph) => "Reference graph",
         (Lang::En, TabWord::Settings) => "Settings",
+        (Lang::En, TabWord::Library) => "Library",
+        (Lang::En, TabWord::Presets) => "Presets",
         (Lang::En, TabWord::Foreign) => "Unknown content",
         (Lang::Ko, TabWord::EmptySlot) => "빈 칸",
         (Lang::Ko, TabWord::AgentUnknown) => "에이전트",
@@ -292,6 +310,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::Ko, TabWord::Usage) => "사용량",
         (Lang::Ko, TabWord::ReferenceGraph) => "참조 그래프",
         (Lang::Ko, TabWord::Settings) => "설정",
+        (Lang::Ko, TabWord::Library) => "라이브러리",
+        (Lang::Ko, TabWord::Presets) => "프리셋",
         (Lang::Ko, TabWord::Foreign) => "알 수 없는 내용",
     }
 }
@@ -506,5 +526,17 @@ mod tests {
             all.extend(words);
         }
         assert_distinct_and_filled(&all, "both languages");
+    }
+
+    // PRD SD42: content first, the agent next, the app name last — in both languages.
+    #[test]
+    fn the_block_window_title_reads_content_agent_then_app() {
+        assert_eq!(
+            launch_blocked_title(Lang::En, "reviewer"),
+            "Launch blocked - reviewer - Engram"
+        );
+        let ko = launch_blocked_title(Lang::Ko, "reviewer");
+        assert!(ko.ends_with(" - reviewer - Engram"), "{ko}");
+        assert_ne!(ko, launch_blocked_title(Lang::En, "reviewer"));
     }
 }

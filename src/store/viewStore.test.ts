@@ -51,6 +51,7 @@ function snap(overrides: Partial<ViewSnapshot> = {}): ViewSnapshot {
     split_rects: [],
     ratio_min: 0.1,
     ratio_max: 0.9,
+    slot_generations: [],
     version: 1,
     ...overrides,
   }
@@ -77,7 +78,7 @@ beforeEach(() => {
   listeners.clear()
   unlistenMock.mockClear()
   listenMock.mockClear()
-  useViewStore.setState({ layouts: {}, windows: {}, renderModeOverride: {} })
+  useViewStore.setState({ layouts: {}, windows: {}, renderModeOverride: {}, slotGenerations: {} })
   window.location.hash = '#/' // Default = main window
 })
 afterEach(() => {
@@ -691,5 +692,51 @@ describe('readWindowLabelFromHash + currentViewId (window context resolution, AD
     window.location.hash = '#/'
     useViewStore.setState({ windows: {} })
     expect(currentViewId()).toBeNull()
+  })
+})
+
+
+// ADR-0493: a focus report carries the slot's content generation from the latest adopted snapshot.
+describe('slotGenerations', () => {
+  it('takes each slot generation of an adopted snapshot and ignores a stale one', () => {
+    useViewStore.getState().applyLayoutUpdated(snap({ version: 2, slot_generations: [{ slot_id: 's1', generation: 7 }] }))
+    expect(useViewStore.getState().slotGenerations).toEqual({ s1: 7 })
+    useViewStore.getState().applyLayoutUpdated(snap({ version: 1, slot_generations: [{ slot_id: 's1', generation: 3 }] }))
+    expect(useViewStore.getState().slotGenerations).toEqual({ s1: 7 })
+  })
+
+  it('drops the generation of a slot no cached view holds any more, and keeps one that moved to another view', () => {
+    const empty = { type: 'empty' } as const
+    const split = (a: string, b: string) =>
+      ({
+        type: 'split',
+        id: `n-${a}-${b}`,
+        dir: 'left_right',
+        ratio: 0.5,
+        a: { type: 'slot', id: a, content: empty },
+        b: { type: 'slot', id: b, content: empty },
+      }) as const
+    const store = useViewStore.getState()
+    store.applyLayoutUpdated(
+      snap({
+        version: 1,
+        layout: split('s1', 's2'),
+        slot_generations: [
+          { slot_id: 's1', generation: 1 },
+          { slot_id: 's2', generation: 2 },
+        ],
+      }),
+    )
+    // s2 moves to v2 (its snapshot first), then v1 drops it and closes nothing else.
+    store.applyLayoutUpdated(
+      snap({ view_id: 'v2', version: 2, layout: split('s3', 's2'), slot_generations: [{ slot_id: 's3', generation: 3 }, { slot_id: 's2', generation: 2 }] }),
+    )
+    store.applyLayoutUpdated(snap({ version: 3, layout: { type: 'slot', id: 's1', content: empty }, slot_generations: [{ slot_id: 's1', generation: 1 }] }))
+    expect(useViewStore.getState().slotGenerations).toEqual({ s1: 1, s2: 2, s3: 3 })
+    // v2 closes s3: nothing else holds it.
+    store.applyLayoutUpdated(
+      snap({ view_id: 'v2', version: 4, layout: { type: 'slot', id: 's2', content: empty }, slot_generations: [{ slot_id: 's2', generation: 2 }] }),
+    )
+    expect(useViewStore.getState().slotGenerations).toEqual({ s1: 1, s2: 2 })
   })
 })

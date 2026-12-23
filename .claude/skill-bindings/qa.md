@@ -20,6 +20,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 | Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | full regression | on · GUI |
 | claude · codex lane paths ("Local lanes") | full regression + that lane | per row |
 | `src-tauri/src/discovery/**` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` | full regression + shell real-daemon lane | per row |
+| `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | full regression + real host runtime lane | off |
 | Anything else · cannot decide | full regression | off |
 
 - If a doc · binding diff changed a command, run only the changed command once, literally.
@@ -94,8 +95,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 | Module | Command |
 |---|---|
 | base · command · protocol · messaging · asset-library · tray-launch | `cargo test -p engram-dashboard-<name>` |
-| platform · agent · daemon | `cargo test -p engram-dashboard-<name> -- --test-threads=4` |
+| platform · agent · daemon | `cargo test -p engram-dashboard-<name> -- --test-threads=4` — for daemon, first `node scripts/build-plugins.mjs` (the `harness.list` tests of `control_agent` use the test plugin) |
 | cli | `cargo test -p engram-dashboard-cli --bins --test engram_cli -- --test-threads=4` |
+| plugin-host | `node scripts/build-plugins.mjs`, then `cargo test -p engram-dashboard-plugin-host` — without the test plugins (`tests/plugins/*/plugin.wasm`) the tests fail |
 | transport | `cargo test -p engram-dashboard-transport` · the same line with `--all-features` · `cargo check -p engram-dashboard-transport --features ws` · `cargo check -p engram-dashboard-transport --features iroh` — all four |
 | shell (`src-tauri`) | `cargo test -p engram-dashboard --test <target>` — target = `layout_apply` · `layout_commands` · `daemon_client_pending` · `daemon_client_replay` · `lib_unit` |
 | frontend | `npm test` · `npx tsc --noEmit` |
@@ -108,7 +110,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - The only place that reuses a warm build is this worktree's `target/` (default — no `--target-dir`). Do not pass another worktree's `target/` as `--target-dir` — it overwrites that tree's `target/debug/*.exe`.
 - If the gates are green but only the app build · launch dies (e.g. `failed to read plugin permissions … (os error 3)`), before suspecting the diff, check whether artifacts from another root are mixed into `target/`. The folders the line below prints are those — do not delete them; report the package name and the remedy `cargo clean -p <package>`:
   ```bash
-  grep -LF "$(cygpath -w "$PWD")\\target\\" target/*/build/*/root-output
+  (shopt -s nullglob; f=(target/*/build/*/root-output target/*/build/*/*/run/root-output); [ ${#f[@]} -gt 0 ] && grep -LF "$(cygpath -w "$PWD")\\target\\" "${f[@]}")
   ```
 
 ## Local lanes — tests CI cannot run
@@ -126,21 +128,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 | Lane | Paths |
 |---|---|
-| claude | `crates/engram-dashboard-agent/src/backend/claude/**` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-daemon/src/control/**` · `crates/engram-dashboard-messaging/src/**` · `crates/engram-dashboard-daemon/tests/control_send.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-agent/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `builtin/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
-| codex | `crates/engram-dashboard-agent/src/backend/codex/**` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-agent/tests/backend_contract.rs` · `crates/engram-dashboard-agent/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-agent/tests/codex_launch_live.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `builtin/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
+| claude | `crates/engram-dashboard-agent/src/backend/claude/**` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-daemon/src/control/**` · `crates/engram-dashboard-messaging/src/**` · `crates/engram-dashboard-daemon/tests/control_send.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
+| codex | `crates/engram-dashboard-agent/src/backend/codex/**` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-agent/tests/backend_contract.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-agent/tests/codex_launch_live.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
 
 claude lane — the name on the first line = the CI `--skip` list entries that are not `#[ignore]` (if the list changes, fix it here too):
 
 ```bash
 cargo test -p engram-dashboard-daemon --test control_send -- --test-threads=4 --exact c2_live_mid_turn_send_parks_and_delivers_after_turn_end control_send_delivery_observation_records_bytes_and_correlated_ids control_send_relays_wrapped_line_to_json_agent control_send_revoked_sender_still_delivers_observation mcp_send_message_tool_happy_and_error
-cargo test -p engram-dashboard-agent --test usage_probe_smoke -- --ignored --test-threads=1 claude_
+cargo test -p engram-dashboard-plugin-host --test usage_probe_smoke -- --ignored --test-threads=1 claude_
 cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture claude_
 ```
 
 codex lane:
 
 ```bash
-cargo test -p engram-dashboard-agent --test usage_probe_smoke -- --ignored --test-threads=1 codex_
+cargo test -p engram-dashboard-plugin-host --test usage_probe_smoke -- --ignored --test-threads=1 codex_
 cargo test -p engram-dashboard-agent --test backend_contract -- --ignored --test-threads=4
 cargo test -p engram-dashboard-agent --test codex_launch_live -- --ignored --test-threads=1 --nocapture
 cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture codex_
@@ -152,10 +154,13 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 
 | Lane | Change that turns it on | Command |
 |---|---|---|
-| shell real daemon | the `discovery` · `shutdown.rs` · `link/stop.rs` rows of the table | `cargo build -p engram-dashboard-daemon` then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` |
+| shell real daemon | the `discovery` · `shutdown.rs` · `link/stop.rs` rows of the table | `cargo build -p engram-dashboard-daemon --features runtime-fixtures` then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` |
+| real host runtime | the `runtime/**` · `runtime.lock.toml` rows of the table | `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture` |
 | real process Job | `crates/engram-dashboard-platform/src/group/**` · `crates/engram-dashboard-agent/src/reaper.rs` | `cargo test -p engram-dashboard-daemon --test ws_e2e -- --ignored --test-threads=4` · `cargo test -p engram-dashboard-platform -- --ignored msys --test-threads=4` (needs Git Bash) |
 
 - The real process Job lane has a known failure — "Known failures".
+- The shell real-daemon lane's `stop_smoke` launches only a daemon built with `runtime-fixtures` (a plain build is refused unrun). Afterwards the daemon in `target/debug` stays a test build — note it in the report, and restore a normal build with `scripts/rebuild-run-debug.bat`.
+- The real host runtime lane downloads about 120 MB from nodejs.org · registry.npmjs.org (needs the network · `codex` on PATH) — announce it as a costly check and proceed. Put the `LongPathsEnabled` value from the output in the report — when it is on, the 260-character limit was not measured.
 - The shell real-daemon lane's cross-version test (`stop_flight_makes_an_older_daemon_exit`) runs only if `ENGRAM_OLD_DAEMON_EXE` is given the path of a daemon exe built at tag `v0.3.2` — without it, it prints `SKIPPED` and ends as a pass (nothing was measured — write it in the report as "skipped"). Build and run it only when the change touches the handshake of `src-tauri/src/daemon_client/link/stop.rs` (connecting matched to the daemon version) (user decision 2026-11-09). Build = unpack `git archive v0.3.2` under `$QA_TMP` and run `cargo build --offline -p engram-dashboard-daemon` there.
 - The table does not turn on the real WMI test of `lib_unit` (`--ignored real_wmi`) — it touches the production data folder `.engram-dev`. Main asks the user whether to run it; if run, before launching the app: `cargo test -p engram-dashboard --test lib_unit -- --ignored real_wmi --test-threads=1`.
 - Do not use a bare `--ignored` on `lib_unit` — the real WMI and the golden regeneration (`regenerate_bands_golden`) run together.
@@ -165,6 +170,7 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 When triaging a broken test, if both name and message match, it is `FAIL(알려진 실패)` (known failure) — do not reproduce it at the baseline. Compare the message without values that change per run (pid · time · temp path). If it still differs, it is outside the list.
 
 - `ws_e2e` `real_process::ignored_daemon_kill_cleans_pty_child` — panic `… the PTY child (cmd.exe) of the daemon (pid=…) could not be identified by OS tree enumeration` (S38 translated it to English) (the daemon's boot auto-restore is turned off, so the child does not start). Record = `docs/process/step-log.md` 「부팅 자동 resume OFF」 (Boot auto-resume OFF).
+- `ws_e2e` `case09_slow_consumer_closed_others_unaffected` — panic `the slow consumer's connection must be closed by the server` (recorded in T-83). Known failure for local runs only — a failure in CI is outside the list. It fails in full runs, where other tests run beside it, and passes alone. Not listed: `the normal consumer must not be closed — …` (the regression this case guards) and `the normal consumer did not confirm block … within 30 s` — a fan-out send that waited on the slow consumer's full queue would show exactly this, so it stays a failure (the 2026-12-17 block-2 stall is under investigation in T-83). CI (`ci.yml` 2026-12-01..13, 100 runs): no failure recorded — 15 of the 29 failed runs' logs read. Owner = main. Remove when = a 20-run workspace rerun series with zero failures (then close T-83), or the cause of the listed panic is fixed. Record = `docs/tracking.md` T-83.
 
 ## Where tracking records go
 

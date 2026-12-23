@@ -96,6 +96,14 @@ function openEdit(id: string) {
 const openEditForV1 = () => openEdit('v1')
 
 describe('TabBar', () => {
+  it('draws a small dot after the name of a tab showing an unsaved preset draft (SD9)', () => {
+    const bar = renderBar()
+    expect(screen.queryByTestId('tab-unsaved')).toBeNull()
+    bar.rerender({ unsaved: new Set(['v2']) })
+    expect(head('v2').querySelector('[data-testid="tab-unsaved"]')!.getAttribute('aria-label')).toBe('Unsaved changes')
+    expect(head('v1').querySelector('[data-testid="tab-unsaved"]')).toBeNull()
+  })
+
   it('renders tabs and highlights the active tab with data-active=true', () => {
     renderBar('v2')
     const tabs = screen.getAllByTestId('tab')

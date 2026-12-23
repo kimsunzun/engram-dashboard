@@ -10,16 +10,23 @@
 //! - **Names** ([`MountName`]): one `LibPath` name, no leading `.`, at most [`NAME_MAX_CHARS`] characters, not the
 //!   built-in's [`BUILTIN_MOUNT`] (matched ASCII case-insensitively on every OS); two names are the same mount when their
 //!   platform path keys are equal. A name need not equal anything on disk.
+//! - **The built-in mount** is in the table like any mount, after the registered ones ([`Mounts::push`] keeps it last),
+//!   under the reserved name only [`Mount::builtin`] gives; it is never stored in `library.json` (ADR-0520 decision 1).
+//!   At load it is a fixed place of [`overlapping`], judged before the saved mounts and never itself found.
 //! - **Overlap** ([`overlap`]): judged on canonical final paths (links and junctions resolved) by path key, component
 //!   by component, and on the file identities of the folders and their ancestors where the volume gives one, every ask
-//!   bounded and batched. Only mounts are compared — a mount may lie anywhere else, the daemon's own folders included.
+//!   bounded and batched. Only the folders the caller gives are compared — mounts, and for the library service the
+//!   shipped originals the built-in is copied from (ADR-0515) — a mount may lie anywhere else, the daemon's own folders
+//!   included.
 //!   A folder being added or relocated fails closed: when its own canonical path fails (no answer or an OS error — one
 //!   a `create` will make is judged by its nearest ancestor that has one), or an ask about it or about a mount it is
 //!   compared with gives no answer, it is refused, never taken as free. A mount whose canonical path the OS refuses (an
 //!   offline mount) is judged on its spelling, logged. At load the saved mounts are judged against each other
 //!   ([`overlapping`]), where nothing fails closed: a canonical path that cannot be had falls back to the spelling, and
 //!   an identity that gives no answer is left unknown while the canonical path still judges — each logged. Known
-//!   escapes: SMB servers that give no file id, one share under several host spellings.
+//!   escapes: SMB servers that give no file id, one share under several host spellings; at load (and when the holds are
+//!   recomputed after a mount change) a fixed place or saved mount whose canonical path cannot be had is judged on its
+//!   spelling, so a saved mount reaching a fixed place through a link is then not held (logged).
 //! - **Names inside a mount** ([`admits_inside`]): the store's name rule applies to the names below a mount's top only;
 //!   the mount's own name is held by the name rules above.
 // ADR-0396
@@ -35,9 +42,11 @@ use crate::folder::{gave_no_answer, BoundedIo, LaunchIo, Need};
 use crate::path::{LibPath, PathError};
 use crate::store::admits;
 
-/// The reserved name of the built-in mount — never registered, never stored.
+/// The reserved name of the built-in mount — its folder is the editable copy of the shipped originals (ADR-0515); never
+/// registered, never stored.
 // ADR-0400
-pub const BUILTIN_MOUNT: &str = "engram";
+// ADR-0515
+pub const BUILTIN_MOUNT: &str = "built-in";
 
 /// The name of the mount the first start registers at the default place.
 // ADR-0400 decision 3
@@ -83,6 +92,21 @@ impl MountName {
         Ok(Self(text.to_owned()))
     }
 
+    /// The built-in mount's reserved name ([`BUILTIN_MOUNT`]) — only [`Mount::builtin`] and the refusals naming the
+    /// built-in take it.
+    pub(crate) fn builtin() -> Self {
+        Self(BUILTIN_MOUNT.to_owned())
+    }
+
+    /// The name of a mount a trash row names — [`MountName::parse`], the built-in's reserved name accepted (its trash
+    /// is a mount's trash like any other — ADR-0520 decision 3).
+    pub fn of_trash_row(text: &str) -> Result<Self, MountNameError> {
+        match is_builtin(text) {
+            true => Ok(Self::builtin()),
+            false => Self::parse(text),
+        }
+    }
+
     /// The name the first start registers ([`FIRST_MOUNT`]).
     pub fn first() -> Self {
         Self(FIRST_MOUNT.to_owned())
@@ -104,37 +128,43 @@ impl MountName {
     }
 }
 
-/// Whether `name` is the built-in mount's name — ASCII case-insensitive on every OS, so a reference spelled `Engram/…`
+/// Whether `name` is the built-in mount's name — ASCII case-insensitive on every OS, so a reference spelled `Built-In/…`
 /// means the built-in on a case-sensitive OS too.
 pub fn is_builtin(name: &str) -> bool {
     name.eq_ignore_ascii_case(BUILTIN_MOUNT)
 }
 
-/// Whether `path` lies in the built-in mount — its first name is [`BUILTIN_MOUNT`] (its top included).
+/// Whether `path` lies in the built-in mount — its first name is [`BUILTIN_MOUNT`] by [`is_builtin`] (its top included).
 // ADR-0400 decision 20
 pub fn in_builtin(path: &LibPath) -> bool {
-    builtin_rest(path).is_some()
-}
-
-/// `path`'s path inside the built-in mount — what follows its first name when that name is the built-in's
-/// ([`is_builtin`]: ASCII case-insensitive on every OS), `""` for the mount's top; `None` = not in the built-in mount.
-/// The one place the mount segment is matched: what follows it (an id, the folder `settings`) is matched exactly by
-/// every reader, `list` and `read` alike.
-// ADR-0400 decision 20
-pub fn builtin_rest(path: &LibPath) -> Option<&str> {
-    let (first, rest) = path.as_str().split_once('/').unwrap_or((path.as_str(), ""));
-    is_builtin(first).then_some(rest)
+    is_builtin(path.as_str().split('/').next().unwrap_or_default())
 }
 
 fn name_key(name: &str) -> PathKey {
     path_key(Path::new(name))
 }
 
-/// A registered mount: its name and the folder it maps to.
+/// A mount: its name and the folder it maps to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
     pub name: MountName,
     pub folder: PathBuf,
+}
+
+impl Mount {
+    /// The built-in mount at `folder` — the one mount named [`BUILTIN_MOUNT`].
+    // ADR-0520 decision 1
+    pub(crate) fn builtin(folder: PathBuf) -> Self {
+        Mount {
+            name: MountName::builtin(),
+            folder,
+        }
+    }
+
+    /// Whether this is the built-in mount.
+    pub fn is_builtin(&self) -> bool {
+        is_builtin(self.name.as_str())
+    }
 }
 
 /// Two mounts in one list whose names are the same by path key (`MountName::key`).
@@ -142,7 +172,8 @@ pub struct Mount {
 #[error("the mount name {0:?} is taken")]
 pub struct NameTaken(pub String);
 
-/// The registered mounts in the order shown; names unique by [`MountName::key`].
+/// The mounts in the order shown — the registered ones, then the built-in when there is one; names unique by
+/// [`MountName::key`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mounts(Vec<Mount>);
 
@@ -163,6 +194,11 @@ impl Mounts {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The registered mounts, in order — every mount but the built-in.
+    pub fn registered(&self) -> impl Iterator<Item = &Mount> {
+        self.0.iter().filter(|mount| !mount.is_builtin())
     }
 
     /// The mount named `name` by path key; `None` = not registered.
@@ -199,12 +235,14 @@ impl Mounts {
         })
     }
 
-    /// Registers `mount` at the end of the list (ADR-0400 decision 9). `Err` = its name is taken, nothing changed.
+    /// Registers `mount` at the end of the registered mounts, before the built-in (ADR-0400 decision 9). `Err` = its name
+    /// is taken, nothing changed.
     pub(crate) fn push(&mut self, mount: Mount) -> Result<(), NameTaken> {
         if self.get(mount.name.as_str()).is_some() {
             return Err(NameTaken(mount.name.as_str().to_owned()));
         }
-        self.0.push(mount);
+        let at = self.registered().count();
+        self.0.insert(at, mount);
         Ok(())
     }
 
@@ -496,14 +534,33 @@ fn candidate<I: PartialEq>(
     }))
 }
 
-/// The saved mounts that overlap an earlier one in the list — each such mount with the first earlier mount it
-/// overlaps, in list order (ADR-0400 decision 10: once per run). Unlike [`overlap`] nothing fails closed here: a folder
-/// whose canonical path cannot be had (an OS error or no answer) is judged on its spelling, and an identity that gives
-/// no answer is unknown while its canonical path still judges — each logged `warn`; a mount that does not answer is not
-/// walked anyway (its bounded stat).
+/// What a saved mount was found overlapping by [`overlapping`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Overlapped {
+    /// The fixed place at this index of the list given.
+    Fixed(usize),
+    /// An earlier saved mount.
+    Mount(MountName),
+}
+
+/// The saved mounts `mounts` that overlap a fixed place or an earlier one in the list — each such mount with the first
+/// fixed place, else the first earlier mount, it overlaps, in list order (ADR-0400 decision 10: once per run). A fixed
+/// place (the built-in mount's folder, the shipped originals) is judged first and is never itself found. Unlike
+/// [`overlap`] nothing fails closed here: a folder whose canonical path cannot be had (an OS error or no answer) is
+/// judged on its spelling, and an identity that gives no answer is unknown while its canonical path still judges — each
+/// logged `warn`; a mount that does not answer is not walked anyway (its bounded stat).
 // ADR-0400 decision 10
-pub fn overlapping<P: FolderProbe>(mounts: &Mounts, probe: &P) -> Vec<(MountName, MountName)> {
-    let folders: Vec<PathBuf> = mounts.iter().map(|mount| mount.folder.clone()).collect();
+// ADR-0520 decision 4
+pub fn overlapping<P: FolderProbe>(
+    fixed: &[PathBuf],
+    mounts: &[Mount],
+    probe: &P,
+) -> Vec<(MountName, Overlapped)> {
+    let folders: Vec<PathBuf> = fixed
+        .iter()
+        .cloned()
+        .chain(mounts.iter().map(|mount| mount.folder.clone()))
+        .collect();
     let placed: Vec<Place<P::Id>> = places(&folders, probe)
         .into_iter()
         .zip(&folders)
@@ -523,12 +580,18 @@ pub fn overlapping<P: FolderProbe>(mounts: &Mounts, probe: &P) -> Vec<(MountName
             }
         })
         .collect();
-    let list: Vec<&Mount> = mounts.iter().collect();
     let mut found = Vec::new();
-    for (at, place) in placed.iter().enumerate() {
-        if let Some(earlier) = (0..at).find(|&earlier| place.overlaps(&placed[earlier])) {
-            found.push((list[at].name.clone(), list[earlier].name.clone()));
-        }
+    for (at, mount) in mounts.iter().enumerate() {
+        let place = &placed[fixed.len() + at];
+        let Some(earlier) = (0..fixed.len() + at).find(|&earlier| place.overlaps(&placed[earlier]))
+        else {
+            continue;
+        };
+        let with = match earlier.checked_sub(fixed.len()) {
+            None => Overlapped::Fixed(earlier),
+            Some(at) => Overlapped::Mount(mounts[at].name.clone()),
+        };
+        found.push((mount.name.clone(), with));
     }
     found
 }
@@ -729,7 +792,8 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_name_is_one_path_name_without_a_leading_dot_at_most_64_characters_and_not_engram() {
+    fn a_mount_name_is_one_path_name_without_a_leading_dot_at_most_64_characters_and_not_built_in()
+    {
         let not_one = |e: PathError| Err(MountNameError::NotOneName(e));
         let cases: &[(&str, Result<(), MountNameError>)] = &[
             ("", not_one(PathError::Empty)),
@@ -752,13 +816,16 @@ mod tests {
             ),
             (".trash", Err(MountNameError::LeadingDot)),
             (".git", Err(MountNameError::LeadingDot)),
-            ("engram", Err(MountNameError::Reserved)),
-            ("Engram", Err(MountNameError::Reserved)),
-            ("ENGRAM", Err(MountNameError::Reserved)),
+            ("built-in", Err(MountNameError::Reserved)),
+            ("Built-In", Err(MountNameError::Reserved)),
+            ("BUILT-IN", Err(MountNameError::Reserved)),
             ("library", Ok(())),
             ("company-presets_2", Ok(())),
-            ("engram2", Ok(())),
-            ("my engram", Ok(())),
+            ("built-in2", Ok(())),
+            ("my built-in", Ok(())),
+            // ADR-0489: the old built-in name is free for a user mount.
+            ("engram", Ok(())),
+            ("Engram", Ok(())),
             ("업무", Ok(())), // hangul-ok — non-ASCII mount name fixture
             ("Team", Ok(())),
         ];
@@ -779,10 +846,17 @@ mod tests {
 
     #[test]
     fn the_built_in_name_is_reserved_case_insensitively_on_every_os() {
-        for text in ["engram", "Engram", "ENGRAM", "eNgRaM"] {
+        for text in ["built-in", "Built-In", "BUILT-IN", "bUiLt-In"] {
             assert!(is_builtin(text), "{text}");
         }
-        for text in ["engram2", "engra", "engram.x", ""] {
+        for text in [
+            "built-in2",
+            "built-i",
+            "built-in.x",
+            "builtin",
+            "engram",
+            "",
+        ] {
             assert!(!is_builtin(text), "{text}");
         }
     }
@@ -1257,16 +1331,42 @@ mod tests {
             silent: vec![PathBuf::from("/m/b")],
             ..Fake::default()
         };
+        let list: Vec<Mount> = mounts.iter().cloned().collect();
         assert_eq!(
-            overlapping(&mounts, &fake),
+            overlapping(&[], &list, &fake),
             vec![
-                (name("inner"), name("a")),
-                (name("outer"), name("a")),
-                (name("under-gone"), name("gone")),
+                (name("inner"), Overlapped::Mount(name("a"))),
+                (name("outer"), Overlapped::Mount(name("a"))),
+                (name("under-gone"), Overlapped::Mount(name("gone"))),
             ],
             "the first earlier mount; an unanswered side is judged on its spelling"
         );
-        assert!(overlapping(&Mounts::default(), &fake).is_empty());
+        assert!(overlapping(&[], &[], &fake).is_empty());
+    }
+
+    // ADR-0520 decision 4: a fixed place (the built-in's folder, the shipped originals) is judged before every saved
+    //   mount and is never itself found — a saved mount holding it, inside it or at it is the one found, whatever its
+    //   place in the list; a fixed place wins over an earlier mount.
+    #[test]
+    fn a_saved_mount_overlapping_a_fixed_place_is_found_with_it_and_the_fixed_place_never_is() {
+        let list = [
+            mount("holder", "/data"),
+            mount("inside", "/data/built-in/sub"),
+            mount("apart", "/m"),
+            mount("at-shipped", "/install/defaults"),
+        ];
+        let fixed = [
+            PathBuf::from("/data/built-in"),
+            PathBuf::from("/install/defaults"),
+        ];
+        assert_eq!(
+            overlapping(&fixed, &list, &Fake::default()),
+            vec![
+                (name("holder"), Overlapped::Fixed(0)),
+                (name("inside"), Overlapped::Fixed(0)),
+                (name("at-shipped"), Overlapped::Fixed(1)),
+            ]
+        );
     }
 
     // ADR-0400 decision 10: at load an identity that gives no answer is unknown, not a reason to drop the canonical
@@ -1279,9 +1379,10 @@ mod tests {
             silent: vec![PathBuf::from("/m")],
             ..Fake::default()
         };
+        let list: Vec<Mount> = mounts.iter().cloned().collect();
         assert_eq!(
-            overlapping(&mounts, &fake),
-            vec![(name("alias"), name("a"))],
+            overlapping(&[], &list, &fake),
+            vec![(name("alias"), Overlapped::Mount(name("a")))],
             "both canonical paths are `/m/a`; the silent ancestor `/m` only leaves its identity unknown"
         );
     }

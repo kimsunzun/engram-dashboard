@@ -1,0 +1,51 @@
+[package]
+name = "engram-dashboard-plugin-host"
+version = "0.1.0"
+edition = "2021"
+description = "Engram Dashboard agent harness plugin host — manifest parser, folder scan, the wasmtime host, PluginHarness and HarnessRegistry. Tauri-free. The lib.rs header is canonical for the invariants (ADR-0439)."
+
+# ★test-support★: the test seams of this crate's own tests (the load hold, the file-import delay, the scan-fault hooks
+#   `fail_scan_steps` that fail a listing, `plugin.toml` check or plugin file read the OS cannot fail on demand). Default OFF — turned on only
+#   by the self-dev-dependency below, so `cargo test -p engram-dashboard-plugin-host` has it without a --features flag and the
+#   daemon's production graph never does (CI step `Gate: plugin-host test-support stays out of release graphs`). As with the
+#   daemon's self-dev-dependency, one cargo call that builds lib and test targets together (`--all-targets`) unifies it into
+#   that call's lib build.
+[features]
+test-support = []
+
+# ADR-0439 decision 1: workspace dependencies are exactly agent-harness-api · agent · base · platform (the agent crate since
+#   S52.3b: this crate implements its `AgentHarness`). This crate carries the async runtime wasmtime-wasi pulls in, so the agent
+#   crate must never depend on it (gate 7, ADR-0282).
+[dependencies]
+engram-dashboard-agent = { path = "../engram-dashboard-agent" }
+engram-dashboard-agent-harness-api = { path = "../engram-dashboard-agent-harness-api" }
+engram-dashboard-base = { path = "../engram-dashboard-base" }
+engram-dashboard-platform = { path = "../engram-dashboard-platform" }
+serde = { version = "1", features = ["derive"] }
+# The JSON-as-text fields of the WIT records (`*-json`) ↔ the agent crate's `Value`s — the version the agent crate links.
+serde_json = "1"
+# ADR-0461: `HostEngine::new` starts rayon's global pool itself, so a thread-start failure is a value, not rayon's panic —
+#   the version wasmtime's `parallel-compilation` links.
+rayon = "1.12"
+# The manifest format (plugin.toml) — the same 0.9 line the lock already holds.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+tracing = "0.1"
+# The per-launch nonce of the token placeholders — the version the agent crate links.
+uuid = { version = "1.8", features = ["v4"] }
+# ADR-0439: `cache` = the compiled-module cache under <data>/cache/wasm/; `reexport-wasmparser` = reading the custom sections
+#   with the parser wasmtime itself links (no second wasmparser version).
+# ADR-0461: `parallel-compilation` = Cranelift compiles the functions on rayon's global pool, all cores (RAYON_NUM_THREADS=1
+#   makes it serial again). Measured on an i7-10700 (8C/16T): the built-in module's first (uncached) release load ~3.4 s
+#   without it, past the 2 s LOADING_WAIT (agent `harness_lookup.rs`), ~0.6–0.9 s with it. Keep it while LOADING_WAIT stays 2 s.
+wasmtime = { version = "51.0.0", default-features = false, features = ["runtime", "cranelift", "component-model", "cache", "std", "reexport-wasmparser", "parallel-compilation"] }
+# ADR-0439 decision 4: only the p2 surface (the guest target is wasm32-wasip2). It depends on tokio unconditionally, which is why
+#   the host is its own crate.
+wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2"] }
+
+[dev-dependencies]
+engram-dashboard-plugin-host = { path = ".", features = ["test-support"] }
+# The agent crate's test seams — `transport::spawn_piped_for_tests` (the chat adapter's piped spawn path, `tests/adapter.rs`).
+engram-dashboard-agent = { path = "../engram-dashboard-agent", features = ["test-support"] }
+engram-dashboard-base = { path = "../engram-dashboard-base", features = ["test-support"] }
+# The store-limit tests write components in wasmtime's text format (`wat`) — tests only.
+wasmtime = { version = "51.0.0", default-features = false, features = ["wat"] }

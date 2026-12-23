@@ -6,6 +6,7 @@
 
 import { reportKeyFailure } from '../keymap/keyFailures'
 import { keyLabel } from '../keymap/labels'
+import { loggable } from '../lib/launchFeedback'
 import { getCommand, runAsHuman } from './registry'
 import type { CommandArgs, KeyContext } from './registry'
 
@@ -21,9 +22,10 @@ export function fireAndForget(id: string, args?: CommandArgs): void {
     //   do not pass the `humanOnly` gate (the doc of that field is canonical). Reverting this to `run` would block the path by which a human
     //   creates codex from the tree menu — the gate was aimed only at the LLM path.
     const result = runAsHuman(id, args)
-    Promise.resolve(result).catch((err) => console.warn(`[commands] '${id}' failed (async):`, err))
+    // ADR-0348: a launch refusal is logged without the rows it carries (`loggable`).
+    Promise.resolve(result).catch((err) => console.warn(`[commands] '${id}' failed (async):`, loggable(err)))
   } catch (err) {
-    console.warn(`[commands] '${id}' failed:`, err)
+    console.warn(`[commands] '${id}' failed:`, loggable(err))
   }
 }
 
@@ -50,7 +52,7 @@ function expectedFailure(id: string, err: unknown): boolean {
  */
 export function runFromKey(id: string, args: CommandArgs, key: KeyContext): void {
   const fail = (err: unknown): void => {
-    console.warn(`[commands] '${id}' failed (key ${key.key}):`, err)
+    console.warn(`[commands] '${id}' failed (key ${key.key}):`, loggable(err))
     if (expectedFailure(id, err)) return
     reportKeyFailure({ key: keyLabel(key.key), commandId: id, message: errorText(err) })
   }

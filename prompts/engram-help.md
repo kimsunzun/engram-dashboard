@@ -17,8 +17,8 @@ Editing rules — break any one and the screen breaks:
 
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
-  {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*)
-  {tool} help settings  Settings. Theme · chat screen style (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open) · keyboard shortcuts (keybindings.*)
+  {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*), the library and agent preset areas (libraryView.* · agentPresets.* · slot.focusLast)
+  {tool} help settings  Settings. Theme · chat screen style · hidden confirmations (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open) · keyboard shortcuts (keybindings.*)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
   {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*)
 
@@ -49,7 +49,8 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
 {tool} agent — the agents of this team: who is here, and how to create, start and rearrange them.
 
   {tool} agent.list
-      Every agent, live and sleeping. id, name, state(live|sleeping), cwd, parent.
+      Every agent, live and sleeping. id, name, state(live|sleeping|preparing), cwd, parent, failed.
+      preparing = its runtime is still being installed; it starts by itself once that is done (mail to it waits, typed input is refused). failed = why a sleeping agent's last start failed while it was preparing (null otherwise) — start it again with agent.spawn to retry.
       This PC only — agents on the user's other PCs are in peer.list (pcs[].agents).
       That name is the name that points to a teammate; write it as is in eg_send's to.
       store is the state of the registry file (agents = agent-profiles.json). state is Writable (can write) · ReadOnly (the daemon did not accept that file when it started — the registry is empty and cannot change for this whole run) · Refusing (the last save was refused — the next change tries again and clears it if accepted), and reason, why the file is not accepted, is Newer (a file written by a newer version than this daemon — file_version is that version) · Unreadable (the file cannot be read).
@@ -57,13 +58,25 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
   {tool} agent.resolve --targets <JSON array — 1~8 names|ids>
       Resolves names · ids in one go (sleeping ones included). In request order: target, id, name, live(true|false). If any one does not resolve, it stops and names that position (targets[i]).
 
-  {tool} agent.new --backend <claude|codex> --cwd <folder> [--name <name>] [--presets <JSON array of presets>]
-      Only creates — the agent joins the registry asleep and agent_id is returned. The backend is chosen at creation; no command changes it.
-      presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
+  {tool} agent.new --harness <id> --cwd <folder> [--mode <Terminal|StreamJson>] [--name <name>] [--presets <JSON array of presets>]
+      Only creates — the agent joins the registry asleep and agent_id is returned. harness = an id from harness.list (claude, codex, …); it is chosen at creation and no command changes it. mode omitted = the harness's default (StreamJson for claude and codex).
+      presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. presets are exactly what it gets — built-in/presets/default.yaml only if listed, [] = nothing; without presets it gets the preset attached to new agents (agent.newAgentPreset). While the default preset (built-in/presets/default.yaml) is missing, a new agent gets no Default slot — listed in presets, it is skipped with not-found. A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
       After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent.
+
+  {tool} agent.newProgram --cwd <folder> --program <program> [--args <JSON array of arguments>] [--name <name>]
+      Registers a plain program (not an agent harness — no presets, no mail, nothing to resume) as a new agent, asleep. Start it with agent.spawn --target.
+
+  {tool} agent.newAgentPreset
+      The preset attached to new agents (agent.new · agent.spawn --cwd · agent.spawnInto · the screen's create menus, unless presets are given; a Program agent — agent.newProgram or a create menu's program — gets none): preset (built-in/presets/default.yaml = the Default slot · a library preset · null = nothing) and set (false = not set — never set, or reset to the default when deleting its preset detached it — so built-in/presets/default.yaml). While the default preset is missing, a new agent gets no Default slot; the setting itself is kept and applies again once a library scan sees the file back.
+  {tool} agent.setNewAgentPreset --preset <built-in/presets/default.yaml|library preset|none>
+      Sets it (--preset none = JSON null: new agents get nothing); existing agents do not change. built-in/presets/default.yaml is accepted while its file is missing too. A library preset is judged as agent.attachPreset judges it — one it would skip is refused (NOT_FOUND not-found · INVALID_ARGUMENT wrong-kind · item-path-invalid). Moving, renaming or relinking that preset (or renaming its mount) re-points it; deleting it lists it in the plan (plan.new_agent_preset), and the detach form resets it to built-in/presets/default.yaml. Those replies carry new_agent_preset — the setting as they left it — when they changed it (else null).
 
   {tool} agent.spawn --target <name|id>
       Starts it — fresh the first time, or resuming the previous session if there is one. If the launch is blocked, nothing starts: it returns CONFLICT and args.reasons carries the reasons — fix the listed items and start it again. A preset item that is not found, or one in a library mount that is not registered or not there, does not stop the start: it is left out and named in notices. notices in a success reply name what the start left out — on purpose, or because it was not found (the same bundle comes only once per agent).
+      state preparing = its runtime is still being installed: runtime names it (plugin, adapter, revision, state — runtime.status shows the progress) and the agent starts by itself once it is ready; a second start changes nothing.
+
+  {tool} agent.spawn --cwd <folder> --harness <id> [--mode <Terminal|StreamJson>] [--name <name>] [--presets <JSON array of presets>]
+      Creates a new agent for the folder and starts it. harness is required (there is no default); mode omitted = the harness's default (StreamJson for claude and codex). presets work as in agent.new (exactly those; omitted = the preset attached to new agents; no Default slot while the default preset is missing); with presets the reply carries attached (what was attached, built-in/presets/default.yaml first) and skipped. presets with --target is INVALID_ARGUMENT.
 
   {tool} agent.rename --target <name|id> --name <new name>
       If the same name exists, a number is appended, and the name actually assigned comes back with outcome.
@@ -75,11 +88,18 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       Changes the working folder; the agent keeps its name. Only an asleep agent that has never conversed: otherwise CONFLICT workspace-locked, and args.args.reason is running · preparing · conversed · changing. A folder that is not absolute, does not exist, is not a folder, could not be read, did not answer in time or is on a network share that is not reachable is INVALID_ARGUMENT workspace-not-found, and args.args.why says which.
 
   {tool} agent.duplicate --target <name|id>
-      Registers a copy beside it (the same parent), asleep, named with the next number (bob → bob(1)): the same backend, mode, folder, env and presets, without its conversation or history. After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second copy.
+      Registers a copy beside it (the same parent), asleep, named with the next number (bob → bob(1)): the same harness, mode, folder, env and presets, without its conversation or history. After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second copy.
+
+  {tool} agent.rosterSummary
+      Every agent at once, as a start would resolve its presets: severity blocked (a start would be refused — reasons, the rows of agent.spawn's args.reasons — or its last start from the screen was — last_refusal) · warning (only rows a start skips — skipped — or what its harness and mode leave out — omissions, e.g. the instruction files a codex terminal agent cannot load) · none, with harness, mode and takes_presets (false = its harness takes no preset). It does not run the working-folder and command-line checks — agent.launchBlocks does; last_refusal carries the rows of those two checks the last start from the screen was refused with (kept until a start opens the agent's process or the daemon restarts; a start through agent.spawn or the CLI never writes it; the shell's agent.spawnInto counts as a screen start).
+  {tool} agent.launchBlocks --target <name|id>
+      The whole launch check without starting anything: reasons = the rows a start would be refused with now, the working folder and the command line included; empty = the check found no block. It reads folders on the short read budget, so a slow share can answer a timeout row where a real start, with its longer wait, might pass.
+  {tool} agent.noticesShown --target <name|id> --token <token>
+      The screen's acknowledgement that a person saw a start's notices (token = the notice_token of that start's reply from the screen); the set then counts as shown. You do not need it: the notices in an agent.spawn or agent.spawnInto reply already count as shown. recorded false = nothing changed (a repeat, or a token a later start replaced).
 
   The presets attached to an agent (agent.presets · agent.attachPreset · agent.detachPreset · agent.reorderPresets) are in {tool} help library.
 
-  Commands that change the registry (agent.new · agent.spawn · agent.rename · agent.move · agent.spawnInto · agent.setWorkspace · agent.duplicate · agent.attachPreset · agent.detachPreset · agent.reorderPresets) return CONFLICT when the agents store does not accept the change, and the registry stays as is. What to do depends on the reason, and the message says which — a file not accepted when the daemon started (store's ReadOnly) does not clear by retrying; it clears only after that file is fixed or replaced and the person restarts the daemon from the tray (Stop daemon, then Start daemon — 데몬 끄기, then 데몬 켜기 in a Korean UI). A file not accepted because it could not be read during the run (Refusing · Unreadable) is usually a briefly held lock; retry a little later. If a newer version wrote that file during the run (Refusing · Newer), retrying gives the same result while the file stays as is. If the store write itself fails it is INTERNAL, and again the registry stays as is. But when the wake-up of agent.spawn --target is blocked, the registry stays as is, yet that agent's last failure is recorded and shows on the dashboard. agent.spawn --cwd and agent.spawnInto check the launch before creating — if blocked there it is CONFLICT, args.reasons carries the reasons, and nothing is created (fix the listed items and try again). If starting after creation is blocked or fails, the code is INTERNAL and the created agent stays asleep (args.agent_id is its id · args.reasons too if blocked) — do not create a new one; start it by the name the message gives (with agent.spawnInto it was not placed in an area either — see agent.spawnInto in {tool} help window). Refusing clears when the file becomes writable again (fixed, or the lock released) and the next change is accepted — no need to restart the daemon.
+  Commands that change the registry (agent.new · agent.spawn · agent.rename · agent.move · agent.spawnInto · agent.setWorkspace · agent.duplicate · agent.attachPreset · agent.detachPreset · agent.reorderPresets · agent.setNewAgentPreset) return CONFLICT when the agents store does not accept the change, and the registry stays as is. What to do depends on the reason, and the message says which — a file not accepted when the daemon started (store's ReadOnly) does not clear by retrying; it clears only after that file is fixed or replaced and the person restarts the daemon from the tray (Stop daemon, then Start daemon — 데몬 끄기, then 데몬 켜기 in a Korean UI). A file not accepted because it could not be read during the run (Refusing · Unreadable) is usually a briefly held lock; retry a little later. If a newer version wrote that file during the run (Refusing · Newer), retrying gives the same result while the file stays as is. If the store write itself fails it is INTERNAL, and again the registry stays as is. But when the wake-up of agent.spawn --target is blocked, the registry stays as is, yet that agent's last failure is recorded and shows on the dashboard. agent.spawn --cwd and agent.spawnInto check the launch before creating — if blocked there it is CONFLICT, args.reasons carries the reasons, and nothing is created (fix the listed items and try again). If starting after creation is blocked or fails, the code is INTERNAL and the created agent stays asleep (args.agent_id is its id · args.reasons too if blocked) — do not create a new one; start it by the name the message gives (with agent.spawnInto it was not placed in an area either — see agent.spawnInto in {tool} help window). Refusing clears when the file becomes writable again (fixed, or the lock released) and the next change is accepted — no need to restart the daemon.
 
   {tool} agent.listQueuedInputs --target <name|id>
       Inputs received mid-turn that are not yet confirmed as taken. Each item's id, text, state(queued|unconfirmed|cancelling).
@@ -90,6 +110,16 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
   Agents cannot stop or restart the daemon. Only the person does, from the tray (Stop daemon — 데몬 끄기 in a Korean UI) or by quitting Engram — if asked to stop it, tell the person to do that.
 
 Name clashes happen rarely. Then pointing by name is refused with CONFLICT, and candidates at the end of the message usually carry the ids of the clashing agents — pass one of those ids. An unknown name is NOT_FOUND, and candidates usually carry names you might pick (candidates: none if the registry is empty · no candidates at all if the agent vanished during the command).
+
+The agent harnesses (agent program kinds such as Claude Code or Codex) the daemon loaded from its plugin folders. This one does not need a dashboard window.
+
+  {tool} harness.list
+      One row per harness: id (the word other commands take; a plugin that admitted no harness is one Error row under its folder name) · name · plugin · modes (terminal · chat) · folder · state (Loading · Ready · Error · Disabled) · error (why it is Error or Disabled)
+
+The plugin runtime — the Node.js and the chat adapters the plugins name — which the daemon installs by itself in the background after it starts. No command starts an install; ask only to see where it stands.
+
+  {tool} runtime.status
+      revision (grows with every change; starts again at 0 when the daemon restarts) · node, and one row per adapter (plugin · adapter), each with state: Ready · Override (installed — path) · Failed (reason; url = the server of a failed download) · Unavailable (reason: no lock in this build, no Node build for this host, prefetch off) · Queued · Downloading (bytes of total) · Verifying · Unpacking · Installing (in progress — ask again in a few seconds)
 ## window
 {tool} window — windows · tabs · areas (splits), placing and moving agents in them, reading the layout.
 
@@ -151,7 +181,7 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Unknown) · agent(display name) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets|Unknown) · agent(display name) · library(a Library area's number) · presets_of(whose presets an AgentPresets area edits) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
@@ -183,11 +213,43 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
       Attaches an agent that is already live to that area. Does not start a new one
-  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings> [--assign <agent>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection>]
-      Changes what the area shows. Give assign only for Agent, the two show flags (whether to show that backend's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
-  {tool} agent.spawnInto --cwd <folder> --backend <claude|codex> [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
+  {tool} layout.setSlotContent <area> --content <Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets> [--assign <agent>] [--number <1-4>] [--show_claude <true|false>] [--show_codex <true|false>] [--settings_tab <pc_connection|agents>]
+      Changes what the area shows. Give assign only for Agent and AgentPresets (whose presets it edits), number only for Library, the two show flags (whether to show that harness's usage limits) only for Usage, and settings_tab only for Settings (omitted = pc_connection). An omitted show field keeps its current value if the area is already Usage; otherwise it is true. A library number is shown in one area at a time — CONFLICT if another area shows it (libraryView.open shows that one). To open the settings screen use settings.open ({tool} help settings) — it reuses the first settings area (main window first)
+  {tool} agent.spawnInto --cwd <folder> --harness <id> [--mode <Terminal|StreamJson>] [--window <window>] [--at <word> | --view_id <id> [--slot_id <id>]]
       Starts a new agent and places it there. With at, it is the empty area the word points to in the visible tab of window (main if omitted) (CONFLICT if not empty). With no position at all, it creates a new tab in window (main if omitted). Reply = agent_id · notices (same as agent.spawn's notices — the same bundle comes only once per agent). If the launch is blocked it is CONFLICT, args.reasons carries the reasons, and nothing is created. If INTERNAL carries args.agent_id (and args.reasons if blocked), it was created but could not start — it is asleep and not placed in an area. Do not spawnInto again. If args.reasons is present, first fix the listed items. Then wake it with agent.spawn --target <agent_id> and place it with layout.setSlotContent <area> --content Agent --assign <agent_id>. <area> is the position given in the request (--view_id <id> --slot_id <id>, or the same --at <word> --window <window> · if only view_id was given, show that tab with tab.switch --view_id <id> and then use that tab's --at <word> --window <window>); if it was the new-tab form, first make an empty tab with tab.create --window <window>, then use --at top-left --window <window> (setSlotContent also replaces an occupied area). If only the placing fails after the start, it is CONFLICT, args.agent_id is that live agent, and notices, if any, are in args.notices — do not start it again; place it the same way
       Split an agent's area and start a new agent in the new half = slot.split --slot_of alpha --dir LeftRight (reply slot_id = new area) → layout.get --agent alpha --ids true (the tab of that line) → agent.spawnInto … --view_id <tab> --slot_id <new area>
+
+Library areas (Library 1–4) and agent preset areas. Each library number has its own view state (folder, selection, open folders, widths, sort, filter, "Show built-in") that stays when its area closes and returns when it opens again; back/forward history is per number and lasts until the app restarts. These work whether or not the number is open, and answer state — the number's view state. Paths are as the library shows them, starting with the folder (mount) name: team/skills/review/SKILL.md; <list> is a JSON array (["team/a.md"] · [240,600])
+
+  {tool} libraryView.open --number <1-4> [<area>]
+      Shows the area of that number if one is open (its tab shown, focus on it, its window forward); otherwise opens it in <area> or the first empty area of main's visible tab. Reply = reused · window · window_id · view_id · slot_id · state · layout
+  {tool} libraryView.reveal --path <path> [--number <1-4>] [--preset true]
+      Goes to an item's place: opens the folders above it, shows its folder and selects it, then shows that library area. Without number: the library area the user focused last (any window), else the first number not open. --preset true = the path is a preset to show in its editor: selected as a preset, an area whose editor is not locked is picked first, and with every other open editor locked the picked one is unlocked — in the same step, so a refused reveal keeps the lock. With --number whose editor is locked on another preset while another open editor is not: CONFLICT library-locked (args code · number · locked), nothing changed — unlock it (libraryView.setLock) or leave out --number
+  {tool} libraryView.navigate --number <1-4> [--folder <path>]
+      Shows that folder in the list (omitted = the top, the mounts). back records it
+  {tool} libraryView.back --number <1-4>        {tool} libraryView.forward --number <1-4>
+      One place back / forward. moved false = nothing there
+  {tool} libraryView.select --number <1-4> --paths <list> [--kinds <list of folder|instruction|skill|hook|settings|preset|file>]
+      Sets the selection (and its kinds). An editor's ⇐ adds the selection of the library area whose selection changed last
+  {tool} libraryView.setLock --number <1-4> --locked <true|false> [--path <path>]
+      Locks that number's preset editor on the preset it shows — it stays while the selection changes — or unlocks it (it shows the selection again). INVALID_ARGUMENT nothing-to-lock (args code) = it shows no preset: select one preset first. --path with --locked false = unlock only while the lock still names that preset; --path with --locked true is INVALID_ARGUMENT
+  {tool} libraryView.setLayout --number <1-4> [--widths <list>] [--sort_column <kind|name|location|none>] [--sort_descending <true|false>] [--filter <list of instruction|skill|hook|settings|preset>] [--expanded <list>] [--show_builtin <true|false>]
+      Changes the given parts only. filter [] = all kinds; expanded is the whole list of folders open in the tree
+  {tool} libraryView.get --number <1-4>
+      Reads the state, where it is open (window_id · slot_id, null when closed) and the shared headers (open_ids · closed_ids)
+  {tool} libraryView.setCollapse --id <id> --open <true|false>
+      One header shared by Library 1–4: library (the tree head) · detail.presets · detail.agents · detail.files
+  {tool} agentPresets.open --agent <agent> [<area>]
+      Opens one more preset area for that agent (even if one is open) in <area> or the first empty area of main's visible tab
+  {tool} agentPresets.setCollapse --area <WorkingFolder|Presets> --collapsed <true|false>
+      One header shared by every agent preset area
+  {tool} agentPresets.showBlocked --agent <agent>
+      Shows that agent's launch-block window if a launch of it is blocked (one window per agent; an open one comes forward with the new list). Reasons = with its window open, what launching it now would meet (the list is refreshed; none answers NotBlocked); otherwise those of its last launch from the screen that was refused, else what launching it now would meet. Reply = shown (Opened · Reused · NotBlocked = nothing blocks it, nothing opened · NoWindow = blocked but no library preset is attached, so no window) · reasons (the same rows as agent.spawn's args.reasons). NOT_FOUND · CONFLICT = the daemon refused to answer for that agent (its args as given); INTERNAL = the daemon could not be asked or the window did not open. It only shows — to fix, change the listed items, then library.refresh
+  {tool} slot.openUnique --content <kind> [--number <1-4>] [--agent <agent>] [--settings_tab <id>] [<area>]
+      Shows the area that already shows that content (same kind; same number for Library; same agent for Agent · AgentPresets); only if none does, puts it into <area> or the first empty area of main's visible tab. reused true = an existing area
+  {tool} slot.focusLast --kind <Library|AgentPresets|ReferenceGraph> [--number <1-4>] [--agent <agent>] [--exclude <slot_id>] [--slot_id <slot_id>] [--prefer_unlocked true]
+      Shows the area of that kind the user focused or touched last (else the first in window order): its tab shown, focus on it, its window forward. --slot_id = exactly that area instead. --prefer_unlocked (Library) = a library area whose preset editor is not locked first. found false = none open (with --slot_id: that area is gone, holds another kind, or does not match --number · --agent · --exclude), nothing changed
+      None of these opens a window that steals the foreground from another app. INTERNAL = the area is shown but its window could not be brought forward. Those that show an area (libraryView.open · libraryView.reveal · agentPresets.open · slot.openUnique · slot.focusLast) and agentPresets.showBlocked are CONFLICT while the UI is not open, with nothing changed — open it with window.showAll. The saved view state has a size cap: a write past it is CONFLICT (args bytes · limit_bytes) and a reveal that would keep more than 512 open folders is CONFLICT (args field · limit) — clear selections or open folders first; a list of more than 512 paths is INVALID_ARGUMENT
 
   {tool} split.list --view_id <id>
       All dividers of that tab. Per row split_id · dir · ratio · a_slots (areas on the left/top side) · b_slots (areas on the right/bottom side). The divider between areas x and y is the row where x is in one list and y in the other
@@ -205,21 +267,24 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The three below are run by the dashboard window itself (slot.empty's argument names are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The four below are run by the dashboard window itself (slot.empty's argument names are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
   {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
-      Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
+      Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → CONFLICT, args reason no-empty-slot, nothing opened — place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
+  {tool} agentTree.select --agent <agent>
+      Selects that agent's row in the agent tree of the dashboard window the call reaches and scrolls it into view; the keyboard focus does not move. Reply = {selected}: false when that window shows no agent tree or its tree has no row for the agent (nothing changed). NOT_FOUND / CONFLICT (candidates) = no agent or several agents by that name
 
 The limits that the usage area (content Usage) draws can be read directly with the two below. These two do not need a dashboard window.
 
-  {tool} usage.get --backend <Claude|Codex>
-      That backend's usage limits (5-hour · weekly · per-model weekly) and query state. In each row of windows, left_pct is the amount left and null means unknown
-  {tool} usage.refresh --backend <Claude|Codex>
+  {tool} usage.get --harness <claude|codex>
+      That harness's usage limits (5-hour · weekly · per-model weekly) and query state. In each row of windows, left_pct is the amount left and null means unknown
+  {tool} usage.refresh --harness <claude|codex>
       Forces a new query and returns the same rows as usage.get. There is no call-interval limit — it queries again even if the previous query just finished, and if calls are too frequent the upstream may refuse (that refusal may show only as Failed, not as state Rejected). It gives the held value without querying (served = Cached) only while the upstream refusal period remains. Even if a value comes in during the refusal and state shows Ready, that period remains. If the query fails or does not finish within 5 seconds, served = Cached too (then the query did go out)
+
 ## settings
 {tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If the dashboard app is not running, this whole family is UNKNOWN_COMMAND.
 
@@ -231,14 +296,14 @@ The limits that the usage area (content Usage) draws can be read directly with t
       Reverts to the default. key cannot be omitted — there is no full reset
   {tool} settings.schema [--key <key|prefix>]
       Per key kind · default · choices · min · max · description. See here which keys exist and what they accept
-  {tool} settings.open [--tab <pc_connection>]
-      Shows the settings screen on that tab. It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward — a window before its first paint is left alone (pending true; it shows by itself soon). Otherwise it opens a new window with one settings area (omitted tab = pc_connection; pending false). Reply = window · window_id · number · view_id · slot_id · reused · pending · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). The settings keys above have no tab on that screen
+  {tool} settings.open [--tab <pc_connection|agents>]
+      Shows the settings screen on that tab (pc_connection = links with your other PCs · agents = agent settings, with the reset of hidden confirmations). It reuses the first settings area (main window first) if there is one: sets its tab (omitted = keeps the tab it shows), shows its tab and brings its window forward — a window before its first paint is left alone (pending true; it shows by itself soon). Otherwise it opens a new window with one settings area (omitted tab = pc_connection; pending false). Reply = window · window_id · number · view_id · slot_id · reused · pending · layout. An unknown tab is INVALID_ARGUMENT (the message lists the tabs). While the UI is not open (started to the tray, or its build failed) it is CONFLICT and nothing changes — open the UI with window.showAll, then retry (after a failed build a person must restart Engram, as window.showAll says). If the tab is shown but its window could not be brought forward it is INTERNAL (the message names the window; the tab stays shown). Of the settings keys below only confirm.hidden has a control on that screen: the agents tab's "Reset 'Do not ask me again' choices" runs settings.reset confirm.hidden
 
 key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Among the keys (settings.schema lists every one):
 
   theme.default    the theme of windows with no per-window theme. One of dark · light · e-ink; default dark. Changing it changes those windows at once
   ui.language      the screen (UI) language. One of en · ko; default en. Changing it changes every window · the tray · tab names at once. Log and LLM-facing text does not change
-  app.confirmQuit  whether the tray's Quit asks first (Quit stops the daemon and every agent too). true or false; default true. The Quit dialog's "Don't ask again" sets false — set it to true to bring the question back. Quit itself is the person's (no command quits the app)
+  confirm.hidden   the confirmations hidden by "Do not ask me again" — every one of them, the tray Quit's "Don't ask again" included. An id-set of app.quit (the tray's Quit, which stops the daemon and every agent too; Quit itself is the person's — no command quits the app) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen); default "" (none hidden). settings.reset confirm.hidden brings every one back, the same as the agents tab's reset button
   chat.style.*     11 font size · line height · spacing values of the chat screen. Provisional names, so they change or go away when the chat screen is redone
 
 A value is always one string, and kind sets the accepted form. Replies come in canonical form (E-INK → e-ink, 15.0PX → 15px).
@@ -246,10 +311,13 @@ A value is always one string, and kind sets the accepted form. Replies come in c
   choice        a choice word. Case-insensitive
   css-length    a number + a unit that key accepts (px · rem · em). The range is per unit
   css-number    a number without a unit
+  id-set        a comma-separated list of that key's ids (settings.schema choices). Case-insensitive; order and repeats do not matter; "" = none. One unknown id refuses the whole value — INVALID_ARGUMENT with args key · unknown (the first 10 of those ids, each cut to 64 characters) · unknown_count (how many distinct unknown ids, case-insensitive, before the cut) · known (the key's ids)
 
   {tool} settings.set --key theme.default --value light
   {tool} settings.set --key chat.style.fontSize --value 15px
   {tool} settings.reset --key chat.style.
+  {tool} settings.set --key confirm.hidden --value detach-default,mount-remove
+  {tool} settings.reset --key confirm.hidden
 
 An unknown key is NOT_FOUND; a wrong form or range is INVALID_ARGUMENT, and the message states the accepted form. If the settings file was written by a newer version than this dashboard, settings.set · settings.reset are CONFLICT and do not overwrite the file (the value stays — retrying gives the same result until that file changes). When the settings file cannot be read right now it is also CONFLICT and the value stays — usually a briefly held lock; retry a little later. But calls that change no value (already that value · already the default) succeed even then (settings.set gives changed=false).
 
@@ -278,7 +346,7 @@ key = modifiers ctrl · alt · shift · meta joined by + and then one key: a let
 area (case-insensitive; quote the ones with spaces). Where focus is, the deepest area with a row for the key decides:
 
   global                 everywhere — the outermost
-  tabbar · agentlist · slot · chat · terminal · referenceGraph · popup
+  tabbar · agentlist · slot · chat · terminal · referenceGraph · libraryScreen · presetEditor · popup
   textInput              any text input — it keeps its editing keys (ctrl+c · ctrl+v · arrows · …)
   chat > textInput       the chat input (likewise tabbar > textInput · agentlist > textInput for rename) — deeper than textInput
 
@@ -293,14 +361,14 @@ A wrong key, area or argument is INVALID_ARGUMENT and the message states the for
 
 data_dir is the ENGRAM_DATA_DIR path if that env var is non-empty. Otherwise it is decided from the folder holding the {tool} executable (for an agent, ENGRAM_CLI_EXE in env) — a distribution (release build) uses data/ under that folder; a debug build (target\debug etc.) uses .engram-dev in the first repo root found going up from there (a folder that has .git, or has [workspace] in Cargo.toml), and if there is no root, .engram-dev in that folder.
 ## library
-{tool} library — the library: instruction, skill, hook, settings and preset files in the library's mounts, and the presets attached to agents. When an agent starts, it gets what its attached presets list.
+{tool} library — the library: instruction, skill, hook, settings and preset files in the library's mounts, and the presets attached to agents. When an agent starts, it gets what its attached presets list. The library screens on the dashboard (the Library 1–4 areas and the agent preset areas — open, reveal an item, view state, go to the area used last) are libraryView.* · agentPresets.* · slot.focusLast in {tool} help window.
 
-The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in read-only mount engram holds engram/default (the Default preset — the priming and the default settings, on for every new agent) · engram/priming · engram/settings/default; they cannot be edited, and the old spelling engram:/… is refused.
+The library is one tree of mounts: a mount is a folder registered under a name (the first start registers default_library). An item is named by its path from the top, starting with its mount's name, with / (default_library/rules/style.md · team/skills/review · default_library/web.yaml); a preset may list items of any mount. The top holds only the mounts — nothing is created there (virtual-root-read-only). The built-in mount built-in holds built-in/presets/default.yaml (the Default preset — the priming and the default settings, which new agents get unless the preset attached to new agents (agent.newAgentPreset) or their presets say otherwise) · built-in/instructions/priming.md · built-in/settings/default.yaml. It is an editable copy of the files shipped with Engram: edit, create, move, rename and delete in it as in any mount (its deletes go into its own trash); an edit applies at the next launch, and a file moved away or deleted reads as missing until it is back. library.restoreDefault puts one shipped file back as shipped, library.restoreDeletedDefaults every shipped file that is missing; a list or read row of a built-in item carries default_state (edited · same; null = Engram does not ship it) and library.status's built-in row deleted_defaults (how many shipped files have nothing at their path — what library.restoreDeletedDefaults copies back). It cannot be removed, renamed or relocated (CONFLICT mount-reserved), and the old spelling engram:/… is refused.
 
   instruction   a .md file. Its text goes into the agent instructions
   skill         a folder holding SKILL.md
   hook          a folder holding hooks.json (and no SKILL.md)
-  settings      a .yaml file with kind: settings, version: 1, description: and one key per backend (claude · codex) holding that backend's own settings
+  settings      a .yaml file with kind: settings, version: 1, description: and one key per harness (claude · codex) holding that harness's own settings
   preset        a .yaml file with kind: preset — lists of the items above and of other presets
 
   kind: preset
@@ -310,7 +378,7 @@ The library is one tree of mounts: a mount is a folder registered under a name (
     - default_library/base.yaml
   instructions:
     - default_library/rules/style.md
-    - {path: default_library/rules/codex-only.md, backend: codex}
+    - {path: default_library/rules/codex-only.md, harness: codex}
   skills:
     - team/skills/review
   hooks:
@@ -320,9 +388,9 @@ The library is one tree of mounts: a mount is a folder registered under a name (
   folders:
     - D:\work\shared-skills
 
-An entry with backend goes only to that backend (instructions, skills and hooks only). folders lists absolute folder paths, inside or outside a mount — a folder entry is not a library item and is not named by a library path; preset.previewFolder shows what each backend loads from one.
+An entry with harness goes only to that harness (instructions, skills and hooks only); an entry still carrying the tag under its old key is a line problem (tag-key-renamed; its fix says what to do) that stops a start — preset.setHarness on that entry, or a preset.save that keeps it with a harness, drops the old key (a save that keeps it with no harness leaves it); in presets and settings remove the key by hand. folders lists absolute folder paths, inside or outside a mount — a folder entry is not a library item and is not named by a library path; preset.previewFolder shows what each harness loads from one.
 
-A hook folder holds hooks.json — {"hooks": {"<Event>": [{"matcher": "…", "hooks": [{"type": "command", "command": "…"}]}]}}, the shape claude and codex share, plus an optional top-level "description" that library.list shows; any other shape is broken (hook-shape-invalid) — and its scripts, which run where they are. In every string ${CLAUDE_PLUGIN_ROOT} (or $CLAUDE_PLUGIN_ROOT) becomes the hook folder's path with / separators; CLAUDE_PLUGIN_DATA is not supported. Write node "${CLAUDE_PLUGIN_ROOT}/x.js", in double quotes (claude runs hooks in Git Bash, codex in PowerShell on Windows); a placeholder in single quotes or unquoted is your own risk. When the placeholder is used, a hook folder path holding a backtick, a $ anywhere but at the end of a folder name above the hook folder (//srv/team$/… passes), a typographic double quote (“ ” „) or text that is not UTF-8 — off Windows also ", \ or a control character — is refused (hook-path-unsafe). SessionStart also runs on a resume (matcher "startup" = fresh starts only). claude skips a handler with a field of the wrong type without a word; tag a hook that uses one backend's fields with that backend. After writing hook files with your own tools, run library.refresh.
+A hook folder holds hooks.json — {"hooks": {"<Event>": [{"matcher": "…", "hooks": [{"type": "command", "command": "…"}]}]}}, the shape claude and codex share, plus an optional top-level "description" that library.list shows; any other shape is broken (hook-shape-invalid) — and its scripts, which run where they are. In every string ${CLAUDE_PLUGIN_ROOT} (or $CLAUDE_PLUGIN_ROOT) becomes the hook folder's path with / separators; CLAUDE_PLUGIN_DATA is not supported. Write node "${CLAUDE_PLUGIN_ROOT}/x.js", in double quotes (claude runs hooks in Git Bash, codex in PowerShell on Windows); a placeholder in single quotes or unquoted is your own risk. When the placeholder is used, a hook folder path holding a backtick, a $ anywhere but at the end of a folder name above the hook folder (//srv/team$/… passes), a typographic double quote (“ ” „) or text that is not UTF-8 — off Windows also ", \ or a control character — is refused (hook-path-unsafe). SessionStart also runs on a resume (matcher "startup" = fresh starts only). claude skips a handler with a field of the wrong type without a word; tag a hook that uses one harness's fields with that harness. After writing hook files with your own tools, run library.refresh.
 
 codex gets only type command handlers of its 14 events (PreModelRequest · PostModelRequest · PreToolUse · PermissionRequest · PostToolUse · PreCompact · PostCompact · SessionStart · SessionEnd · UserPromptSubmit · SubagentStart · SubagentStop · Stop · Interrupt); a handler of another event (such as Notification) or another type, a handler where a field codex reads has the wrong type (commandWindows and command_windows both set counts too) or the command is blank, and a group whose matcher is not a string are left off for codex and named in notices (codex-hooks-left-off); a field codex does not know (a claude-only one) is dropped without a notice, and null counts as absent. Engram trusts what it hands codex for that run only, so an edit to a hook is trusted at the next launch. The hooks lines of a codex settings asset are merged with the hook components and trusted too (notice codex-raw-hooks-trusted); a float or a date anywhere in such a line, or a line codex cannot read as a hooks table, refuses the launch (codex-hooks-unreadable). In terminal mode a hook string with an odd number of double quotes refuses the launch (codex-hook-line-refused). A matcher or command holding % & ^ | < > ! goes on the codex terminal line escaped and runs as written; a hook folder path holding two % expands as a variable only under codex's cmd fallback (when codex knows no session shell). A group whose matcher is not a valid regex is written and trusted but does not run in codex; in JSON mode the run notice names it not-listed.
 
@@ -337,9 +405,9 @@ An edit through Engram rewrites the whole preset file — hand-written comments 
 Where <path> appears below, give a library path; <list> is a JSON array of strings (["default_library/rules/style.md"]). One command's arguments and reply: {tool} commands <name>.
 
   {tool} library.status
-      The library's mounts now (name · path · state each, the built-in engram last), config and root_generation. A mount's state is ok · missing (not there, or not a folder) · unreadable (there but could not be read, did not answer, or overlaps another mount); state_why says why. config unsaved = a mount change is live but library.json is not saved
+      The library's mounts now (name · path · state each, the built-in mount built-in last; writable true = Engram may write into it — every mount, the built-in included), config and root_generation. A mount's state is ok · missing (not there, or not a folder) · unreadable (there but could not be read, did not answer, or overlaps another mount); state_why says why. config unsaved = a mount change is live but library.json is not saved
   {tool} library.addMount --name <mount name> --path <absolute folder> [--create true]
-      Registers that folder as a mount (create makes the folder first); nothing is copied or moved. A mount name is one path segment: no / \ :, no leading ., at most 64 characters, not engram. Replies like library.status plus already_pointing (references that already named it and now resolve into it)
+      Registers that folder as a mount (create makes the folder first); nothing is copied or moved. A mount name is one path segment: no / \ :, no leading ., at most 64 characters, not built-in (any case). Replies like library.status plus already_pointing (references that already named it and now resolve into it)
   {tool} library.removeMount --mount <mount name>
       Unregisters a mount; no file is touched. References to it read as absent (library-unavailable, not registered) until it is added back. Replies like library.status plus now_absent and outcome
   {tool} library.relocateMount --mount <mount name> --path <absolute folder> [--create true]
@@ -347,18 +415,22 @@ Where <path> appears below, give a library path; <list> is a JSON array of strin
   {tool} library.renameMount --mount <mount name> --to <new name> [--yes true --root_generation <n> --plan_digest <digest>]
       Renames a mount and re-points every reference to it — in the preset files of every mount, then in agents. Two calls when files change or references stay unread (below)
   {tool} library.folders
-      Every folder, flat. A skill folder is marked skill, a hook folder hook; a mount carries its state. The folders of a mount that cannot be read are left out, and the mount is named in unavailable — except the built-in engram, whose folders stay even when it is named there
+      Every folder, flat. A skill folder is marked skill, a hook folder hook; a mount carries its state. The folders of a mount that cannot be read are left out, and the mount is named in unavailable
   {tool} library.list [--folder <path>] [--query <text>] [--kinds <JSON array of Instruction|Skill|SkillFile|Hook|HookFile|Settings|Preset>]
-      The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable (the built-in engram's rows still come, as stand-ins, even when it is named there). Per row path · kind · name · description · state (why the file is broken, null if it reads)
-  {tool} library.read --path <path>
-      One item: its file on disk, the presets and agents that reach it, an excerpt
+      The items directly in that folder (a skill or hook folder is one item) and its other subfolders, not what lies deeper (folder omitted = the top: the mounts, each with its state), or with query the items anywhere below it whose name or description matches — over the whole library it skips the mounts that cannot be read and names them in unavailable. Per row path · kind · name · description · state (why the file is broken, null if it reads)
+  {tool} library.read --path <path> [--text true]
+      One item: its file on disk, the presets and agents that reach it, new_agent_preset (true = the preset attached to new agents is this one — it counts among the references), an excerpt. --text true also reads its file (a skill or hook folder: its SKILL.md or hooks.json): text is at most 64 KB (truncated true = cut there; null = not a text file, judged over the whole file, or over its first 16 MB when it is longer — only size comes; checked_to_cap true = the text answered was checked over its first 16 MB only, the file going on past them — false whenever text is null), problem is why a broken file does not read, its line counted in that text (problem_past_cut true = the line lies past the cut), and open is where the file is on disk, checked to stay inside its mount (null when its path is not valid Unicode)
+  {tool} library.skillMembers --folder <skill folder> [--cursor <cursor>]
+      Every file in a skill folder, a page at a time: name · path · size · item (true = a library item library.read answers). partial true = more remain — call again with --cursor and the cursor it replied — or a folder in it was not listed (unlisted: it could not be read, holds more than 500 entries or lies more than 16 folders deep); a page may come back with no rows and partial true. No order is promised beyond the walk's; links, special files, dot names, temp names and names no library path can hold are not listed
+  {tool} library.skillMember --folder <skill folder> --path <path>
+      One file of that skill folder, by a path library.skillMembers replied: its text, problem and open as library.read --text true answers them. A path outside the folder is INVALID_ARGUMENT outside-skill-folder
   {tool} library.referenceGraph [--target <agent>] [--item <path or name>]
       Who refers to what: agents → presets → nested presets → items, every item a node (one nothing refers to has no used), the broken references included. Without arguments it is the whole library, which can be large — give --target (an agent) or --item (a library path, or a bare name when only one item has it) for the chain through that one node; focus is that node's id. A field at its default (false, empty, null) is left out. An edge's problem is the code a start would give (not-found · wrong-kind · preset-cycle); a node's is its file's error, or its mount's state (library-unavailable) when that mount cannot be read. It answers from what Engram last read: after editing library files with your own tools, call library.refresh first
   {tool} library.refresh [--folder <path>]
       Reads the files again — use it after changing library files outside Engram
   {tool} library.newFolder --name <name> --parent <path>
-  {tool} library.newFile --name <name> --kind <Markdown|Settings|Preset> --folder <path>
-      Creates an empty folder, or a file from a template, inside a mount and replies its path. A taken name is CONFLICT name-exists, nothing replaced
+  {tool} library.newFile --name <name> --kind <Markdown|Settings|Preset|Hook> --folder <path>
+      Creates an empty folder, or a file from a template, inside a mount and replies its path. A taken name is CONFLICT name-exists, nothing replaced. Hook: --name hooks.json in a folder below a mount's top; it holds {"hooks": {}} and makes that folder a hook — a mount's top, a folder holding SKILL.md, or another name is INVALID_ARGUMENT item-path-invalid (args.args.why says which)
   {tool} library.relink --from <path> --to <path>
       Points every preset and agent that names from at to — the fix after an item was moved or renamed outside Engram (when from is missing, the other missing items of its folder found by name in the folder of to are fixed too; more counts them). If stopped comes back, clear its cause and run the same relink again
 
@@ -379,47 +451,53 @@ To have unread files rewritten too, wait until their mount reads ok (library.sta
   {tool} library.rename --path <path> --name <new name>
       Renames it in its folder (a case-only rename too) and replies like library.move. A taken name is conflict name-exists, nothing replaced
   {tool} library.copy --paths <list> --to_folder <path> [--on_conflict <Overwrite|Skip|KeepBoth>]
-      Copies the items there (an engram item too); a copy into its own folder is named a - Copy.md, then a - Copy (2).md … Nothing refers to a copy, so no reference changes
+      Copies the items there (a built-in item too); a copy into its own folder is named a - Copy.md, then a - Copy (2).md … Nothing refers to a copy, so no reference changes
   {tool} library.delete --paths <list>
       Moves the items into their mount's trash; when presets or agents refer to them it asks first (below)
   {tool} library.listTrash
       Every mount's trash: bundles (one per delete) with deleted_at and rows; per row original (where a restore puts it back) and restorable
   {tool} library.restore --rows <JSON array of {"mount": "…", "bundle": "…", "path": "…"}> [--keep_both true]
       Puts trash rows back where they were, as listTrash lists them; nothing is overwritten — a taken name is that row's conflict name-exists, and with keep_both it comes back as name (2) …
+  {tool} library.restoreDefault --path <built-in file>
+      Puts one file Engram ships back as shipped (built-in/presets/default.yaml …). The file there, when it differs, goes into the built-in's trash first — trashed names that row; the shipped file now holds its name, so library.restore that row with --keep_both true gets the edit back as name (2); restored false = it already was the shipped file. A path Engram does not ship is NOT_FOUND no-shipped-original; a folder at the path is CONFLICT name-exists (nothing moved)
+  {tool} library.restoreDeletedDefaults
+      Copies back every file Engram ships that has nothing at its path in built-in (deleted, moved away, or never copied — what deleted_defaults counts) and replies the paths restored (skipped = the ones that could not be, with why: name-exists — a folder at the path —, path-through-link, library-read-failed, library-write-failed); a file there, edited or not, is left as it is
 
 move, rename, copy, delete and restore reply one row per given path or trash row (items), in the order given, each with status done · skipped · conflict · failed. A done row says what came of it (to, trashed, original, left); every other row carries code and args, the reason — skipped is inside-given-folder (a folder above it was given too, only the folder counts) · in-place (already there) · name-exists (on_conflict Skip) · name-taken-during-copy. A row that failed does not undo the rows done. A copy or a move across volumes that did not finish names its staging in args: staging_row (it went into the trash), or staging · staging_disk · staging_kept (a temp-named copy left in the destination folder that only the user can remove).
 
-delete — and a move or rename that takes a skill's SKILL.md or a hook's hooks.json from its folder (renamed, moved out — into its own subfolder too —, taken by a merge while the folder keeps another entry, given a KeepBoth number, or merged into a folder holding a SKILL.md, where it makes no hook) — first answers CONFLICT when preset files or agents refer to what goes, and applies nothing: delete-unconfirmed for a delete (a lone SKILL.md or hooks.json deleted counts its folder's references), and for a move or rename hook-unconfirmed when every folder referred to is a hook, else skill-unconfirmed. args.args carries plan (presets · agents), plan_digest and forms. Read the plan, then repeat the same call with --yes true (references kept — they read as not found until a restore) or --yes true --detach_refs true --plan_digest <that plan_digest> (references removed). Plain --yes true goes on with whatever is referred to at that moment, keeping the references; only the --detach_refs form is compared with the plan: if the plan changed meanwhile, the reply is the same CONFLICT with the fresh plan — confirm that one. A merge never moves such a file unconfirmed: it stays in its folder, and that row's left names skill-unconfirmed or hook-unconfirmed.
+delete — and a move or rename that takes a skill's SKILL.md or a hook's hooks.json from its folder (renamed, moved out — into its own subfolder too —, taken by a merge while the folder keeps another entry, given a KeepBoth number, or merged into a folder holding a SKILL.md, where it makes no hook) — first answers CONFLICT when preset files or agents refer to what goes, and applies nothing: delete-unconfirmed for a delete (a lone SKILL.md or hooks.json deleted counts its folder's references), and for a move or rename hook-unconfirmed when every folder referred to is a hook, else skill-unconfirmed. A delete, move or rename that takes one of the three built-in files above away (or a folder holding one) asks the same way while something keys on it — for a move or rename CONFLICT well-known-unconfirmed when no SKILL.md or hooks.json it takes is referred to: the plan adds default_slot (the agents whose Default slot is on — the default preset), new_agent_preset_unset (the preset attached to new agents is not set, so it keeps meaning the default preset) and roles (priming · default-settings — that file's role stops until it is back); none of these is rewritten or detached, so --yes true goes on. args.args carries plan (presets · agents), plan_digest and forms — only the forms the call accepts: a move or rename that takes no SKILL.md or hooks.json offers no --detach_refs form. Read the plan, then repeat the same call with --yes true (references kept — they read as not found until a restore) or --yes true --detach_refs true --plan_digest <that plan_digest> (references removed). Plain --yes true goes on with whatever is referred to at that moment, keeping the references; only the --detach_refs form is compared with the plan: if the plan changed meanwhile, the reply is the same CONFLICT with the fresh plan — confirm that one. A merge never moves such a file unconfirmed: it stays in its folder, and that row's left names skill-unconfirmed or hook-unconfirmed.
 
-A file command can take long (a copy across volumes). If {tool} prints CONNECT_FAILED read failed after a move, rename, copy, delete or restore, the outcome is unknown and the command may still be running — do not repeat it. After a pause read the destination (library.list, library.listTrash) — library.list leaves temp names out and listTrash shows only stagings already trashed, so tell the user the outcome is uncertain and that a kept staging (a temp-named file or folder only the user can remove) may sit in the destination folder.
+A file command can take long (a copy across volumes). If {tool} prints CONNECT_FAILED read failed after a move, rename, copy, delete, restore, restoreDefault or restoreDeletedDefaults, the outcome is unknown and the command may still be running — do not repeat it. After a pause read the destination (library.list, library.listTrash) — library.list leaves temp names out and listTrash shows only stagings already trashed, so tell the user the outcome is uncertain and that a kept staging (a temp-named file or folder only the user can remove) may sit in the destination folder.
 
 Emptying the trash and deleting for good are done by the user in the library screen.
 
-  {tool} preset.get --path <path|engram/default>
-      The lists, each entry with its state, folders, conflicts, problems, rev and how many agents attach it
-  {tool} preset.add --path <path> (--items <list> [--backend <claude|codex>] | --folders <list>) [--after <entry>]
+  {tool} preset.get --path <path|built-in/presets/default.yaml>
+      The lists, each entry with its state (a settings entry also with fields — its file's top-level field names), folders, conflicts, problems, rev and how many agents attach it
+  {tool} preset.add --path <path> (--items <list> [--harness <id>] | --folders <list>) [--after <entry>]
       Adds after that entry (at the end if omitted). Adds what it can: each item it could not add is in skipped with its code and args. One bad folder refuses the whole call
   {tool} preset.remove --path <path> (--items <list> | --folders <list>)
-  {tool} preset.setBackend --path <path> --items <list> [--backend <claude|codex>]
-      backend omitted = every backend
+  {tool} preset.setHarness --path <path> --items <list> [--harness <id>]
+      harness omitted = every harness. It drops the tag's old key from each entry it names
+  {tool} preset.harnessTags
+      The harness ids an entry can be tagged with (the ids the creation doors accept now)
   {tool} preset.reorder --path <path> --section <presets|instructions|skills|hooks|settings|folders> --order <list> --base_rev <rev>
       order = every entry preset.get shows in that section, each once. The section words are lowercase, as the preset file spells its keys
-  {tool} preset.save --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>] [--base_rev <rev>]
-      Replaces the lists, all or nothing. <entries> = a JSON array of {"path": "…", "backend": "…"} (backend may be left out). hooks or folders omitted = they stay
-  {tool} preset.check --path <path> --presets <entries> --instructions <entries> --skills <entries> [--hooks <entries>] --settings <entries> [--folders <list>]
-      Judges that draft as preset.save would, without writing; hooks or folders omitted = the file's, judged as they are
-  {tool} preset.previewFolder --folder <absolute folder> [--backend <claude|codex>]
-      What each backend would load from that folder. Reads only
+  {tool} preset.save --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--base_rev <rev>]
+      Replaces each list given, all or nothing; a list omitted stays as it is. <entries> = a JSON array of {"path": "…", "harness": "…"} (harness may be left out; an entry carrying the tag under its old key refuses the call, tag-key-renamed). An entry preset.get cannot show (a problem line) stays at its index in a list given; one past the new end goes to the end
+  {tool} preset.check --path <path> [--presets <entries>] [--instructions <entries>] [--skills <entries>] [--hooks <entries>] [--settings <entries>] [--folders <list>] [--candidates <{"section": "presets|skills"} | {"paths": [...]}>]
+      Judges that draft as preset.save would, without writing; a list omitted = the file's, judged as it is. candidates = also judges adding each one alone to the draft: code preset-cycle · skill-name-conflict (with args) when it would make a cycle or a skill-name conflict the draft alone does not have; section = every library item of that kind, answering only those with a code; paths = one row per path with its kind (null = no such item), at most 512 (more is INVALID_ARGUMENT). Stricter than preset.add, which judges no conflict
+  {tool} preset.previewFolder --folder <absolute folder> [--harness <id>]
+      What each harness would load from that folder. Reads only
 
   {tool} agent.presets --target <name|id>
       The agent's presets: default_preset (the Default slot), presets in call order, base_rev, and the folders, conflicts, problems and notices a start would meet. A start leaves out the items that are not found; a folder entry or a mount it cannot read stops it
   {tool} agent.attachPreset --target <name|id> --presets <list> [--after <preset>]
-      Attaches what it can; each one it could not attach is in skipped. engram/default turns the Default slot on
+      Attaches what it can; each one it could not attach is in skipped. built-in/presets/default.yaml turns the Default slot on
   {tool} agent.detachPreset --target <name|id> --presets <list> [--yes true]
-      engram/default turns the Default slot off, only with yes
+      built-in/presets/default.yaml turns the Default slot off, only with yes
   {tool} agent.reorderPresets --target <name|id> --order <list> --base_rev <base_rev>
       order = every preset agent.presets shows, each once
-  {tool} agent.new --backend <claude|codex> --cwd <folder> --presets <list>
+  {tool} agent.new --harness <id> --cwd <folder> --presets <list>
       Creates the agent with the presets that can be attached; the rest are in skipped ({tool} help agent)
 
 root_generation (optional; every edit above takes it except addMount, removeMount and relocateMount — renameMount takes the plan's) = the value library.status replied; the edit refuses with CONFLICT root-generation-stale if a mount changed since, and applies nothing.

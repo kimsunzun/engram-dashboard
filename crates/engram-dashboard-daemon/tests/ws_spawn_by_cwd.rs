@@ -10,7 +10,7 @@ use std::time::Duration;
 use engram_dashboard_daemon::start_test_server;
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{
-    AgentBackendKind as WireBackendKind, AgentCommand as WireCommand, AgentEvent, RequestId,
+    AgentCommand as WireCommand, AgentEvent, AgentSpawnCommand as WireSpawnCommand, RequestId,
     Secret, PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -94,9 +94,13 @@ async fn case40_ws_spawn_by_cwd() {
     let req = RequestId::new();
     let cmd = WireCommand::SpawnByCwd {
         cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        backend: Some(WireBackendKind::Claude),
+        launch: Some(WireSpawnCommand::Harness {
+            harness: "claude".into(),
+            mode: None,
+            extra_args: vec![],
+        }),
         request_id: req,
-        deliver_notices: false,
+        delivery: engram_dashboard_protocol::SpawnDelivery::Withheld,
     };
     ws.send(Message::Text(serde_json::to_string(&cmd).unwrap().into()))
         .await

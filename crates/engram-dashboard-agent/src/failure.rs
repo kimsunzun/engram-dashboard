@@ -30,4 +30,8 @@ pub enum AgentFailureKind {
     /// It came up as a resume but exited within the observation window — everything else not recognized by the branches above.
     EarlyExitAfterResume,
     Other,
+    /// A preparing launch failed — its runtime adapter could not be installed, or its open failed after the adapter was
+    ///   ready; the reason is the profile's `last_failure_reason`.
+    // ADR-0475
+    RuntimeFailed,
 }

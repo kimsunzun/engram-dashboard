@@ -1,16 +1,14 @@
 //! The vendor-neutral vocabulary of usage-limit observations — made by backends, received by the daemon
 //!   ([`crate::types::StatusSink::usage_observed`]).
 //!
-//! ★No vendor names · policy (cooldown · deadline) here★ — each vendor's backend module carries them (ADR-0004 「backend extension」); a
-//! vendor is one opaque word here. Shared producer-side tools live here too — field normalization ([`used_pct_from_fraction`] etc.) ·
+//! ★No vendor names · policy (cooldown · deadline) here★ — the policy is the built-in plugin's guest (its usage probe spec, since S52.3b)
+//! and the vendor keys stay in `backend/native.rs` until T-263 (ADR-0004 「backend extension」); a vendor is one opaque word here. Shared producer-side tools live here too —
 //! upstream string tools ([`display_text`]·[`has_word`]) · abnormal-result grounds and upstream original text
-//! ([`UsageDetail`]·[`UpstreamText`]) · the decoder wrapper blocking non-default-account pickup ([`UsageGate`]). The active-query seam
+//! ([`UsageDetail`]·[`UpstreamText`]). The active-query seam
 //!   ([`UsageProbe`]·[`ProbeSpawner`]) and its real implementations ([`OsProbeSpawner`]·[`ScratchDir`]) are here too.
 // ADR-0004
 
 mod detail;
-mod gate;
-mod normalize;
 mod probe;
 mod process;
 mod scratch;
@@ -19,13 +17,10 @@ pub(crate) mod testing;
 mod text;
 
 pub use detail::{UpstreamText, UsageDetail};
-pub use gate::{env_overrides_daemon, UsageGate};
-pub use normalize::{
-    resets_at_from_epoch_secs, resets_at_from_json, used_pct_from_fraction, used_pct_from_percent,
-};
 pub use probe::{
-    finish_after_answer, ExitInfo, ProbeChild, ProbeCommand, ProbeEnv, ProbeError, ProbeFailure,
-    ProbeSpawner, UsagePolicy, UsageProbe,
+    finish_after_answer, run_probe_script, ExitInfo, ProbeChild, ProbeCommand, ProbeEnv,
+    ProbeError, ProbeFailure, ProbeScript, ProbeSpawner, ScriptFile, ScriptOutput, ScriptStep,
+    UsagePolicy, UsageProbe, MAX_SCRIPT_GRACE, MAX_SCRIPT_STEPS,
 };
 pub use process::{OsProbeSpawner, KILL_WAIT};
 pub use scratch::{sweep_stale_scratch, ScratchDir};
@@ -36,8 +31,8 @@ pub use text::{display_text, has_word};
 /// ★The canonical spelling is the single `&'static str` the vendor declared★ — incoming words (wire lowercase · bus capitalized) are
 ///   folded to it before use as a key; an unfolded key makes the two entrances hit different entries.
 /// ★Only `&'static str` is accepted, on purpose — do not widen to `String`★: a string from disk · wire cannot make a key (unless leaked),
-///   so it must go through the canonical form. Literals cannot be blocked — only vendor declarations and test doubles should call `new`
-///   (the daemon doing so violates ADR-0004).
+///   so it must go through the canonical form. Literals cannot be blocked — only vendor declarations, test doubles and the daemon's
+///   registry prober (it interns an admitted harness id once) call `new`; the daemon spelling a vendor literal violates ADR-0004.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UsageVendorKey(&'static str);
 

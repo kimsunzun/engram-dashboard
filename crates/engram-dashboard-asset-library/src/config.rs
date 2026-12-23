@@ -102,6 +102,14 @@ pub struct LibraryConfig {
     load: Load,
 }
 
+impl LibraryConfig {
+    /// The daemon state folder it lives in — the folder the daemon syncs the built-in copy's digest record in too
+    /// (`defaults::sync`'s `state_dir`).
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Load {
     /// Never written — the first-start step is due.
@@ -621,8 +629,8 @@ mod tests {
             doc(json!([{ "name": 7, "path": path }])),
             doc(json!([{ "name": "a/b", "path": path }])),
             doc(json!([{ "name": ".trash", "path": path }])),
-            doc(json!([{ "name": "engram", "path": path }])),
-            doc(json!([{ "name": "Engram", "path": path }])),
+            doc(json!([{ "name": "built-in", "path": path }])),
+            doc(json!([{ "name": "Built-In", "path": path }])),
             doc(json!([{ "name": "x".repeat(65), "path": path }])),
             doc(json!([{ "name": "team", "path": path }, { "name": "team", "path": "default" }])),
         ];
