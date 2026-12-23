@@ -102,8 +102,9 @@ if errorlevel 1 (
 REM ★-p engram-dashboard-cli (do not remove)★: engram.exe, the control-plane CLI every agent runs, is its
 REM   own package (ADR-0273). Building only the daemon leaves the OLD engram.exe next to it, and the daemon
 REM   hands that stale binary to every agent without a warning (it only warns when the file is missing).
+REM ADR-0543 - build-output\cargo.mjs runs cargo and records the build folders it used, so the daily cleaning keeps them.
 echo [clean] Rebuilding backend daemon + CLI (first change may take ~15-30s)...
-cargo build -p engram-dashboard-daemon -p engram-dashboard-cli
+node scripts\build-output\cargo.mjs build -p engram-dashboard-daemon -p engram-dashboard-cli
 if errorlevel 1 (
   echo [clean] BUILD FAILED - see errors above. Not launching.
   pause

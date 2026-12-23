@@ -41,6 +41,15 @@ $WorkDir = (Resolve-Path $WorkDir).Path
 # unless it is made absolute, the path the caller specified and the actual file end up in different folders.
 if (-not [System.IO.Path]::IsPathRooted($LogFile)) { $LogFile = Join-Path $WorkDir $LogFile }
 
+# ADR-0543: a plain `cargo build|test|check` goes through the runner that records which build folders it used (same output and exit code).
+#   A line that chains or redirects outside quotes stays as it is.
+function Use-CargoRunner([string]$line, [string]$runner) {
+  $cargo = [regex]::Match($line, '^\s*cargo(?=\s+(build|test|check)(\s|$))')
+  if (-not $cargo.Success -or ($line -replace '"[^"]*("|$)', '') -match '[&|<>\r\n]') { return $line }
+  return 'node "' + $runner + '"' + $line.Substring($cargo.Length)
+}
+$Command = Use-CargoRunner $Command (Join-Path $PSScriptRoot 'build-output\cargo.mjs')
+
 # Put the command in the wrapper .bat — that way shell quoting does not have to pass through two layers.
 $tag = [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
 $bat = Join-Path $env:TEMP ("detached-cmd-" + $tag + ".bat")
