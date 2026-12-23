@@ -122,6 +122,28 @@ describe('the top layer, the stack and the shortcut pause', () => {
     expect(box().style.overflowY).toBe('auto')
   })
 
+  // ADR-0540: jsdom lays nothing out — the numbers in the app are the GUI check's.
+  it('the overlay starts below the title row and dims the row with a strip that takes no pointer; without a row it covers the window', () => {
+    render(<Dialog />)
+    const overlay = screen.getByTestId('overlay')
+    expect([overlay.style.position, overlay.style.top, overlay.style.right, overlay.style.bottom, overlay.style.left]).toEqual([
+      'fixed',
+      'var(--title-row-height, 0px)',
+      '0px',
+      '0px',
+      '0px',
+    ])
+    const strip = overlay.querySelector('[data-modal-row-dimming]') as HTMLElement
+    expect(strip.parentElement).toBe(overlay)
+    expect([strip.style.position, strip.style.bottom, strip.style.height, strip.style.pointerEvents]).toEqual([
+      'absolute',
+      '100%',
+      'var(--title-row-height, 0px)',
+      'none',
+    ])
+    expect(strip.style.background).toBe(overlay.style.background)
+  })
+
   it('the overlay stops click, context menu, mouse, pointer and key events before the tree around it', () => {
     const around = { onClick: vi.fn(), onContextMenu: vi.fn(), onMouseDown: vi.fn(), onPointerDown: vi.fn(), onKeyDown: vi.fn() }
     render(

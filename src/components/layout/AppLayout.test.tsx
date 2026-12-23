@@ -56,7 +56,8 @@ async function mount(initial: RestoreStatusView, connectionError: string | null 
     await flush()
   })
   const overlay = screen.getByTestId('notice-overlay')
-  return { ...r, overlay, layer: r.container.firstElementChild as HTMLElement }
+  // The stand-in WindowLayout has no title row, so the modal stack blocks the whole tree at its body child.
+  return { ...r, overlay, layer: r.container }
 }
 
 afterEach(() => {
@@ -111,19 +112,14 @@ describe('AppLayout — notices cover the layout (ADR-0276 · ADR-0277)', () => 
     expect(alert.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('even with both notices up the layout area is as is — it uses the rest of the vertical stack, and the only child in flow is WindowLayout', async () => {
+  it('even with both notices up the layout area is as is — it fills the window, and its only child is WindowLayout', async () => {
     const { overlay, layer } = await mount(view('answered', { saves: false }), 'folder problem')
     expect(screen.getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('status')).toBeTruthy()
-    expect(layer.style.height).toBe('100%')
-    expect(layer.style.display).toBe('flex')
-    expect(layer.style.flexDirection).toBe('column')
-
     const windowLayout = screen.getByTestId('window-layout')
     const box = windowLayout.parentElement as HTMLElement
     expect([...layer.children]).toEqual([box])
-    expect(box.style.flexGrow).toBe('1')
-    expect(box.style.minHeight).toBe('0px')
+    expect(box.style.height).toBe('100%')
     expect(box.style.position).toBe('relative')
     expect([...box.children]).toEqual([windowLayout])
     expect(windowLayout.contains(overlay)).toBe(true)

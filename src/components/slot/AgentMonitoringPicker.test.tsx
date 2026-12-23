@@ -23,6 +23,7 @@ import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { t } from '../../i18n'
 import { Modal } from '../ui/Modal'
+import { MODAL_LIVE } from '../ui/modalStack'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
 const running = (id: string, cwd: string) =>
@@ -200,6 +201,20 @@ describe('AgentMonitoringPicker — focus return', () => {
     act(() => opener.focus())
     open()
     fireEvent.mouseDown(overlay()!)
+    expect(document.activeElement).toBe(opener)
+  })
+
+  // ADR-0540: the title row is not under the overlay, so the press lands on it.
+  it('a press on the title row closes it and returns focus the same way; a right press does not close it', () => {
+    const { opener } = slotFixture()
+    render(<div data-testid="row" data-tauri-drag-region="" {...MODAL_LIVE} />)
+    render(<Host />)
+    act(() => opener.focus())
+    open()
+    expect(fireEvent.mouseDown(screen.getByTestId('row'), { button: 2 })).toBe(false)
+    expect(overlay()).not.toBeNull()
+    expect(fireEvent.mouseDown(screen.getByTestId('row'), { button: 0 })).toBe(false)
+    expect(overlay()).toBeNull()
     expect(document.activeElement).toBe(opener)
   })
 
