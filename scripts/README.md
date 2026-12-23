@@ -18,6 +18,21 @@ Do not launch the app directly from the command shell — if it is launched from
 
 Builds and tests are run the same way, outside the process tree through [`run-detached.ps1`](run-detached.ps1), and their output is received only as files — so that you read only the lines you need instead of the whole build log. Usage is in that script's header, and which command runs at which intensity is set by the qa binding ([`.claude/skill-bindings/qa.md`](../.claude/skill-bindings/qa.md)).
 
+## Cleaning of `target/debug`
+
+Cargo never removes output that no build uses any more. So the scripts run `cargo build`, `test` and `check` through [`build-output/cargo.mjs`](build-output/cargo.mjs) — same output, same exit code — which notes the folders each build used. Once a day per worktree, after such a command, a hidden background process deletes the other build folders of that worktree's own `target/debug` (ADR-0543).
+
+| What | Where |
+|---|---|
+| Kept | Everything the recorded builds of the last 14 days used, and everything compiled since the last cleaning |
+| Never touched | The files at the top of `target/debug`, `release`, `wasm`, any other output folder |
+| When it does not run | Beside any `cargo.exe` or `rustdoc.exe` on the PC, or beside a program started from a build folder — the next recorded command tries again |
+| What it did, and why it left | `target/debug/.engram-build-output/log.txt` |
+
+- A cargo command typed by hand is not recorded: its output stays at least a day and is then compiled again when needed.
+- A new script that builds into `target/debug` calls `build-output/cargo.mjs` instead of `cargo`.
+- When `rust-toolchain.toml` moves, run `node scripts/build-output/scratch-check.mjs <new or empty folder>` — the cleaning reads Cargo's internal folder layout. The check works in that folder only.
+
 ## Third-party license notices
 
 | Script | What it does |
