@@ -352,7 +352,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0303](0303-chrome-style-title-bar-strip-the-os-frame-the-web-title-row.md) | Chrome-style title bar — strip the OS frame, the web title row only draws, the drag spot is the Tauri drag region, and the tab-bar drop zone runs from the first tab to the + button | Accepted |
 | [0304](0304-the-snap-layout-overlay-is-not-turned-on-it-is-kept-behind.md) | The snap layout overlay is not turned on; it is kept behind the default-off cargo feature snap-overlay | Accepted |
 | [0305](0305-a-failure-before-a-new-windows-first-paint-is-not-handled.md) | A failure before a new window's first paint is not handled separately — the window is shown on the first-paint notice or the deadline | Accepted |
-| [0306](0306-the-notification-band-covers-below-the-title-row-and-the.md) | The notification band covers below the title row, and the title row stays blocked while the restore modal is up | Accepted |
+| [0306](0306-the-notification-band-covers-below-the-title-row-and-the.md) | The notification band covers below the title row, and the title row stays blocked while the restore modal is up | Accepted (partly replaced by ADR-0540: decision 3) |
 | [0307](0307-llm-command-rules-a-command-is-one-call-a-query-prints.md) | LLM command rules — a command is one call, a query prints directly per area | Accepted |
 | [0308](0308-the-daemon-does-not-know-screen-content-an-argument-the.md) | The daemon does not know screen content — an argument the shell marks as an agent reference is converted to an id by the daemon before relaying | Accepted |
 | [0309](0309-the-internal-mail-key-is-the-agent-id-the-edge-address-stays.md) | The internal mail key is the agent id — the edge address stays the name | Accepted |
@@ -530,7 +530,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0481](0481-what-s525-u4a-coding-settled-in-the-harness-surface-and.md) | What S52.5 U4a coding settled in the harness surface and session ids | Accepted |
 | [0482](0482-what-s525-u4b-coding-settled-in-the-plugin-host-chat-launch.md) | What S52.5 U4b coding settled in the plugin-host chat launch and the daemon ports | Accepted |
 | [0483](0483-what-s525-u5a-coding-settled-in-the-built-in-guests-chat.md) | What S52.5 U5a coding settled in the built-in guests' chat launch and tool output | Accepted |
-| [0484](0484-modals-render-through-one-shared-modal-with-an-optional-1-s.md) | Modals render through one shared Modal with an optional 1 s input guard, on for popups the user did not open | Accepted (partly replaced by ADR-0518: the backdrop action in decisions 1 and 2) |
+| [0484](0484-modals-render-through-one-shared-modal-with-an-optional-1-s.md) | Modals render through one shared Modal with an optional 1 s input guard, on for popups the user did not open | Accepted (partly replaced by ADR-0518: the backdrop action in decisions 1 and 2 / ADR-0540: how a press outside the box is blocked) |
 | [0485](0485-the-profile-file-is-read-entry-by-entry-an-entry-of-an.md) | The profile file is read entry by entry; an entry of an unknown backend kind is kept as read and written back unchanged | Accepted |
 | [0486](0486-every-atomic-writer-creates-its-temp-file-new-and-draws.md) | Every atomic writer creates its temp file new and draws another name on a collision (amends ADR-0291 R12) | Accepted |
 | [0487](0487-the-daemon-single-instance-guard-lasts-for-run-s-life-not.md) | The daemon single-instance guard lasts for run()'s life, not the process's; the in-flight create window is a known gap (amends ADR-0352) | Accepted |
@@ -586,3 +586,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0537](0537-modal-keeps-one-light-dismiss-prop-for-the-agent-monitoring.md) | Modal keeps one light-dismiss prop, for the agent monitoring picker only | Accepted |
 | [0538](0538-the-library-screens-and-the-preset-editors-keys-are-default.md) | The library screen's and the preset editor's keys are default keymap rows in two new areas, libraryScreen and presetEditor | Accepted |
 | [0539](0539-popups-in-the-windows-top-layer-go-with-their-tab-and-every.md) | Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour | Accepted |
+| [0540](0540-the-title-row-stays-usable-under-a-modal-move-minimize.md) | The title row stays usable under a modal: move, minimize, maximize and hide work, the tabs do not | Accepted |
