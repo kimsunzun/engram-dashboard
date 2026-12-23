@@ -54,6 +54,14 @@
 :root[data-theme='light'] { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
 :root[data-theme='e-ink']  { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
 
+/* Notice bands (`NoticeBand`) — a severity tint and the 1px line above and below it, which together set a band apart from the tab bar.
+   The background is mixed over an opaque token: a band covers the canvas and must not let it through (ADR-0276 · ADR-0277). The tint shares are
+   our own, picked so dark danger lands next to WinUI InfoBar's #442726.
+   ★e-ink separates by shape, not color★ — one surface and a black line for both severities, told apart by the icon. */
+:root[data-theme='dark']  { --band-danger-bg: color-mix(in srgb, var(--status-danger) 20%, var(--bg-secondary)); --band-danger-border: color-mix(in srgb, var(--status-danger) 45%, var(--bg-secondary)); --band-warning-bg: color-mix(in srgb, var(--status-blocked) 20%, var(--bg-secondary)); --band-warning-border: color-mix(in srgb, var(--status-blocked) 45%, var(--bg-secondary)); }
+:root[data-theme='light'] { --band-danger-bg: color-mix(in srgb, var(--status-danger) 10%, var(--bg-secondary)); --band-danger-border: color-mix(in srgb, var(--status-danger) 45%, var(--bg-secondary)); --band-warning-bg: color-mix(in srgb, var(--status-blocked) 10%, var(--bg-secondary)); --band-warning-border: color-mix(in srgb, var(--status-blocked) 45%, var(--bg-secondary)); }
+:root[data-theme='e-ink']  { --band-danger-bg: var(--bg-secondary); --band-danger-border: var(--border); --band-warning-bg: var(--bg-secondary); --band-warning-border: var(--border); }
+
 /* Reference graph slot (src/slots/reference-graph) — a colour per node kind (also the toolbar legend), problem red, edge colours, node surface,
    selection ring and update flash. Components use only these tokens. Kind colours are literals (no base token carries seven hues); the rest
    point at base tokens. ★e-ink separates by shape, not color★ — every kind is the body color and is told apart by its type tag text,

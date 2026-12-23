@@ -1,5 +1,6 @@
-// Theme-wide rules read from the theme.css source: color-scheme is set once on :root; the S25 row-state and state-cue tokens (PRD R60 · SD23)
-// exist in every theme with the same names — a token missing from one theme would fall back to nothing there and its cue would vanish in that theme only.
+// Theme-wide rules read from the theme.css source: color-scheme is set once on :root; the S25 row-state and state-cue tokens (PRD R60 · SD23) and the
+// notice-band tokens exist in every theme with the same names — a token missing from one theme would fall back to nothing there and its cue would
+// vanish in that theme only.
 
 import { describe, expect, it } from 'vitest'
 
@@ -49,5 +50,23 @@ describe('S25 row-state tokens', () => {
     expect(eink).toMatch(/--row-dimmed-font-style:\s*italic/)
     // ADR-0515: an edited built-in file's name is marked by an underline there, not by colour alone.
     expect(eink).toMatch(/--cue-edited-decoration:\s*underline/)
+  })
+})
+
+describe('notice-band tokens', () => {
+  function bandTokens(theme: string): Map<string, string> {
+    const css = require('node:fs').readFileSync(`${process.cwd()}/src/styles/theme.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const body = [...css.matchAll(new RegExp(`:root\\[data-theme='${theme}'\\]\\s*\\{([^}]*)\\}`, 'g'))].map(m => m[1]).join(';')
+    return new Map([...body.matchAll(/(--band-[\w-]+)\s*:\s*([^;]+)/g)].map(m => [m[1], m[2].trim()]))
+  }
+
+  // ADR-0276: a band covers the canvas, so its surface lets nothing through.
+  it.each(THEMES)('the %s theme declares all four, and both surfaces are opaque', theme => {
+    const tokens = bandTokens(theme)
+    expect([...tokens.keys()].sort()).toEqual(['--band-danger-bg', '--band-danger-border', '--band-warning-bg', '--band-warning-border'])
+    for (const name of ['--band-danger-bg', '--band-warning-bg']) {
+      expect(tokens.get(name)).toMatch(/var\(--bg-secondary\)\)?$/)
+      expect(tokens.get(name)).not.toContain('transparent')
+    }
   })
 })

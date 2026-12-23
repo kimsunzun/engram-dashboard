@@ -11,17 +11,7 @@ import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { dismissKeyFailure, keyFailures, subscribeKeyFailures } from '../../keymap/keyFailures'
 import { userRowsOf } from '../../keymap/rows'
-
-const BAND_CLASS =
-  'flex shrink-0 items-start gap-3 border-b border-border bg-elevated px-3 py-1 text-xs leading-5 text-foreground'
-
-function DismissButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button type="button" aria-label={label} className="shrink-0 rounded px-2 opacity-70 hover:opacity-100" onClick={onClick}>
-      ✕
-    </button>
-  )
-}
+import NoticeBand from './NoticeBand'
 
 export function KeyFailureNotices() {
   // ADR-0373: the command title and the sentence follow a language change while the band is open.
@@ -30,23 +20,20 @@ export function KeyFailureNotices() {
   return (
     <>
       {failures.map(f => (
-        <div
+        <NoticeBand
           key={f.id}
+          severity="danger"
           role="alert"
           data-key-failure={f.commandId}
-          className={BAND_CLASS}
-          style={{ borderLeft: '3px solid var(--status-danger)' }}
+          dismissLabel={t('keybindings.dismissKeyRunFailed')}
+          onDismiss={() => dismissKeyFailure(f.id)}
         >
-          {/* `wrap-anywhere` = a requirement of the covering layer (the `NoticeOverlay` doc) — the error text can carry a long path. */}
-          <div className="min-w-0 flex-1 wrap-anywhere">
-            {t('keybindings.keyRunFailed', {
-              key: f.key,
-              command: getCommand(f.commandId)?.title() ?? f.commandId,
-              error: f.message,
-            })}
-          </div>
-          <DismissButton label={t('keybindings.dismissKeyRunFailed')} onClick={() => dismissKeyFailure(f.id)} />
-        </div>
+          {t('keybindings.keyRunFailed', {
+            key: f.key,
+            command: getCommand(f.commandId)?.title() ?? f.commandId,
+            error: f.message,
+          })}
+        </NoticeBand>
       ))}
     </>
   )
@@ -80,18 +67,16 @@ export function KeybindingsFileNotice({ client = keybindingsClient }: { client?:
   const skipped = userRowsOf(snap).problems.length
   if (sentence === null && skipped === 0) return null
   return (
-    <div
+    <NoticeBand
+      severity="warning"
       role="status"
       data-keybindings-file={snap.file}
-      className={BAND_CLASS}
-      style={{ borderLeft: '3px solid var(--status-blocked)' }}
+      dismissLabel={t('keybindings.dismissFileNotice')}
+      onDismiss={() => setDismissedRev(snap.rev)}
     >
-      <div className="min-w-0 flex-1 wrap-anywhere">
-        {[sentence, skipped > 0 ? t('keybindings.rowsSkipped', { count: String(skipped) }) : null]
-          .filter(Boolean)
-          .join(' ')}
-      </div>
-      <DismissButton label={t('keybindings.dismissFileNotice')} onClick={() => setDismissedRev(snap.rev)} />
-    </div>
+      {[sentence, skipped > 0 ? t('keybindings.rowsSkipped', { count: String(skipped) }) : null]
+        .filter(Boolean)
+        .join(' ')}
+    </NoticeBand>
   )
 }

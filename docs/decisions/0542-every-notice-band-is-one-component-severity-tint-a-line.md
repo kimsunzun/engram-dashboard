@@ -19,4 +19,4 @@ One component draws every band of the notice layer: a severity tint over an opaq
 
 ## Consequences / invariants
 - A new band uses the component; it adds no classes or colours of its own.
-- The band's surface stays opaque (the notice layer draws its gaps from its own background).
+- The band's surface stays opaque: it lies over the canvas, and the notice layer has no background of its own any more — the bands' lines separate them, the first band alone drawing one above.

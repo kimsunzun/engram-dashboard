@@ -61,6 +61,22 @@ describe('KeyFailureNotices', () => {
   })
 })
 
+describe('the keymap bands on the notice layer', () => {
+  it('a key-run failure is a danger band, the keybindings file a warning band', () => {
+    render(
+      <>
+        <KeyFailureNotices />
+        <KeybindingsFileNotice client={fakeKeybindingsClient({ rev: 3, file: 'newer', bindings: [] }).client} />
+      </>,
+    )
+    act(() => reportKeyFailure({ key: 'F2', commandId: 'x', message: 'm' }))
+    expect(screen.getByRole('alert').className).toContain('bg-[var(--band-danger-bg)]')
+    expect(screen.getByRole('alert').getAttribute('data-key-failure')).toBe('x')
+    expect(screen.getByRole('status').className).toContain('bg-[var(--band-warning-bg)]')
+    expect(screen.getByRole('status').getAttribute('data-keybindings-file')).toBe('newer')
+  })
+})
+
 describe('KeybindingsFileNotice', () => {
   it('draws nothing for an ok or missing file without problems', () => {
     const f = fakeKeybindingsClient({ rev: 0, file: 'missing', bindings: [] })
