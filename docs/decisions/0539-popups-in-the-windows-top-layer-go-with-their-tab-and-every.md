@@ -8,7 +8,7 @@ ADR-0533 registered two menus, the slot menu and the agent-tree row menu, and le
 
 ## Decision
 1. **A top-layer box goes with its tab.** `WindowLayout` provides whether each tab is shown (`src/components/ui/tabShown.ts`); `FloatingLayer` does not draw a box whose tab is hidden, and calls `onTabHidden`. Whatever switched the tab — a default key, a user's key, a click, the LLM — has the same effect.
-2. **Menus and search popovers close then** (`onTabHidden`) and stay closed when the tab comes back. Nothing gives the focus back into the hidden tab. A box that is not a popup of the moment (the preset detail card, a tooltip) is only not drawn, and returns with its tab.
+2. **Menus and search popovers close then** (`onTabHidden`) and stay closed when the tab comes back. Nothing gives the focus back into the hidden tab. A box that is not a popup of the moment (the preset detail card, a tooltip) is only not drawn, and returns with its tab; a press in the other tab does not close it. A press outside the card in its own tab still does, and a press on another tab's head is one (S25 PRD E1).
 3. **`useMenuFocus` lives in `ContextMenu.tsx`**, so registration, closing when focus leaves, focus return and key labels hold for every menu built on it.
 4. **A menu's own Esc handling runs only in a window with no keymap** (`isKeymapInstalled`; today the launch-block window). Elsewhere Esc is the `popup` row, and unbinding it leaves the menu open.
 
@@ -21,5 +21,5 @@ ADR-0533 registered two menus, the slot menu and the agent-tree row menu, and le
 
 ## Consequences / invariants
 - ADR-0533's last consequence ("a menu on a hidden tab stays mounted until closed") no longer holds.
-- A new top-layer popup is drawn through `FloatingLayer`; one that must close with its tab passes `onTabHidden`.
+- A new top-layer popup is drawn through `FloatingLayer`; one that must close with its tab passes `onTabHidden`; one that stays detaches its outside-press listener while its tab is hidden.
 - The slot right-click menu, which used to reappear when its tab came back, stays closed.
