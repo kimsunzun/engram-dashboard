@@ -31,6 +31,7 @@ import { READ_SETTLE_MS } from '../../slots/library/detail/useDetailRead'
 import { refreshLibraryViewStates, resetLibraryViewStoreForTest } from '../../slots/library/libraryViewStore'
 import type { ViewStates } from '../../../src-tauri/bindings/ViewStates'
 import PresetEditor, { type PresetEditorProps } from './PresetEditor'
+import { TabShownContext } from '../ui/tabShown'
 import { untilDrawn } from './testing/untilDrawn'
 
 const ROOT = 'team/p.yaml'
@@ -248,6 +249,79 @@ describe('DetailFlyout — where the card sits', () => {
     await advance()
     const style = card()!.style
     expect([style.left, style.top, style.height]).toEqual(['140px', '40px', '600px'])
+  })
+})
+
+describe('DetailFlyout — the card and its tab (ADR-0539)', () => {
+  const origRect = HTMLElement.prototype.getBoundingClientRect
+  afterEach(() => {
+    HTMLElement.prototype.getBoundingClientRect = origRect
+    vi.unstubAllGlobals()
+  })
+
+  /** The editor in a tab as `WindowLayout` keeps one: mounted, its canvas `display: none` while hidden. The other tab has a button. */
+  async function mountInTab() {
+    const tree = (shown: boolean) => (
+      <LibraryQueryProvider>
+        <div data-testid="canvas" style={{ display: shown ? 'block' : 'none' }}>
+          <TabShownContext value={shown}>
+            <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+          </TabShownContext>
+        </div>
+        <button data-testid="other-tab" />
+      </LibraryQueryProvider>
+    )
+    const view = render(tree(true))
+    await untilDrawn(advance)
+    return (shown: boolean) => view.rerender(tree(shown))
+  }
+  const drawnCard = () => document.querySelector<HTMLElement>('[data-detail-card]')
+
+  it('a press in the other tab leaves the open card for the return; back in its tab, a press outside closes it', async () => {
+    const showTab = await mountInTab()
+    fireEvent.click(row('rules.md'))
+    showTab(false)
+    expect(drawnCard()!.style.display).toBe('none')
+    fireEvent.mouseDown(screen.getByTestId('other-tab'))
+    fireEvent.mouseDown(document.body)
+    showTab(true)
+    expect(card()).not.toBeNull()
+    fireEvent.mouseDown(screen.getByTestId('other-tab'))
+    expect(drawnCard()).toBeNull()
+  })
+
+  it("keeps its place while the tab is hidden, and takes the editor's new place in the same update that shows the tab", async () => {
+    const observed: (() => void)[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          observed.push(cb)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    let editorTop = 40
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.closest('[data-testid="canvas"]') === null || screen.getByTestId('canvas').style.display === 'none') return new DOMRect(0, 0, 0, 0)
+      return new DOMRect(500, editorTop, 400, 300)
+    }
+    const showTab = await mountInTab()
+    fireEvent.click(row('rules.md'))
+    const place = () => [drawnCard()!.style.top, drawnCard()!.style.height]
+    expect(place()).toEqual(['40px', '300px'])
+    showTab(false)
+    // The hidden editor measures 0×0: its size observer and a window resize both report it.
+    act(() => {
+      for (const cb of observed) cb()
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(place()).toEqual(['40px', '300px'])
+    editorTop = 90
+    showTab(true)
+    expect(place()).toEqual(['90px', '300px'])
   })
 })
 

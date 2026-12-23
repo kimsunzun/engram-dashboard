@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { StrictMode, useState } from 'react'
+import { StrictMode, useState, type MouseEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
@@ -8,6 +8,7 @@ import { installKeybindings } from '../../commands/keybindings'
 import '../../keymap/coreBindings'
 import { topmostOpenPopup } from '../../keymap/openPopups'
 import ContextMenu, { SUBMENU_CLOSE_DELAY_MS, type ContextMenuItem } from './ContextMenu'
+import { TabShownContext } from './tabShown'
 
 afterEach(cleanup)
 
@@ -314,6 +315,66 @@ describe('ContextMenu — keyboard', () => {
     expect(menu()).toBeNull()
     expect(document.activeElement).toBe(back)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  // Moving the focus closes the open menu, and the same handler opens one: both updates land in one render, so the instance stays.
+  it.each(['a press outside', 'Escape', 'Tab', 'a row'])('opened again in the same update as its close, it is a new opening: %s closes it', async how => {
+    const onClose = vi.fn()
+    function Owner() {
+      const [at, setAt] = useState<{ x: number; y: number } | null>(null)
+      // The same point each time: the layer reports no new place, so the menu itself has to take the focus again.
+      const open = (e: MouseEvent<HTMLElement>) => {
+        e.currentTarget.focus()
+        setAt({ x: 10, y: 0 })
+      }
+      const close = () => {
+        onClose()
+        setAt(null)
+      }
+      return (
+        <>
+          <div data-testid="first" tabIndex={0} onContextMenu={open} />
+          <div data-testid="second" tabIndex={0} onContextMenu={open} />
+          {at !== null ? <ContextMenu {...at} items={[{ id: 'a', label: 'A' }]} onClose={close} /> : null}
+        </>
+      )
+    }
+    const view = render(<Owner />)
+    fireEvent.contextMenu(view.getByTestId('first'))
+    await nextFrame()
+    const kept = menu()
+    press('ArrowDown')
+    fireEvent.contextMenu(view.getByTestId('second'))
+    await nextFrame()
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(menu()).toBe(kept)
+    expect(document.activeElement).toBe(kept)
+    expect(topmostOpenPopup()?.element).toBe(kept)
+
+    if (how === 'a press outside') fireEvent.mouseDown(document.body)
+    else if (how === 'a row') fireEvent.click(row('a'))
+    else press(how)
+    expect(menu()).toBeNull()
+    expect(onClose).toHaveBeenCalledTimes(2)
+    expect(topmostOpenPopup()).toBeUndefined()
+    // Back at the opener of the second opening, not of the first.
+    expect(document.activeElement).toBe(view.getByTestId('second'))
+  })
+
+  it('a close asked for while its tab is being hidden is no new opening: it stays out of the open popups', async () => {
+    opener()
+    const onClose = vi.fn()
+    const inTab = (shown: boolean) => (
+      <TabShownContext value={shown}>
+        <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={onClose} />
+      </TabShownContext>
+    )
+    const view = render(inTab(true))
+    await nextFrame()
+    expect(topmostOpenPopup()?.element).toBe(menu())
+    view.rerender(inTab(false))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(topmostOpenPopup()).toBeUndefined()
   })
 
   it('a menu its owner takes away gives the focus back and asks nothing', async () => {

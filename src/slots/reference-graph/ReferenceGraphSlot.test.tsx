@@ -566,6 +566,21 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     expect(document.activeElement).toBe(wrapper('lib/skills/s1'))
   })
 
+  // A right-click that sends no press first (a pen, a script): the node taking the focus closes the open menu in the same handler.
+  it("a second node's menu opened over the first one closes on Esc, with the focus back on the second node", async () => {
+    graphOnce(sampleReply())
+    inSlot()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
+    fireEvent.contextMenu(wrapper('lib/CLAUDE.md'))
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menu'))
+    fireEvent.contextMenu(wrapper('lib/settings.json'))
+    expect(menuItems()).toEqual(['go-to-location'])
+    expect(document.activeElement?.getAttribute('role')).toBe('menu')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(menuItems()).toEqual([])
+    expect(document.activeElement).toBe(wrapper('lib/settings.json'))
+  })
+
   it('a graph update that removed the node while its menu was open: closing hands the focus to the canvas, not <body>', async () => {
     graphOnce(sampleReply())
     inSlot()

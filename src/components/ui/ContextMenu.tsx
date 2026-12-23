@@ -149,7 +149,7 @@ function moveFocus(e: KeyboardEvent<HTMLElement>, top: HTMLElement): boolean {
 }
 
 interface MenuFocus {
-  /** Call when the menu is shown: it takes the focus once, and registers. */
+  /** Call when the menu is shown: it takes the focus once per opening, and registers. */
   shown(): void
   /** Closes the menu without running a row. */
   dismiss(): void
@@ -164,10 +164,13 @@ interface MenuFocus {
  * it when its focused element went away and the focus fell to the body without a `focusin` (a removed row); every close here leaves the
  * registry at once, before the parent's close commits. On unmount the focus goes back only while it is still inside the menu or on the
  * body, so an action that moved it (a rename field it mounted) keeps it — and not at all into a tab that is no longer shown.
+ * An owner that opens a menu again in the same update as this one's close keeps the instance: that is a new opening — it takes the
+ * focus, registers and asks to close again.
  */
 function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, focusFallback?: () => HTMLElement | null): MenuFocus {
   // Read in render, before the menu takes the focus.
-  const [opener] = useState(() => document.activeElement)
+  const [firstOpener] = useState(() => document.activeElement)
+  const opener = useRef(firstOpener)
   const frame = useRef<Element | null>(null)
   const tabShown = useTabShown()
   const latest = useRef({ onClose, focusFallback, tabShown })
@@ -178,10 +181,13 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
   const acting = useRef(false)
   // The parent was asked to close, or took the menu away: giving the focus back is then a `focusin` outside that must not ask again.
   const closed = useRef(false)
+  // Rendered although it asked to close before this render: the owner opened a menu again. (A close asked for after the render, as when
+  //   its tab is hidden, is still on its way to the owner.)
+  const openedAgain = closed.current
 
   const giveBack = useCallback(() => {
-    if (latest.current.tabShown) returnFocus(opener, frame.current, () => latest.current.focusFallback?.() ?? null)
-  }, [opener])
+    if (latest.current.tabShown) returnFocus(opener.current, frame.current, () => latest.current.focusFallback?.() ?? null)
+  }, [])
   const leaveRegistry = useCallback(() => {
     unregister.current?.()
     unregister.current = null
@@ -196,6 +202,8 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
     const menu = ref.current
     if (taken.current || menu === null) return
     taken.current = true
+    // A menu in the window's top layer is outside its slot — its opener is not.
+    frame.current = (menu.closest(SLOT_FRAME_SELECTOR) ?? opener.current?.closest(SLOT_FRAME_SELECTOR)) ?? null
     menu.focus()
     // Only a menu the focus landed in meets the registration conditions (ADR-0530 decision 1).
     if (menu.contains(document.activeElement)) unregister.current = registerOpenPopup(menu, dismiss)
@@ -220,8 +228,6 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
   useEffect(() => {
     const menu = ref.current
     if (!menu) return
-    // A menu in the window's top layer is outside its slot — its opener is not.
-    frame.current = (menu.closest(SLOT_FRAME_SELECTOR) ?? opener?.closest(SLOT_FRAME_SELECTOR)) ?? null
     const outside = (e: Event) => {
       if (!acting.current && !menu.contains(e.target as Node)) dismiss()
     }
@@ -238,7 +244,7 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
       const active = document.activeElement
       if (active === null || active === document.body) giveBack()
     }
-  }, [ref, opener, dismiss, giveBack, leaveRegistry])
+  }, [ref, dismiss, giveBack, leaveRegistry])
 
   // A layout cleanup runs while the menu is still in the document, so the focus can still be seen inside it — and is back before a
   //   dialog opened in the same commit records it.
@@ -250,6 +256,15 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
       if (menu?.contains(document.activeElement)) giveBack()
     }
   }, [ref, giveBack])
+
+  useLayoutEffect(() => {
+    if (!openedAgain) return
+    closed.current = false
+    taken.current = false
+    // The focus still in the menu came from no new opener.
+    if (!ref.current?.contains(document.activeElement)) opener.current = document.activeElement
+    shown()
+  })
 
   return { shown, dismiss, act }
 }
