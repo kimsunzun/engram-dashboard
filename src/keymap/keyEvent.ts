@@ -186,7 +186,7 @@ export function classifyKeydown(e: KeyEventLike, flag: CompositionFlag): KeyVerd
   if (e.isComposing || flag.open) return { kind: 'pass' }
   if (e.keyCode === IME_KEYCODE) {
     if (e.ctrlKey || e.altKey || e.metaKey) return fromCode(e)
-    // T-254 (docs/tracking.md), decision pending: unmeasured whether an idle Korean IME in WebView2 also reports Escape, Enter, Tab, the
+    // T-275 (docs/tracking.md), decision pending: unmeasured whether an idle Korean IME in WebView2 also reports Escape, Enter, Tab, the
     //   arrows and the F-keys as 229; if it does, their rows do not fire then, and matching those keys from `code` belongs here.
     return { kind: 'pass' }
   }
