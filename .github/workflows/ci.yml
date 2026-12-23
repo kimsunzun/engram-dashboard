@@ -104,7 +104,8 @@ jobs:
   backend:
     name: backend (cargo test + build)
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The steps took 58–60 min once the plugin-host and runtime tests joined (2026-12-22): two runs were cut at the old 60 min limit with no test failed.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
