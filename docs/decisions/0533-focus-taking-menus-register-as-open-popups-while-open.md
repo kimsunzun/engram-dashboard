@@ -1,7 +1,7 @@
 # ADR-0533: Focus-taking menus register as open popups while open
 
-- Status: Accepted (2026-12-21, basis: S68 U8 code review — the case TRD §13 "A menu without focus" said to watch for was found reachable; that section prescribes this remedy)
-- Related: Amends ADR-0530 (decision 4 menus do not register) · ADR-0505 (one keymap) · ADR-0526 (area `popup`) · ADR-0531 (picker through the shared Modal) · `docs/process/S68-keybindings/trd.md` §4-5, §13, C26, C28 · `docs/reference/architecture.md` (non-modal popups) · `docs/tracking.md` T-277
+- Status: Accepted (2026-12-21, basis: S68 U8 code review — the case TRD §13 "A menu without focus" said to watch for was found reachable; that section prescribes this remedy) · partly replaced by ADR-0539 (the menu on a hidden tab, and where useMenuFocus lives)
+- Related: Amends ADR-0530 (decision 4 menus do not register) · ADR-0505 (one keymap) · ADR-0526 (area `popup`) · ADR-0531 (picker through the shared Modal) · `docs/process/S68-keybindings/trd.md` §4-5, §13, C26, C28 · `docs/reference/architecture.md` (non-modal popups) · `docs/tracking.md` T-277 · Amended by ADR-0539 (the menu on a hidden tab, and where useMenuFocus lives)
 
 ## Context
 ADR-0530 decision 4 kept the slot right-click menu and the agent-tree row menu out of the open-popup registry: they take focus on open and close when it leaves, so their own `popup` row closes them on Esc. TRD §13 named the gap — if the focused element inside a menu leaves the DOM, focus can fall to the body without a `focusin`, the menu stays open and Esc cannot reach it — and prescribed registering such a menu like the usage popup, under C26's conditions, if review found a real case. The S68 U8 reviews found two: the slot menu when its focused "New content" row disappears because the slot's content changes underneath it, and the tree row menu when Ctrl+Tab hides its tab (display:none can drop focus to the body).
