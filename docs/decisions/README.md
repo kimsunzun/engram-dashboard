@@ -587,3 +587,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0538](0538-the-library-screens-and-the-preset-editors-keys-are-default.md) | The library screen's and the preset editor's keys are default keymap rows in two new areas, libraryScreen and presetEditor | Accepted |
 | [0539](0539-popups-in-the-windows-top-layer-go-with-their-tab-and-every.md) | Popups in the window's top layer go with their tab, and every shared menu has the slot menu's popup behaviour | Accepted |
 | [0540](0540-the-title-row-stays-usable-under-a-modal-move-minimize.md) | The title row stays usable under a modal: move, minimize, maximize and hide work, the tabs do not | Accepted |
+| [0541](0541-what-a-tray-icon-click-does-is-one-value-per-os-in-the.md) | What a tray icon click does is one value per OS in the platform crate, with no fallback | Accepted |
