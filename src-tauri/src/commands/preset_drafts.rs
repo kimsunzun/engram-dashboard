@@ -187,21 +187,32 @@ impl DraftEvents for TauriDraftEvents {
 
     // The quit runs again only if [Cancel] did not name this hold while the callback waited for the main thread (`take_resume`).
     fn quit_unblocked(&self, hold: u64) {
-        tracing::info!(hold, "[tray] quit hold ended; the quit runs again");
+        tracing::info!(
+            module = "preset_drafts",
+            hold,
+            "quit hold ended; the quit runs again"
+        );
         let app = self.app.clone();
         let posted = self.app.run_on_main_thread(move || {
             let go_on = app
                 .try_state::<Arc<PresetDrafts>>()
                 .is_some_and(|drafts| drafts.take_resume(hold));
             if go_on {
-                crate::tray::actions::quit_app(&app);
+                crate::app_exit::quit_app(&app);
             } else {
-                tracing::info!(hold, "[tray] held quit cancelled before it went on");
+                tracing::info!(
+                    module = "preset_drafts",
+                    hold,
+                    "held quit cancelled before it went on"
+                );
             }
         });
         if let Err(e) = posted {
-            tracing::error!("[tray] held quit could not reach the main thread; not quitting: {e}");
-            crate::tray::quit::rearm();
+            tracing::error!(
+                module = "preset_drafts",
+                "held quit could not reach the main thread; not quitting: {e}"
+            );
+            crate::app_exit::rearm();
         }
     }
 }
@@ -227,18 +238,24 @@ pub(crate) fn quit_held_by_drafts(app: &AppHandle) -> bool {
         QuitStep::Go => false,
         QuitStep::Held(held) => {
             tracing::warn!(
+                module = "preset_drafts",
                 drafts = held.drafts.len(),
                 saving = held.drafts.iter().filter(|draft| draft.saving).count(),
-                "[tray] quit held: draft files not written or saves still out"
+                "quit held: draft files not written or saves still out"
             );
-            crate::tray::actions::show_main_ui(
+            crate::ui_windows::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
+                crate::ui_windows::AskedBy::Person,
             );
             true
         }
         QuitStep::Waiting(hold) => {
-            tracing::info!(hold, "[tray] quit waits for draft saves in flight");
+            tracing::info!(
+                module = "preset_drafts",
+                hold,
+                "quit waits for draft saves in flight"
+            );
             let drafts = drafts.inner().clone();
             tauri::async_runtime::spawn(async move { drafts.wait_out_saves(hold).await });
             true
@@ -383,8 +400,8 @@ pub fn draft_quit_held(drafts: State<'_, Arc<PresetDrafts>>) -> Option<QuitHeld>
 pub fn draft_quit_cancel(drafts: State<'_, Arc<PresetDrafts>>, hold: u64) -> bool {
     let cancelled = drafts.cancel_quit(hold);
     if cancelled {
-        crate::tray::quit::rearm();
-        tracing::info!(hold, "[tray] held quit cancelled");
+        crate::app_exit::rearm();
+        tracing::info!(module = "preset_drafts", hold, "held quit cancelled");
     }
     cancelled
 }

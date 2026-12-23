@@ -3,7 +3,7 @@
 //! ## Structure (3 layers — CLAUDE.md 「코어 격리」 · 「LLM-우선 제어」)
 // hangul-ok-end
 //! - [`core`] — pure (no OS/Tauri/discovery): the MenuAction intent enum, menu_id↔action mapping, the daemon item and the menu's item views, IconState, `to_grayscale_rgba`. The unit-test target.
-//! - [`actions`] — impure shared side effects (show/hide windows, `quit_app`, `refresh_tray_icon`, the check-item toggles, the tray's failure boxes) so the tray handler and the invoke commands call the same function (Quit has no invoke — ADR-0451).
+//! - [`actions`] — the impure side effects of the tray's own items (`refresh_tray_icon`, the daemon-op watch's steps, the check-item toggles, the tray's failure boxes). A click whose effect other callers share calls that shared function: the windows `crate::ui_windows`, the quit `crate::app_exit`, the sign-in entry `crate::sign_in::autostart`.
 //! - [`notices`] — the first-hide notice (once per data folder); [`quit`] — the Quit confirmation in front of `quit_app` (ADR-0456).
 //! - This file (`mod.rs`) — Tauri wiring: TrayIconBuilder, menu creation, `on_menu_event` dispatch, the two icon sets (TrayIcons state), the menu item handles (TrayItems state) and the one render that writes them ([`post_render`] — ADR-0444).
 
@@ -22,20 +22,22 @@ use tauri::{App, AppHandle, Manager, Wry};
 
 use engram_dashboard_protocol::DaemonInfo;
 
-use actions::{LivenessState, TrayDaemonClient, TRAY_ID};
+use actions::{LivenessState, TRAY_ID};
 use core::{DaemonItem, DaemonRequest, MenuAction, MenuView, UiView, WindowRequest};
 
+use crate::daemon_client::control::DaemonControl;
 use crate::daemon_client::op::DaemonOp;
 use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::start::{StartOrigin, StartToken};
 use crate::daemon_client::DaemonClient;
 use crate::discovery::DiscoveryError;
-use crate::layout::window_ctl::{Activation, HideOrigin};
+use crate::layout::window_ctl::Activation;
 use crate::settings::SettingsService;
 use crate::state::restore::RestoreCoordinator;
 use crate::ui_host::UiPhase;
 use crate::ui_language::TrayMenuText;
 use crate::ui_text::Lang;
+use crate::ui_windows::{self, AskedBy};
 
 // Two tray icon sets: color (daemon alive) · gray (dead). Created once in setup and managed as state — redoing the .ico decode/grayscale at every update is wasteful, so refresh's `set_icon` only swaps one of the two (`Image<'static>` is an internal Cow, clone is cheap; `set_icon` needs ownership).
 pub struct TrayIcons {
@@ -138,7 +140,7 @@ fn current_view(
                 let state = *client.daemon_op().borrow();
                 (state.op, state.last_found.map(|found| found.seq))
             });
-    let sign_in = actions::autostart_enabled(app);
+    let sign_in = crate::sign_in::autostart::autostart_enabled(app);
     // The lock is a leaf: released before the log line.
     let first = note_failure(&mut sync::lock(sign_in_failure), &sign_in);
     let sign_in_read = match sign_in {
@@ -161,7 +163,7 @@ fn current_view(
         .try_state::<Arc<RestoreCoordinator>>()
         .is_some_and(|restore| restore.question_open());
     MenuView {
-        ui: core::ui_view(phase, actions::main_shown(app)),
+        ui: core::ui_view(phase, ui_windows::main_shown(app)),
         copy_open,
         daemon: core::daemon_item(core::shown_alive(alive, op, found, applied_find), op),
         sign_in: core::sign_in_mark(sign_in_read, last.sign_in),
@@ -286,7 +288,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
         // Menu = right click; left click (single) opens the UI (`on_tray_icon_event` below), so the menu must not appear on it (user request). The default is true, so false is explicit (Tauri 2.11: `menu_on_left_click` is deprecated → `show_menu_on_left_click`).
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| dispatch_menu(app, event.id.as_ref()))
-        // Tray left click (single) = bring back all UI windows, or build the UI on the first click after a tray-only launch (user request, ADR-0229 · ADR-0443). Only Left + Up (release) is handled — a click fires Down and Up, so Up alone avoids showing twice; right click/Enter/Move/Leave are ignored. `show_main_ui` shares the actions function with the command · single-instance relaunch (CLAUDE.md 「LLM-우선 제어」). A person's // hangul-ok
+        // Tray left click (single) = bring back all UI windows, or build the UI on the first click after a tray-only launch (user request, ADR-0229 · ADR-0443). Only Left + Up (release) is handled — a click fires Down and Up, so Up alone avoids showing twice; right click/Enter/Move/Leave are ignored. `ui_windows::show_main_ui` is the same function the commands and a relaunch call (CLAUDE.md 「LLM-우선 제어」). A person's // hangul-ok
         // press, so it is the 「click」 branch (TRD S26-window-chrome §6-2 「which branch is whose」).
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -295,10 +297,7 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                actions::show_main_ui(
-                    tray.app_handle(),
-                    crate::layout::window_ctl::Activation::TrayClick,
-                );
+                ui_windows::show_main_ui(tray.app_handle(), Activation::TrayClick, AskedBy::Tray);
             }
         })
         .build(app)?;
@@ -359,7 +358,7 @@ pub fn spawn_daemon_op_watch(app: &AppHandle) {
         .ok();
 }
 
-// Menu click id → MenuAction → action; every action calls only `actions` (shared side effects).
+// Menu click id → MenuAction → action; each arm calls the one function of its effect — the tray's own in `actions`, a shared one where it lives.
 // Daemon on/off blocks for seconds (the one start's search · the stop flight's bound) and `on_menu_event` is on the main thread, so a direct call would freeze the tray · windows — it goes to a `spawn_blocking` worker. A start's found daemon and a stop's end reach the icon through [`spawn_daemon_op_watch`]; a start also probes with `refresh_tray_icon` (main-thread `set_icon`) when it answered.
 fn dispatch_menu(app: &AppHandle, menu_id: &str) {
     let Some(action) = core::action_for_menu_id(menu_id) else {
@@ -386,9 +385,9 @@ fn click_window_item(app: &AppHandle) {
         .try_state::<TrayItems>()
         .map_or(UiView::Absent, |items| sync::lock(&items.rendered).ui);
     match core::window_click(rendered) {
-        WindowRequest::Hide => actions::hide_main_ui(app, HideOrigin::User),
+        WindowRequest::Hide => ui_windows::hide_main_ui(app, AskedBy::Tray),
         WindowRequest::Show => {
-            actions::show_main_ui(app, Activation::TrayClick);
+            ui_windows::show_main_ui(app, Activation::TrayClick, AskedBy::Tray);
         }
     }
 }
@@ -419,9 +418,7 @@ fn spawn_daemon_action(app: &AppHandle, client: Option<Arc<DaemonClient>>, reque
     };
     // A worker panic is not guarded (intentional): in the production shell the hook turns a panic in the closure below into a shell exit (ADR-0292), so an RAII drop guard (SignalOnDrop) to revive the icon update has no place. In a test build without the hook a panic before set/refresh only misses that click's icon update, and the next on/off click's probe recovers the state.
     tauri::async_runtime::spawn_blocking(move || {
-        let tray_client = client
-            .as_ref()
-            .map(|client| client as &dyn TrayDaemonClient);
+        let tray_client = client.as_ref().map(|client| client as &dyn DaemonControl);
         match request {
             DaemonRequest::Start => {
                 let failed = start_daemon(tray_client, || launch_daemon(client.as_deref(), token));
@@ -452,7 +449,7 @@ enum TrayStartError {
 
 /// Tray 「Start daemon」 (R10): `launch` = the one start, which attaches to the daemon it found; after a failed or timed-out start the link attaches in the background — a daemon that comes up later is found by its retries. A start refused because the app is quitting attaches nothing, like the launch start. A stop in flight is not waited out (`daemon_client::shutdown`). Returns the cause of a failure the person is told about — `None` for a start that found its daemon or was refused by Quit (ADR-0444 decision 7: no box then).
 fn start_daemon(
-    client: Option<&dyn TrayDaemonClient>,
+    client: Option<&dyn DaemonControl>,
     launch: impl FnOnce() -> Result<DaemonInfo, TrayStartError>,
 ) -> Option<String> {
     match launch() {
@@ -494,7 +491,7 @@ fn launch_daemon(
 }
 
 /// Tray 「Stop daemon」 (R10) — the `User` plan; `None` = no client, the stop is skipped with a warn (the caller probes the icon). Its end reaches the icon through the client's op watch ([`spawn_daemon_op_watch`] — ADR-0444), whatever the outcome.
-fn stop_daemon(client: Option<&dyn TrayDaemonClient>) -> Option<StopOutcome> {
+fn stop_daemon(client: Option<&dyn DaemonControl>) -> Option<StopOutcome> {
     let Some(client) = client else {
         tracing::warn!("[tray] no daemon client — the daemon stop is skipped");
         return None;
@@ -506,11 +503,10 @@ fn stop_daemon(client: Option<&dyn TrayDaemonClient>) -> Option<StopOutcome> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use engram_dashboard_protocol::PROTOCOL_VERSION;
 
     use super::*;
+    use crate::daemon_client::test_support::FakeControl;
 
     // A sign-in read failure is logged once while it repeats, and again after a success.
     #[test]
@@ -522,43 +518,6 @@ mod tests {
         assert!(note_failure(&mut last, &Err("another".into())));
         assert!(!note_failure(&mut last, &Ok(true)));
         assert!(note_failure(&mut last, &Err("another".into())));
-    }
-
-    pub(super) struct FakeClient {
-        calls: Arc<Mutex<Vec<String>>>,
-        outcome: StopOutcome,
-    }
-
-    impl FakeClient {
-        pub(super) fn new(outcome: StopOutcome) -> Self {
-            Self {
-                calls: Arc::default(),
-                outcome,
-            }
-        }
-
-        pub(super) fn calls(&self) -> Vec<String> {
-            self.calls.lock().unwrap().clone()
-        }
-
-        fn note(&self, call: String) {
-            self.calls.lock().unwrap().push(call);
-        }
-    }
-
-    impl TrayDaemonClient for FakeClient {
-        fn stop(&self, plan: StopPlan, origin: StopOrigin) -> StopOutcome {
-            self.note(format!("stop:{plan:?}:{origin:?}"));
-            self.outcome
-        }
-
-        fn attach_in_background(&self) {
-            self.note("attach".into());
-        }
-
-        fn end_unpublished(&self) {
-            self.note("end_unpublished".into());
-        }
     }
 
     // ADR-0442: the one start attaches to the daemon it found; only a failed start leaves the attach to the link's background retries.
@@ -580,7 +539,7 @@ mod tests {
             (Err(TrayStartError::Closed), &["launch"], None),
         ];
         for (launch, expected, cause) in launched {
-            let client = FakeClient::new(StopOutcome::NoTarget);
+            let client = FakeControl::new(StopOutcome::NoTarget);
             let calls = client.calls.clone();
             let failed = start_daemon(Some(&client), move || {
                 calls.lock().unwrap().push("launch".into());
@@ -617,7 +576,7 @@ mod tests {
             StopOutcome::Timeout,
             StopOutcome::NoTarget,
         ] {
-            let client = FakeClient::new(outcome);
+            let client = FakeControl::new(outcome);
             assert_eq!(stop_daemon(Some(&client)), Some(outcome));
             assert_eq!(client.calls(), ["stop:User:Tray"]);
         }

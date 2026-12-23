@@ -1,11 +1,12 @@
 //! Quit with a confirmation — unless `app.quit` is in `confirm.hidden`, the tray's Quit opens a confirmation that the daemon
 //! and every agent it runs stop too, with a "Don't ask again" check. The dialog runs on a thread of its own, never the main thread
 //! (ADR-0281); a second Quit click while it is open is ignored. Confirm → if checked, `app.quit` is added to `confirm.hidden` (a
-//! failed write is logged and does not stop the quit) → today's [`actions::quit_app`] on the main thread. Cancel → nothing; the
+//! failed write is logged and does not stop the quit) → [`app_exit::quit_app`] on the main thread. Cancel → nothing; the
 //! check is not saved. With `app.quit` hidden, Quit runs at once.
 //! Reached only from the tray menu — Quit stays off the LLM surface (ADR-0451); the hidden set is reachable through `settings.*`.
-//! A quit that [`actions::quit_app`] holds for preset drafts (unwritten, or saves still out) keeps `asking` set ([`hold`]) until
-//! the hold ends and the quit runs again; [Cancel] in the main window clears it ([`rearm`]), so the next Quit asks again.
+//! A quit that [`app_exit::quit_app`] holds for preset drafts (unwritten, or saves still out) keeps [`ASKING`] set
+//! ([`app_exit::hold`]) until the hold ends and the quit runs again; [Cancel] in the main window clears it ([`app_exit::rearm`]), so
+//! the next Quit asks again.
 // ADR-0456 decisions 1–4 · T-234, ADR-0513
 // ADR-0338 decision 10
 
@@ -17,13 +18,10 @@ use engram_dashboard_platform::dialog::{self, ConfirmAnswer, ConfirmTexts};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-use super::actions;
+use crate::app_exit::{self, ASKING};
 use crate::settings::{hide_confirm_and_notify, SettingsService, CONFIRM_HIDDEN, QUIT_CONFIRM_ID};
 use crate::theme::EffectiveThemes;
 use crate::ui_text::{self, QuitConfirmText};
-
-/// A confirmation is open (or the quit it confirmed is under way) — further Quit clicks are ignored.
-static ASKING: AtomicBool = AtomicBool::new(false);
 
 /// What a Quit click does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,29 +111,11 @@ fn confirm_and_quit(ports: &dyn QuitPorts) -> bool {
     }
 }
 
-/// A quit held for drafts (`commands::preset_drafts::quit_held_by_drafts`): Quit clicks are ignored until it ends.
-pub(crate) fn hold() {
-    hold_flag(&ASKING);
-}
-
-fn hold_flag(asking: &AtomicBool) {
-    asking.store(true, Ordering::Release);
-}
-
-/// The held quit was cancelled — the next Quit click asks again.
-pub(crate) fn rearm() {
-    rearm_flag(&ASKING);
-}
-
-fn rearm_flag(asking: &AtomicBool) {
-    asking.store(false, Ordering::Release);
-}
-
 /// The tray's Quit item — on the main thread.
 pub(crate) fn quit_clicked(app: &AppHandle) {
     let settings = app.try_state::<Arc<SettingsService>>();
     match quit_click_for(settings.as_ref().map(|s| s.inner().as_ref()), &ASKING) {
-        QuitClick::Now => actions::quit_app(app),
+        QuitClick::Now => app_exit::quit_app(app),
         QuitClick::Ignored => {
             tracing::info!("[tray] quit confirmation already open; click ignored")
         }
@@ -208,7 +188,7 @@ impl QuitPorts for TauriQuitPorts {
     fn quit(&self) -> Result<(), String> {
         let app = self.app.clone();
         self.app
-            .run_on_main_thread(move || actions::quit_app(&app))
+            .run_on_main_thread(move || app_exit::quit_app(&app))
             .map_err(|e| e.to_string())
     }
 }
@@ -218,6 +198,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::app_exit::{hold_flag, rearm_flag};
 
     struct FakePorts {
         answer: Result<ConfirmAnswer, io::ErrorKind>,

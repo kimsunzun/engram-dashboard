@@ -1,4 +1,5 @@
 //! Isolation harness — the stop path against a real daemon process, end to end. Subject: does one stop flight (`daemon_client::shutdown::stop_flight` on production's ports — `daemon.json`, the ws dialer, the OS) make a live daemon exit gracefully: the stop handshake with the daemon's own version → `StopDaemon{force}` → the daemon's `shutdown_all` → self-exit. The single flight and the link around it are unit-tested in memory (`daemon_client::shutdown` tests); this measures the wire and the process.
+//! Also the app's quit right after it launched a daemon: the daemon half of `quit_app` leaves no process of a daemon that has not published (ADR-0445).
 //! ENGRAM_DATA_DIR isolation (unlike the WMI path): this test spawns directly with `std::process::Command`, so the env is inherited and it is fully isolated to a temp folder — it does not touch the production `.engram-dev` (a direct spawn suffices for the stop round trip; WMI's detached nature is unrelated).
 //! Run: `cargo build -p engram-dashboard-daemon --features runtime-fixtures`, then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` (skipped by `#[ignore]` in the default `cargo test` — needs the daemon exe + a real process; kept as a verification asset).
 //! The daemon it runs must be a `runtime-fixtures` build (ADR-0469): only that build reads `ENGRAM_RUNTIME_PREFETCH=off`, which keeps
@@ -10,13 +11,19 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 
 use engram_dashboard_daemon::runtime_wiring::{FIXTURE_MARKER, PREFETCH_ENV};
+use engram_dashboard_lib::app_exit::stop_before_exit;
+use engram_dashboard_lib::daemon_client::control::DaemonControl;
+use engram_dashboard_lib::daemon_client::link::stop::DaemonFileReader;
 use engram_dashboard_lib::daemon_client::shutdown::{
-    stop_flight, StopOutcome, StopPlan, StopPorts,
+    stop_flight, OsProcess, StopOrigin, StopOutcome, StopPlan, StopPorts, TargetProcess,
 };
-use engram_dashboard_lib::discovery::daemon_status;
+use engram_dashboard_lib::daemon_client::start::LaunchAdmission;
+use engram_dashboard_lib::discovery::{daemon_status, LaunchGate};
+use engram_dashboard_platform::process::{process_creation_time, Presence, ProcessIdentity};
 use engram_dashboard_transport::{Clock, SystemClock};
 
 /// The daemon exe of the build this test belongs to = the one in the test exe's cargo profile folder (`<target root>/<profile>/`)
@@ -349,6 +356,151 @@ fn stop_flight_makes_an_older_daemon_exit() {
         "the older daemon must leave the OS. exit={:?}",
         stopped.exit
     );
+}
+
+/// The OS process table, counting the processes it ended.
+#[derive(Default)]
+struct CountedKills(AtomicUsize);
+
+impl TargetProcess for CountedKills {
+    fn presence(&self, pid: u32, start_time: u64) -> Presence {
+        OsProcess.presence(pid, start_time)
+    }
+
+    fn terminate_if_same(&self, pid: u32, start_time: u64) -> std::io::Result<bool> {
+        let ended = OsProcess.terminate_if_same(pid, start_time);
+        if matches!(ended, Ok(true)) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        ended
+    }
+}
+
+/// The daemon client's side of a quit on one data folder: the two calls [`stop_before_exit`] makes, on the parts the real client
+///   gives them — the launch admission with the folder's record and the OS, and the stop flight. The real client itself needs an app
+///   handle, so its single flight around the stop is not in this run.
+struct QuitSide {
+    rt: tokio::runtime::Runtime,
+    clock: Arc<dyn Clock>,
+    admission: LaunchAdmission,
+    record: DaemonFileReader,
+    process: CountedKills,
+    stop: StopPorts,
+}
+
+impl QuitSide {
+    fn on(data_dir: &Path) -> Self {
+        let rt = tokio::runtime::Runtime::new().expect("a runtime for the quit");
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        Self {
+            admission: LaunchAdmission::new(rt.handle().clone(), clock.clone()),
+            rt,
+            clock,
+            record: DaemonFileReader::new(data_dir),
+            process: CountedKills::default(),
+            stop: StopPorts::local(data_dir),
+        }
+    }
+}
+
+impl DaemonControl for QuitSide {
+    fn stop(&self, plan: StopPlan, _origin: StopOrigin) -> StopOutcome {
+        self.rt
+            .block_on(stop_flight(
+                &self.stop,
+                &self.clock,
+                plan,
+                self.clock.now(),
+                &std::sync::OnceLock::new(),
+            ))
+            .outcome
+    }
+
+    fn attach_in_background(&self) {
+        unreachable!("a quit attaches to no daemon");
+    }
+
+    fn end_unpublished(&self) {
+        self.admission.end_unpublished(&self.record, &self.process);
+    }
+}
+
+/// What one quit right after a launch showed.
+#[derive(Debug)]
+struct QuitAfterLaunch {
+    outcome: Option<StopOutcome>,
+    /// The record names a daemon after the quit (the empty file a starting daemon claims first names none).
+    published: bool,
+    /// Processes the quit ended itself.
+    kills: usize,
+    gone: bool,
+}
+
+/// Launches a real daemon through the launch admission and quits as soon as its process exists.
+fn quit_right_after_a_launch(exe: &Path) -> QuitAfterLaunch {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let data_dir = tmp.path();
+    let quit = QuitSide::on(data_dir);
+    let (spawned_tx, spawned) = mpsc::channel();
+    let admission = &quit.admission;
+    let (guard, outcome) = std::thread::scope(|scope| {
+        let launching = scope.spawn(move || {
+            admission.launch(&mut || {
+                // ADR-0469: prefetch off — this build's runtime store installs nothing.
+                let child = Command::new(exe)
+                    .env("ENGRAM_DATA_DIR", data_dir)
+                    .env(PREFETCH_ENV, "off")
+                    .spawn()
+                    .expect("spawn the daemon");
+                let pid = child.id();
+                // Handed over before anything can fail, so the daemon is reclaimed on every path.
+                spawned_tx.send(Guard { child }).expect("the quit side");
+                let start_time = process_creation_time(pid).expect("the daemon's start time");
+                Ok(Some(ProcessIdentity { pid, start_time }))
+            })
+        });
+        let guard = spawned.recv().expect("a spawned daemon");
+        let outcome = stop_before_exit(Some(&quit));
+        launching
+            .join()
+            .expect("the launch thread")
+            .expect("the launch was admitted before the quit");
+        (guard, outcome)
+    });
+    let gone = wait_pid_gone(guard.child.id(), Duration::from_secs(10));
+    let shown = QuitAfterLaunch {
+        outcome,
+        published: daemon_status(data_dir).pid.is_some(),
+        kills: quit.process.0.load(Ordering::SeqCst),
+        gone,
+    };
+    eprintln!("[stop_smoke] quit right after a launch → {shown:?}");
+    // The guard cleans up the child before tmp is deleted.
+    drop(guard);
+    shown
+}
+
+/// ADR-0445 decision 4: a quit while the daemon it just launched has not published leaves no daemon process. A quit that came after
+/// the daemon published shows nothing about this, so it does not count and the scene is run again.
+#[test]
+#[ignore = "real-process quit before publication — needs the daemon exe (manual integration)"]
+fn a_quit_before_the_launched_daemon_published_leaves_no_daemon_process() {
+    const TRIES: usize = 10;
+    let exe = checked_daemon_exe();
+    for _ in 0..TRIES {
+        let quit = quit_right_after_a_launch(&exe);
+        assert!(quit.gone, "the daemon outlived the quit: {quit:?}");
+        // No record after the quit and none for its stop: at every moment of the quit the daemon had not published (one stopped
+        //   gracefully may take its record along).
+        if !quit.published && quit.outcome == Some(StopOutcome::NoTarget) {
+            assert_eq!(
+                quit.kills, 1,
+                "the quit ended the daemon — it did not exit on its own: {quit:?}"
+            );
+            return;
+        }
+    }
+    panic!("in {TRIES} tries no quit came before the daemon published — nothing was shown");
 }
 
 /// Diagnosis: tells apart whether the close timing right after `StopDaemon` leaves it unprocessed (pinned the QA root cause of the old sync client — kept as the evidence behind `link::stop`'s "no close right behind StopDaemon"). Takes a scenario and changes only the close behavior after sending Auth → StopDaemon: "noclose" = no close after flush (connection kept) — diag baseline; "delayclose" = close 250 ms after flush — gives the daemon time to read StopDaemon. If in both the daemon vanishes from the OS (graceful self-exit), the problem is an immediate close.

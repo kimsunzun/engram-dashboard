@@ -312,7 +312,7 @@ impl UiCore {
         if cut() {
             return Err(BuildUiError::Exiting);
         }
-        // Show order: interest first, OS after (`tray::actions::for_each_ui_window`). A `--hidden` boot marked every model window hidden.
+        // Show order: interest first, OS after (`ui_windows::for_each_ui_window`). A `--hidden` boot marked every model window hidden.
         steps.mark_usage(true);
         if cut() {
             return Err(BuildUiError::Exiting);

@@ -1,3 +1,5 @@
+// Quitting the app — drafts, exiting flag, the daemon, the exit; `pub` for the real-daemon run (`tests/stop_smoke.rs`).
+pub mod app_exit;
 // Window chrome — the OS window title (TRD S26-window-chrome §4-4).
 mod chrome;
 pub mod commands;
@@ -25,6 +27,8 @@ mod ui_host;
 // The shell-made UI text in both UI languages, and applying a `ui.language` change to it (ADR-0373).
 mod ui_language;
 pub mod ui_text;
+// Showing and hiding the app's windows, for every caller, and the record of which are on screen (ADR-0229).
+mod ui_windows;
 // ADR-0155: the shell-side leg of commands owned by the webview (registration proxy + the last hop of the two-stage delivery).
 pub mod view_commands;
 mod webview_env;
@@ -203,9 +207,10 @@ pub fn run() {
     // A second run without `--hidden` is a person running the app again — the same show as a tray click (`on_relaunch`). (TRD S26-window-chrome §6-2)
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         on_relaunch(&argv, || {
-            crate::tray::actions::show_main_ui(
+            crate::ui_windows::show_main_ui(
                 app,
                 crate::layout::window_ctl::Activation::TrayClick,
+                crate::ui_windows::AskedBy::Person,
             );
         });
     }));
@@ -322,8 +327,8 @@ pub fn run() {
             // ADR-0028: the single owned state of the daemon liveness push; it is managed first so build_tray's initial refresh goes through publish (duplicate blocking, suppression window).
             app.manage(tray::actions::LivenessState::default());
             // ADR-0444: the windows on screen (the tray Start failure's routing) and the 「Start at sign-in」 write lock.
-            app.manage(tray::actions::ShownWindows::default());
-            app.manage(tray::actions::AutostartLock::default());
+            app.manage(crate::ui_windows::ShownWindows::default());
+            app.manage(crate::sign_in::autostart::AutostartLock::default());
             // ADR-0455: reconcile steps 1–2 inline, before the tray and any window — no tray click, render or invoke can race them.
             app.manage(crate::sign_in::start(
                 app.handle(),
@@ -505,9 +510,9 @@ pub fn run() {
                     // ADR-0229: there is one hide path — hiding the window separately here would split which windows each entry hides.
                     if label == crate::layout::MAIN_WINDOW_LABEL {
                         api.prevent_close();
-                        crate::tray::actions::hide_main_ui(
+                        crate::ui_windows::hide_main_ui(
                             window.app_handle(),
-                            crate::layout::window_ctl::HideOrigin::User,
+                            crate::ui_windows::AskedBy::Person,
                         );
                     } else if crate::commands::popout::is_popup_label(label) {
                         // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main branch above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 1 line (the main branch above). (TRD S21-slot-docking 5.8th edition §1-2)
@@ -527,7 +532,7 @@ pub fn run() {
                 // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the three lines after it (launch-block, preset-draft view and spare cleanup) run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
-                    crate::tray::actions::note_shown(window.app_handle(), &label, false);
+                    crate::ui_windows::note_shown(window.app_handle(), &label, false);
                     // Outside the popout/state conditions below, so even if those filter the window out its title ledger entry does not remain (TRD S26-window-chrome §4-4).
                     crate::chrome::forget(window.app_handle(), &label);
                     // Main too: a main destroyed by Close windows before its first paint would leave its hold armed.
@@ -594,8 +599,8 @@ pub fn run() {
             commands::forward_daemon_command,
             commands::get_usage_snapshot,
             commands::peer_state_cached,
-            commands::show_main_ui,
-            commands::hide_main_ui,
+            commands::window_ctl::show_main_ui,
+            commands::window_ctl::hide_main_ui,
             commands::set_autostart,
             commands::get_autostart,
             commands::create_tab,
@@ -768,7 +773,10 @@ mod tests {
             .expect("the invoke list");
         let list =
             &production[start..start + production[start..].find("])").expect("the list ends")];
-        assert!(list.contains("commands::show_main_ui,"), "{list}");
+        assert!(
+            list.contains("commands::window_ctl::show_main_ui,"),
+            "{list}"
+        );
         for name in ["quit_app", "daemon_shutdown", "daemon_stop", "stop_daemon"] {
             assert!(!list.contains(name), "{name} is registered: {list}");
         }
