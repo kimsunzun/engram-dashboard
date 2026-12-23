@@ -1,0 +1,19 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>IME keydown logger</title>
+<style>[hidden]{display:none!important}body{background:#16181d;color:#e6e6e6;font:14px/1.5 system-ui,sans-serif;margin:24px}
+textarea{width:100%;height:80px;background:#22252c;color:#fff;border:1px solid #444;font-size:18px;padding:8px}
+button{margin:8px 8px 8px 0;padding:6px 14px;background:#2d5bd7;color:#fff;border:0;border-radius:4px;cursor:pointer}
+table{border-collapse:collapse;margin-top:8px;font:13px ui-monospace,Consolas,monospace}td,th{border:1px solid #333;padding:2px 8px;text-align:left}th{background:#22252c}</style></head>
+<body><h2>한글 IME 키 기록기</h2>
+<p>입력칸을 클릭하고 한/영 키로 한글로 바꾼 뒤, 아래 순서대로 눌러 주세요. 끝나면 「기록 복사」를 눌러 채팅에 붙여 넣으면 됩니다.</p>
+<ol><li>「한」을 치다가(받침 전, 조합 중) <b>Enter</b></li><li>「한」 조합 중 <b>Esc</b></li><li>「한」 조합 중 <b>Tab</b></li><li>「한」 조합 중 <b>←</b></li><li>「한」 조합 중 <b>F2</b></li><li>조합이 끝난 상태(한글 모드 그대로)에서 <b>Ctrl+Shift+Y</b></li><li>조합이 끝난 상태에서 <b>Enter</b>, 이어서 <b>Esc</b></li><li>조합이 끝난 상태에서 <b>Ctrl+Enter</b></li></ol>
+<textarea id="t" placeholder="여기에 입력"></textarea><br>
+<button id="c">기록 복사</button><button id="x">기록 지우기</button><span id="m"></span>
+<table><thead><tr><th>#</th><th>type</th><th>key</th><th>code</th><th>keyCode</th><th>isComposing</th><th>mods</th><th>data</th></tr></thead><tbody id="b"></tbody></table>
+<script>
+const rows=[],b=document.getElementById('b'),t=document.getElementById('t');
+function add(e){const r={type:e.type,key:e.key??'',code:e.code??'',keyCode:e.keyCode??'',isComposing:e.isComposing??'',mods:[e.ctrlKey&&'ctrl',e.altKey&&'alt',e.shiftKey&&'shift',e.metaKey&&'meta'].filter(Boolean).join('+'),data:e.data??''};rows.push(r);
+const tr=document.createElement('tr');tr.innerHTML='<td>'+rows.length+'</td>'+Object.values(r).map(v=>'<td>'+String(v).replace(/</g,'&lt;')+'</td>').join('');b.appendChild(tr);}
+for(const ty of ['keydown','keyup','compositionstart','compositionupdate','compositionend'])t.addEventListener(ty,add,true);
+document.getElementById('c').onclick=async()=>{const s=['type\tkey\tcode\tkeyCode\tisComposing\tmods\tdata',...rows.map(r=>Object.values(r).join('\t'))].join('\n');await navigator.clipboard.writeText(navigator.userAgent+'\n'+s);document.getElementById('m').textContent=' 복사됨 ('+rows.length+'줄)';};
+document.getElementById('x').onclick=()=>{rows.length=0;b.innerHTML='';};
+</script></body></html>

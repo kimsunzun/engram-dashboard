@@ -334,7 +334,7 @@ describe('PresetEditor — edits, undo / redo and [Save]', () => {
   })
 
   it('Ctrl+Z, Ctrl+Y and Ctrl+S reach the editor holding the focus through the key table', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       fireEvent.click(screen.getByRole('button', { name: 'Remove alpha' }))
@@ -584,7 +584,7 @@ describe('PresetEditor — review round 1', () => {
   })
 
   it('× on the last row of a section keeps the focus in the editor, so Ctrl+Z works without pressing anything first', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       const remove = screen.getByRole('button', { name: 'Remove hooky' })
@@ -695,7 +695,7 @@ describe('PresetEditor — a save of a preset with lines this editor cannot show
 
   it('Ctrl+S saves without asking too, sending each changed list', async () => {
     answer(`preset.get ${ROOT}`, { ...ROOT_VIEW, problems: [unmodeled('hooks', 1, 9)] })
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       fireEvent.click(screen.getByRole('button', { name: 'Remove hooky' }))
@@ -731,7 +731,7 @@ describe('PresetEditor — the missing row', () => {
 
 describe('PresetEditor — review round 2: one save at a time', () => {
   it('Save is off and Ctrl+S sends nothing while a save is out; once it answers, the next save goes', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       let reply: (v: unknown) => void = () => {}
       answer('preset.save', (args: Parameters<typeof savedAs>[0]) => new Promise(resolve => (reply = () => resolve(savedAs(args)))))

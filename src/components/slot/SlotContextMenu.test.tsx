@@ -1,5 +1,6 @@
 // ★Reject-leak safety is not retested here★: the menu calls only fireAndForget, so "swallows sync throw · async reject · thenable with no leak" is owned by dispatch.test.ts. The only concern here is "does the menu route through that shared helper".
 
+import type { ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,14 +8,29 @@ import type { ResolvedSlotMenuItem } from '../../commands/slotMenu'
 import { setLanguage } from '../../i18n'
 
 const dispatchMock = vi.hoisted(() => ({ fireAndForget: vi.fn() }))
-vi.mock('../../commands/dispatch', () => ({
+// Only the menu's path is stubbed; the keymap's own path (`runFromKey`) stays real for the Esc row.
+vi.mock('../../commands/dispatch', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../commands/dispatch')>()),
   fireAndForget: (...args: unknown[]) => dispatchMock.fireAndForget(...args),
 }))
 
 import { ANCHOR_GAP, clampMenuPosition, FLOATING_MARGIN, placeFloating } from '../ui/floatingPlacement'
 import { flyoutPosition, SUBMENU_CLOSE_DELAY_MS } from '../ui/ContextMenu'
 import SlotContextMenu from './SlotContextMenu'
-import { OVERLAY_SELECTOR } from './interruptKey'
+// ADR-0530: registers `popup.close` and its `popup` Esc row.
+import '../../keymap/coreBindings'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
+import { installKeybindings } from '../../commands/keybindings'
+import { register } from '../../commands/registry'
+import { POPUP_SELECTOR, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { topmostOpenPopup } from '../../keymap/openPopups'
+
+// A competing user `global` Esc row (tried before the default `global` row): while its `when` holds it runs instead of `popup.close`
+//   there, so it shows which row a key took.
+const globalEsc = vi.hoisted(() => ({ live: false, ran: vi.fn() }))
+register({ id: 'test.globalEsc', title: () => 'global esc', when: () => globalEsc.live, run: globalEsc.ran })
+const COMPETING: KeybindingsSnapshot = { rev: 1, file: 'ok', bindings: [{ key: 'escape', area: 'global', command: 'test.globalEsc' }] }
 
 function item(id: string, over: Partial<ResolvedSlotMenuItem> = {}): ResolvedSlotMenuItem {
   return { id, title: id, run: vi.fn(), group: 'slot-ops', separatorBefore: false, ...over }
@@ -39,7 +55,196 @@ describe('SlotContextMenu — overlay marker (ADR-0237)', () => {
         onClose={vi.fn()}
       />,
     )
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBe(container.firstElementChild)
+    expect(document.querySelector(POPUP_SELECTOR)).toBe(container.firstElementChild)
+  })
+})
+
+// ADR-0530 decision 4: the menu takes the focus, closes when it leaves, closes on Esc through its `popup` row, and returns the focus on close.
+describe('SlotContextMenu — focus and Esc', () => {
+  const keymapClient = fakeKeybindingsClient(COMPETING).client
+  let disposeKeymap: (() => void) | null = null
+  beforeEach(() => {
+    disposeKeymap = installKeybindings(keymapClient)
+  })
+  afterEach(() => {
+    disposeKeymap?.()
+    disposeKeymap = null
+    globalEsc.live = false
+    globalEsc.ran.mockClear()
+    document.body.replaceChildren()
+  })
+
+  const button = (label: string, parent: HTMLElement = document.body) => {
+    const b = document.createElement('button')
+    b.textContent = label
+    parent.appendChild(b)
+    return b
+  }
+  const menuEl = () => document.querySelector('[role="menu"][data-engram-overlay]') as HTMLElement
+  const openMenu = (onClose: () => void = vi.fn(), items = [item('slot.close')], container?: HTMLElement) =>
+    render(
+      <SlotContextMenu x={0} y={0} items={items} ctx={{ viewId: 'v1', slotId: 's1', agentId: null }} onClose={onClose} />,
+      container ? { container } : undefined,
+    )
+
+  it('takes the focus on the menu element itself, not an item — a container row keeps its flyout closed', () => {
+    openMenu(vi.fn(), [item('container:c', { title: 'c', children: [item('kid')] }), item('slot.close')])
+    expect(document.activeElement).toBe(menuEl())
+    expect(document.querySelector('[data-slot-menu-flyout="container:c"]')).toBeNull()
+  })
+
+  it('Esc in the menu closes it through its popup row, ahead of a user global Esc row (the key is consumed)', () => {
+    globalEsc.live = true
+    const onClose = vi.fn()
+    openMenu(onClose)
+    expect(fireEvent.keyDown(menuEl(), { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(globalEsc.ran).not.toHaveBeenCalled()
+  })
+
+  it('is the topmost registered open popup only while open', () => {
+    expect(topmostOpenPopup()).toBeUndefined()
+    const view = openMenu()
+    expect(topmostOpenPopup()?.element).toBe(menuEl())
+    view.unmount()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('a menu that could not take the focus at open does not register', () => {
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, opts?: FocusOptions) {
+      if (!this.matches('[role="menu"]')) focus.call(this, opts)
+    })
+    openMenu()
+    expect(document.activeElement).not.toBe(menuEl())
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('an outside focusin takes it out of the registry before the parent\'s close commits', () => {
+    const outside = button('outside')
+    const onClose = vi.fn()
+    openMenu(onClose)
+    expect(topmostOpenPopup()?.element).toBe(menuEl())
+    act(() => outside.focus())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(menuEl()).not.toBeNull()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('an outside press takes it out of the registry before the parent\'s close commits', () => {
+    const outside = button('outside')
+    const onClose = vi.fn()
+    openMenu(onClose)
+    fireEvent.mouseDown(outside)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(menuEl()).not.toBeNull()
+    expect(topmostOpenPopup()).toBeUndefined()
+  })
+
+  it('its focused row removed drops the focus to the body without a focusin — Esc there closes it through the global row', () => {
+    const onClose = vi.fn()
+    const ctx = { viewId: 'v1', slotId: 's1', agentId: null }
+    const view = render(
+      <SlotContextMenu
+        x={0}
+        y={0}
+        items={[item('container:c', { title: 'c', children: [item('kid')] }), item('slot.close')]}
+        ctx={ctx}
+        onClose={onClose}
+      />,
+    )
+    const containerRow = screen.getByText('c').closest('[role="menuitem"]') as HTMLElement
+    act(() => containerRow.focus())
+    view.rerender(<SlotContextMenu x={0} y={0} items={[item('slot.close')]} ctx={ctx} onClose={onClose} />)
+    expect(document.activeElement).toBe(document.body)
+    expect(onClose).not.toHaveBeenCalled()
+    // A live user global Esc row shadows the default there — the key went the global path.
+    globalEsc.live = true
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(globalEsc.ran).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+    globalEsc.live = false
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('focus moving outside closes it, and the focus stays where it went', () => {
+    const outside = button('outside')
+    const onClose = vi.fn()
+    openMenu(onClose)
+    act(() => outside.focus())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('on close with the focus inside the menu, it goes back to the element that had it before opening', () => {
+    const opener = button('opener')
+    act(() => opener.focus())
+    const view = openMenu()
+    expect(document.activeElement).toBe(menuEl())
+    view.unmount()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('on close with the focus already elsewhere (an item moved it), the focus is not taken back', () => {
+    const opener = button('opener')
+    const field = button('moved-to')
+    act(() => opener.focus())
+    const view = openMenu()
+    act(() => field.focus())
+    view.unmount()
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('on close with the opener gone, the tabIndex -1 element of the slot\'s frame takes the focus', () => {
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.setAttribute('data-slot-id', 's1')
+    const root = document.createElement('div')
+    root.tabIndex = -1
+    frame.appendChild(root)
+    const opener = button('opener', frame)
+    const menuHost = document.createElement('div')
+    frame.appendChild(menuHost)
+    document.body.appendChild(frame)
+    expect(frame.matches(SLOT_FRAME_SELECTOR)).toBe(true)
+    act(() => opener.focus())
+    const view = openMenu(vi.fn(), [item('slot.close')], menuHost)
+    opener.remove()
+    view.unmount()
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('on close with the opener refusing the focus (disabled), the tabIndex -1 element of the slot\'s frame takes it', () => {
+    const frame = document.createElement('div')
+    frame.className = 'engram-slot-frame'
+    frame.setAttribute('data-slot-id', 's1')
+    const root = document.createElement('div')
+    root.tabIndex = -1
+    frame.appendChild(root)
+    const opener = button('opener', frame)
+    const menuHost = document.createElement('div')
+    frame.appendChild(menuHost)
+    document.body.appendChild(frame)
+    expect(frame.matches(SLOT_FRAME_SELECTOR)).toBe(true)
+    act(() => opener.focus())
+    const view = openMenu(vi.fn(), [item('slot.close')], menuHost)
+    opener.disabled = true
+    view.unmount()
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('an item returns the focus to the opener before it runs — a command that records the focused element sees the opener', () => {
+    const opener = button('opener')
+    act(() => opener.focus())
+    let focusedAtRun: Element | null = null
+    dispatchMock.fireAndForget.mockImplementationOnce(() => {
+      focusedAtRun = document.activeElement
+    })
+    openMenu()
+    expect(document.activeElement).toBe(menuEl())
+    fireEvent.click(screen.getByText('slot.close'))
+    expect(focusedAtRun).toBe(opener)
   })
 })
 
@@ -388,6 +593,13 @@ describe('flyoutPosition — submenu right/left expansion', () => {
     expect(left + FW).toBeLessThanOrEqual(VW)
   })
 
+  it('neither side fits → the wider side, pulled into the viewport (covering as little of the row as it can)', () => {
+    // Row 600..700 in a 1000 window, flyout 650: 300 room right, 600 left → left side, at the margin.
+    expect(flyoutPosition(600, 700, 100, 650, FH, VW, VH).left).toBe(4)
+    // Row 300..400: 600 room right, 300 left → right side, pulled in to the window's right margin.
+    expect(flyoutPosition(300, 400, 100, 650, FH, VW, VH).left).toBe(VW - 650 - 4)
+  })
+
   it('bottom overflow → pushes top up so the whole flyout is inside the viewport', () => {
     const { top } = flyoutPosition(100, 250, 700, FW, FH, VW, VH)
     expect(top).toBe(VH - FH - 4)
@@ -499,6 +711,281 @@ describe('SlotContextMenu — placement after a language switch', () => {
 
     expect(parseInt(menu.style.top, 10)).toBe(vh - 50 - ANCHOR_GAP - 200)
     expect(parseInt(flyout().style.left, 10)).not.toBe(150)
+  })
+})
+
+// R12: each item shows the key that would run its command in the slot the menu was opened on — the chain of the slot content's
+//   innermost keyboard area, and only rows that act on this slot.
+describe('SlotContextMenu — key labels', () => {
+  register({ id: 'test.menuCmd', title: () => 'menu cmd', run: () => {} })
+  register({ id: 'test.other', title: () => 'other', run: () => {} })
+  register({ id: 'test.child', title: () => 'child', run: () => {} })
+
+  const SLOT_ROW = { key: 'ctrl+shift+y', area: 'slot', command: 'test.menuCmd' }
+  /** A row on SLOT_ROW's key in `area` for another command — it takes the key wherever `area` is in the place's chain. */
+  const taken = (area: string) => ({ key: 'ctrl+shift+y', area, command: 'test.other' })
+  const CHAT = <div data-rich-live="1" data-agent-id="a1" />
+
+  /** The slot as `LayoutLeaf` draws it in its tab canvas: the menu inside the border element, after the content root. */
+  function Slot({ client, content, items }: { client: KeybindingsClient; content: ReactNode; items: ResolvedSlotMenuItem[] }) {
+    return (
+      <div data-view-id="v1">
+        <div className="engram-slot-frame" data-slot-id="s1">
+          <div data-slot-border="">
+            {content}
+            <SlotContextMenu x={0} y={0} items={items} ctx={{ viewId: 'v1', slotId: 's1', agentId: 'a1' }} onClose={vi.fn()} keybindings={client} />
+          </div>
+        </div>
+      </div>
+    )
+  }
+  function openIn(client: KeybindingsClient, content: ReactNode = CHAT, items = [item('test.menuCmd')]) {
+    return render(<Slot client={client} content={content} items={items} />)
+  }
+  const keysOf = (...rows: unknown[]) => fakeKeybindingsClient(keybindingsSnapshot(1, rows)).client
+  const row = (id: string) => document.querySelector(`[data-slot-menu-item="${id}"]`) as HTMLElement
+  const keyOn = (id: string) => row(id).querySelector<HTMLElement>('[data-slot-menu-key]')
+
+  afterEach(() => {
+    document.body.replaceChildren()
+  })
+
+  it('shows the key right-aligned after the title, in the menu format (Ctrl+Shift+Y)', () => {
+    openIn(keysOf(SLOT_ROW))
+    const key = keyOn('test.menuCmd')
+    expect(key?.textContent).toBe('Ctrl+Shift+Y')
+    expect(key?.style.marginLeft).toBe('auto')
+    expect(row('test.menuCmd').style.display).toBe('flex')
+    expect(row('test.menuCmd').lastElementChild).toBe(key)
+  })
+
+  it('a command with no key in that place shows none', () => {
+    openIn(fakeKeybindingsClient(null).client)
+    expect(keyOn('test.menuCmd')).toBeNull()
+    expect(row('test.menuCmd').textContent).toBe('test.menuCmd')
+  })
+
+  it("the place is the content's chain: a chat row on that key for another command hides it; a popup row does not", () => {
+    const view = openIn(keysOf(SLOT_ROW, taken('chat')))
+    expect(keyOn('test.menuCmd')).toBeNull()
+    view.unmount()
+    openIn(keysOf(SLOT_ROW, taken('popup')))
+    expect(keyOn('test.menuCmd')?.textContent).toBe('Ctrl+Shift+Y')
+  })
+
+  it("the place is the content's innermost keyboard area: a terminal's .xterm, the graph's canvas", () => {
+    const terminal = (
+      <div data-agent-id="a1">
+        <div className="xterm" />
+      </div>
+    )
+    const view = openIn(keysOf(SLOT_ROW, taken('terminal')), terminal)
+    expect(keyOn('test.menuCmd')).toBeNull()
+    view.unmount()
+    const graph = (
+      <div data-reference-graph-slot="">
+        <div data-reference-graph="" />
+      </div>
+    )
+    openIn(keysOf(SLOT_ROW, taken('referenceGraph')), graph)
+    expect(keyOn('test.menuCmd')).toBeNull()
+  })
+
+  it('a row whose args name another slot or agent is not shown; one naming this slot is', () => {
+    const view = openIn(keysOf({ ...SLOT_ROW, args: { slotId: 's2', viewId: 'v1' } }))
+    expect(keyOn('test.menuCmd')).toBeNull()
+    view.unmount()
+    const other = openIn(keysOf({ ...SLOT_ROW, args: { agentId: 'a2' } }))
+    expect(keyOn('test.menuCmd')).toBeNull()
+    other.unmount()
+    openIn(keysOf({ ...SLOT_ROW, args: { slotId: 's1', viewId: 'v1' } }))
+    expect(keyOn('test.menuCmd')?.textContent).toBe('Ctrl+Shift+Y')
+  })
+
+  it("a command that needs the slot's agent shows its key only where the key gets one: a chat or a terminal, not a DOM view or a veil", () => {
+    register({ id: 'test.kill', title: () => 'kill', requires: ['agentId'], run: () => {} })
+    const keys = keysOf({ key: 'ctrl+k', area: 'slot', command: 'test.kill' })
+    const terminal = (
+      <div data-agent-id="a1">
+        <div className="xterm" />
+      </div>
+    )
+    const places: [string, ReactNode, string | null][] = [
+      ['chat', CHAT, 'Ctrl+K'],
+      ['terminal', terminal, 'Ctrl+K'],
+      ['DOM view', <pre key="dom" />, null],
+      ['connecting', <span key="c" className="engram-status-text" />, null],
+      ['stopped veil', <div key="v" data-slot-unavailable-veil="" />, null],
+    ]
+    for (const [name, content, shown] of places) {
+      const view = openIn(keys, content, [item('test.kill')])
+      expect([name, keyOn('test.kill')?.textContent ?? null]).toEqual([name, shown])
+      view.unmount()
+    }
+  })
+
+  it('an open menu follows a keybindings change: a rebind shows the new key, an unbind shows none', () => {
+    const keys = fakeKeybindingsClient(keybindingsSnapshot(1, [SLOT_ROW]))
+    openIn(keys.client)
+    act(() => keys.set(keybindingsSnapshot(2, [SLOT_ROW, { key: 'f6', area: 'slot', command: 'test.menuCmd' }])))
+    expect(keyOn('test.menuCmd')?.textContent).toBe('F6')
+    act(() => keys.set(keybindingsSnapshot(3, [SLOT_ROW, { key: 'ctrl+shift+y', area: 'slot', command: null }])))
+    expect(keyOn('test.menuCmd')).toBeNull()
+  })
+
+  it("an open menu follows the slot's content: chat replaced by an empty slot under it", async () => {
+    const client = keysOf(SLOT_ROW, taken('chat'))
+    const items = [item('test.menuCmd')]
+    const view = openIn(client, CHAT, items)
+    expect(keyOn('test.menuCmd')).toBeNull()
+    await act(async () => view.rerender(<Slot client={client} content={<span />} items={items} />))
+    expect(keyOn('test.menuCmd')?.textContent).toBe('Ctrl+Shift+Y')
+  })
+
+  it('a flyout child shows its key too', () => {
+    openIn(keysOf({ key: 'f7', area: 'slot', command: 'test.child' }), CHAT, [
+      item('container:c', { title: 'c', children: [item('test.child')] }),
+    ])
+    fireEvent.mouseEnter(document.querySelector('[data-slot-menu-container="container:c"]')!)
+    expect(keyOn('test.child')?.textContent).toBe('F7')
+  })
+
+  describe('placement with the keys', () => {
+    const KEYLESS_W = 100
+    const KEY_W = 80
+    const FLYOUT_W = 120
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+    /** Natural width: wider by KEY_W when a key is shown in this box (the menu's own rows, or the flyout's). */
+    const natural = (el: HTMLElement, base: number) => {
+      const own = el.matches('[data-slot-menu-flyout]') ? el : null
+      const keys = [...el.querySelectorAll('[data-slot-menu-key]')].filter(k => k.closest('[data-slot-menu-flyout]') === own)
+      return base + (keys.length > 0 ? KEY_W : 0)
+    }
+    /**
+     * A fixed box at its style coordinates; with no `max-content` width it shrinks to the room left of the window edge, and a
+     * `calc(100vw - Npx)` (flyout) or `Npx` (`FloatingLayer`) max width caps it (its titles wrap).
+     */
+    const fixedBox = (el: HTMLElement, base: number, height: number) => {
+      const left = parseFloat(el.style.left) || 0
+      let width = el.style.width === 'max-content' ? natural(el, base) : Math.min(natural(el, base), window.innerWidth - left)
+      const cap = /^calc\(100vw - (\d+)px\)$/.exec(el.style.maxWidth)
+      if (cap) width = Math.min(width, window.innerWidth - Number(cap[1]))
+      const px = /^(\d+)px$/.exec(el.style.maxWidth)
+      if (px) width = Math.min(width, Number(px[1]))
+      return rect(left, parseFloat(el.style.top) || 0, width, height)
+    }
+    let menuBase = KEYLESS_W
+    let flyoutBase = FLYOUT_W
+    const innerWidth = window.innerWidth
+    afterEach(() => {
+      menuBase = KEYLESS_W
+      flyoutBase = FLYOUT_W
+      Object.defineProperty(window, 'innerWidth', { value: innerWidth, configurable: true, writable: true })
+    })
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[role="menu"][data-engram-overlay]')) return fixedBox(this, menuBase, 60)
+        if (this.matches('[data-slot-menu-flyout]')) return fixedBox(this, flyoutBase, 40)
+        const menu = this.closest<HTMLElement>('[role="menu"][data-engram-overlay]')
+        if (this.matches('[data-slot-menu-container]') && menu) {
+          const m = menu.getBoundingClientRect()
+          return rect(m.left, m.top, m.width, 20)
+        }
+        return rect(0, 0, 0, 0)
+      })
+    })
+    const menuEl = () => document.querySelector<HTMLElement>('[role="menu"][data-engram-overlay]')!
+    const flyoutEl = () => document.querySelector<HTMLElement>('[data-slot-menu-flyout="container:c"]')!
+
+    it('is placed by its width with the keys: near the right edge it flips left', () => {
+      const x = window.innerWidth - 174
+      render(
+        <div className="engram-slot-frame" data-slot-id="s1">
+          <div data-slot-border="">
+            {CHAT}
+            <SlotContextMenu x={x} y={10} items={[item('test.menuCmd')]} ctx={{ viewId: 'v1', slotId: 's1' }} onClose={vi.fn()} keybindings={keysOf(SLOT_ROW)} />
+          </div>
+        </div>,
+      )
+      expect(keyOn('test.menuCmd')).not.toBeNull()
+      expect(menuEl().style.left).toBe(`${x - ANCHOR_GAP - (KEYLESS_W + KEY_W)}px`)
+    })
+
+    it("an open flyout follows its row when the parent menu widens with a key", () => {
+      const keys = fakeKeybindingsClient(null)
+      const x = 500
+      render(
+        <div className="engram-slot-frame" data-slot-id="s1">
+          <div data-slot-border="">
+            {CHAT}
+            <SlotContextMenu
+              x={x}
+              y={10}
+              items={[item('test.menuCmd'), item('container:c', { title: 'c', children: [item('test.child')] })]}
+              ctx={{ viewId: 'v1', slotId: 's1' }}
+              onClose={vi.fn()}
+              keybindings={keys.client}
+            />
+          </div>
+        </div>,
+      )
+      fireEvent.mouseEnter(document.querySelector('[data-slot-menu-container="container:c"]')!)
+      expect(flyoutEl().style.left).toBe(`${x + ANCHOR_GAP + KEYLESS_W}px`)
+      act(() => keys.set(keybindingsSnapshot(1, [SLOT_ROW])))
+      expect(flyoutEl().style.left).toBe(`${x + ANCHOR_GAP + KEYLESS_W + KEY_W}px`)
+    })
+
+    it('an open flyout near the right edge flips left when a child key widens it', () => {
+      const keys = fakeKeybindingsClient(null)
+      const x = 750
+      render(
+        <div className="engram-slot-frame" data-slot-id="s1">
+          <div data-slot-border="">
+            {CHAT}
+            <SlotContextMenu
+              x={x}
+              y={10}
+              items={[item('container:c', { title: 'c', children: [item('test.child')] })]}
+              ctx={{ viewId: 'v1', slotId: 's1' }}
+              onClose={vi.fn()}
+              keybindings={keys.client}
+            />
+          </div>
+        </div>,
+      )
+      fireEvent.mouseEnter(document.querySelector('[data-slot-menu-container="container:c"]')!)
+      const rowLeft = x + ANCHOR_GAP
+      expect(flyoutEl().style.left).toBe(`${rowLeft + KEYLESS_W}px`)
+      act(() => keys.set(keybindingsSnapshot(1, [{ key: 'f7', area: 'slot', command: 'test.child' }])))
+      expect(flyoutEl().style.left).toBe(`${rowLeft - (FLYOUT_W + KEY_W)}px`)
+    })
+
+    it('on a window narrower than the menu and its flyout, both stay inside it', () => {
+      Object.defineProperty(window, 'innerWidth', { value: 300, configurable: true, writable: true })
+      menuBase = 500
+      flyoutBase = 500
+      render(
+        <div className="engram-slot-frame" data-slot-id="s1">
+          <div data-slot-border="">
+            {CHAT}
+            <SlotContextMenu
+              x={100}
+              y={10}
+              items={[item('container:c', { title: 'c', children: [item('test.child')] })]}
+              ctx={{ viewId: 'v1', slotId: 's1' }}
+              onClose={vi.fn()}
+              keybindings={fakeKeybindingsClient(null).client}
+            />
+          </div>
+        </div>,
+      )
+      fireEvent.mouseEnter(document.querySelector('[data-slot-menu-container="container:c"]')!)
+      for (const box of [menuEl().getBoundingClientRect(), flyoutEl().getBoundingClientRect()]) {
+        expect(box.left).toBeGreaterThanOrEqual(4)
+        expect(box.right).toBeLessThanOrEqual(300)
+      }
+    })
   })
 })
 

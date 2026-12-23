@@ -15,6 +15,7 @@ import type {
 } from '../api/layoutTypes'
 import { closeAsking, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
+import { registerDefaultKeybindings } from '../keymap/rows'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
 import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
 import { CommandFailure, register } from './registry'
@@ -78,6 +79,7 @@ register({
   id: 'tab.switch',
   title: () => t('tab.switch'),
   category: 'tab',
+  requires: ['view'],
   run: args => {
     const view = args?.view
     if (typeof view !== 'string') throw new Error('[tab.switch] view (tab id) required')
@@ -115,7 +117,6 @@ register({
   id: 'tab.next',
   title: () => t('tab.next'),
   category: 'tab',
-  keybinding: 'Ctrl+Tab',
   // ★State exactly what changes when omitted★: a bus caller has no "own window"; the target is the destination window the shell picks (usually main), and resolveWindow's fallback reads that window's URL hash — so omitting means effectively main. This text is the LLM's only basis for passing window, so do not say "this window".
   help: {
     summary: "Moves that window's active tab to the next tab (does nothing when there is only one tab).",
@@ -138,10 +139,14 @@ register({
   },
 })
 
+// ★Ctrl+Tab (D-8, ADR-0057)★: a `global` default row, so it also switches tabs from a terminal or a text input (ADR-0505 decision 3).
+registerDefaultKeybindings([{ key: 'ctrl+tab', area: 'global', command: 'tab.next' }])
+
 register({
   id: 'tab.rename',
   title: () => t('tab.rename'),
   category: 'tab',
+  requires: ['view', 'name'],
   // ★rename (ADR-0057)★: one surface with human double-click inline edit (§5). An empty/blank name throws before invoke (same normalization as the TabBar boundary); view comes from the backend view_owner, so no window is needed.
   run: args => {
     const view = args?.view
@@ -351,6 +356,7 @@ register({
   id: 'layout.setSlotContent',
   title: () => t('slot.setContent'),
   category: 'layout',
+  requires: ['viewId', 'slotId', 'content'],
   // ★set_slot_content (ADR-0063)★: human right-click = one surface with the LLM (§5).
   // ADR-0512: a person's switch of a settings slot to anything that does not show the same panel removes that panel — the settings tab
   //   list's choice; choosing the shown tab again removes nothing.
@@ -414,27 +420,30 @@ register({
   id: 'agent.spawnInto',
   title: () => t('agent.spawnInto'),
   category: 'agent',
+  requires: ['cwd', 'harness'],
   // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Slot policy and failure visibility are the backend's.
   // ADR-0491: answers `{agent_id, notices}` like the shell bus `agent.spawnInto` — the notice rows a person sees in the popup
   //   (failure-reporting rule e); they and a refusal's block reasons also go to the screen's launch consumer, which shows them
   //   and acknowledges the answer's token, and drops a waiting set when the answer's set changed to empty (ADR-0503 d2). A refusal carries `code` / `args` on the thrown error (`spawnIntoFailure`). This
   //   command has no `help`, so it is not on the bus — an in-window caller (`__engramCmd`) reads them; were it relayed, the
-  //   shell would keep `args` only for `CONFLICT` / `NOT_FOUND` (`WEBVIEW_ERROR_CODES`).
+  //   shell would keep `args` only for the codes of `WEBVIEW_ERROR_CODES`.
   // ★FIX 5★: tab/slot get UUID validation before invoke (bad value → throw before the spawn).
   run: args => {
     const cwd = args?.cwd
     if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('[agent.spawnInto] cwd required')
     const tab = optionalUuidArg(args?.tab, 'tab')
     const slot = optionalUuidArg(args?.slot, 'slot')
-    // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is passed on as given — the daemon is the
-    //   one place that refuses a missing or unknown id; the mode folds to its declared spelling here (the shell reads it as an enum).
-    const harness = typeof args?.harness === 'string' ? args.harness : null
+    // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is required, as in `agent.spawn` — no
+    //   creation door picks one, and the daemon refuses an id it does not accept; the mode folds to its declared spelling here (the shell
+    //   reads it as an enum).
+    const harness = args?.harness
+    if (typeof harness !== 'string' || !harness.trim()) throw new Error(`[agent.spawnInto] harness is required: ${describeArg(harness)}`)
     const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
     return invoke<SpawnIntoAnswer>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),
       tab,
       slot,
-      harness,
+      harness: harness.trim(),
       mode,
       cwd,
     }).then(

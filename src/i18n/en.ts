@@ -183,6 +183,8 @@ export const en = {
     tipUnused: 'Unused',
     tipMore: '+{count} more', // Tooltip problem lines past the cap.
     showCommand: 'Show in reference graph', // Title of the command referenceGraph.show (LLM path; command list).
+    activateNodeCommand: 'Select graph node', // Title of referenceGraph.activateNode — a key on a focused node, as a click.
+    focusNodeCommand: 'Focus graph node', // Title of referenceGraph.focusNode — a key on a focused node, as a double-click.
   },
   /**
    * Usage-limit slot. The daemon and the wire carry only status codes and numbers; the text is
@@ -274,6 +276,7 @@ export const en = {
     queuedRemove: 'Remove from list',
     queuedMore: '+{count} more',
     queuedListLabel: 'Inputs waiting to be sent', // Off-screen name (aria-label) — the list has no header line.
+    sendCommand: 'Send message', // Title of chat.send — a key in the chat input.
     toolGroupSetExpanded: 'Expand or collapse tool group',
     toolGroupSearch: 'Search {count}',
     toolGroupRead: 'Read {count}',
@@ -386,6 +389,30 @@ export const en = {
     dismiss: 'Dismiss notice',
     statusCmd: 'Connection status',
     reconnectCmd: 'Reconnect',
+  },
+  // The keymap (ADR-0505): the key-run failure band, the keybindings-file band and the window-only keymap command titles. What the
+  //   file sentences claim rests on the shell's contract (`src-tauri/bindings/KeybindingsFile.ts` · `KeybindingsSnapshot.ts`).
+  // Wording: VS Code (keybindings editor; settings sync "reduce the size") · Microsoft Style Guide ("keyboard shortcut").
+  keybindings: {
+    popupClose: 'Close popup',
+    renameCommit: 'Confirm rename',
+    renameCancel: 'Cancel rename',
+    listCommand: 'List keyboard shortcuts',
+    setCommand: 'Set keyboard shortcut',
+    resetCommand: 'Reset keyboard shortcuts',
+    keyRunFailed: 'Shortcut {key} ({command}) failed: {error}',
+    dismissKeyRunFailed: 'Dismiss shortcut notice',
+    rowsSkipped:
+      'Some entries in keybindings.json were not applied ({count}). Ask an agent to check them with keybindings.list.',
+    fileNewer:
+      'keybindings.json was saved by a newer version of this app, so your shortcut changes are not applied. The file is left as is.',
+    // The file state `unusable` is not only damage — do not name one cause.
+    fileUnusable:
+      'keybindings.json is unusable (damaged, unknown format or similar), so your shortcut changes are not applied. The next shortcut change made in the app saves a backup copy of the file.',
+    fileOversized:
+      'keybindings.json is over the size limit, so your shortcut changes are not applied. Reduce the file size or delete the file.',
+    fileUnreadable: 'Could not read keybindings.json. Shortcut changes read from it earlier in this session stay applied.',
+    dismissFileNotice: 'Dismiss keyboard shortcuts notice',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {

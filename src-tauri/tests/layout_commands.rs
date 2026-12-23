@@ -6296,15 +6296,21 @@ async fn a_duplicate_request_id_is_refused_instead_of_displacing_the_live_waiter
     assert_eq!(mail.only().outcome, Ok(json!({ "first": true })));
 }
 
-/// A webview failure that names `CONFLICT` or `NOT_FOUND` reaches the caller with that code and its args
-/// (`referenceGraph.show` passing on the daemon's answer); a plain failure, or one naming any other code, is still
-/// `INTERNAL` with its message.
+/// A webview failure that names `CONFLICT`, `NOT_FOUND` or `INVALID_ARGUMENT` reaches the caller with that code and its
+/// args (`referenceGraph.show` passing on the daemon's answer, a webview command's own argument check); a plain failure, or
+/// one naming any other code, is still `INTERNAL` with its message.
 #[tokio::test]
 async fn a_webview_failure_carries_only_an_advertised_code_to_the_caller() {
     let candidates = json!({ "name": "x.md", "candidates": ["a/x.md", "b/x.md"] });
     let cases = [
         (None, None, ErrorCode::Internal, None),
-        (Some("INVALID_ARGUMENT"), None, ErrorCode::Internal, None),
+        (
+            Some("INVALID_ARGUMENT"),
+            None,
+            ErrorCode::InvalidArgument,
+            None,
+        ),
+        (Some("TIMEOUT"), None, ErrorCode::Internal, None),
         (
             Some("not a code"),
             Some(candidates.clone()),
@@ -6346,6 +6352,113 @@ async fn a_webview_failure_carries_only_an_advertised_code_to_the_caller() {
             "{code:?}"
         );
     }
+}
+
+/// A failed webview outcome is logged once at warn with the window, the command name and the code — not its arguments or
+/// message (failure-reporting rule b: every webview failure passes the bridge, the webview has no path to the log); a
+/// successful outcome logs nothing.
+#[tokio::test]
+async fn a_failed_webview_outcome_is_logged_with_its_name_and_code_only() {
+    for failed in [true, false] {
+        let (bridge, mut seen) = recording_bridge(Duration::from_secs(60));
+        bridge.report(MAIN_WINDOW_LABEL, vec![view_decl("tab.next")]);
+        let (_world, receiver) = with_view(Arc::clone(&bridge));
+        let mail = Mailbox::default();
+        receiver.accept(
+            envelope(
+                "tab.next",
+                json!({ "window": "arg-text" }),
+                RequestId::new(),
+            ),
+            mail.deliver(),
+        );
+        let (_target, request) = seen.recv().await.expect("the envelope goes down");
+        let outcome = if failed {
+            Err(webview_failure(
+                Some("INVALID_ARGUMENT"),
+                "message-text".to_string(),
+                None,
+            ))
+        } else {
+            Ok(json!({}))
+        };
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        capture_logs(lines.clone(), || {
+            bridge
+                .settle(MAIN_WINDOW_LABEL, &request.request_id, outcome)
+                .expect("the seat is waiting")
+        });
+        mail.settle(1).await;
+        let lines = lines.lock().unwrap().clone();
+        let logged: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("webview command failed"))
+            .collect();
+        if !failed {
+            assert!(logged.is_empty(), "{lines:?}");
+            continue;
+        }
+        assert_eq!(logged.len(), 1, "{lines:?}");
+        let line = logged[0];
+        assert!(line.starts_with("level=WARN "), "{line}");
+        assert!(
+            line.contains(&format!("window={MAIN_WINDOW_LABEL} ")),
+            "{line}"
+        );
+        assert!(line.contains("command=tab.next "), "{line}");
+        assert!(line.contains("code=\"INVALID_ARGUMENT\" "), "{line}");
+        assert!(
+            !line.contains("arg-text") && !line.contains("message-text"),
+            "{line}"
+        );
+    }
+}
+
+/// Runs `f` with a subscriber that records this thread's events as `level=<LEVEL> name=value …` lines. Callsite interest is
+/// a process-wide cache: without a second dispatcher pinned for the whole process and a rebuild, a callsite another test
+/// thread hits first is cached as "never" and this thread's event is lost (same reason as the lib's
+/// `daemon_client::link::test_log`, which a test target cannot reach).
+fn capture_logs<R>(lines: Arc<Mutex<Vec<String>>>, f: impl FnOnce() -> R) -> R {
+    static PIN: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    tracing::subscriber::with_default(LogLines(lines), || {
+        tracing::callsite::rebuild_interest_cache();
+        f()
+    })
+}
+
+struct LogLines(Arc<Mutex<Vec<String>>>);
+
+struct LogFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for LogFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!("{}={value:?} ", field.name()));
+    }
+}
+
+impl tracing::Subscriber for LogLines {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = format!("level={} ", event.metadata().level());
+        event.record(&mut LogFields(&mut line));
+        self.0.lock().unwrap().push(line);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 /// The deadline a round trip carries is readable by (window, request id) while it waits — only for the window it went
@@ -6737,7 +6850,7 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
     }
     // The advertised errors must equal exactly the set this bridge can emit — a subset check would allow advertising a code that never comes (the caller writes a branch that never runs); a missing one drops the caller to the default branch. The four sources:
     // - `INTERNAL`: a failure the webview threw without an advertised code · delivery failure · early close of the reply channel.
-    // - `CONFLICT` · `NOT_FOUND`: a failure the webview threw naming that code (`a_webview_failure_carries_only_an_advertised_code_to_the_caller`).
+    // - `CONFLICT` · `NOT_FOUND` · `INVALID_ARGUMENT`: a failure the webview threw naming that code (`a_webview_failure_carries_only_an_advertised_code_to_the_caller`).
     // - `TIMEOUT`: deadline exceeded (`a_webview_that_never_answers_ends_as_a_timeout_not_a_hang`).
     // - `REQUEST_ID_CONFLICT`: the same number is already running (`a_duplicate_request_id_is_refused_instead_of_displacing_the_live_waiter`).
     // - `UNSUPPORTED`: no window reported — normally unreachable, since the lookup first answers "unknown name" and delivery ends as `UNKNOWN_COMMAND` (`a_webview_name_is_unknown_until_a_window_reports_it`); it opens only when the host died between lookup and delivery, which no test interleaves (uncovered).
@@ -6754,6 +6867,7 @@ async fn a_reported_shape_becomes_a_catalog_item_in_the_same_dialect() {
         ErrorCode::RequestIdConflict,
         ErrorCode::Conflict,
         ErrorCode::NotFound,
+        ErrorCode::InvalidArgument,
     ]
     .iter()
     .map(|code| code.as_str())

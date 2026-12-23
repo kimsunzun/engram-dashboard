@@ -75,7 +75,7 @@ const currentViewIdMock = vi.hoisted(() => vi.fn(() => 'main-view' as string | n
 vi.mock('../../store/viewStore', () => ({
   useViewStore: Object.assign(
     (sel: (s: unknown) => unknown) => sel({ assignAgent: assignAgentMock }),
-    { getState: () => ({ assignAgent: assignAgentMock }) },
+    { getState: () => ({ assignAgent: assignAgentMock, layouts: {} }) },
   ),
   currentViewId: () => currentViewIdMock(),
   selectView: () => selectViewMock(),
@@ -92,7 +92,12 @@ import { rowGlyphColor, rowGlyphIcon, rowPhase } from './statusGlyph'
 import { useAgentStore } from '../../store/agentStore'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
-import { OVERLAY_SELECTOR } from '../slot/interruptKey'
+import { POPUP_SELECTOR } from '../../keymap/areas'
+// ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
+import '../../keymap/coreBindings'
+import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
+import { installKeybindings } from '../../commands/keybindings'
+import { register } from '../../commands/registry'
 import type { AgentInfo, AgentProfile, Capabilities } from '../../api/types'
 import { BusCommandError, CommandDeadlineError, LaunchRefusedError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LayoutNode } from '../../api/layoutTypes'
@@ -160,6 +165,30 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   useAgentStore.setState({ agents: [], profiles: [], selectedAgentId: null })
+})
+
+// ADR-0505: Enter/Esc in a rename field are keymap rows — the window listener is installed as in the app (no user rows).
+// A competing user `global` Esc row (tried before the default `global` row): while its `when` holds it runs instead of `popup.close`
+//   there, so it shows which row a key took.
+const globalEsc = { live: false, ran: vi.fn() }
+register({ id: 'test.globalEsc', title: () => 'global esc', when: () => globalEsc.live, run: globalEsc.ran })
+const COMPETING: KeybindingsSnapshot = { rev: 1, file: 'ok', bindings: [{ key: 'escape', area: 'global', command: 'test.globalEsc' }] }
+const keymapClient: KeybindingsClient = {
+  snapshot: () => COMPETING,
+  subscribe: () => () => {},
+  write: () => Promise.reject(new Error('not in this test')),
+  pull: () => Promise.reject(new Error('not in this test')),
+  install: () => () => {},
+}
+let disposeKeymap: (() => void) | null = null
+beforeEach(() => {
+  disposeKeymap = installKeybindings(keymapClient)
+})
+afterEach(() => {
+  disposeKeymap?.()
+  disposeKeymap = null
+  globalEsc.live = false
+  globalEsc.ran.mockClear()
 })
 
 // ── statusGlyphIcon: every branch (pure, ADR-0062) ─────────────────────────────────
@@ -498,15 +527,15 @@ describe('background right-click = no own menu (bubbles to the unified slot menu
 
 // ── Row right-click menu: kill · rename wired / restart disabled (ADR-0061 enrichment) ──────────
 describe('row right-click menu', () => {
-  it('carries the overlay marker only while open (ADR-0237) — it disappears with it when Esc in the menu closes it', () => {
+  it('carries the overlay marker only while open (ADR-0237) — it disappears with it when Esc closes it', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
+    expect(document.querySelector(POPUP_SELECTOR)).toBeNull()
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
-    expect(document.querySelector(OVERLAY_SELECTOR)?.textContent).toContain('Stop')
-    // The shared menu takes its keys where the focus is — inside it once it opens (`ContextMenu.tsx`).
-    fireEvent.keyDown(document.querySelector('[role="menu"]') as HTMLElement, { key: 'Escape' })
-    expect(document.querySelector(OVERLAY_SELECTOR)).toBeNull()
+    expect(document.querySelector(POPUP_SELECTOR)?.textContent).toContain('Stop')
+    // ADR-0530: the menu holds the focus, so Esc lands in it and runs its `popup` row.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.querySelector(POPUP_SELECTOR)).toBeNull()
   })
 
   it('running row: kill calls killAgent, restart is "coming soon" disabled (no-op)', () => {
@@ -520,11 +549,7 @@ describe('row right-click menu', () => {
     expect(clientMock.killAgent).toHaveBeenCalledWith('a1')
   })
 
-  // ★Inline-edit keys (Enter/Escape) fire on the ROW div★: the keydown handler is on the always-rendered row div
-  //   (not the input). The onKeyDown of an input conditionally mounted inside react-window virtualization does not get a synthetic event because React 19 event
-  //   delegation cannot attach a keydown listener to the root re-mounted from the 2nd time on (a react-window+jsdom
-  //   interaction — click/blur/change fine, only keydown). So the component raised keydown to the row div, and the test also
-  //   fires keydown at the element that really owns the handler (the row div) (input value changes are still verified by change).
+  // Enter/Esc are the keymap's `agentlist > textInput` rows (window listener installed above), so they are fired at the input — the key target.
   it('running row rename → inline input → Enter commit → calls renameProfile(id, trimmed)', () => {
     // An ad-hoc running row without a profile has no rename target, but here a matching profile is placed to verify the override save path.
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
@@ -534,7 +559,7 @@ describe('row right-click menu', () => {
     const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
     expect(input).toBeTruthy()
     fireEvent.change(input, { target: { value: '  my agent  ' } })
-    fireEvent.keyDown(document.querySelector('[data-agent-row="a1"]') as HTMLElement, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter' })
     expect(clientMock.renameProfile).toHaveBeenCalledWith('a1', 'my agent')
   })
 
@@ -545,7 +570,7 @@ describe('row right-click menu', () => {
     fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'changed name' } })
-    fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Escape' })
+    fireEvent.keyDown(input, { key: 'Escape' })
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
     expect(document.querySelector('[data-agent-rename-input="p1"]')).toBeNull()
   })
@@ -577,8 +602,10 @@ describe('row right-click menu', () => {
     act(() => {
       useAgentStore.setState({ profiles: [profile('p2', 'C:/x', 0, 'name changed outside')] })
     })
-    expect((document.querySelector('[data-agent-rename-input="p2"]') as HTMLInputElement).value).toBe('fixed name')
-    fireEvent.keyDown(document.querySelector('[data-agent-row="p2"]') as HTMLElement, { key: 'Enter' })
+    const input = document.querySelector('[data-agent-rename-input="p2"]') as HTMLInputElement
+    expect(input.value).toBe('fixed name')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(document.querySelector('[data-agent-rename-input="p2"]')).toBeNull()
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
   })
 
@@ -588,7 +615,8 @@ describe('row right-click menu', () => {
     fireEvent.contextMenu(document.querySelector('[data-agent-row="p2"]') as HTMLElement)
     fireEvent.click(screen.getByText('Rename'))
     // The seeded draft = the current display name (the fixed-name fixture).
-    fireEvent.keyDown(document.querySelector('[data-agent-row="p2"]') as HTMLElement, { key: 'Enter' })
+    fireEvent.keyDown(document.querySelector('[data-agent-rename-input="p2"]') as HTMLElement, { key: 'Enter' })
+    expect(document.querySelector('[data-agent-rename-input="p2"]')).toBeNull()
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
   })
 
@@ -648,8 +676,7 @@ describe('symptom 4 regression: renaming one node does not drop sibling nodes', 
     fireEvent.click(screen.getByText('Rename'))
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'new name' } })
-    // Enter commit is owned by the row div keydown (comment above — avoiding react-window+React19). Fire on the row div.
-    fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter' })
 
     expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'new name')
     expect(document.querySelector('[data-agent-row="a1"]')).toBeTruthy()
@@ -666,8 +693,7 @@ describe('symptom 4 regression: renaming one node does not drop sibling nodes', 
     const input = document.querySelector('[data-agent-rename-input="p1"]') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'new name' } })
     await act(async () => {
-      // Enter commit is owned by the row div keydown (comment above). Fire on the row div.
-      fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
+      fireEvent.keyDown(input, { key: 'Enter' })
       // Flush the microtask in which .then(refreshProfiles) runs after the renameProfile Promise resolves.
       await Promise.resolve()
     })
@@ -1071,14 +1097,113 @@ describe('row right-click stopPropagation (the row menu wins over the unified me
 })
 
 // ── Close an open row menu with Escape ──────────────────────────────────────────────
+// ADR-0530 decision 4: the row menu takes the focus on open, closes on Esc through its `popup` row and when the focus leaves, and on
+//   close returns the focus only while it is still in the menu or on the body.
 describe('close the row menu with Escape', () => {
+  const treeItem = (id: string) => document.querySelector(`[data-agent-row="${id}"]`)!.closest('[role="treeitem"]') as HTMLElement
+  const rowMenu = () => document.querySelector('[data-engram-overlay]') as HTMLElement | null
+
   it('row menu open → Escape → closed', () => {
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
     expect(screen.getByText('Open')).toBeTruthy()
-    fireEvent.keyDown(document.querySelector('[role="menu"]') as HTMLElement, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByText('Open')).toBeNull()
+  })
+
+  it('the menu takes the focus on open, and Esc runs its popup row ahead of a user global Esc row and returns the focus to the row', () => {
+    globalEsc.live = true
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    const row = treeItem('a1')
+    act(() => row.focus())
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    expect(document.activeElement).toBe(rowMenu())
+    expect(fireEvent.keyDown(rowMenu()!, { key: 'Escape' })).toBe(false)
+    expect(rowMenu()).toBeNull()
+    expect(globalEsc.ran).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('focus falling to the body without a focusin (its tab hidden) leaves the menu open — Esc on the body closes it through the global row', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(<AgentList />)
+    const row = treeItem('a1')
+    act(() => row.focus())
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    act(() => rowMenu()!.blur())
+    expect(document.activeElement).toBe(document.body)
+    expect(rowMenu()).not.toBeNull()
+    // A live user global Esc row shadows the default there — the key went the global path.
+    globalEsc.live = true
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(globalEsc.ran).toHaveBeenCalledTimes(1)
+    expect(rowMenu()).not.toBeNull()
+    globalEsc.live = false
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false)
+    expect(rowMenu()).toBeNull()
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('a context menu inside the rename field opens no menu and keeps the edit with its draft — no rename runs', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    const outerMenu = vi.fn()
+    render(
+      <div onContextMenu={outerMenu}>
+        <AgentList />
+      </div>,
+    )
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'draft name' } })
+    // Not default-prevented: the field keeps its native menu.
+    expect(fireEvent.contextMenu(input)).toBe(true)
+    expect(rowMenu()).toBeNull()
+    expect(outerMenu).not.toHaveBeenCalled()
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-agent-rename-input="a1"]')).toBe(input)
+    expect(input.value).toBe('draft name')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('a context menu elsewhere on the editing row (its icon) opens the row menu as before', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    expect(document.querySelector('[data-agent-rename-input="a1"]')).not.toBeNull()
+    const glyph = document.querySelector('[data-agent-row="a1"] [data-agent-glyph]') as HTMLElement
+    expect(fireEvent.contextMenu(glyph)).toBe(false)
+    expect(rowMenu()).not.toBeNull()
+  })
+
+  it('focus moving outside the menu closes it, and the focus stays where it went', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
+    render(
+      <>
+        <AgentList />
+        <button data-testid="outside">outside</button>
+      </>,
+    )
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    expect(rowMenu()).not.toBeNull()
+    const outside = screen.getByTestId('outside')
+    act(() => outside.focus())
+    expect(rowMenu()).toBeNull()
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('Rename keeps the focus in its new field — the closing menu does not take it back', () => {
+    useAgentStore.setState({ agents: [agent('a1', 'C:/w')], profiles: [profile('a1', 'C:/w')] })
+    render(<AgentList />)
+    act(() => treeItem('a1').focus())
+    fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    const input = document.querySelector('[data-agent-rename-input="a1"]') as HTMLInputElement
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
   })
 })
 
@@ -1220,8 +1345,87 @@ describe('AgentList — language switch', () => {
     act(() => {
       setLanguage('ko')
     })
-    fireEvent.keyDown(document.querySelector('[data-agent-row="p1"]') as HTMLElement, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(document.querySelector('[data-agent-rename-input="p1"]')).toBeNull()
 
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+  })
+})
+
+// ADR-0505: Enter/Esc in the tree's name field are the keymap's `agentlist > textInput` rows (window listener installed above); while
+//   editing, the row div keeps react-arborist's tree container from taking typed keys.
+describe('agent tree rename keys through the keymap', () => {
+  const renameInput = (id: string) => document.querySelector(`[data-agent-rename-input="${id}"]`) as HTMLInputElement | null
+  const openRename = (id: string): HTMLInputElement => {
+    fireEvent.contextMenu(document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement)
+    fireEvent.click(screen.getByText('Rename'))
+    return renameInput(id)!
+  }
+
+  it.each([
+    ['enter', {}],
+    ['shift+enter', { shiftKey: true }],
+    ['ctrl+enter', { ctrlKey: true }],
+    ['alt+enter', { altKey: true }],
+  ])('%s commits the changed name and is consumed', (_key, mods) => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    const input = openRename('p1')
+    fireEvent.change(input, { target: { value: 'new name' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter', ...mods })).toBe(false)
+    expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'new name')
+    expect(renameInput('p1')).toBeNull()
+  })
+
+  it.each([
+    ['escape', {}],
+    ['shift+escape', { shiftKey: true }],
+  ])('%s cancels (no rename, the field closes) and is consumed', (_key, mods) => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    const input = openRename('p1')
+    fireEvent.change(input, { target: { value: 'new name' } })
+    expect(fireEvent.keyDown(input, { key: 'Escape', ...mods })).toBe(false)
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    expect(renameInput('p1')).toBeNull()
+  })
+
+  it.each([
+    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
+    ['meta+enter', { key: 'Enter', metaKey: true }],
+    ['ctrl+escape', { key: 'Escape', ctrlKey: true }],
+  ])('%s, a combination outside the default rows, neither commits nor cancels', (_key, init) => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    const input = openRename('p1')
+    fireEvent.change(input, { target: { value: 'new name' } })
+    expect(fireEvent.keyDown(input, init)).toBe(true)
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    expect(renameInput('p1')).toBe(input)
+  })
+
+  it('a composing Enter (IME) stays with the field — no commit; a plain Enter then commits', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+    render(<AgentList />)
+    const input = openRename('p1')
+    fireEvent.change(input, { target: { value: 'new name' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    expect(renameInput('p1')).toBe(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(clientMock.renameProfile).toHaveBeenCalledWith('p1', 'new name')
+  })
+
+  it('Space, arrows, Home/End, PageDown and a letter typed while renaming are not taken by the tree — focus and the edit stay', () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r', 1), profile('p2', 'C:/s', 2)] })
+    render(<AgentList />)
+    const input = openRename('p1')
+    expect(document.activeElement).toBe(input)
+    for (const key of [' ', 'ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 's']) {
+      expect(fireEvent.keyDown(input, { key }), key).toBe(true)
+      expect(renameInput('p1'), key).toBe(input)
+      expect(document.activeElement, key).toBe(input)
+    }
     expect(clientMock.renameProfile).not.toHaveBeenCalled()
   })
 })
@@ -1232,7 +1436,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
   const errorOf = (id: string) => rowOf(id).querySelector('[data-agent-row-error]')?.textContent
   const errorHoverOf = (id: string) => rowOf(id).querySelector('[data-agent-row-error]')?.getAttribute('title')
   const menuLabels = () =>
-    Array.from(document.querySelector(OVERLAY_SELECTOR)?.children ?? []).map(item => item.textContent)
+    Array.from(document.querySelector(POPUP_SELECTOR)?.children ?? []).map(item => item.textContent)
   async function flush(): Promise<void> {
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve()

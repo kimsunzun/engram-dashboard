@@ -41,6 +41,7 @@ import { displayOsPath } from '../../lib/osPath'
 import ContextMenu, { type ContextMenuPlace } from '../ui/ContextMenu'
 import FloatingLayer from '../ui/FloatingLayer'
 import type { Rect } from '../ui/floatingPlacement'
+import { useTabShown } from '../ui/tabShown'
 import { failureWhy } from '../../slots/library/detail/detailWords'
 import { ItemDetail, type ItemDetailLinks } from '../../slots/library/detail/LibraryDetailPane'
 import { libraryActions } from '../../slots/library/libraryActions'
@@ -129,14 +130,19 @@ function rowElements(root: Element): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(`[${ROW_KEY_ATTR}]`)).filter(shown)
 }
 
-/** `el`'s rectangle, measured again when it or the window resizes. */
+/**
+ * `el`'s rectangle, measured again when it or the window resizes and when its tab is shown again. While `el` is not rendered (a hidden
+ * tab) it measures 0×0 at the window's corner: the last rectangle is kept, so the card is not drawn there when the tab comes back.
+ */
 function useRectOf(el: HTMLElement): Rect | null {
   const [rect, setRect] = useState<Rect | null>(null)
+  const tabShown = useTabShown()
   useLayoutEffect(() => {
     const measure = () => {
       const { left, top, right, bottom } = el.getBoundingClientRect()
+      const notRendered = right === left && bottom === top
       setRect(prev =>
-        prev !== null && prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom
+        prev !== null && (notRendered || (prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom))
           ? prev
           : { left, top, right, bottom },
       )
@@ -150,7 +156,7 @@ function useRectOf(el: HTMLElement): Rect | null {
       window.removeEventListener('resize', measure)
       ro?.disconnect()
     }
-  }, [el])
+  }, [el, tabShown])
   return rect
 }
 
@@ -194,6 +200,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
       aria-label={t('presetEditorB.cardLabel', { name })}
       tabIndex={-1}
       data-detail-card=""
+      // ADR-0526: the keymap's `presetEditor` area marker (`src/keymap/areas.ts`).
       {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
       className="focus:outline-none"
       style={{
@@ -388,9 +395,11 @@ export function useDetailCard({
   stepRef.current = step
 
   const cardOpen = shown !== null
+  // ADR-0539 decision 2: the card stays open while its tab is hidden — a press in the tab shown then is no press outside it.
+  const tabShown = useTabShown()
   useEffect(() => {
     const root = rootRef.current
-    if (!cardOpen || !root) return
+    if (!cardOpen || !tabShown || !root) return
     const onKey = (e: KeyboardEvent) => {
       const delta = stepOf(e)
       if (delta === null) return
@@ -413,7 +422,7 @@ export function useDetailCard({
       root.removeEventListener('keydown', onKey)
       document.removeEventListener('mousedown', onPress, true)
     }
-  }, [cardOpen, rootRef])
+  }, [cardOpen, tabShown, rootRef])
 
   // The open row went (removed, its preset row folded, or its area folded): its card goes too.
   useEffect(() => {

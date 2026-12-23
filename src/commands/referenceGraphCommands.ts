@@ -8,6 +8,7 @@
 // ★Exactly one viewer changes★ — the others keep their view state (user 2026-11-27).
 // ★The deadline★: an envelope's request id goes with the two shell changes (open · send) so the shell refuses them once the
 //   bridge has answered `TIMEOUT`; an in-window call has no request id and no deadline (`RunContext` in `registry.ts`).
+// Also here: the widget commands of a key on a focused graph node and their `referenceGraph` default rows (end of file).
 
 import { invoke } from '@tauri-apps/api/core'
 
@@ -16,6 +17,9 @@ import { agentClient } from '../api/clientFactory'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import type { GraphShowRequest, GraphViewerOpened, LayoutNode, ViewSnapshot } from '../api/layoutTypes'
 import { t } from '../i18n'
+import { AREA } from '../keymap/areas'
+import { registerDefaultKeybindings } from '../keymap/rows'
+import { registerWidgetCommand } from '../keymap/widgetHandlers'
 import type { WindowTabsPayload } from '../store/viewStore'
 import { CommandFailure, register, runAsHuman, type CommandArgs, type RunContext } from './registry'
 
@@ -238,6 +242,19 @@ register({
   },
   run: (args, context) => runShowCommand(args, context),
 })
+
+// ADR-0505: a key on a focused graph node — the viewer provides both handlers on its node container (`ReferenceGraphSlot.tsx`); clicks stay
+//   its own. Only these modifier combinations, on purpose: any other (Alt+Enter, Meta+Space …) reaches the node untouched.
+registerWidgetCommand({ id: 'referenceGraph.activateNode', title: () => t('referenceGraph.activateNodeCommand') })
+registerWidgetCommand({ id: 'referenceGraph.focusNode', title: () => t('referenceGraph.focusNodeCommand') })
+registerDefaultKeybindings([
+  ...['enter', 'ctrl+enter'].map(key => ({ key, area: AREA.referenceGraph, command: 'referenceGraph.activateNode' })),
+  ...['shift+enter', 'ctrl+shift+enter', 'space', 'shift+space', 'ctrl+space'].map(key => ({
+    key,
+    area: AREA.referenceGraph,
+    command: 'referenceGraph.focusNode',
+  })),
+])
 
 /**
  * Every screen's "Show in reference graph" (PRD OD6): the library detail pane's Graph button, the library list and tree menus, the

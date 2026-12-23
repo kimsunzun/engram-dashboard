@@ -6,6 +6,8 @@
 //   must say what it left out. The cap and the full height count the border only when the caller's look sets `box-sizing: border-box`.
 // A descendant marked `data-autofocus` takes the focus once, when the box is first shown — React's `autoFocus` runs while the box is still
 //   hidden for measuring, and a hidden element takes no focus.
+// A box goes with its tab: while the tab it was opened in is not shown (`tabShown.ts`) it is not drawn, and a popup that is to close
+//   then gives `onTabHidden` — whatever switched the tab.
 
 import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, HTMLAttributes, Ref } from 'react'
@@ -13,6 +15,7 @@ import { createPortal } from 'react-dom'
 
 import { FLOATING_MARGIN, placeFloating, viewportRect } from './floatingPlacement'
 import type { FloatingAnchor, FloatingPlace, Rect } from './floatingPlacement'
+import { useTabShown } from './tabShown'
 
 /**
  * The box renders under the document body, which sets no font or color — without this it shows the browser's 16px black text.
@@ -33,6 +36,13 @@ export interface FloatingLayerProps extends HTMLAttributes<HTMLDivElement> {
    * inside the slot until it is audited (`docs/reference/architecture.md` frontend rules).
    */
   portal?: boolean
+  /** Called after the box was first placed (shown, so it can take the focus from here on) and each time its place changes. */
+  onPlaced?: () => void
+  /**
+   * Called when the tab the box was opened in stops being shown — closes a popup (a menu, a search popover). It moves no focus: the
+   * opener is in the hidden tab. Absent = the box is only not drawn until the tab is shown again (the detail card, a tooltip).
+   */
+  onTabHidden?: () => void
   ref?: Ref<HTMLDivElement>
 }
 
@@ -42,6 +52,8 @@ export default function FloatingLayer({
   gap,
   tooltip = false,
   portal = true,
+  onPlaced,
+  onTabHidden,
   ref,
   style,
   children,
@@ -75,6 +87,20 @@ export default function FloatingLayer({
     if (shown) own.current!.querySelector<HTMLElement>('[data-autofocus]')?.focus()
   }, [shown])
 
+  const placed = useRef(onPlaced)
+  placed.current = onPlaced
+  useLayoutEffect(() => {
+    if (place !== null) placed.current?.()
+  }, [place])
+
+  // A layout effect, so a closing popup is gone before the other tab is painted.
+  const tabShown = useTabShown()
+  const tabHidden = useRef(onTabHidden)
+  tabHidden.current = onTabHidden
+  useLayoutEffect(() => {
+    if (!tabShown) tabHidden.current?.()
+  }, [tabShown])
+
   useLayoutEffect(() => {
     window.addEventListener('resize', onWindowResize)
     // jsdom has no ResizeObserver — same handling as `useScrollFollow.ts`.
@@ -107,6 +133,7 @@ export default function FloatingLayer({
     ...(tooltip ? { pointerEvents: 'none' } : {}),
     // Hidden until measured, so the first frame at (0, 0) never shows.
     visibility: place ? 'visible' : 'hidden',
+    ...(tabShown ? {} : { display: 'none' }),
   }
   const box = (
     <div ref={setRefs} {...rest} style={{ ...DEFAULT_LOOK, ...style, ...placement }}>

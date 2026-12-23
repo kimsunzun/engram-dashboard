@@ -344,7 +344,7 @@ describe('FolderSection in PresetEditor', () => {
   })
 
   it('Ctrl+Z right after an add, without refocusing, undoes it (the focus went back to "+", not <body>)', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       render(
         <LibraryQueryProvider>
@@ -366,6 +366,31 @@ describe('FolderSection in PresetEditor', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'y', ctrlKey: true })
       await flush()
       expect(within(section).getAllByRole('listitem')).toHaveLength(2)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('Esc on the Browse button of the open form closes the form alone — the keymap leaves it to the form, and the editor keeps its selection', async () => {
+    const dispose = installKeybindings()
+    try {
+      render(
+        <LibraryQueryProvider>
+          <PresetEditor target={{ kind: 'preset', path: ROOT }} />
+        </LibraryQueryProvider>,
+      )
+      await untilDrawn(flush)
+      const section = screen.getByRole('region', { name: 'Folders' })
+      const folder = within(section).getAllByRole('listitem')[0]
+      fireEvent.click(folder)
+      fireEvent.click(folder)
+      expect(folder.hasAttribute('data-selected')).toBe(true)
+      fireEvent.click(within(section).getByRole('button', { name: 'Add to Folders' }))
+      const browse = screen.getByRole('button', { name: 'Browse…' })
+      browse.focus()
+      fireEvent.keyDown(browse, { key: 'Escape' })
+      expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+      expect(within(section).getAllByRole('listitem')[0].hasAttribute('data-selected')).toBe(true)
     } finally {
       dispose()
     }

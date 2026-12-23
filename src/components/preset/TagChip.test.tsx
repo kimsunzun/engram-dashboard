@@ -214,7 +214,7 @@ describe('TagChip — the chip on instruction, skill and hook rows', () => {
 })
 
 describe('TagChip — closing its menu and the focus', () => {
-  /** The menu takes the focus one frame after it opens. */
+  /** The menu takes the focus as soon as it is shown; a frame later everything it did has settled. */
   async function nextFrame() {
     await act(async () => {
       await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
@@ -223,7 +223,7 @@ describe('TagChip — closing its menu and the focus', () => {
   const press = (key: string, more: Record<string, unknown> = {}) => fireEvent.keyDown(document.activeElement!, { key, ...more })
 
   it('a pick by keyboard closes the menu onto the chip, and Ctrl+Z right after undoes it', async () => {
-    const dispose = installKeybindings(undefined, false)
+    const dispose = installKeybindings()
     try {
       await mount()
       chip('zeta', 'codex').focus()

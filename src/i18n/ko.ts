@@ -165,6 +165,8 @@ export const ko = {
     tipUnused: '미사용',
     tipMore: '외 {count}개',
     showCommand: '참조 그래프에서 보기',
+    activateNodeCommand: '그래프 노드 선택',
+    focusNodeCommand: '그래프 노드 포커스',
   },
   /**
    * Usage limit slot (TRD S21 usage-limit-slot §1-8). The daemon and wire carry only status codes and numbers; the text is made here (PRD R28·R31).
@@ -244,6 +246,7 @@ export const ko = {
     queuedRemove: '목록에서 빼기',
     queuedMore: '외 {count}개',
     queuedListLabel: '보내기 대기 중인 입력', // Off-screen name (aria-label) — the list has no header line.
+    sendCommand: '메시지 보내기',
     toolGroupSetExpanded: '도구 묶음 펼치기·접기',
     toolGroupSearch: '검색 {count}',
     toolGroupRead: '읽기 {count}',
@@ -343,6 +346,23 @@ export const ko = {
     dismiss: '알림 닫기',
     statusCmd: '연결 상태',
     reconnectCmd: '다시 연결',
+  },
+  keybindings: {
+    popupClose: '팝업 닫기',
+    renameCommit: '이름 변경 확정',
+    renameCancel: '이름 변경 취소',
+    listCommand: '단축키 목록',
+    setCommand: '단축키 지정',
+    resetCommand: '단축키 초기화',
+    keyRunFailed: '단축키 {key}({command}) 실행 실패: {error}',
+    dismissKeyRunFailed: '단축키 알림 닫기',
+    rowsSkipped: 'keybindings.json의 일부 항목이 적용되지 않았습니다({count}개). 에이전트에게 keybindings.list로 확인해 달라고 하세요.',
+    fileNewer: 'keybindings.json이 이 앱의 더 새 버전으로 저장되어 단축키 변경이 적용되지 않았습니다. 파일은 그대로 둡니다.',
+    fileUnusable:
+      'keybindings.json을 쓸 수 없어(손상, 알 수 없는 형식 등) 단축키 변경이 적용되지 않았습니다. 다음에 앱에서 단축키를 바꾸면 이 파일의 사본을 따로 보관합니다.',
+    fileOversized: 'keybindings.json이 크기 제한을 넘어 단축키 변경이 적용되지 않았습니다. 파일을 직접 줄이거나 지우세요.',
+    fileUnreadable: 'keybindings.json을 읽지 못했습니다. 이번 실행에서 앞서 읽은 단축키 변경은 그대로 적용됩니다.',
+    dismissFileNotice: '단축키 파일 알림 닫기',
   },
   /** Native OS dialog titles — user-visible text outside the webview. */
   dialog: {

@@ -1,7 +1,7 @@
 # ADR-0518: A press on a modal backdrop does nothing, one dialog at a time, and the backdrop dims 30% on trial
 
-- Status: Accepted (2026-12-17, basis: user decisions 2026-12-17 — 「바깥눌러도 닫히지 않게 해 그럼 그냥」, 「최대한 2단으로 안되게 하고」, 「일단 30프로로 해보고」, and for the Remove placement 「진작 그렇게 하지」)
-- Related: Amends ADR-0484 (the backdrop action in decisions 1 and 2) · `docs/reference/settings-ui-conventions.md` (rules 11, 12, Open) · `docs/research/dialog-dimming-and-stacking-2026-12-17.md` · `docs/research/stacked-dialogs-and-dimming-2026-12-16.md` · `src/components/ui/Modal.tsx` · tracking T-222, T-223
+- Status: Accepted (2026-12-17, basis: user decisions 2026-12-17 — 「바깥눌러도 닫히지 않게 해 그럼 그냥」, 「최대한 2단으로 안되게 하고」, 「일단 30프로로 해보고」, and for the Remove placement 「진작 그렇게 하지」) · partly replaced by ADR-0537 (Modal has no onBackdrop prop)
+- Related: Amends ADR-0484 (the backdrop action in decisions 1 and 2) · `docs/reference/settings-ui-conventions.md` (rules 11, 12, Open) · `docs/research/dialog-dimming-and-stacking-2026-12-17.md` · `docs/research/stacked-dialogs-and-dimming-2026-12-16.md` · `src/components/ui/Modal.tsx` · tracking T-222, T-223 · Amended by ADR-0537 (Modal has no onBackdrop prop)
 
 ## Context
 ADR-0484 let each modal's caller choose a backdrop action: the PC add and edit dialogs closed on a backdrop press and the confirm dialogs and the leave prompt cancelled, so a stray click outside a dialog lost typed text. The shared Modal dimmed the window 55% per modal, and the PC edit dialog's [Remove] opened a confirm dialog on top of it, so two dims stacked. The user asked for no close on an outside press, as few stacked dialogs as possible, and a lighter dim.

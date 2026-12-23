@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { agentClient } from '../../api/clientFactory'
+import { handleKeydown } from '../../commands/keybindings'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
 import { useAgentStore } from '../../store/agentStore'
@@ -75,6 +76,15 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
     term.open(containerRef.current)
+    // ADR-0505: the terminal's keymap entry (the window listener skips `.xterm` targets). Only a keydown is resolved, so keyup and
+    //   keypress go to xterm as they are. A composing keydown goes to xterm too: xterm runs its IME check only after this hook, so
+    //   the hook keeps its own guard although `classifyKeydown` also passes such a key. A consumed key returns false, which stops
+    //   xterm's encoder, and has its default prevented, which stops the keypress and the textarea's `input` event, so it never
+    //   reaches the PTY.
+    term.attachCustomKeyEventHandler(e => {
+      if (e.type !== 'keydown' || e.isComposing) return true
+      return !handleKeydown(e)
+    })
     // ADR-0056: the WebGL renderer is not attached at mount — it moved to the visibility-linked effect (keep-alive hidden tabs keep their Terminal instance, but WebGL seats (browser hard cap 16) go only to visible slots).
     fitAddon.fit()
     terminalRef.current = term
@@ -315,14 +325,19 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   }, [agentId])
 
   return (
-    <div style={{
-      width: '100%',
-      height: '100%',
-      position: 'relative',
-      boxSizing: 'border-box',
-      padding: '4px 8px',        // Terminal left/right margin (wezterm style). Inset by the margin → FitAddon computes cols/rows at that size.
-      background: '#0a0a0a',     // Same as the terminal background (Terminal theme) → the margin is seamless
-    }}>
+    <div
+      // ADR-0526: the keymap's `terminal` area reads its `agentId` from here (`src/keymap/areas.ts`); the `.xterm` that xterm opens
+      //   inside it is the area marker and the slot menu's key-label place (`SlotContextMenu.tsx`).
+      data-agent-id={agentId ?? undefined}
+      style={{
+        width: '100%',
+        height: '100%',
+        position: 'relative',
+        boxSizing: 'border-box',
+        padding: '4px 8px',        // Terminal left/right margin (wezterm style). Inset by the margin → FitAddon computes cols/rows at that size.
+        background: '#0a0a0a',     // Same as the terminal background (Terminal theme) → the margin is seamless
+      }}
+    >
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
       {agentUnavailable && <SlotAbsenceCover agentId={agentId} connected={connected} phase={phase} />}
     </div>

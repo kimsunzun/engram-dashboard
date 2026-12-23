@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 
 import type { PresetPreviewFolderOk } from '../../api/busTypes'
 import { pickFolder } from '../../api/localOs'
+import { OWN_ESCAPE_ATTR } from '../../commands/focusScope'
 import { t } from '../../i18n'
 import { blockReasonText, escapeControls } from '../../lib/launchText'
 import { fetchPresetPreviewFolder } from '../../slots/library/libraryQueries'
@@ -176,6 +177,7 @@ export default function FolderSection({ title, conflicts, folders, readOnly, aft
           className="flex flex-col gap-0.5 px-1"
           aria-label={t('presetEditorE.formLabel')}
           onSubmit={submit}
+          {...{ [OWN_ESCAPE_ATTR]: '' }}
           // On the form, not the input: after Browse… the focus is on a button.
           onKeyDown={e => {
             if (e.key !== 'Escape') return

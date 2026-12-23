@@ -32,7 +32,9 @@ vi.mock('../api/localOs', () => ({
 import './agentCommands' // side-effect register
 import { getCommand, list, run, runAsHuman } from './registry'
 import { INPUT_LOCKED_REFUSAL, LaunchRefusedError } from '../api/agentClient'
-import { fireAndForget } from './dispatch'
+import { fireAndForget, runFromKey } from './dispatch'
+import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
+import type { KeyContext } from './registry'
 import { buildSlotMenu } from './slotMenu'
 import { useAgentStore } from '../store/agentStore'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
@@ -438,7 +440,7 @@ describe('agent.interrupt', () => {
     await expect(run('agent.interrupt', { agentId: 'a1' })).rejects.toThrow(`CONFLICT: ${INPUT_LOCKED_REFUSAL}`)
   })
 
-  it('the human path (Esc → fireAndForget) calls the same command too, and a refusal is only swallowed as a warning', async () => {
+  it('the human click path (fireAndForget) calls the same command too, and a refusal is only swallowed as a warning', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientMock.interruptAgent.mockImplementation(async () => {
       throw 'no turn to interrupt'
@@ -562,5 +564,118 @@ describe('agent.interrupt — interrupting (ADR-0244)', () => {
   it("does not read a prototype name ('constructor') as interrupting", async () => {
     await run('agent.interrupt', { agentId: 'constructor' })
     expect(clientMock.interruptAgent).toHaveBeenCalledWith('constructor')
+  })
+})
+
+// ADR-0237 · ADR-0244: the conditions of a key — the keymap asks `when`; the chat's own ones reach it through the chat root's attribute
+//   (each of them off is measured on the mounted slot, RichSlot.test.tsx).
+describe('agent.interrupt from a key — when', () => {
+  const when = (over: Partial<KeyContext> = {}): boolean =>
+    getCommand('agent.interrupt')!.when!({
+      key: 'escape',
+      area: 'chat',
+      args: { agentId: 'a1' },
+      target: null,
+      areaElement: document,
+      repeat: false,
+      ...over,
+    })
+  /** A chat root saying whether its turn can be interrupted now, with a body and an input. */
+  function chat(interruptible: '0' | '1'): Record<'root' | 'body' | 'input', Element> {
+    document.body.innerHTML = `<div data-agent-id="a1" data-rich-interruptible="${interruptible}"><div id="body"></div><textarea id="input"></textarea></div>`
+    const root = document.body.firstElementChild!
+    return { root, body: root.querySelector('#body')!, input: root.querySelector('#input')! }
+  }
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it.each(['root', 'body', 'input'] as const)('holds anywhere in a chat whose turn can be interrupted now (%s), and not when it cannot', (place) => {
+    expect(when({ target: chat('1')[place] })).toBe(true)
+    expect(when({ target: chat('0')[place] })).toBe(false)
+  })
+
+  it('does not hold on a repeat (a held Esc)', () => {
+    expect(when({ target: chat('1').input, repeat: true })).toBe(false)
+  })
+
+  it('does not hold while an overlay marker is anywhere in the window, and holds again when it is gone', () => {
+    const { input } = chat('1')
+    const overlay = document.body.appendChild(document.createElement('div'))
+    overlay.setAttribute('data-engram-overlay', '1')
+    expect(when({ target: input })).toBe(false)
+    overlay.remove()
+    expect(when({ target: input })).toBe(true)
+  })
+
+  it('outside a chat (a user row in another area) it holds — the run answers there', () => {
+    chat('0')
+    expect(when({ target: document.body, area: 'global' })).toBe(true)
+    expect(when({ target: null, area: 'global' })).toBe(true)
+  })
+
+  it('in the chat of another agent than the one the row names, that chat does not decide — it holds; naming the chat\'s own agent, it does', () => {
+    const { input } = chat('0')
+    expect(when({ target: input, args: { agentId: 'other' } })).toBe(true)
+    expect(when({ target: input, args: { agentId: 'a1' } })).toBe(false)
+    // The other conditions still apply.
+    expect(when({ target: input, args: { agentId: 'other' }, repeat: true })).toBe(false)
+  })
+
+  it('an explicit call does not read it — the LLM path sends whatever the chat says', async () => {
+    chat('0')
+    await expect(run('agent.interrupt', { agentId: 'a1' })).resolves.toEqual({ outcome: 'requested' })
+    expect(clientMock.interruptAgent).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ADR-0237 · TRD §4-5: from a key, the turn-not-open refusal keeps only its warn line; any other failure shows the key-run band.
+describe('agent.interrupt from a key — quietKeyFailures', () => {
+  const key = (args: Record<string, unknown>): KeyContext => ({
+    key: 'escape',
+    area: 'chat',
+    args,
+    target: null,
+    areaElement: document,
+    repeat: false,
+  })
+
+  beforeEach(() => {
+    __resetKeyFailuresForTest()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['claude, bare string', () => 'unsupported: StdioTransport::interrupt (no turn to interrupt)'],
+    ['codex, Error', () => new Error('unsupported: CodexAppServerTransport::interrupt (no turn to interrupt)')],
+  ])('the turn-not-open refusal (%s) is a warn line, no band', async (_label, refusal) => {
+    clientMock.interruptAgent.mockImplementation(async () => {
+      throw refusal()
+    })
+    runFromKey('agent.interrupt', { agentId: 'a1' }, key({ agentId: 'a1' }))
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
+    expect(keyFailures()).toEqual([])
+  })
+
+  it.each([
+    ['a terminal link that cannot interrupt', 'unsupported: PtyTransport::interrupt (terminal mode does not accept the interrupt command — the terminal takes keys directly)'],
+    ['a disconnect', 'connection lost'],
+    ['the input lease refusal', INPUT_LOCKED_REFUSAL],
+  ])('another refusal (%s) shows the band', async (_label, text) => {
+    clientMock.interruptAgent.mockImplementation(async () => {
+      throw text
+    })
+    runFromKey('agent.interrupt', { agentId: 'a1' }, key({ agentId: 'a1' }))
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+  })
+
+  it('a missing agentId (a global row pressed in the agent tree) shows the band', async () => {
+    runFromKey('agent.interrupt', {}, key({}))
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()).toEqual([expect.objectContaining({ commandId: 'agent.interrupt' })])
+    expect(keyFailures()[0].message).toContain('agentId')
   })
 })

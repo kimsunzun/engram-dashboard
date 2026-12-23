@@ -9,16 +9,16 @@ src/harness-display/ · display-table · permanent
 src/components/slot/richBranding.css · display-table · permanent
 src/styles/theme.css:5-7 · display-table · permanent
 # The default preset's one-line description names the settings it ships (`defaults/settings/default.yaml` holds a claude field).
-src/i18n/en.ts:1118 · display-table · permanent
-src/i18n/ko.ts:1049 · display-table · permanent
+src/i18n/en.ts:1145 · display-table · permanent
+src/i18n/ko.ts:1069 · display-table · permanent
 
 # ── kept legacy command ids and their i18n keys — permanent ──────────────────────────────────────────
-src/commands/agentCommands.ts:196 · legacy-command-id · permanent
-src/commands/agentCommands.ts:204 · legacy-command-id · permanent
+src/commands/agentCommands.ts:232 · legacy-command-id · permanent
+src/commands/agentCommands.ts:240 · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodex · legacy-command-id · permanent
 src/commands/agentCommands.ts@agentlist.createCodexJson · legacy-command-id · permanent
-src/commands/agentCommands.ts:237 · legacy-command-id · permanent
-src/commands/agentCommands.ts:252-253 · legacy-command-id · permanent
+src/commands/agentCommands.ts:273 · legacy-command-id · permanent
+src/commands/agentCommands.ts:288-289 · legacy-command-id · permanent
 src/i18n/en.ts@createTerminal · legacy-command-id · permanent
 src/i18n/en.ts@createJson · legacy-command-id · permanent
 src/i18n/en.ts@createCodex · legacy-command-id · permanent
@@ -43,10 +43,10 @@ src/lib/launchText.ts:149-191 · launch-notice · S52.5
 src/lib/launchText.ts:378-415 · launch-notice · S52.5
 src/components/preset/agentTarget.ts:51-56 · launch-notice · S52.5
 src/components/preset/agentTarget.ts:75 · launch-notice · S52.5
-src/i18n/en.ts:570-585 · launch-notice · S52.5
-src/i18n/en.ts:639-657 · launch-notice · S52.5
-src/i18n/ko.ts:511-526 · launch-notice · S52.5
-src/i18n/ko.ts:580-596 · launch-notice · S52.5
+src/i18n/en.ts:597-612 · launch-notice · S52.5
+src/i18n/en.ts:666-684 · launch-notice · S52.5
+src/i18n/ko.ts:531-546 · launch-notice · S52.5
+src/i18n/ko.ts:600-616 · launch-notice · S52.5
 
 # ── the usage chain — until T-263 ────────────────────────────────────────────────────────────────────
 crates/engram-dashboard-agent/src/backend/native.rs@fn usage_vendor_keys · usage-chain · T-263

@@ -460,7 +460,7 @@ function MountTree({
         if (isMenuKey(e.key, e.shiftKey)) {
           // Attached to the focused row's rectangle (under it, or above it clear of it); at the tree's top when that row is scrolled out
           //   of the drawn window. The Menu key's contextmenu should land in the menu, which swallows it (`ContextMenu.tsx`) — read from
-          //   Chromium's code (sent on keyup) and the menu taking the focus in a requestAnimationFrame; unverified in WebView2 (QA, live).
+          //   Chromium's code (sent on keyup) and the menu taking the focus as soon as it is shown; unverified in WebView2 (QA, live).
           const rowEl = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-library-tree-row]')].find(
             r => r.dataset.libraryTreeRow === focused.id,
           )

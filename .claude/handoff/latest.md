@@ -1,81 +1,71 @@
-# S52.6 implemented and pushed (U0–U3 + GUI QA in a debug build); only the user's checks and approvals remain before the master merge
+# S68 keyboard shortcuts — all nine units done, CI green; not merged to master (master moved again, merge order to be asked)
 
-## Read first
-- User-facing replies: Korean, first line = the answer; never coin names; the user wants work to continue without stopping and decisions batched.
-- Engram is a personal open-source project: never raise company legal/HR referrals here (user: 「이건 개인 오픈소스인데」; feedback row committed).
-- Conventions: compare with apps of the same kind (multi-agent desktop managers: emdash, Superset, Orca, Nimbalyst), not editors/IDEs (user: 「갑자기 jetBrain 이나 zed 같이 관계없는 것하고 비교해」).
-- Master merge: the user does it after checking everything (「마스터 머지는 내가 다확인하고 할거임.」). Do not merge.
-- PC: QA runs peg the CPU (16 threads) together with the user's game client (SevenDeadlySins DebugGame/Shipping, 2–3.4 cores), the antivirus SentinelAgent scanning build output (1–1.5 cores) and other worktrees' cargo builds; WezTerm freezes at 100%. Measured 2026-12-17/20 (.review/s526-gui/cpu-*.txt). Prefer running QA when the PC is idle.
+## What to know first
+- The user asked for this handoff ("16프로 남았네"). They had not answered the last question: merge `v0.5.0/feat/keybindings` into master and push? **Do not merge without an answer.** Since that question master gained S25 (library screens, merge a529c98e, 2026-12-22 15:19): my statement "no conflicts now" is no longer true.
+- Merge order: in another session (wt1) the same day the user said 「이거 끝나고 단축키는 아직 완료안되서 그렇고 wt3 쪽 풀면 되는거지?」 — wt3 (`v0.5.0/feat/agent-harness-plugins`, S52) goes next because the shortcuts were not finished. They are finished now. Ask the order again: S68 first, or wait for wt3. Each lands with big conflicts for the other.
+- Correct an old report if it comes up: I once told the user "CI passed up to U6"; that run had failed (daemon test, fixed on master by 940cb885). Corrected to the user already.
 
-## One-line state · next first action
-- State: S52.6 is Implemented (trd-packaging.md marked, parent item reduced to a status line, README updated). Code, docs, CI all green. The release run from an unpacked zip and a live run-release.bat start are left to the user (T-228).
-- Next first action (proposal): wait for the user's release check and answers; then apply chosen fixes (T-226 items 4–5 are small UI wording fixes) and the approved S52 cleanups (below).
+## One-line status · next first action
+- Status: S68 U1–U9 implemented, reviewed, QA'd, committed and pushed; TRD marked Implemented; an earlier master (f729877a, S37) is already merged in; CI success on 5d727e72, only docs commits after it.
+- Next first action (proposal): ask the user the merge order (above). If S68 goes first: merge origin/master into this branch — 28 conflicts, 20 of them code — with a coder (worker-senior) for src/ and src-tauri/, main for docs/, then review (full), QA (full regression + GUI smoke), push, CI green, then the `--no-ff` merge by `docs/handbook/branch-commit.md` with the user's go.
 
-## Repo state (measured 20261220-032838)
-- wt3 branch v0.5.0/feat/agent-harness-plugins, HEAD a8992e7e, ahead/behind origin 0/0 before this handoff commit (1 ahead after it, unpushed). Working tree clean.
-- Session commits (pushed): 0e9306da / 010ec8ef TRD v6–v6.3; d310ed5b + dada16bc + 8 link commits ADR-0516; 69c6d2ab U1; b3513f42 U2; fecb8611 U3; a8992e7e hardening.
-- Engram repo commits (feedback, not pushed by me): 67f103d, 986c426, 6633030, 7ea9408, d5b0245.
-- .review/ (git-excluded) holds review/QA material: s526v6, s526-u1, s526-u2, s526-u3, s526-gui (screenshots, CPU snapshots), c7cd.
+### The S25 merge: what to expect
+- Conflicts (measured with `git merge-tree --write-tree --name-only HEAD origin/master` at a529c98e): prompts/engram-help.md; src-tauri/src/lib.rs, view_commands.rs; src/commands/{agentCommands,dispatch,keybindings,referenceGraphCommands,registry,tabCommands}.ts and tests of agentCommands, busCommands, dispatch, keybindings; AgentList.tsx(+test), TabBar.tsx, RichSlot.test.tsx, SlotContextMenu.tsx(+test), UsageSlot.test.tsx, ReferenceGraphSlot.tsx(+test); docs: tracking, tracking-archive, unverified-tests, decisions/README (regenerate with adr.mjs `index --write`), architecture.md, .claude/handoff/latest.md (take ours).
+- S25 edited `src/commands/keybindings.ts` and `dispatch.ts`, which S68 rewrote: read what S25 needed there and express it in the keymap.
+- S25 brings new key handlers in its screens (many onKeyDown, two window keydown listeners, one root listener — seen by grep, not read). Check each against the keymap: the window capture listener runs first, but by default it consumes only the listed rows (Ctrl+Tab global; Esc only while a popup is registered; chat, rename and graph rows). Moving S25's own shortcuts into the keymap is a separate topic (ADR-0505 says every shortcut handler moves) — raise it, do not do it in the merge.
+- Tracking numbers: this branch uses T-250 – T-263; master has none in that range as of a529c98e. ADR numbers do not collide (0534 is S25's).
+
+## Repo state (measured 2026-12-22 16:36, before this handoff commit)
+- Branch v0.5.0/feat/keybindings · HEAD 3767c051 · 1 ahead of origin (docs only: IME recorder page) · tree clean. Against origin/master a529c98e: 58 ahead, 214 behind.
+- Engram repo (I:/Engram, master): my two feedback commits 6986861, ec527b8 (not pushed; that repo was already ahead); settings.json and two hooks files there are another session's uncommitted changes.
+- Review scratch, git-excluded: .review/S68-v6/ (TRD slices, briefs, codex verdicts, snapshots).
+- A stray worktree `C:/Users/kimsunzun/AppData/Local/Temp/engram-qa-20261222-130915/main` belongs to another session.
 
 ## Verification state
-Run:
-- TRD v6.3: full review (Claude lead + Codex) PASS at round 3.
-- U1: deep review (Claude lead + risk-axis + Codex) 4 rounds PASS; QA full regression PASS (7103), gates 41/41, real-host runtime lane PASS, mutation 2/2.
-- U2: deep review 3 rounds; Claude lead + risk-axis PASS; Codex repeat patterns moved to hold (T-226 1–2). QA: full regression PASS (7115), gates 45/45 (bundle build + check), claude lane PASS, mutation 2/2; daemon-level release scenes PASS (zip 67.5 MB, first start copies from bundle in ~18.5 s with a dead proxy, damaged/missing bundle → reinstall reason and no download, second start copies nothing, checkout build still downloads).
-- U3: doc review light PASS. c7cd1418 (old test fix): light review PASS.
-- GUI QA (debug build, 2026-12-20): claude + codex chat turn on the download path; usage slot 5h/weekly + hidden claude kept after restart; debug daemon compiled with ENGRAM_RELEASE_BUILD: bundle copy, Preparing during copy then claude turn, damaged-archive failure panel with reinstall text, second start copies nothing — all PASS.
-- CI green on fecb8611 (run 49939235274); a8992e7e is docs only.
-- Re-run: full regression per .claude/skill-bindings/qa.md + qa-verify.md; live: `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture`; packaging: `pwsh -NoProfile -File scripts/build-release.ps1 -OutDir <temp>`.
-NOT verified:
-- Chat from an unpacked release zip and a live run-release.bat start (user's release run, T-228).
-- codex lane partly: qa.md names deleted targets backend_contract / codex_launch_live (T-172 item 20; feedback row 6633030).
-- Preparing during a download not captured in the debug run (it was captured in S52.5 U6 QA and on the bundle path here).
-- LongPathsEnabled off (T-171 (2); ADR-0516 d10: no guard by user decision).
-- The per-message token chip is intentionally not rendered since S33 (StructuredTextView.tsx); AC5 "as before" holds.
-Leftovers from live lanes (not deleted, user's call): codex threads 01a28133-f140-77e0-9f53-c40f5153b780, 01a28134-190a-7c70-bca5-265911fbc2b6, 01a28f7c-0e71-7ae3-a465-0fda902f297c; claude session records under ~/.claude/projects/ from launch_kits_live and the GUI QA.
+- Run on 5d727e72 (S68 + S37): full regression PASS (Rust 8248, gates 34/34, vitest 4083, tsc), claude lane PASS (CLI 2.1.354), mutation 3/3, GUI smoke a–e PASS; CI run 50970541841 success. Final acceptance on bb20c56b: AC1, AC3–AC7 PASS; AC8, AC9 in the unit runs. Re-run: `.claude/skill-bindings/qa.md`, `qa-verify.md`.
+- Caveat: the lock check read "locked" during the last GUI smoke (13:09–13:15); the scenes passed with CDP input, OS foreground focus was not measured. The U8 / U9 GUI run earlier that day was unlocked.
+- Not run: AC2 Korean IME, physical keys, Shift+F10 / native menus (user rows in docs/unverified-tests.md); anything with S25 merged in.
+- Labels: no 「미커밋」, no 「게이트 미통과」.
 
-## Failed approaches (do not repeat)
-- Judging conventions against editors (Zed/JetBrains) for an agent-manager question — gave the wrong default (download vs bundle).
-- Re-briefing a coder with "fix this case" only: one defect kind ate 3 review rounds (U2 overlap guard: relative path → \\?\ spelling → >260 chars). Re-brief by defect kind; ask reviewers to list every instance (feedback rows 7ea9408, d5b0245).
-- Treating LogonUI in another session as "screen locked" (U2 QA misread; check the current session id first).
-- Running 8 parallel $ calls in one script: the rm-guard PreToolUse hook times out and blocks the calls.
+## Failed approaches (do-not)
+- Do not patch label target-spelling cases one by one (window_id vs label, uppercase UUID, null): new ones appeared every review round; held as T-258.
+- Do not patch slot-menu placement in very small windows inside another unit: same pattern, T-259.
+- Do not turn off React Flow's keys to fix swallowed Shift+Space: it removes hold-Space panning; inputs keep a bare stopPropagation, source fix = T-260.
+- Do not take a tracking number from this branch alone: take the max across all refs (T-159 — third collision).
+- Do not report CI from "in progress": read the conclusion of the exact SHA.
+- In the REPL, a loop left running after the script returns is stopped; wait for CI inside one awaited shell command. `rm` is blocked by a hook (use ~/.claude/references/recycle.sh, or a new file name).
 
 ## Resume command
-`git log --oneline -8 && git status --short && gh run list --branch v0.5.0/feat/agent-harness-plugins --limit 2 && grep -n -E "T-22[3-9]|T-172" docs/tracking.md | head`
+`cd I:/Engram/apps/engram-dashboard-wt4 && git fetch origin && git status -sb | head -3 && git rev-list --left-right --count HEAD...origin/master && git merge-tree --write-tree --name-only HEAD origin/master | grep -c ^CONFLICT`
 
 ## Decisions
-User decided (this session):
-- 물은 것 claude 어댑터 동봉 여부 · 상황: claude-agent-sdk는 Anthropic 상용 약관, 동종 앱 emdash·Superset은 어댑터 동봉, Orca·Nimbalyst는 SDK 동봉 · 선택지 전부 동봉 ★ / claude만 다운로드 · 고른 것 「그럼 다른곳도 했으니깐 동봉이 맞잖아. 너 조사를 왜그렇게 했어.」 · 같음 · 근거: 「다른곳도 했으니깐 동봉이 맞잖아」
-- (지적) 「너 지금 잘못하고 있는게 다른곳은 어덯게 하고 있나 보고 제안을해야지」 → 관례 조사를 돌려 권장안을 다시 냄
-- (지적) 「지금 acp가 쓰이는게 에;이전트 시스템들인데 갑자기 jetBrain 이나 zed 같이 관계없는 것하고 비교해」 → 동종 앱 기준으로 재조사, 권장안이 다운로드에서 동봉으로 바뀜
-- 물은 것 릴리스 zip 크기 증가(8.5→약 59 MB) · 상황: 동봉하면 따라오는 결과 · 선택지 받아들임 ★ / 안 함 · 고른 것 「ㅇㅇ zip 크기 받아들임.」 · 같음
-- 물은 것 사용량 목록(하네스 id 목록) 저장 형식 · 상황: PRD R11·AC5가 S52 안에서 요구, 지금 사용량 보고 하네스는 claude·codex 둘뿐 · 선택지 보이는 목록 ★ / 숨긴 목록 · 고른 것 「일단 1. 은 기존 시스템은 되게 하면 되는데 사용량은 일단 이 작업끝나고 나중에 api 제미나이 연결될때 한번 봐야될것같고」 · 갈림 · 근거: 「나중에 API 요금이나 제미나이 같은거 추가될때 그때 개선해야될것같은데」 → S52.6에서 빼고 T-223, PRD R11 개정
-- 물은 것 경로 길이 미리 검사 · 상황: 동종 앱(Orca·emdash·Nimbalyst)은 검사 안 함 · 선택지 검사 안 함 ★ / 검사 · 고른 것 「그리고 미리 검사? 같은건 하지 말고.」 · 같음
-- (지적) 「다른 오픈소스도 넣는데 자꾸 왜 법무팀 얘기를 하고 있어. 이건 개인 오픈소스인데.」 → 법무 확인 조건을 뺌, 피드백 행 커밋(986c426)
-- 물은 것 S52.6 구현 시작 · 상황: 결정 반영 후 · 선택지 시작 ★ / 안 함 · 고른 것 「구현 시작하고.」 · 같음
-- 물은 것 master 머지 순서 · 상황: 이 브랜치 616파일, wt(인터넷 연결) 25파일 겹침, wt1(라이브러리) 94파일 겹침 · 선택지 wt → wt3 → wt1 ★ / 다른 순서 · 고른 것 「그 순서대로 준비를 하면 되는데 어쨋든 너는 지금 하면 안된다는거잖아. 내가 사인하면 해주면 되는거고. 일단 네트워크 테스트부터 끝낼게 너는 너꺼 다 수정하고 나중에 피드백수정 피드백수정 해서 다듬어지면 그때 마스터로 올리자.」 · 같음 · 조건: 「마스터 머지는 내가 다확인하고 할거임.」
-- (지적) 「음? 야 codex가 지적을 다 펼쳐야되는거 아냐? 하나만 하고 만게 문제 아님?」 → 리뷰어가 같은 종류 사례를 전부 꼽게 하는 피드백(7ea9408)
-- (묻지 않음) 재리뷰 반복 방지 흐름 · 상황: codex 호출 9번 중 6번이 재리뷰·되묻기 · 선택지 없음 · 고른 것 「결국 목적을 명확히 해야되는게 재리뷰가 계속 나오는걸 방지하기 위해서임. 해당 에이전트도 이 목적을 알고있어야」 · — · 조건: 「피드백으로 올려봐 저쪽에서 수정하게」 → d5b0245
-- (묻지 않음) GUI 확인 빌드 · 상황: 사용자가 릴리스를 직접 띄울 예정 · 선택지 없음 · 고른 것 「디버그로 테스트해 저쪽에서 릴리즈로 띄울려고함.」 · —
-- (묻지 않음) 진행 방식 · 상황: 사용자 확인 전 단계 · 선택지 없음 · 고른 것 「쭉쭉 알아서 진행해. 다 끝나면 핸드오프하ㅗㄱ.」 · —
-Claude decided:
-- Release identified at compile time (ENGRAM_RELEASE_BUILD → data_dir::RELEASE_BUILD), replacing v5's marker file + "exe inside cargo output" path rule; resolves Codex round-5 cases. Daemon + CLI + builder built into release-dist; RELEASE_MARKER tripwire on build output and copy; StoreConfig.bundle as the switch; release anchors every install resource on the exe folder (ADR-0516, amends 0472, 0469, 0501, 0368, 0441, 0448, 0459, 0285).
-- Codex repeat patterns in U2 moved to hold (review rule: same pattern two rounds) — T-226 (1)(2); concurrent build-release runs declared unsupported — T-226 (3).
-- Licence: @openai/codex NOTICE omitted (credits the Rust binary not installed); standardwebhooks@1.3.0 uses the MIT text of its declared licence (libraries/LICENSE at gitHead).
-- GUI QA in a debug build with a flag-built debug daemon for the bundle scenes; TRD hardened with the release run left as a user check.
-Open (ask the user):
-- T-226 decisions (default = current code): (1) overlap guard with one path >260 chars; (2) two installs of one name@version in one npm tree; (3) concurrent build-release runs; (4) "Waiting to download" label during a bundle copy; (5) damaged-install panel offers a retry that only re-checks the hash.
-- Unfixed recommendations: U1 — bundle path check-to-open window; same-read test also accepts hash-after-copy; builder zero-call guard untested; StageError::Unreadable untested; failed build leaves an empty parent. U2 — three folder-comparison helpers (plugin-host same_folder, asset-library, daemon spelled) could merge.
-- User-checklist location: the implement binding names no file; rows below.
-- S52-wide (need approval): S52.5 TRD §14.2 ADR supersessions/amendments (TRD not yet Implemented), T-172 holds (incl. claude chat OUT shows ```console fences), qa.md fixes (codex lane targets, GITHUB_OUTPUT in the gates loop, usageSlot.toggle* needs content), CLAUDE.md 「백엔드 확장」/「모듈」 updates, T-229 ADR-0516 d12 amendment record.
-- User checklist rows (S52.6, from the current build): (1) unpack a release zip into a new folder, start it with no internet → claude and codex chat agents open and answer (QA ran this in a debug equivalent, not from a zip); (2) run-release.bat after rebuild-run-release.bat → app starts with a checkout daemon (not run by QA); (3) in a release, open the usage slot → claude/codex 5h/weekly as before; hide claude, restart → stays hidden (QA ran in debug).
+### User decided (this session)
+- (묻지 않음) 구조도 HTML 브리핑 · 상황: U3 재작업 직전, 기존 spec-brief.html 있음 · 선택지 없음 · 고른 것 「일단 진행은 쭉하고, 구조도 html 브리핑 만들어서 펼쳐봐.」 · 추천과 —
+- (묻지 않음) 끊긴 세션 잇기 · 상황: 세션 재시작으로 U6 QA가 중간에 멈춤 · 선택지 없음 · 고른 것 「끊겼는데 이어서 작업하면 될듯.」 · 추천과 —
+- (묻지 않음) 남은 일 진행 방식 · 상황: U8·U9 로컬 커밋, U5는 IME 측정 대기, 결정 대기 여러 개 · 선택지 없음 · 고른 것 「할거 쭉쭉 진행하면 됨.」 · 추천과 —
+- PC 잠그지 않기 · 상황: 앱 확인이 잠금 때문에 두 번 막힘 · 선택지 잠그지 않음 ★ / 안 함 · 고른 것 「ㅇㅇ pc 잠그지 않을게 쭉쭉 진행해.」 · 추천과 같음 · 근거(Claude): 잠기면 GUI 확인이 막힘
+- (묻지 않음) 핸드오프 시점 · 상황: 컨텍스트 16% 남음, master 머지 답 대기 · 선택지 없음 · 고른 것 「야 너 완전 핸드오프 해야겠네 16프로 남았네」 · 추천과 —
+### Claude decided (this session)
+- U5 without the IME measurement: a 229 non-character key passes as text, the chat's behaviour before S68 (T-254, decision pending). Dropped: waiting for the user.
+- Chat and tab-rename inputs keep a bare stopPropagation (U7 regression fixed in U5); dropped: disabling React Flow's keys.
+- Menus register as open popups (ADR-0533, amends 0530); key labels show only a key that would act on that place (ADR-0535); default rows list exact combinations (ADR-0536); Modal's lightDismiss for the picker only (ADR-0537, amends 0518 / 0531).
+- humanOnly commands stay out of close-id suggestions (llm-command-conventions.md:58). planSet's JS number equality stays (listed only).
+- Four keybindings.* English strings reworded after a convention check; "unusable" kept to match the app's state.json notice.
+### Open (user) — asked together in the closing report, unanswered
+- Master merge and its order (above) · B13 dropped key combinations and graph Space+wheel zoom (ADR-0536) · tab-bar area name `tabbar` / `tab` (T-253) · focus after choosing in the picker (T-252) · label target spellings (T-258) · T-number allocation rule (T-159) · T-250, T-251, T-255.
+- TRD §12 "Ask at the closing report" B1–B15 were not walked through one by one; only B13 was named to the user.
+### Tracked, not fixed
+- T-254, T-256, T-257 (WindowLayout flake, passed over provisionally once — tell the user if it returns), T-259 – T-263.
+
+## Worker conversations to resume
+- None needed: every review is closed. A merge of S25 is a new target — use fresh reviewers. (Agent ids did survive a session restart on this machine, but start fresh coders for the merge.)
 
 ## Stop conditions
-- Do not merge master or push tags.
-- Do not edit .claude/skill-bindings/*, CLAUDE.md or ADR bodies without approval.
-- Do not apply the S52.5 §14.2 ADR changes without approval.
+- Before merging into master or pushing master: the user's answer.
+- If the S25 merge needs a behaviour decision about its own shortcuts (new areas, moving its handlers into the keymap): ask.
 
-## References
-- docs/process/S52-agent-harness-plugins/trd-packaging.md (v6.3, Implemented) · docs/decisions/0516-*.md
-- docs/tracking.md T-223, T-226, T-227, T-228, T-229, T-172 item 20, T-171
-- .review/s526-gui/ (GUI QA screenshots, CPU snapshots)
+## Reference paths
+- docs/process/S68-keybindings/{README,trd,prd}.md · spec-brief.html (Korean, current; its "남은 일" box says only the merge and the user's items remain) · ime-keylog.html
+- docs/decisions/0505, 0526–0531, 0533, 0535–0537
+- src/keymap/** · src/commands/{keybindings,keybindingsCommands,dispatch,registry,chatCommands,agentCommands}.ts · src-tauri/src/keybindings/**
+- docs/handbook/branch-commit.md (integration) · docs/tracking.md T-159, T-250 – T-263

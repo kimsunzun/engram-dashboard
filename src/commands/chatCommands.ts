@@ -1,4 +1,6 @@
-// ADR-0239: the in-window command of the chat view — for now just one, `chat.toolGroup.setExpanded`, which expands · collapses a tool group.
+// The chat view's in-window commands: `chat.toolGroup.setExpanded` (ADR-0239), which expands · collapses a tool group, and `chat.send`
+//   (ADR-0505), a key's send in the chat input, with its default rows (end of file).
+// `chat.toolGroup.setExpanded`:
 //   The state is owned by `store/toolGroupStore.ts`; here we only vet the arguments and route to its `setOpen` (ADR-0055 —
 //   the registry is not the state authority).
 //
@@ -8,6 +10,9 @@
 
 import { t } from '../i18n'
 import { isToolGroupKey } from '../components/slot/chat/toolRuns'
+import { AREA } from '../keymap/areas'
+import { registerDefaultKeybindings } from '../keymap/rows'
+import { registerWidgetCommand } from '../keymap/widgetHandlers'
 import { useToolGroupStore } from '../store/toolGroupStore'
 import { register } from './registry'
 
@@ -15,6 +20,7 @@ register({
   id: 'chat.toolGroup.setExpanded',
   title: () => t('chat.toolGroupSetExpanded'),
   category: 'chat',
+  requires: ['slotId', 'groupKey', 'expanded'],
   // Arguments = `{ slotId, groupKey, expanded }` · `groupKey` = the DOM `data-tool-group` value of the group root · return value = `{ expanded }`.
   run: args => {
     const cmd = 'chat.toolGroup.setExpanded'
@@ -38,3 +44,14 @@ register({
     return { expanded }
   },
 })
+
+// ADR-0505, ADR-0536: Enter in the chat input — the input box provides the handler (`RichSlot.tsx`). Only these modifier combinations, on purpose:
+//   Shift+Enter is the box's own newline (a `textInput` unbind row) and any other (Ctrl+Shift+Enter …) reaches the box untouched.
+registerWidgetCommand({ id: 'chat.send', title: () => t('chat.sendCommand') })
+registerDefaultKeybindings(
+  ['enter', 'ctrl+enter', 'alt+enter', 'meta+enter'].map(key => ({
+    key,
+    area: `${AREA.chat} > ${AREA.textInput}` as const,
+    command: 'chat.send',
+  })),
+)

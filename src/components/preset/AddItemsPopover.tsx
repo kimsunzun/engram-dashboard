@@ -17,7 +17,8 @@
 //   - different spellings (case) of one path in a hand-written preset file are not dimmed as already added.
 // The popover is placed by `FloatingLayer` (ADR-0493) and closes on a press outside it, Esc in its field or a relink pick; the
 //   focus goes back to where it came from — the "+" button, the relinked row — else the editor root, never <body>, so the editor's
-//   keys (Ctrl+Z …) keep working right after. A relink carries the `root_generation` read when the popover opened.
+//   keys (Ctrl+Z …) keep working right after. It also closes when its tab stops being shown, and then moves no focus. A relink carries
+//   the `root_generation` read when the popover opened.
 // LLM path: the same edits are `preset.add` (by path — also what ⇐ adds) and `library.relink`; the dimming is `preset.check`
 //   `candidates`; a person's unsaved draft has none (known gap G52 · M93).
 // An agent target (`AgentTargetEditor`) uses the same routes on its Presets area with no draft: a pick or a ⇐ add is attached at once
@@ -223,8 +224,8 @@ export interface AddItemsPopoverProps {
   /** The element rectangle it opens under. */
   anchor: Rect
   mode: AddItemsMode
-  /** `outside` = a press outside it, which may have put the focus somewhere itself. */
-  onClose: (how: 'outside' | 'escape') => void
+  /** `outside` = a press outside it, which may have put the focus somewhere itself; `tabHidden` = its tab is no longer shown. */
+  onClose: (how: 'outside' | 'escape' | 'tabHidden') => void
 }
 
 export default function AddItemsPopover({ section, anchor, mode, onClose }: AddItemsPopoverProps) {
@@ -250,6 +251,7 @@ export default function AddItemsPopover({ section, anchor, mode, onClose }: AddI
       // ADR-0237: while open, the chat area's Esc does not interrupt the turn.
       data-engram-overlay="1"
       style={POPOVER_STYLE}
+      onTabHidden={() => onClose('tabHidden')}
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
     >
@@ -636,11 +638,11 @@ export function usePresetAdding({
 
   const back = popover?.back ?? null
   const close = useCallback(
-    (how: 'outside' | 'escape') => {
+    (how: 'outside' | 'escape' | 'tabHidden') => {
       setPopover(null)
       if (how === 'escape') focusBack(back)
       // A press outside moves the focus itself once its event is done; only a press on nothing focusable leaves it on <body>.
-      else
+      else if (how === 'outside')
         setTimeout(() => {
           if (document.activeElement === null || document.activeElement === document.body) focusBack(back)
         }, 0)

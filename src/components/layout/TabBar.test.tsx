@@ -32,6 +32,14 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.Engram.T
 import TabBar from './TabBar'
 // ADR-0462: registers `settings.open`, which the ⚙ button runs.
 import '../../commands/settingsCommands'
+// Registers `tab.close` and `tab.create`, whose keys the close and + tooltips show.
+import '../../commands/tabCommands'
+// ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
+import '../../keymap/coreBindings'
+import type { KeybindingsClient } from '../../api/keybindingsClient'
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
+import { t } from '../../i18n'
+import { installKeybindings } from '../../commands/keybindings'
 import type { ViewMeta } from '../../api/layoutTypes'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { localDrag } from './dock/localDrag'
@@ -39,6 +47,17 @@ import { TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 
 afterEach(cleanup)
+
+// ADR-0505: Enter/Esc in a rename field are keymap rows — the window listener is installed as in the app (no user rows).
+const keymapClient = fakeKeybindingsClient().client
+let disposeKeymap: (() => void) | null = null
+beforeEach(() => {
+  disposeKeymap = installKeybindings(keymapClient)
+})
+afterEach(() => {
+  disposeKeymap?.()
+  disposeKeymap = null
+})
 
 const TABS: ViewMeta[] = [
   { id: 'v1', name: 'View 1', named: true },
@@ -267,6 +286,7 @@ describe('TabBar', () => {
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   it('committing an unchanged name (Enter) → onRename not called (no-op)', () => {
@@ -274,6 +294,7 @@ describe('TabBar', () => {
     const input = openEditForV1()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   // TRD S26-window-chrome §3-1 — confirming an auto name with exactly those characters still counts as having set the name.
@@ -296,6 +317,7 @@ describe('TabBar', () => {
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   // Unchanged text is sent only with Enter.
@@ -337,6 +359,7 @@ describe('TabBar', () => {
     bar.rerender({ tabs: [{ id: 'v1', name: 'LLM name', named: true }, bar.tabs[1]] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
   // Tauri `drag.js` blocks the default action of a press on the draggable area (focus move), so the input does not blur; imitated by a document bubble-phase listener attached first that also cuts off later listeners (jsdom moves no focus on press).
@@ -393,16 +416,26 @@ describe('TabBar', () => {
     bar.rerender({ tabs: [{ id: 'v1', name: 'new', named: true }] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
   })
 
-  it('input keystrokes during edit do not leak outside (to global keybindings) (stopPropagation)', () => {
-    renderBar('v1')
+  it('input keystrokes during edit stop at the input — a document or window keydown listener does not receive them (stopPropagation), while the keymap rows still fire', () => {
+    const { onRename } = renderBar('v1')
     const input = openEditForV1()
     const outside = vi.fn()
     document.addEventListener('keydown', outside)
-    fireEvent.keyDown(input, { key: 'a' })
-    document.removeEventListener('keydown', outside)
-    expect(outside).not.toHaveBeenCalled()
+    window.addEventListener('keydown', outside)
+    try {
+      fireEvent.keyDown(input, { key: 'a' })
+      fireEvent.keyDown(input, { key: ' ', code: 'Space', shiftKey: true })
+      expect(outside).not.toHaveBeenCalled()
+      fireEvent.change(input, { target: { value: 'Renamed' } })
+      expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+    } finally {
+      document.removeEventListener('keydown', outside)
+      window.removeEventListener('keydown', outside)
+    }
+    expect(onRename).toHaveBeenCalledWith('v1', 'Renamed')
   })
 
   it('inactive tab name double-click gesture → switches to that tab on press · enters edit', () => {
@@ -1450,5 +1483,148 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
     bar.rerender({ tabs: [ABCD[3], ABCD[0], ABCD[1]] })
     expect(screen.getAllByTestId('tab')).toEqual([d, a, b])
+  })
+})
+
+// ADR-0505: Enter/Esc in the name field are the keymap's `tabbar > textInput` rows, resolved by the window listener installed above.
+describe('TabBar — rename keys through the keymap', () => {
+  const AUTO: ViewMeta[] = [
+    { id: 'v1', name: 'Agent tree', named: false },
+    { id: 'v2', name: 'View 2', named: true },
+  ]
+
+  it.each([
+    ['enter', {}],
+    ['shift+enter', { shiftKey: true }],
+    ['ctrl+enter', { ctrlKey: true }],
+    ['alt+enter', { altKey: true }],
+  ])('%s commits as a deliberate Enter (an untouched auto name is sent) and is consumed', (_key, mods) => {
+    const { onRename } = renderBar('v1', AUTO)
+    const input = openEditForV1()
+    expect(fireEvent.keyDown(input, { key: 'Enter', ...mods })).toBe(false)
+    expect(onRename).toHaveBeenCalledTimes(1)
+    expect(onRename).toHaveBeenCalledWith('v1', 'Agent tree')
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+  })
+
+  it.each([
+    ['escape', {}],
+    ['shift+escape', { shiftKey: true }],
+  ])('%s cancels (no rename, the field closes) and is consumed', (_key, mods) => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    fireEvent.change(input, { target: { value: 'Whatever' } })
+    expect(fireEvent.keyDown(input, { key: 'Escape', ...mods })).toBe(false)
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+  })
+
+  it.each([
+    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
+    ['meta+enter', { key: 'Enter', metaKey: true }],
+    ['ctrl+escape', { key: 'Escape', ctrlKey: true }],
+  ])('%s, a combination outside the default rows, neither commits nor cancels', (_key, init) => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    fireEvent.change(input, { target: { value: 'Renamed' } })
+    expect(fireEvent.keyDown(input, init)).toBe(true)
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tab-rename-input')).toBe(input)
+  })
+
+  it('a composing Enter (IME) stays with the field — no commit; a plain Enter then commits', () => {
+    const { onRename } = renderBar('v1')
+    const input = openEditForV1()
+    fireEvent.change(input, { target: { value: 'Renamed' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tab-rename-input')).toBe(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onRename).toHaveBeenCalledWith('v1', 'Renamed')
+  })
+
+  it('typed keys reach the field: a letter, Space, arrows, Home/End and Backspace are not consumed and the edit stays', () => {
+    renderBar('v1')
+    const input = openEditForV1()
+    for (const key of ['a', ' ', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Backspace']) {
+      expect(fireEvent.keyDown(input, { key }), key).toBe(true)
+    }
+    expect(screen.getByTestId('tab-rename-input')).toBe(input)
+    expect(document.activeElement).toBe(input)
+  })
+})
+
+// R12: the close, + and ⚙ tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
+describe('TabBar — key labels in tooltips', () => {
+  const renderWith = (keybindings: KeybindingsClient) =>
+    render(
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={keybindings} />,
+    )
+  const closeOf = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-close"]')!
+
+  it('with no key for their commands the tooltips are the titles alone', () => {
+    renderWith(fakeKeybindingsClient(null).client)
+    expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
+    expect(screen.getByTestId('tab-settings').title).toBe(t('settings.open'))
+  })
+
+  it('a bound key follows the title in the tooltip format "Title (Ctrl+T)"', () => {
+    renderWith(
+      fakeKeybindingsClient(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+w', area: 'tabbar', command: 'tab.close' },
+          { key: 'ctrl+t', command: 'tab.create' },
+          { key: 'ctrl+shift+s', command: 'settings.open' },
+        ]),
+      ).client,
+    )
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
+    expect(screen.getByTestId('tab-settings').title).toBe(`${t('settings.open')} (Ctrl+Shift+S)`)
+  })
+
+  it('the tab bar\'s own row is shown before a global one, and a key a tabbar row takes for another command is not shown', () => {
+    renderWith(
+      fakeKeybindingsClient(
+        keybindingsSnapshot(1, [
+          { key: 'ctrl+n', area: 'tabbar', command: 'tab.create' },
+          { key: 'ctrl+t', command: 'tab.create' },
+          { key: 'ctrl+shift+s', command: 'settings.open' },
+          { key: 'ctrl+shift+s', area: 'tabbar', command: 'tab.close' },
+        ]),
+      ).client,
+    )
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+N)`)
+    expect(screen.getByTestId('tab-settings').title).toBe(t('settings.open'))
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+Shift+S)`)
+  })
+
+  it('follows a keybindings change without a remount: a rebind shows the new key, an unbind shows none', () => {
+    const keys = fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+t', command: 'tab.create' }]))
+    renderWith(keys.client)
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
+    act(() => keys.set(keybindingsSnapshot(2, [{ key: 'ctrl+shift+n', command: 'tab.create' }])))
+    expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+Shift+N)`)
+    act(() => keys.set(keybindingsSnapshot(3, [{ key: 'ctrl+shift+n', command: 'tab.create' }, { key: 'ctrl+shift+n', command: null }])))
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
+  })
+
+  it('a close key is shown only on the tab it closes: the active tab for a row without view, the named tab for one with it', () => {
+    const { rerender } = render(
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close' }])).client} />,
+    )
+    expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
+    expect(closeOf('v2').title).toBe(t('tab.close', { name: 'View 2' }))
+    rerender(
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close', args: { view: 'v2' } }])).client} />,
+    )
+    expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
+    expect(closeOf('v2').title).toBe(`${t('tab.close', { name: 'View 2' })} (Ctrl+W)`)
+  })
+
+  it("a row whose window is another window's is not shown", () => {
+    renderWith(fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+t', command: 'tab.create', args: { window: 'slot-popup-1' } }])).client)
+    expect(screen.getByTestId('tab-add').title).toBe(t('tab.create'))
   })
 })

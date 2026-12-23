@@ -100,6 +100,7 @@ function LibraryScreen({ slotId, number }: { slotId: string; number: number }) {
     <LibraryQueryProvider>
       <div
         ref={rootRef}
+        // ADR-0526: the keymap's `libraryScreen` area marker (`src/keymap/areas.ts`), and the slot menu's key-label place (`SlotContextMenu.tsx`).
         {...{ [LIBRARY_SLOT_ATTR]: number }}
         data-focus-report={slotId}
         role="region"

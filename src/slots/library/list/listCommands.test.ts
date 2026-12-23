@@ -4,9 +4,11 @@ const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unk
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
 
 import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
-import { LIBRARY_COMMANDS } from '../../../commands/keybindings'
+import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
+import { installKeybindings } from '../../../commands/keybindings'
 import { __resetRegistryForTest, list, runAsHuman } from '../../../commands/registry'
-import { attachListKeys, registerListCommands } from './listCommands'
+import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../../keymap/rows'
+import { attachListKeys, LIBRARY_COMMANDS, libraryKeyRows, registerListCommands } from './listCommands'
 
 beforeEach(() => {
   __resetRegistryForTest()
@@ -87,5 +89,114 @@ describe('the library key commands', () => {
     expect(listOne.refresh).not.toHaveBeenCalled()
     release()
     expect(runAsHuman(LIBRARY_COMMANDS.refresh)).toBe(false)
+  })
+})
+
+// The library's default rows in the keymap (area `libraryScreen`), through the installed window listener.
+describe('the library keys', () => {
+  let dispose: (() => void) | null = null
+  const install = (mac = false) => {
+    __resetDefaultKeybindingsForTest()
+    registerDefaultKeybindings(libraryKeyRows(mac))
+    dispose = installKeybindings(fakeKeybindingsClient().client)
+  }
+  beforeEach(() => {
+    registerListCommands()
+  })
+  afterEach(() => {
+    dispose?.()
+    dispose = null
+  })
+
+  function press(target: EventTarget, init: KeyboardEventInit): KeyboardEvent {
+    const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(e)
+    return e
+  }
+
+  /** A library slot with a list attached and the focus on its button; `steps` = the history commands sent. */
+  function library() {
+    focusInLibrary(2)
+    const button = document.activeElement as HTMLButtonElement
+    const root = button.parentElement as HTMLElement
+    const list = { refresh: vi.fn(), find: vi.fn() }
+    attachListKeys(root, list)
+    const steps = () => shell.invoke.mock.calls.map(([, args]) => (args as { name: string }).name)
+    const field = () => {
+      const input = root.appendChild(document.createElement('input'))
+      input.focus()
+      return input
+    }
+    return { button, list, steps, field }
+  }
+
+  function outsideButton(): HTMLButtonElement {
+    const outside = document.body.appendChild(document.createElement('button'))
+    outside.focus()
+    return outside
+  }
+
+  it('Alt+← / Alt+→ with the focus in a library slot run back / forward and stop the webview history (preventDefault)', () => {
+    const { button, steps } = library()
+    install()
+    expect(press(button, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(true)
+    expect(press(button, { key: 'ArrowRight', altKey: true }).defaultPrevented).toBe(true)
+    expect(steps()).toEqual(['libraryView.back', 'libraryView.forward'])
+  })
+
+  it('Alt+← with the focus outside every library slot falls through', () => {
+    const { steps } = library()
+    const outside = outsideButton()
+    install()
+    expect(press(outside, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(steps()).toEqual([])
+  })
+
+  it('F5 / Ctrl+F with the focus in a library slot run refresh / find and stop the webview reload and find', () => {
+    const { button, list } = library()
+    install()
+    expect(press(button, { key: 'F5' }).defaultPrevented).toBe(true)
+    expect(press(button, { key: 'f', ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(list.refresh).toHaveBeenCalledTimes(1)
+    expect(list.find).toHaveBeenCalledTimes(1)
+  })
+
+  it('F5 / Ctrl+F in a text field of a library slot are still taken; Alt+← there falls through to the field', () => {
+    const { list, steps, field } = library()
+    const input = field()
+    install()
+    expect(press(input, { key: 'F5' }).defaultPrevented).toBe(true)
+    expect(press(input, { key: 'f', ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(press(input, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(list.refresh).toHaveBeenCalledTimes(1)
+    expect(list.find).toHaveBeenCalledTimes(1)
+    expect(steps()).toEqual([])
+  })
+
+  it('F5 outside every library slot falls through (the webview reloads as before)', () => {
+    const { list } = library()
+    const outside = outsideButton()
+    install()
+    expect(press(outside, { key: 'F5' }).defaultPrevented).toBe(false)
+    expect(list.refresh).not.toHaveBeenCalled()
+  })
+
+  it('Mac: Cmd+R / Cmd+F run refresh / find; F5 does not', () => {
+    const { button, list } = library()
+    install(true)
+    press(button, { key: 'r', metaKey: true })
+    press(button, { key: 'f', metaKey: true })
+    expect(press(button, { key: 'F5' }).defaultPrevented).toBe(false)
+    expect(list.refresh).toHaveBeenCalledTimes(1)
+    expect(list.find).toHaveBeenCalledTimes(1)
+  })
+
+  it('Mac: Cmd+[ / Cmd+] run back / forward; Alt+← does not', () => {
+    const { button, steps } = library()
+    install(true)
+    press(button, { key: '[', code: 'BracketLeft', metaKey: true })
+    press(button, { key: ']', code: 'BracketRight', metaKey: true })
+    expect(press(button, { key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    expect(steps()).toEqual(['libraryView.back', 'libraryView.forward'])
   })
 })

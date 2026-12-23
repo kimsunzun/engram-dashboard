@@ -41,6 +41,7 @@ register({
   id: 'usageSlot.refresh',
   title: () => t('usage.refreshAll'),
   category: 'usage',
+  requires: ['content'],
   run: args => {
     const cmd = 'usageSlot.refresh'
     const content = requireUsageContent(args, cmd)
@@ -68,6 +69,7 @@ function registerToggle(id: string, vendor: AgentBackendKind): void {
     id,
     title: () => t('usage.showVendor', { vendor: vendor === 'claude' ? t('usage.vendorClaude') : t('usage.vendorCodex') }),
     category: 'usage',
+    requires: ['viewId', 'slotId', 'content'],
     run: args => {
       const viewId = args?.viewId
       const slotId = args?.slotId

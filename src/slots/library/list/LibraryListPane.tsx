@@ -615,7 +615,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       // The right-click's menu, attached to the focused row's rectangle (under it, or above it clear of it; the list's top when that
       //   row is scrolled out of the drawn window); with no focused row, the empty space's menu. The Menu key's contextmenu should land
       //   in the menu, which swallows it (`ContextMenu.tsx`) — read from Chromium's code (sent on keyup) and the menu taking the focus
-      //   in a requestAnimationFrame; unverified in WebView2 (QA, live).
+      //   as soon as it is shown; unverified in WebView2 (QA, live).
       const list = e.currentTarget
       const rows = [...list.querySelectorAll<HTMLElement>('[data-library-list-row]')]
       const rowEl = at < 0 ? undefined : rows.find(r => r.dataset.libraryListRow === focused)

@@ -19,7 +19,7 @@ vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
 
 import { BusCommandError, OutcomeUnknownError } from '../../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell } from '../../../api/testing/fakeDraftShell'
-import { LIBRARY_COMMANDS } from '../../../commands/keybindings'
+import { LIBRARY_COMMANDS } from './listCommands'
 import { __resetRegistryForTest, CommandFailure, getCommand } from '../../../commands/registry'
 import type { LibraryActions } from '../libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../libraryQueries'
@@ -1076,7 +1076,7 @@ describe('LibraryListPane — review round 1', () => {
     })
 
     it('F5 anywhere in the slot refreshes the folder; Ctrl+F focuses the search box — both keep the webview from acting', async () => {
-      dispose = installKeybindings(undefined, false)
+      dispose = installKeybindings()
       renderPane()
       await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
       body().focus()
@@ -1087,7 +1087,7 @@ describe('LibraryListPane — review round 1', () => {
     })
 
     it('each new action notice — the same failure twice too — is revealed in the notice box (in jsdom it sits at the top: scrollTop 0), and the focus stays where it was', async () => {
-      dispose = installKeybindings(undefined, false)
+      dispose = installKeybindings()
       listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
       renderPane({ folder: null })
       fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
@@ -1110,7 +1110,7 @@ describe('LibraryListPane — review round 1', () => {
     })
 
     it('each new read failure — the same text twice too — is revealed in the notice box (in jsdom it sits at the top: scrollTop 0), and the focus stays where it was', async () => {
-      dispose = installKeybindings(undefined, false)
+      dispose = installKeybindings()
       listAnswer = async () => answer([], [], [{ mount: 'team', state: 'missing', why: 'C:/gone' }, { mount: 'other', state: 'missing', why: 'C:/other' }])
       renderPane({ folder: null })
       fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'x' } })
@@ -1137,7 +1137,7 @@ describe('LibraryListPane — review round 1', () => {
     })
 
     it('a new read failure below a long notice is revealed: the box scrolls to show that line (scrollTop from its offsets), the focus stays', async () => {
-      dispose = installKeybindings(undefined, false)
+      dispose = installKeybindings()
       // Laid out by hand (jsdom lays nothing out): the box shows 60 px; the notice fills 0–80, the read failure 84–104.
       const box = () => document.querySelector('[data-library-list-notices]')
       const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
@@ -1260,7 +1260,7 @@ describe('LibraryListPane — review round 2', () => {
 
     it('F5 in the search box refreshes (no webview reload); Ctrl+F in the name field goes to the search box', async () => {
       answering(() => undefined)
-      dispose = installKeybindings(undefined, false)
+      dispose = installKeybindings()
       renderPane()
       await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
       const box = screen.getByRole('textbox', { name: 'Search' })
@@ -1570,7 +1570,7 @@ describe('LibraryListPane — the pending New (T-238 (6))', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       const renamed = gate<unknown>()
       daemonHolding({ 'library.rename': () => renamed.promise })
-      dispose = installKeybindings(undefined, false)
+      dispose = installKeybindings()
       renderPane()
       await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
       newFrom(body(), 'folder')
