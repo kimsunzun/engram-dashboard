@@ -1,7 +1,7 @@
 # ADR-0540: The title row stays usable under a modal: move, minimize, maximize and hide work, the tabs do not
 
 - Status: Accepted (2026-12-24, basis: user decision 2026-12-24 (「어쨋든 최소화 이동은 되는게 맞음.」, answering a question that named moving, minimize, maximize and hide) + S72 TRD review passed (full, Claude + Codex) 2026-12-24)
-- Related: Amends ADR-0306 (decision 3) · Amends ADR-0484 (how a press outside the box is blocked) · TODO other related
+- Related: Amends ADR-0306 (decision 3) · Amends ADR-0484 (how a press outside the box is blocked) · ADR-0518 (a press on the backdrop never answers) · ADR-0431 (dialog capped by the window) · ADR-0229 (closing main hides) · `docs/process/S72-tray-test-followups/trd.md` D5–D10 · `src/components/ui/Modal.tsx` · `src/components/ui/modalStack.ts`
 
 ## Context
 With the OS frame gone the title row is the only place where the mouse moves or minimizes the window (ADR-0303), and every modal covers it. The user met it with the approval popup, which an agent raises unasked: 「창 띄울때 최소화를 못함. 바를 건들지 못해서」, and 「메인이 이상한곳에 떠있는데 창이 가운데 떠있으면 그걸 누르질 못하잔항」 — with main partly off the screen the popup's buttons are out of reach. ADR-0306 decision 3 had kept the row blocked under the restore question only because reviving it was not a small change.
