@@ -1,7 +1,7 @@
 # ADR-0542: Every notice band is one component: severity tint, a line above and below, an icon, the action after the text
 
 - Status: Accepted (2026-12-24, basis: user 2026-12-24 (「이부분 뭔가 어색하다 띠와 탭 경계가 뭔가 없어서 그런가」 · 「리커넥트 버튼도 색상인가? 어잿든 뭔가 싼티나고」); the look itself is main's default from the research, decision pending until the user has seen it)
-- Related: ADR-0287 · ADR-0306 (the notice layer) · ADR-0350 · ADR-0356 (connection band) · `docs/process/S72-tray-test-followups/trd.md` D1–D4
+- Related: ADR-0287 · ADR-0306 (the notice layer) · ADR-0350 · ADR-0356 (connection band) · `docs/process/S72-tray-test-followups/trd.md` D1–D4 · Amends ADR-0277 (the gap between stacked bands)
 
 ## Context
 In the dark theme the band's surface was 1.03:1 against the tab bar and its bottom line was the bar's own colour, so nothing separated it from the tabs. Four bands carried copies of the same classes.
