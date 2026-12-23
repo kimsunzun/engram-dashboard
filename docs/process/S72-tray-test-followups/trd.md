@@ -1,6 +1,6 @@
 # S72 TRD — Tray test follow-ups
 
-Status: v1 · 2026-12-24 · ADRs touched: ADR-0484 (shared modal), ADR-0276 · 0277 · 0306 (notice layer), ADR-0456 (first-hide notice), ADR-0266 (platform boundary), ADR-0444 · 0460 (tray menu).
+Status: v2 · 2026-12-24 · ADRs touched: ADR-0306 (decision 3 — the title row stays blocked during the restore question — is replaced by D10), ADR-0484 and ADR-0518 (what the modal does with a press outside the box, D9), ADR-0276 · 0277 (notice layer), ADR-0456 (first-hide notice), ADR-0266 (platform boundary), ADR-0444 · 0460 (tray menu).
 
 What to build was decided by the user in the hand test (2026-12-20 – 12-24), so there is no PRD. The quotes below are the requirements. Research: `docs/research/tray-followups-band-title-row-tray-clicks-2026-12-24.md` (R1) · `docs/research/disabled-cursor-modal-title-bar-tray-notice-2026-12-20.md` (R2).
 
@@ -15,24 +15,27 @@ What to build was decided by the user in the hand test (2026-12-20 – 12-24), s
 
 Out: making the popup itself draggable (moving the window moves it; R1 and R2 found no app that does), the tray launcher topic T-182, running on Linux or macOS (T-174 · T-175).
 
-U1 changes no behaviour and needs no design beyond its module split: `ui_windows.rs` (show, hide, the record of shown windows, usage interest), `app_exit.rs` (quit order), `sign_in/` (start-at-sign-in control). The tray keeps icon, menu, liveness, its failure boxes, the Quit confirmation and the first-hide notice.
+U1 changes no behaviour and needs no design beyond its module split: `ui_windows.rs` (show, hide, the record of shown windows, usage interest), `app_exit.rs` (quit order), `sign_in/` (start-at-sign-in control). Whether a quit is held for unwritten drafts moves with the quit order (today `tray::quit::hold` / `rearm`, called from `commands/preset_drafts.rs` too). Two calls still go from the shared modules into the tray, on purpose: re-rendering the menu after main is shown or hidden, and the first-hide notice — both are the tray's own reaction. The tray keeps icon, menu, liveness, its failure boxes, the Quit confirmation and the first-hide notice.
 
 ## 2. U2 — the notice band
 
-- **D1. One component `src/components/layout/NoticeBand.tsx`** draws every band of `NoticeOverlay` (connection, state file, key failures, keybindings file): `severity` (`danger` | `warning`), the text, an optional action, dismiss. The bands keep their own state, role, `data-*` attributes and texts.
+- **D1. One component `src/components/layout/NoticeBand.tsx`** draws every band of `NoticeOverlay` (connection, state file, key failures, keybindings file): `severity` (`danger` | `warning`), the text, an optional action (with its busy state), dismiss. The bands keep their own state, role, `data-*` attributes and texts.
 - **D2. Tint + a 1px line above and below + a severity icon; no left bar.** The tint and the line are what separate a band from the tab bar in WinUI InfoBar, Fluent MessageBar, Primer Banner (flush) and Firefox; every one surveyed has the icon, none a left bar (R1 Part A).
-- **D3. New tokens in `src/styles/theme.css`** (no severity surface exists): `--band-danger-bg` / `-border`, `--band-warning-bg` / `-border`. Dark: `color-mix(in srgb, var(--status-danger) 20%, var(--bg-secondary))`, border 45%; light: 10% and 45%; warning the same from `--status-blocked`; e-ink: `--bg-secondary` and `--border`. The dark danger value lands next to WinUI's #442726. The band stays opaque (the overlay's rule).
+- **D3. New tokens in `src/styles/theme.css`** (no severity surface exists): `--band-danger-bg` / `-border`, `--band-warning-bg` / `-border`. Dark: `color-mix(in srgb, var(--status-danger) 20%, var(--bg-secondary))`, border 45%; light: 10% and 45%; warning the same from `--status-blocked`; e-ink: `--bg-secondary` and `--border`. The dark danger value lands next to WinUI's #442726. The band stays opaque (the overlay's rule). Stacked bands share one line between them.
 - **D4. The action sits right after the text** (WinUI default, Chrome, VS Code) as a bordered button — border `color-mix(in srgb, var(--text) 35%, transparent)`, no fill, `--tab-button-hover-bg` on hover. ✕ is an icon button at the far right.
 - The connection texts do not change: 「데몬 연결이 안된거니깐 그쪽으로 문구 통일」 — `connection.head` is already the only head, also after the user stops the daemon.
 
 ## 3. U3 — the title row under a modal
 
 - **D5. The title row stays alive under every modal; the tabs, `+` and settings in it do not.** Alive: dragging the window by the row, double-press maximize, minimize, maximize / restore, and main's third button (hide all). A press on a tab head falls through to the row and moves the window — with many tabs there is little empty strip left to grab.
-- **D6. A pop-out's ✕ stays blocked while a modal is open in it.** It ends the window with the dialog's typed input, and the leave question would open a second dialog over the first (`docs/reference/settings-ui-conventions.md`, one dialog at a time). VS Code leaves close enabled (R1 Part B); main's third button only hides, so it follows VS Code.
-- **D7. The mechanism is in the modal stack, not in each modal.** `modalStack.ts` marks body children inert; an inert ancestor cannot be undone below it, so for a body child that holds an element marked `data-modal-live` the stack goes down that path and marks the siblings instead. The marker is put on the title row's live parts only. A child added on that path while a modal is open is marked too, as body children are today.
-- **D8. The modal overlay starts below the title row**, so the row takes the pointer; the dimming still covers the row through a strip of the same overlay with `pointer-events: none` (VS Code dims its window buttons by the same 30% and keeps them working — microsoft/vscode PR 295117). The dialog is centred in the area below the row. A window without a title row keeps the full-window overlay.
-- **D9. The keyboard stays in the dialog.** The live buttons are for the pointer: the Tab trap is unchanged and a press on them does not take the focus out of the dialog.
-- **D10. The restore question follows the same rule** — `AppLayout`'s own `inert` wrapper blocks the whole window today. Hiding or minimizing while it asks answers nothing; the question is there when the window comes back, and its guard rearms (ADR-0484).
+- **D6. A pop-out's ✕ stays blocked while a modal is open in it**, as today. It would end the window with the dialog's typed input, and the leave question would open a second dialog over the first (`docs/reference/settings-ui-conventions.md`, one dialog at a time). VS Code leaves close enabled (R1 Part B); main's third button only hides, so it follows VS Code. Closing by Alt+F4, the taskbar or the tray's Close windows is not changed by this topic.
+- **D7. The mechanism is in the modal stack, not in each modal.** `modalStack.ts` marks body children inert; an inert ancestor cannot be undone below it, so for a body child that holds an element marked `data-modal-live` the stack goes down that path and marks the siblings instead. The marker is put on the title row's live parts only. A child added on that path while a modal is open is treated by the same rule (marked, or descended into when it holds a live element), as body children are today.
+- **D8. The modal overlay starts below the title row**, so the row takes the pointer; the dimming still covers the row through a strip of the same overlay with `pointer-events: none` (VS Code dims its window buttons by the same 30% and keeps them working — microsoft/vscode PR 295117). The dialog is centred in the area below the row and capped by it (ADR-0431). The row's height changes under an open modal (34 px, 28 px maximized), so `TitleRow` publishes its current height as a CSS variable and `Modal` reads it with a default of 0: a window without a title row (the launch-block window) keeps the full-window overlay, and `components/ui` does not import from `components/layout`.
+- **D9. What the overlay did for a press outside the box moves to one place that also covers the row** — the modal stack, while a modal is open, on `mousedown` in the capture phase of the document, for a target outside the top overlay:
+  - its default is prevented, so no press takes the focus out of the dialog: the live buttons (their click still runs), a right or middle press on the row, a third press in the same place, the blocked ✕ of a pop-out. Tauri's drag script does not look at `defaultPrevented`, so dragging works on.
+  - a primary press closes a modal that closes on an outside press (`lightDismiss`, the agent monitoring picker), as a press on its backdrop does (`settings-ui-conventions.md`, ADR-0518 decision 1).
+  - The live buttons leave the Tab order while a modal is open: a dialog whose focused button was just disabled has the focus on the body, and Tab would reach them from there.
+- **D10. The restore question follows the same rule** — `AppLayout`'s own `inert` wrapper blocks the whole window today. That wrapper goes; the modal stack does the blocking for this modal too, with no moment in which the question is due and the window is not blocked. Hiding or minimizing while it asks answers nothing; the question is there when the window comes back, and its guard rearms (ADR-0484).
 
 ## 4. U4 — tray clicks per OS
 
@@ -51,7 +54,7 @@ U1 changes no behaviour and needs no design beyond its module split: `ui_windows
 
 - U1: existing tests move with their functions (0 lost); the real-daemon quit test in `stop_smoke`.
 - U2: component tests per band (role, texts, action, dismiss memory unchanged); GUI scene in dark: band under the tab bar with the daemon stopped.
-- U3: `modalStack` tests (path marking, added children, unmarking, nested modals); `Modal` tests stay green; GUI scene with real input: with the restore question or a PC dialog open — drag the window by the empty strip and by a tab head, minimize, maximize, hide; a tab press switches nothing; Tab stays in the dialog; Esc and buttons work after a caption press.
+- U3: `modalStack` tests (path marking, added children, unmarking, nested modals, the four presses of D9, Tab from the body, the picker closing on a press on the row); `Modal` tests stay green; the tests that assert `AppLayout`'s wrapper (`AppLayout.test.tsx`, `RestoreModal.test.tsx`) assert the blocked parts instead; GUI scene with real input: with the restore question or a PC dialog open — drag the window by the empty strip and by a tab head, minimize, maximize, hide; a tab press switches nothing; Tab stays in the dialog; Esc and buttons work after a caption press.
 - U4: unit tests over the three values.
 - QA rows = frontend + Rust source rows of the qa binding.
 
@@ -66,7 +69,7 @@ U1, then U4 (both `src-tauri` and `platform`); U2 and U3 in `src/`, in parallel 
 
 ## 8. Reference
 
-`docs/reference/ui-conventions.md` and `ui-rules.md` rows for the band, the title row under a modal, held buttons and the tray click · `settings-ui-conventions.md` dimming line (the row is dimmed but alive).
+`docs/reference/ui-conventions.md` and `ui-rules.md` rows for the band, the title row under a modal, held buttons and the tray click · `settings-ui-conventions.md` dimming line (the row is dimmed but alive) · `architecture.md` where it says what a modal blocks · head comments of `Modal.tsx`, `modalStack.ts`, `AppLayout.tsx`, `RestoreModal.tsx`.
 
 ## 9. Review record
 
