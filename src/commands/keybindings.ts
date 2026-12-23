@@ -63,6 +63,17 @@ export function handleKeydown(e: KeyboardEvent): boolean {
   return true
 }
 
+/** Installed listeners of this window (0 or 1 in the app). */
+let installed = 0
+
+/**
+ * Whether the keymap runs in this window. The launch-block window installs none (`pages/LaunchBlockedPage.tsx`), so a widget whose
+ * keys are keymap rows answers them itself there — and only there, else an unbound key would still act.
+ */
+export function isKeymapInstalled(): boolean {
+  return installed > 0
+}
+
 const warned = new WeakSet<KeybindingsSnapshot>()
 
 /** One console line per applied snapshot whose rows have problems (the persisted log has no frontend path — ADR-0528). */
@@ -92,10 +103,14 @@ export function installKeybindings(source: KeybindingsClient = keybindingsClient
   }
   // Capture phase on the window: before React's delegated handlers and xterm's textarea listener (paseo, orca — ADR-0505).
   window.addEventListener('keydown', onKeyDown, true)
+  let live = true
+  installed++
   const stopTracking = trackComposition(window, composition)
   const unsubscribe = source.subscribe(warnProblems)
   return () => {
     window.removeEventListener('keydown', onKeyDown, true)
+    if (live) installed--
+    live = false
     stopTracking()
     unsubscribe()
   }

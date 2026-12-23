@@ -283,6 +283,49 @@ describe('ContextMenu — keyboard', () => {
     }
   })
 
+  it('without a keymap (the launch-block window) Esc closes the flyout first, then the menu', async () => {
+    opener()
+    render(<Opened items={[{ id: 'new', label: 'New', children: [{ id: 'folder', label: 'Folder' }] }]} />)
+    await nextFrame()
+    press('ArrowDown')
+    press('ArrowRight')
+    expect(document.activeElement).toBe(row('folder'))
+    press('Escape')
+    expect(document.querySelector('[data-context-menu-flyout="new"]')).toBeNull()
+    expect(menu()).not.toBeNull()
+    press('Escape')
+    expect(menu()).toBeNull()
+  })
+
+  it('asks to close once: the focus going back to the opener is no second close', async () => {
+    const back = opener()
+    const onClose = vi.fn()
+    function Once() {
+      const [open, setOpen] = useState(true)
+      const close = () => {
+        onClose()
+        setOpen(false)
+      }
+      return open ? <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={close} /> : null
+    }
+    render(<Once />)
+    await nextFrame()
+    press('Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(back)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a menu its owner takes away gives the focus back and asks nothing', async () => {
+    const back = opener()
+    const onClose = vi.fn()
+    const view = render(<ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A' }]} onClose={onClose} />)
+    await nextFrame()
+    view.unmount()
+    expect(document.activeElement).toBe(back)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('→ opens a submenu with the focus on its first row; ← closes it onto its row; Esc in it closes only the submenu', async () => {
     opener()
     const child = vi.fn()
@@ -537,6 +580,26 @@ describe('ContextMenu — with the keymap installed', () => {
     press('Escape')
     expect(menu()).toBeNull()
     expect(document.activeElement).toBe(back)
+    back.remove()
+  })
+
+  // ADR-0527 decision 3: an unbind row leaves the key to the element — and the menu does nothing with it.
+  it('Esc unbound in the popup area closes neither the submenu nor the menu', () => {
+    dispose?.()
+    dispose = installKeybindings(
+      fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'escape', command: null, area: 'popup' }] }).client,
+    )
+    const back = opener()
+    render(<Opened items={items} />)
+    press('ArrowDown')
+    press('ArrowRight')
+    const inner = document.activeElement
+    press('Escape')
+    expect(flyout('new')).not.toBeNull()
+    expect(document.activeElement).toBe(inner)
+    press('ArrowLeft')
+    press('Escape')
+    expect(menu()).not.toBeNull()
     back.remove()
   })
 

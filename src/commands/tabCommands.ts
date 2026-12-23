@@ -420,7 +420,7 @@ register({
   id: 'agent.spawnInto',
   title: () => t('agent.spawnInto'),
   category: 'agent',
-  requires: ['cwd'],
+  requires: ['cwd', 'harness'],
   // ★spawn_into (D-7, TRD §6 G9)★: invokes the backend composite command (spawn + tab creation if needed + slot assignment; backend authority without store state — ADR-0057). Slot policy and failure visibility are the backend's.
   // ADR-0491: answers `{agent_id, notices}` like the shell bus `agent.spawnInto` — the notice rows a person sees in the popup
   //   (failure-reporting rule e); they and a refusal's block reasons also go to the screen's launch consumer, which shows them
@@ -433,15 +433,17 @@ register({
     if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('[agent.spawnInto] cwd required')
     const tab = optionalUuidArg(args?.tab, 'tab')
     const slot = optionalUuidArg(args?.slot, 'slot')
-    // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is passed on as given — the daemon is the
-    //   one place that refuses a missing or unknown id; the mode folds to its declared spelling here (the shell reads it as an enum).
-    const harness = typeof args?.harness === 'string' ? args.harness : null
+    // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is required, as in `agent.spawn` — no
+    //   creation door picks one, and the daemon refuses an id it does not accept; the mode folds to its declared spelling here (the shell
+    //   reads it as an enum).
+    const harness = args?.harness
+    if (typeof harness !== 'string' || !harness.trim()) throw new Error(`[agent.spawnInto] harness is required: ${describeArg(harness)}`)
     const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
     return invoke<SpawnIntoAnswer>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),
       tab,
       slot,
-      harness,
+      harness: harness.trim(),
       mode,
       cwd,
     }).then(

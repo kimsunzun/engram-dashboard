@@ -38,6 +38,7 @@ import { useWindowDrop } from './dock/useWindowDrop'
 import { useShownTab } from './tabStrip/useTabDragSource'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
+import { TabShownContext } from '../ui/tabShown'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { reportFirstPaint } from '../../theme/firstPaint'
 import { confirmLeave } from '../../slots/settings/leaveCheck'
@@ -274,7 +275,10 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
               display: tab.id === shown ? 'block' : 'none',
             }}
           >
-            <TabCanvas viewId={tab.id} />
+            {/* What the tab floats in the window's top layer is outside this element: it goes by this value (`FloatingLayer`). */}
+            <TabShownContext value={tab.id === shown}>
+              <TabCanvas viewId={tab.id} />
+            </TabShownContext>
           </div>
         ))}
         {/* Drag guide — always mounted and cleared with `null` (taking it down would lose the disappear fade). This layer is the same box as the canvas, so guide coordinates = canvas CSS px (same origin as the decision). */}

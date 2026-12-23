@@ -1,16 +1,17 @@
 // The app's one context menu — rows, separators, disabled and checked rows, up to two submenu levels — placed through `FloatingLayer`
 //   (PRD R59: no per-feature copy). Its role is drawing and closing: a row's action is the caller's `onSelect`, so the slot menu routes
 //   it to the command registry (`SlotContextMenu`) and a screen to its own handler. It closes on a press outside it (capture phase —
-//   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`) and after a row runs.
+//   pressing the window-drag area never reaches the bubble phase, `layout/titleRow/dragRegion.ts`), after a row runs and when its tab
+//   stops being shown (`FloatingLayer`'s `onTabHidden`).
 // Keyboard (WAI-ARIA menu pattern): the focus moves into the menu when it opens; ↑ / ↓ (wrapping), Home / End move between enabled
 //   rows; → / Enter / Space open a submenu and ← / Esc close it; Enter / Space run a row; Esc and Tab close the menu. Handled keys go no
 //   further (to the React tree around the opener). No type-ahead.
 // ADR-0530, ADR-0533: Esc is the keymap's `popup` row (`popup.close`), whose handlers the menu and each open submenu provide, and the menu
-//   is a registered open popup while open (`useMenuFocus`). The menu's own Esc branch answers where the keymap does not run: the
-//   launch-block window installs none (`pages/LaunchBlockedPage.tsx`), and an unbound Esc reaches the menu.
+//   is a registered open popup while open (`useMenuFocus`). The menu's own Esc branches act only where no keymap runs
+//   (`isKeymapInstalled` — the launch-block window, `pages/LaunchBlockedPage.tsx`): with one, an unbound Esc leaves the menu open.
 // When it closes with the focus inside it or on the body, the focus goes back to where it was when the menu opened — unless a row's action
-//   moved it; an opener that cannot take it (gone, or hidden since — a browser does not focus what it does not render) hands it to
-//   `focusFallback`, else to the slot's root (`returnFocus`).
+//   moved it, or its tab is no longer shown; an opener that cannot take it (gone, or hidden since — a browser does not focus what it
+//   does not render) hands it to `focusFallback`, else to the slot's root (`returnFocus`).
 // A contextmenu inside it goes no further: React bubbles it through the portal to the opener's ancestors, where a slot opens its own menu
 //   (`LayoutLeaf.tsx`) — and the Menu key's contextmenu should land here: read from Chromium's code (sent on keyup) and this menu
 //   taking the focus as soon as it is shown; unverified in WebView2 (QA, live).
@@ -19,6 +20,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
+import { isKeymapInstalled } from '../../commands/keybindings'
 import { useLanguage } from '../../i18n/react'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { registerOpenPopup } from '../../keymap/openPopups'
@@ -26,6 +28,7 @@ import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import FloatingLayer from './FloatingLayer'
 import { FLOATING_MARGIN, placeFloating, viewportRect, type FloatingAnchor, type Rect } from './floatingPlacement'
 import { returnFocus } from './returnFocus'
+import { useTabShown } from './tabShown'
 
 /** One row — an action (`onSelect`) or a submenu (`children`, two levels at most: a third level's `children` are ignored, ADR-0514). A disabled submenu row does not open. */
 export interface ContextMenuItem {
@@ -53,6 +56,7 @@ export type ContextMenuPlace = { x: number; y: number; rect?: never } | { rect: 
 
 export type ContextMenuProps = ContextMenuPlace & {
   items: ContextMenuItem[]
+  /** Called at most once per opening. */
   onClose: () => void
   /**
    * The marker attribute prefix: rows carry `data-<prefix>-item`, submenu rows `data-<prefix>-container`, submenus
@@ -147,7 +151,7 @@ function moveFocus(e: KeyboardEvent<HTMLElement>, top: HTMLElement): boolean {
 interface MenuFocus {
   /** Call when the menu is shown: it takes the focus once, and registers. */
   shown(): void
-  /** Closes the menu by a key. */
+  /** Closes the menu without running a row. */
   dismiss(): void
   /** Runs a row's action with the focus back at the opener, then closes the menu. */
   act(action: (() => void) | undefined): void
@@ -157,28 +161,35 @@ interface MenuFocus {
  * ADR-0530, ADR-0533: the menu's focus and its place in the open-popup registry. Once shown, it focuses the menu itself, not its first
  * row; a `focusin` or a press outside it closes it; its `popup` area row runs `popup.close`, which this provides. Once the focus has
  * landed in it, it is also a registered open popup (its own owner, no terminal or text input in it), so the `global` Esc row still closes
- * it when its focused element went away and the focus fell to the body without a `focusin` (a removed row, a hidden tab); every close
- * here leaves the registry at once, before the parent's close commits. On unmount the focus goes back only while it is still inside the
- * menu or on the body, so an action that moved it (a rename field it mounted) keeps it.
+ * it when its focused element went away and the focus fell to the body without a `focusin` (a removed row); every close here leaves the
+ * registry at once, before the parent's close commits. On unmount the focus goes back only while it is still inside the menu or on the
+ * body, so an action that moved it (a rename field it mounted) keeps it — and not at all into a tab that is no longer shown.
  */
 function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, focusFallback?: () => HTMLElement | null): MenuFocus {
   // Read in render, before the menu takes the focus.
   const [opener] = useState(() => document.activeElement)
   const frame = useRef<Element | null>(null)
-  const latest = useRef({ onClose, focusFallback })
-  latest.current = { onClose, focusFallback }
+  const tabShown = useTabShown()
+  const latest = useRef({ onClose, focusFallback, tabShown })
+  latest.current = { onClose, focusFallback, tabShown }
   const taken = useRef(false)
   const unregister = useRef<(() => void) | null>(null)
   // While a row acts, the focus goes back to the opener outside the menu — that is no reason to close before the action ran.
   const acting = useRef(false)
+  // The parent was asked to close, or took the menu away: giving the focus back is then a `focusin` outside that must not ask again.
+  const closed = useRef(false)
 
-  const giveBack = useCallback(() => returnFocus(opener, frame.current, () => latest.current.focusFallback?.() ?? null), [opener])
+  const giveBack = useCallback(() => {
+    if (latest.current.tabShown) returnFocus(opener, frame.current, () => latest.current.focusFallback?.() ?? null)
+  }, [opener])
   const leaveRegistry = useCallback(() => {
     unregister.current?.()
     unregister.current = null
   }, [])
   const dismiss = useCallback(() => {
     leaveRegistry()
+    if (closed.current) return
+    closed.current = true
     latest.current.onClose()
   }, [leaveRegistry])
   const shown = useCallback(() => {
@@ -200,10 +211,10 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
         action?.()
       } finally {
         acting.current = false
-        latest.current.onClose()
+        dismiss()
       }
     },
-    [giveBack, leaveRegistry],
+    [giveBack, leaveRegistry, dismiss],
   )
 
   useEffect(() => {
@@ -233,7 +244,9 @@ function useMenuFocus(ref: RefObject<HTMLElement | null>, onClose: () => void, f
   //   dialog opened in the same commit records it.
   useLayoutEffect(() => {
     const menu = ref.current
+    closed.current = false
     return () => {
+      closed.current = true
       if (menu?.contains(document.activeElement)) giveBack()
     }
   }, [ref, giveBack])
@@ -265,7 +278,7 @@ export default function ContextMenu(props: ContextMenuProps) {
     if (e.key === 'Enter' || e.key === ' ') {
       const active = document.activeElement as HTMLElement | null
       if (active && active !== ref.current && ref.current!.contains(active)) active.click()
-    } else if (e.key === 'Escape' || e.key === 'Tab') {
+    } else if ((e.key === 'Escape' && !isKeymapInstalled()) || e.key === 'Tab') {
       dismiss()
     } else {
       return
@@ -280,6 +293,7 @@ export default function ContextMenu(props: ContextMenuProps) {
       anchor={anchor}
       portal={portal}
       onPlaced={onPlaced}
+      onTabHidden={dismiss}
       role="menu"
       tabIndex={-1}
       onKeyDown={onKeyDown}
@@ -447,7 +461,7 @@ function MenuRow({
     if (!inFlyout && e.target === itemRef.current && (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) {
       openSubmenu()
       setFocusChild(true)
-    } else if (inFlyout && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
+    } else if (inFlyout && (e.key === 'ArrowLeft' || (e.key === 'Escape' && !isKeymapInstalled()))) {
       closeSubmenu()
     } else {
       return

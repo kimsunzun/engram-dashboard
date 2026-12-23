@@ -3,7 +3,8 @@
 //   a search of presets (`SearchList`, the default preset left out — it is pinned above; every other preset, a built-in one too,
 //   comes only as a search result, at most 100 drawn — ADR-0490). A
 //   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). Closing
-//   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too.
+//   it from inside (a choice, Esc) puts the focus back on the button; a press outside on nothing focusable does too. It also closes when
+//   its tab stops being shown, and then moves no focus.
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls. A failed write shows under
 //   the button (failure reporting rule a); one with no answer says the setting may have changed, and the value is read again.
@@ -100,11 +101,11 @@ function Picker() {
     return agentClient.onLibraryChanged(() => read(false))
   }, [read])
 
-  const close = useCallback((how: 'outside' | 'inside') => {
+  const close = useCallback((how: 'outside' | 'inside' | 'tabHidden') => {
     setAnchor(null)
     if (how === 'inside') buttonRef.current?.focus()
     // A press outside moves the focus itself once its event is done; only a press on nothing focusable leaves it on <body>.
-    else
+    else if (how === 'outside')
       setTimeout(() => {
         if (document.activeElement === null || document.activeElement === document.body) buttonRef.current?.focus()
       }, 0)
@@ -176,7 +177,7 @@ function Popup({
   current: string | null | undefined
   buttonRef: RefObject<HTMLButtonElement | null>
   onChoose: (preset: string | null) => void
-  onClose: (how: 'outside' | 'inside') => void
+  onClose: (how: 'outside' | 'inside' | 'tabHidden') => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -207,6 +208,7 @@ function Popup({
       // ADR-0237: while open, the chat area's Esc does not interrupt the turn.
       data-engram-overlay="1"
       style={POPUP}
+      onTabHidden={() => onClose('tabHidden')}
       // A portal still bubbles React events to the slot: its own right-click menu must not open from here.
       onContextMenu={e => e.stopPropagation()}
       onKeyDown={e => {

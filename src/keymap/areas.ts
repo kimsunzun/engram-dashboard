@@ -73,7 +73,8 @@ const CONTENT_AREA_SELECTOR = MARKERS.filter(m => m.area !== AREA.slot && m.area
 
 /**
  * The innermost keyboard-area element at or under `root` — following the first content-area marker at each level (a terminal's
- * `.xterm`, the graph's canvas, a chat root, the agent tree root); `null` = none. A slot menu's key labels read their place from it.
+ * `.xterm`, the graph's canvas, a chat root, the agent tree root, a preset editor's root, a library screen's root when no editor is
+ * open in it); `null` = none. A slot menu's key labels read their place from it.
  */
 export function innermostAreaElement(root: Element): Element | null {
   let found: Element | null = root.matches(CONTENT_AREA_SELECTOR) ? root : null

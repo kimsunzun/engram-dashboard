@@ -9,6 +9,7 @@ vi.mock('../../../api/libraryScreenCommand', () => ({
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../../api/testing/fakeDraftShell'
 import { entryArgs, type DraftLists } from '../../../components/preset/presetDraft'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { TabShownContext } from '../../../components/ui/tabShown'
 import UnsavedDrafts from './UnsavedDrafts'
 
 const lists = (skills: string[]): DraftLists => ({
@@ -66,6 +67,21 @@ describe('"N unsaved ▾" (ui-rules R7)', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Unsaved presets' })).toBeNull())
     // ADR-0524: one shell step — it picks an unlocked editor first and unlocks the picked one only with every other locked.
     expect(screenCommand.run.mock.calls).toEqual([['libraryView.reveal', { path: 'team/a.yaml', preset: true }]])
+  })
+
+  it('the list closes when its tab stops being shown', async () => {
+    dirty('team/a.yaml')
+    const inTab = (tabShown: boolean) => (
+      <TabShownContext value={tabShown}>
+        <UnsavedDrafts daemonId="d" />
+      </TabShownContext>
+    )
+    const view = render(inTab(true))
+    await waitFor(() => expect(button().textContent).toBe('1 unsaved'))
+    fireEvent.click(button())
+    expect(popover()).toBeTruthy()
+    view.rerender(inTab(false))
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   // ADR-0524: the unlock is the shell's, inside the reveal — a refused reveal (512 open folders) sends no unlock of its own and

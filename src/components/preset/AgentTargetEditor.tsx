@@ -336,6 +336,7 @@ export default function AgentTargetEditor({
   return (
     <div
       ref={rootRef}
+      // ADR-0526: the keymap's `presetEditor` area marker (`src/keymap/areas.ts`), and the slot menu's key-label place (`SlotContextMenu.tsx`).
       {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
       role="region"
       aria-label={t('agentPresets.editorLabel', { name })}

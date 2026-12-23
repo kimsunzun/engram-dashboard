@@ -6,6 +6,8 @@ import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindin
 import { installKeybindings } from '../../commands/keybindings'
 // ADR-0505: registers `referenceGraph.activateNode` / `referenceGraph.focusNode` and their default rows.
 import '../../commands/referenceGraphCommands'
+// ADR-0530: registers `popup.close` and its Esc rows, which close the node menu where a keymap is installed.
+import '../../keymap/coreBindings'
 import { setLanguage, t } from '../../i18n'
 import { node, sampleReply } from './testing/graphFixtures'
 

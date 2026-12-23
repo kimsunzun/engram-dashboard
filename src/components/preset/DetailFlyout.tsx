@@ -194,6 +194,7 @@ export default function DetailFlyout({ row, edge, side, links, keys, onStep, onC
       aria-label={t('presetEditorB.cardLabel', { name })}
       tabIndex={-1}
       data-detail-card=""
+      // ADR-0526: the keymap's `presetEditor` area marker (`src/keymap/areas.ts`).
       {...{ [FOCUS_SCOPE_ATTR]: PRESET_EDITOR_SCOPE }}
       className="focus:outline-none"
       style={{

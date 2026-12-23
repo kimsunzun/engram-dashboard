@@ -3,18 +3,40 @@
 // Probe: the argument bag is a Proxy that records every name the run looks at (read, `in`, `Object.hasOwn`). A name is missing when
 //   leaving it out makes the run fail and supplying it removes that failure — whatever the error says. With every declared name
 //   filled a run must succeed; any other failure fails the test unless listed with its reason. Tauri, the dialog plugin and the agent
-//   client are mocked; stores stay real.
+//   client are mocked; stores stay real. The mocks refuse a launch without a harness as the daemon does (`MISSING_HARNESS`, ADR-0448),
+//   so a create command that sends one on is found too.
 
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
+const { needHarness } = vi.hoisted(() => ({
+  needHarness: (harness: unknown): void => {
+    if (typeof harness !== 'string') throw new Error('harness is required')
+  },
+}))
+
 // Shell answers the window and tab commands read fields of — an empty tab list, and an empty object for the rest.
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async (cmd: string) => (cmd === 'list_tabs' ? { label: 'main', tabs: [], active: 'stand-in' } : {})),
+  invoke: vi.fn(async (cmd: string, args?: { harness?: unknown }) => {
+    if (cmd === 'spawn_into') needHarness(args?.harness)
+    return cmd === 'list_tabs' ? { label: 'main', tabs: [], active: 'stand-in' } : {}
+  }),
 }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }))
 vi.mock('../api/clientFactory', () => {
-  const agentClient = new Proxy({}, { get: () => vi.fn(async () => ({ id: 'stand-in-agent', agent: { id: 'stand-in-agent' }, notices: [] })) })
+  const answer = { id: 'stand-in-agent', agent: { id: 'stand-in-agent' }, notices: [] }
+  /** The client calls that launch or register a harness → the place of their `harness` argument (`api/agentClient.ts`). */
+  const harnessAt: Record<string, number> = { spawnAgent: 1, createHarnessProfile: 2 }
+  const agentClient = new Proxy(
+    {},
+    {
+      get: (_target, name) =>
+        vi.fn(async (...args: unknown[]) => {
+          if (typeof name === 'string' && name in harnessAt) needHarness(args[harnessAt[name]])
+          return answer
+        }),
+    },
+  )
   const getDaemonControl = () => new Proxy({}, { get: () => vi.fn(async () => undefined) })
   return { agentClient, getDaemonControl, attachDaemonAtBoot: vi.fn(async () => {}) }
 })
@@ -220,6 +242,7 @@ describe('every window-only command that throws on a missing argument declares i
     expect(declared('agent.cancelQueuedInput')).toEqual(['agentId', 'inputId'])
     expect(declared('agent.rename')).toEqual(['id'])
     expect(declared('agent.spawn')).toEqual(['cwd', 'harness'])
+    expect(declared('agent.spawnInto')).toEqual(['cwd', 'harness'])
     expect(declared('agent.kill')).toEqual(['agentId'])
     expect(declared('chat.toolGroup.setExpanded')).toEqual(['slotId', 'groupKey', 'expanded'])
   })
@@ -260,17 +283,20 @@ describe('missing required arguments of file rows (help.required and requires)',
       { key: 'f11', command: 'tab.switch', args: { view: 'V1' } },
       { key: 'f12', command: 'slot.close' },
       { key: 'f8', command: 'slot.empty' },
+      { key: 'f7', command: 'agent.spawnInto', args: { cwd: 'C:/w' } },
     ]
     const { rows: applied, problems } = judgeUserRows(rows)
     expect(problems.map(p => [p.index, p.reason])).toEqual([
       [0, 'missing_arguments'],
       [1, 'missing_arguments'],
+      [5, 'missing_arguments'],
     ])
     expect(problems[0].message).toContain('view')
+    expect(problems[2].message).toContain('harness')
     expect(applied.map(r => r.key)).toEqual(['f11', 'f12', 'f8'])
 
     const index = indexRows([...defaultKeyRows(), ...applied])
-    for (const key of ['f9', 'f10']) {
+    for (const key of ['f9', 'f10', 'f7']) {
       const d = resolveKey({ chain: areaChain(null), candidates: [key], target: null, repeat: false }, index, () => null)
       expect(d.kind, key).toBe('none')
     }

@@ -160,6 +160,7 @@ export default function UnsavedDrafts({ daemonId }: { daemonId: string | null })
           aria-label={t('presetDrafts.unsavedList')}
           data-engram-overlay="1"
           style={POPOVER_STYLE}
+          onTabHidden={() => setOpen(null)}
           onContextMenu={e => e.stopPropagation()}
           onKeyDown={e => {
             if (e.key !== 'Escape') return

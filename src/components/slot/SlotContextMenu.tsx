@@ -31,7 +31,8 @@ function slotBorderOf(menu: Element): Element | null {
 
 /**
  * The place whose keys the items show (R12): the slot content's innermost keyboard area (a terminal's `.xterm`, the graph canvas, a
- * chat root, the agent tree), else the content root (the border's first child), else the slot's frame.
+ * chat root, the agent tree, a preset editor, else the library screen around it), else the content root (the border's first child),
+ * else the slot's frame.
  */
 function slotPlaceOf(menu: Element): Element | null {
   const first = slotBorderOf(menu)?.firstElementChild

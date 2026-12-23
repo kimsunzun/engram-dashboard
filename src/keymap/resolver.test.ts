@@ -75,6 +75,19 @@ describe('resolveKey — row choice', () => {
     ).toBe('c')
   })
 
+  it('two default rows at the same (key, area): the later declared is tried first, the earlier one when its when is false', () => {
+    let holds = true
+    cmd('earlier')
+    cmd('later', { when: () => holds })
+    registerDefaultKeybindings([
+      { key: 'f2', area: 'global', command: 'earlier' },
+      { key: 'f2', area: 'global', command: 'later' },
+    ])
+    expect(ran(resolve(document.body, ['f2']))).toBe('later')
+    holds = false
+    expect(ran(resolve(document.body, ['f2']))).toBe('earlier')
+  })
+
   it('an unbind row stops: outer areas are not reached and the key is not consumed', () => {
     layout()
     cmd('tab.next')
