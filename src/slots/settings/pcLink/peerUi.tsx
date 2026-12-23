@@ -422,7 +422,7 @@ export function Btn({
         padding: '1px 8px',
         fontFamily: 'var(--font-ui)',
         fontSize: 12,
-        cursor: looksOff ? 'not-allowed' : 'pointer',
+        cursor: looksOff ? 'default' : 'pointer',
         opacity: looksOff ? 0.45 : undefined,
         ...(fixed ? { width: ANSWER_WIDTH, maxWidth: '100%', minHeight: '3.2em', whiteSpace: 'normal' as const } : {}),
       }}

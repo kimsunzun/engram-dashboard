@@ -206,10 +206,10 @@ pub(crate) const TRAY_HIDE_NOTICE_TITLE: &str = "Engram";
 pub(crate) const fn tray_hide_notice_body(lang: Lang) -> &'static str {
     match lang {
         Lang::En => {
-            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+            "Engram is still running in the tray. To open it again, click the tray icon. To quit, right-click the icon and choose Quit."
         }
         Lang::Ko => {
-            "Engram은 트레이에서 계속 실행됩니다. 트레이 아이콘으로 다시 열고, 종료는 트레이 메뉴에서 합니다." // hangul-ok: the Korean UI table
+            "Engram이 트레이에서 계속 실행 중입니다. 다시 열려면 트레이 아이콘을 클릭하세요. 종료하려면 아이콘을 오른쪽 클릭하고 종료를 선택하세요." // hangul-ok: the Korean UI table
         }
     }
 }
@@ -488,7 +488,7 @@ mod tests {
         assert_distinct_and_filled(&bodies, "first-hide notice bodies");
         assert_eq!(
             tray_hide_notice_body(Lang::En),
-            "Engram keeps running in the tray. Open it again from the tray icon; quit from the tray menu."
+            "Engram is still running in the tray. To open it again, click the tray icon. To quit, right-click the icon and choose Quit."
         );
         assert_eq!(TRAY_HIDE_NOTICE_TITLE, "Engram");
     }
