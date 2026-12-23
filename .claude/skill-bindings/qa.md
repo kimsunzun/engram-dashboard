@@ -78,7 +78,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 - The wrapper has no environment-variable argument — wrap a command that needs env vars as `-Command "cmd /d /c \"set <name>=<value>&& <command>\""` (no space before `&&` — it sticks to the end of the value). Do not run it directly outside the wrapper.
 - Korean arguments break into `?` through the wrapper (write the batch in ASCII) — instead of vitest `-t <Korean name>`, run by file and find the name in the output.
 - Do not add `call` by hand — the wrapper adds it only for batch targets.
-- A `cargo build` · `test` · `check` line without a chain or redirect runs through `scripts/build-output/cargo.mjs` (ADR-0543): output · exit code · `__EXIT` are cargo's. What it used in `target/debug` is recorded and stays; other build folders are deleted once a day by a background process, never beside a running cargo.
+- A `cargo build` · `test` · `check` line without a chain or redirect runs through `scripts/build-output/cargo.mjs` (ADR-0543): output · exit code · `__EXIT` are cargo's. What it used in `target/debug` is recorded and stays; other build folders are deleted once a day by a background process, never beside a build or test run of this worktree.
 - The `cmd /d /c` form above is not recorded — after a day its next run may compile again.
 - In Git Bash, prefix `MSYS_NO_PATHCONV=1` to arguments starting with `/` (`taskkill /PID` etc.) · `gh -q` expressions containing `/` · `<ref>:<path>` arguments.
 

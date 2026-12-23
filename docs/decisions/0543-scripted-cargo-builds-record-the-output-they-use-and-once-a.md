@@ -9,7 +9,7 @@ Cargo never removes output a later build no longer uses, and has neither a build
 ## Decision
 1. Cargo commands started through the repository's scripts run through one runner that notes the unit folders each used, fresh ones included, from Cargo's own JSON messages.
 2. Once a day per worktree, after such a command, a detached cleaner removes from `target/debug` every unit folder that no recorded build uses and that was not compiled since the last cleaning, and the incremental folders belonging to them.
-3. It never runs beside any cargo on the PC, holds Cargo's locks while it moves folders out, and touches neither the files at the top of `target/debug` nor any other profile.
+3. It leaves when this worktree's output is in use — a Cargo lock held, a program running out of a unit folder, a cargo, rustc or rustdoc naming the worktree, looked for several times — holds Cargo's locks while it moves folders out, and touches neither the files at the top of `target/debug` nor any other profile.
 4. A record goes when the toolchain changes or its build has not run for 14 days — decision pending: the user named no such limit.
 
 ## Rejected alternatives

@@ -1,18 +1,15 @@
 # ADR-0543: removes from <worktree>\target\debug what no record names and nothing compiled since the last cleaning needs (plan.mjs).
 #   Holds Cargo's own locks from the look at the running processes until the last folder is renamed out - a check without the lock
 #   would let a build start in between. PowerShell because Node has no file lock. The deleting comes after the locks are released.
-# -Launch           start this script again as a hidden process of its own and return (what cargo.mjs calls)
-# -DryRun           print the plan, change nothing
-# -Force            also when the last cleaning is less than a day old
-# -IgnoreOtherCargo do not leave because some cargo.exe or rustdoc.exe runs on the PC. For the checks of scratch-check.mjs only:
-#                   -Launch does not pass it on, so no build script can reach it. The locks and the running-program check stay.
+# -Launch   start this script again as a hidden process of its own and return (what cargo.mjs calls)
+# -DryRun   print the plan, change nothing
+# -Force    also when the last cleaning is less than a day old
 param(
   [Parameter(Mandatory = $true)][string]$Root,
   [Parameter(Mandatory = $true)][string]$Node,
   [switch]$Launch,
   [switch]$DryRun,
-  [switch]$Force,
-  [switch]$IgnoreOtherCargo
+  [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,11 +67,21 @@ function Open-CargoLock([string]$path) {
   return $stream
 }
 
-# Why no cleaning may run now, or $null.
+# Whether a command line holds this folder or a path below it, in either slash direction and any case. A longer name that only begins
+# the same (engram-dashboard, engram-dashboard-wt5) is another worktree.
+function Test-NamesFolder([string]$commandLine, [string]$folder) {
+  $name = [regex]::Escape(($folder -replace '[\\/]+', '\').TrimEnd('\'))
+  return ($commandLine -replace '[\\/]+', '\') -match "$name(?![\w.-])"
+}
+
+# The program that uses this worktree's output now, or $null. A cargo of another worktree does not count: with several sessions
+# building there is always one.
 function Get-RunningReason {
   $built = (Join-Path $debug 'build') + '\'
-  foreach ($p in Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath) {
-    if (-not $IgnoreOtherCargo -and ($p.Name -eq 'cargo.exe' -or $p.Name -eq 'rustdoc.exe')) { return "$($p.Name) runs (pid $($p.ProcessId))" }
+  foreach ($p in Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath, CommandLine) {
+    if ('cargo.exe', 'rustc.exe', 'rustdoc.exe' -contains $p.Name -and (Test-NamesFolder $p.CommandLine $Root)) {
+      return "$($p.Name) runs for this worktree (pid $($p.ProcessId))"
+    }
     $image = "$($p.ExecutablePath)" -replace '^\\\\\?\\', ''
     if ($image.StartsWith($built, [StringComparison]::OrdinalIgnoreCase)) { return "$image runs (pid $($p.ProcessId))" }
   }
@@ -93,7 +100,11 @@ try {
     if (-not $lock) { $why = "$name is held"; break }
     $held.Add($lock)
   }
-  if (-not $why) { $why = Get-RunningReason }
+  # Several looks: a cargo test holds no lock, and between two test executables only a cargo runs that names no folder.
+  for ($look = 1; -not $why -and $look -le 5; $look++) {
+    if ($look -gt 1) { Start-Sleep -Milliseconds 500 }
+    $why = Get-RunningReason
+  }
   if (-not $why) {
     $started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $clock = [Diagnostics.Stopwatch]::StartNew()

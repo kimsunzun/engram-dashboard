@@ -120,3 +120,8 @@ Gap: a direct build in which every top-level unit was already fresh leaves no tr
 ## 10. Prototype (scratch, not production code)
 
 `C:/Users/kimsunzun/AppData/Local/Temp/claude/84f3b99300f99da6/3dfc8206-7d7a-4a05-a835-0917d6364a6f/scratchpad/cargo-probe/tool/plan.mjs`, `resolve.mjs`, `clean.ps1`.
+
+## 11. Found while building the cleaner (2026-12-24, cargo 1.100.0)
+
+- The shell package compiles once more after its first build, without any cleaning: `cargo clean -p engram-dashboard`, then `cargo build` three times compiled it 1, 1 and 0 times [exp]. Probable cause: its first compile writes a generated file into the build script's `OUT_DIR` (seen: written 38 s and 55 s after the script had ended, in two variants) and that file is one of its inputs, so it is newer than the compile's start; the next compile leaves the file alone [the times exp, the link to Cargo's decision unverified]. When a check counts compiled units, build the shell twice first.
+- With `CI` set, even to an empty value, Cargo wrote no incremental folder; without the variable the same command did [exp]. Unset it, do not empty it.

@@ -1,8 +1,6 @@
 // node scripts/build-output/scratch-check.mjs <new or empty folder>
 //   Checks recording and cleaning with real cargo runs in a small workspace it creates in that folder (a few minutes, no network).
 // ADR-0543: the cleaning rests on Cargo internals — run this again when rust-toolchain.toml moves.
-// The cleanings here pass -IgnoreOtherCargo, except where that check itself is looked at: other worktrees may be building. The last
-//   check starts the cleaning the way a build does, so on a busy PC it can end in "left", which it accepts and says.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
@@ -49,6 +47,10 @@ fn main() {
 /// assert_eq!(util::made(), 1);
 /// \`\`\`
 pub fn made() -> u32 { MADE }
+/// \`\`\`
+${`${WAIT}\nwait("doctest");`.replace(/^/gm, '/// ')}
+/// \`\`\`
+pub fn waits() {}
 #[cfg(test)]
 mod tests { #[test] fn made_is_one() { assert_eq!(super::made(), 1); } }\n`,
   'app/Cargo.toml': `[package]
@@ -88,6 +90,27 @@ for (const [name, text] of Object.entries(FILES)) {
 }
 fs.copyFileSync(path.join(SCRIPTS, '..', 'rust-toolchain.toml'), path.join(ws, 'rust-toolchain.toml'))
 fs.mkdirSync(path.join(ws, '.git')) // what makes it a worktree for the runner
+
+// Another worktree, whose path begins like this one's.
+const other = `${ws}-other`
+for (const name of ['Cargo.toml', 'build.rs', 'src/lib.rs']) {
+  fs.mkdirSync(path.dirname(path.join(other, name)), { recursive: true })
+  fs.writeFileSync(path.join(other, name), FILES[`util/${name}`])
+}
+
+// Cargo starts test executables through this (its "runner" setting). It stretches the gap before one: the executable comes up only
+// after the cleaner has had its locks for a moment, so that the cleaner's first look finds nothing.
+const GAP = path.join(folder, 'gap.mjs')
+fs.writeFileSync(GAP, `import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+const [executable, ...args] = process.argv.slice(2)
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const isLocked = () => { try { fs.readFileSync(${JSON.stringify(path.join(debug, '.cargo-build-lock'))}); return false } catch { return true } }
+fs.writeFileSync(process.env.CHECK_HOLD + '.gap', '')
+while (!isLocked()) await pause(20)
+await pause(1000)
+process.exitCode = spawnSync(executable, args, { stdio: 'inherit' }).status
+`)
 
 // ── Helpers ──
 
@@ -189,10 +212,23 @@ fs.symlinkSync(outside, path.join(debug, 'build', 'linked', '0123456789abcdef'),
 stamp(Date.now()) // as if the leftovers were from the day before
 const before = units().length
 check('there is an incremental folder to remove', incremental().some((n) => n.startsWith('only_extra-')))
-const dry = clean('-DryRun', '-Force', '-IgnoreOtherCargo')
+const dry = clean('-DryRun', '-Force')
 check('a dry run changes nothing', dry.exit === 0 && units().length === before)
-check('not again within a day', clean('-IgnoreOtherCargo').text.startsWith('left: cleaned less than a day ago'))
-const cleaned = clean('-Force', '-IgnoreOtherCargo')
+check('not again within a day', clean().text.startsWith('left: cleaned less than a day ago'))
+const waiting = async (name, args, { cwd = ws, env = {} } = {}) => {
+  fs.rmSync(`${hold}.${name}`, { force: true })
+  fs.writeFileSync(hold, '')
+  const child = spawn('cargo', args, { cwd, stdio: 'ignore', env: { ...CARGO_ENV, CHECK_HOLD: hold, ...env } })
+  const ended = once(child, 'exit')
+  await until(name, () => fs.existsSync(`${hold}.${name}`))
+  return async () => {
+    fs.rmSync(hold)
+    return (await ended)[0]
+  }
+}
+const endOther = await waiting('building', ['build'], { cwd: other })
+const cleaned = clean('-Force')
+check('a cargo of another worktree runs meanwhile', (await endOther()) === 0)
 check('the leftovers go', cleaned.exit === 0 && units().length < before, `${before} → ${units().length} unit folders; ${cleaned.text}`)
 check('the incremental folder nobody owns goes, the others stay', !incremental().some((n) => n.startsWith('only_extra-')) && incremental().length > 5)
 check('a removed unit is gone', !units().includes(leftover), leftover)
@@ -205,30 +241,29 @@ checkFresh('the recorded test run compiles nothing', (await detached(`${TEST} --
 check('they are still the same two builds', records() === 2, `${records()} records`)
 
 direct('build', '--workspace', '--features', 'app/extra')
-clean('-Force', '-IgnoreOtherCargo')
+clean('-Force')
 checkFresh('an unrecorded build lives until the next cleaning', direct('build', '--workspace', '--features', 'app/extra', '--message-format=json'))
 
-const waiting = async (name, ...args) => {
-  fs.writeFileSync(hold, '')
-  const child = spawn('cargo', args, { cwd: ws, stdio: 'ignore', env: { ...CARGO_ENV, CHECK_HOLD: hold } })
-  const ended = once(child, 'exit')
-  await until(name, () => fs.existsSync(`${hold}.${name}`))
-  return async () => {
-    fs.rmSync(hold)
-    return (await ended)[0]
-  }
-}
-const endBuild = await waiting('building', 'build', '-p', 'app')
-const duringBuild = clean('-Force', '-IgnoreOtherCargo')
-check('no cleaning during a build', duringBuild.text.startsWith('left: .cargo-build-lock is held'), duringBuild.text)
+const endBuild = await waiting('building', ['test', '--workspace'])
+const duringBuild = clean('-Force')
+check('no cleaning while cargo test compiles', duringBuild.text.startsWith('left: .cargo-build-lock is held'), duringBuild.text)
 check('which ends normally', (await endBuild()) === 0)
 
-const endTest = await waiting('testing', 'test', '-p', 'app', '--test', 'whole', '--', '--ignored', '--exact', 'waits')
+const WAITS = ['test', '-p', 'app', '--test', 'whole', '--', '--ignored', '--exact', 'waits']
+const isTestExecutable = /^left: .*\\whole-[0-9a-f]+\.exe runs/
+const endTest = await waiting('testing', WAITS)
 const duringTest = clean('-Force')
-check('no cleaning beside a cargo that runs tests', /^left: (cargo|rustdoc)\.exe runs/.test(duringTest.text), duringTest.text)
-const besideTest = clean('-Force', '-IgnoreOtherCargo')
-check('nor beside a test executable alone', /^left: .*\\whole-[0-9a-f]+\.exe runs/.test(besideTest.text), besideTest.text)
+check('nor while a test executable runs', isTestExecutable.test(duringTest.text), duringTest.text)
 check('which ends normally', (await endTest()) === 0)
+const RUNNER = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER'
+const endGap = await waiting('gap', WAITS, { env: { [RUNNER]: `node ${GAP}` } })
+const duringGap = clean('-Force')
+check('nor between two test executables', isTestExecutable.test(duringGap.text), duringGap.text)
+check('which ends normally', (await endGap()) === 0)
+const endDoctest = await waiting('doctest', ['test', '-p', 'util', '--doc'])
+const duringDoctest = clean('-Force')
+check('nor during a doctest', duringDoctest.text.startsWith('left: rustdoc.exe runs for this worktree'), duringDoctest.text)
+check('which ends normally', (await endDoctest()) === 0)
 
 const failing = await detached('cargo test -p app --test whole -- --ignored --exact fails')
 check('a failing test run ends as cargo does', failing.exit === 101 && /^failures:/m.test(failing.text), `__EXIT=${failing.exit}`)
@@ -244,7 +279,7 @@ stamp(Date.now() - 25 * 60 * 60 * 1000)
 await detached(BUILD)
 const added = () => fs.readFileSync(log, 'utf8').slice(logged)
 await until('the cleaning a build starts', () => added().includes(' clean: '))
-check('a build starts the daily cleaning', /clean: (removed|left: (cargo|rustdoc)\.exe runs)/.test(added()), added().trim())
+check('a build starts the daily cleaning', added().includes(' clean: removed '), added().trim())
 
 console.log(failed === 0 ? 'scratch-check: all passed' : `scratch-check: ${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

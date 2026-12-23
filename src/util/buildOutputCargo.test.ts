@@ -272,24 +272,41 @@ describe('build-output runner — when a cleaning starts', () => {
   })
 })
 
-describe('run-detached.ps1 — which command lines go through the runner', () => {
-  // Only the function is run: the script itself starts processes.
-  const PROBE = `
+/** Runs one function of a PowerShell script on each line — only the function: the scripts themselves start processes or delete. */
+function perLine(script: string, name: string, second: string, lines: string[]): unknown[] {
+  const probe = `
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:PROBE_SCRIPT, [ref]$null, [ref]$null)
-$function = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Use-CargoRunner' }, $true)
+$function = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq '${name}' }, $true)
 . ([scriptblock]::Create($function.Extent.Text))
 $lines = $env:PROBE_LINES | ConvertFrom-Json
-ConvertTo-Json -Compress @($lines | ForEach-Object { Use-CargoRunner $_ 'R.mjs' })`
+ConvertTo-Json -Compress @($lines | ForEach-Object { ${name} $_ $env:PROBE_SECOND })`
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', probe], {
+    encoding: 'utf8',
+    env: { ...process.env, PROBE_SCRIPT: script, PROBE_SECOND: second, PROBE_LINES: JSON.stringify(lines) },
+    timeout: HANG_GUARD,
+  })
+  expect(r.stderr).toBe('')
+  return JSON.parse(r.stdout) as unknown[]
+}
 
-  function rewritten(lines: string[]): string[] {
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', PROBE], {
-      encoding: 'utf8',
-      env: { ...process.env, PROBE_SCRIPT: join(SCRIPTS, 'run-detached.ps1'), PROBE_LINES: JSON.stringify(lines) },
-      timeout: HANG_GUARD,
-    })
-    expect(r.stderr).toBe('')
-    return JSON.parse(r.stdout) as string[]
-  }
+describe('clean.ps1 — whose cargo, rustc or rustdoc it is', () => {
+  it.runIf(process.platform === 'win32')('a command line that names the worktree or a path in it, not a longer name', () => {
+    const names = (lines: string[]) => perLine(join(SCRIPTS, 'build-output', 'clean.ps1'), 'Test-NamesFolder', 'I:\\Apps\\my (dash)', lines)
+    const own = [
+      'rustc --out-dir I:/Apps/my (dash)/target/debug/build/a/0/out',
+      'rustdoc --test "I:\\Apps\\my (dash)\\src\\lib.rs"',
+      'rustc -C incremental=i:\\apps\\MY (DASH)\\target',
+      'cargo build --manifest-path "I:\\\\Apps\\\\my (dash)\\\\Cargo.toml"',
+      'cargo -C "I:/Apps/my (dash)" test',
+      'cargo -C I:/Apps/my (dash)',
+    ]
+    const others = ['cargo test -p a', 'cargo -C "I:/Apps/my (dash)-wt5" test', 'rustc I:/Apps/my (dash)2/x.rs', 'rustc I:/Apps/my.rs', '']
+    expect(names([...own, ...others])).toEqual([...own.map(() => true), ...others.map(() => false)])
+  })
+})
+
+describe('run-detached.ps1 — which command lines go through the runner', () => {
+  const rewritten = (lines: string[]) => perLine(join(SCRIPTS, 'run-detached.ps1'), 'Use-CargoRunner', 'R.mjs', lines)
 
   it.runIf(process.platform === 'win32')('build, test and check do; a chain, a redirect and everything else stay as they are', () => {
     const through = ['build', 'test -p a -- "^x[^/]" "a & b"', 'check -p a --features ws', 'test -- "a > b|c"']

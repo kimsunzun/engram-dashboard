@@ -26,7 +26,7 @@ Cargo never removes output that no build uses any more. So the scripts run `carg
 |---|---|
 | Kept | Everything the recorded builds of the last 14 days used, and everything compiled since the last cleaning |
 | Never touched | The files at the top of `target/debug`, `release`, `wasm`, any other output folder |
-| When it does not run | Beside any `cargo.exe` or `rustdoc.exe` on the PC, or beside a program started from a build folder — the next recorded command tries again |
+| When it does not run | Beside a build or a test run of the same worktree — the next recorded command tries again. Other worktrees do not matter |
 | What it did, and why it left | `target/debug/.engram-build-output/log.txt` |
 
 - A cargo command typed by hand is not recorded: its output stays at least a day and is then compiled again when needed.
