@@ -1,71 +1,49 @@
-# S68 keyboard shortcuts — all nine units done, CI green; not merged to master (master moved again, merge order to be asked)
+# S73 merged to master; S72 (tray follow-ups) ready, waits for one mouse check before its merge
 
 ## What to know first
-- The user asked for this handoff ("16프로 남았네"). They had not answered the last question: merge `v0.5.0/feat/keybindings` into master and push? **Do not merge without an answer.** Since that question master gained S25 (library screens, merge a529c98e, 2026-12-22 15:19): my statement "no conflicts now" is no longer true.
-- Merge order: in another session (wt1) the same day the user said 「이거 끝나고 단축키는 아직 완료안되서 그렇고 wt3 쪽 풀면 되는거지?」 — wt3 (`v0.5.0/feat/agent-harness-plugins`, S52) goes next because the shortcuts were not finished. They are finished now. Ask the order again: S68 first, or wait for wt3. Each lands with big conflicts for the other.
-- Correct an old report if it comes up: I once told the user "CI passed up to U6"; that run had failed (daemon test, fixed on master by 940cb885). Corrected to the user already.
+- **S72 is not merged on purpose.** The user approved the merge on the condition "reviews and QA pass and CI is green". QA ended PARTIAL: the PC was locked, so a real mouse drag of the window with a dialog open was never done. Everything else passed. Ask the user for that one check (or for a merge without it); do not merge on your own reading of the condition.
+- The user finds long lists tiring and wants one question at a time.
 
 ## One-line status · next first action
-- Status: S68 U1–U9 implemented, reviewed, QA'd, committed and pushed; TRD marked Implemented; an earlier master (f729877a, S37) is already merged in; CI success on 5d727e72, only docs commits after it.
-- Next first action (proposal): ask the user the merge order (above). If S68 goes first: merge origin/master into this branch — 28 conflicts, 20 of them code — with a coder (worker-senior) for src/ and src-tauri/, main for docs/, then review (full), QA (full regression + GUI smoke), push, CI green, then the `--no-ff` merge by `docs/handbook/branch-commit.md` with the user's go.
+- Status: S73 build output cleanup is on master (9f8796fa, pushed). S72 is implemented, reviewed (PASS), pushed, master merged in.
+- Next: read the CI of S72's head (`gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups`), then ask the user to do the drag check: Settings › PC connection › Add PC (link off), drag the top row by its empty part and by a tab head → the window moves, the tab does not switch, the dialog stays. When it holds: move that row of docs/unverified-tests.md to Done and merge (docs/handbook/branch-commit.md).
 
-### The S25 merge: what to expect
-- Conflicts (measured with `git merge-tree --write-tree --name-only HEAD origin/master` at a529c98e): prompts/engram-help.md; src-tauri/src/lib.rs, view_commands.rs; src/commands/{agentCommands,dispatch,keybindings,referenceGraphCommands,registry,tabCommands}.ts and tests of agentCommands, busCommands, dispatch, keybindings; AgentList.tsx(+test), TabBar.tsx, RichSlot.test.tsx, SlotContextMenu.tsx(+test), UsageSlot.test.tsx, ReferenceGraphSlot.tsx(+test); docs: tracking, tracking-archive, unverified-tests, decisions/README (regenerate with adr.mjs `index --write`), architecture.md, .claude/handoff/latest.md (take ours).
-- S25 edited `src/commands/keybindings.ts` and `dispatch.ts`, which S68 rewrote: read what S25 needed there and express it in the keymap.
-- S25 brings new key handlers in its screens (many onKeyDown, two window keydown listeners, one root listener — seen by grep, not read). Check each against the keymap: the window capture listener runs first, but by default it consumes only the listed rows (Ctrl+Tab global; Esc only while a popup is registered; chat, rename and graph rows). Moving S25's own shortcuts into the keymap is a separate topic (ADR-0505 says every shortcut handler moves) — raise it, do not do it in the merge.
-- Tracking numbers: this branch uses T-250 – T-263; master has none in that range as of a529c98e. ADR numbers do not collide (0534 is S25's).
-
-## Repo state (measured 2026-12-22 16:36, before this handoff commit)
-- Branch v0.5.0/feat/keybindings · HEAD 3767c051 · 1 ahead of origin (docs only: IME recorder page) · tree clean. Against origin/master a529c98e: 58 ahead, 214 behind.
-- Engram repo (I:/Engram, master): my two feedback commits 6986861, ec527b8 (not pushed; that repo was already ahead); settings.json and two hooks files there are another session's uncommitted changes.
-- Review scratch, git-excluded: .review/S68-v6/ (TRD slices, briefs, codex verdicts, snapshots).
-- A stray worktree `C:/Users/kimsunzun/AppData/Local/Temp/engram-qa-20261222-130915/main` belongs to another session.
+## Repo state (measured 20261224-0710)
+- I:/Engram/apps/engram-dashboard-wt2: branch v0.5.0/fix/tray-test-followups at 11cbff81 + this handoff commit, level with origin before it; 0 behind origin/master (9f8796fa); no tracked changes. Untracked: old handoff attachments, .claude/explain/2026-12-23-tray-test-structure.html (one-off explanation page), bindings/ at the root (generated files in the wrong place, not from this session).
+- The S73 worktree (engram-dashboard-wt5) was removed after the merge.
 
 ## Verification state
-- Run on 5d727e72 (S68 + S37): full regression PASS (Rust 8248, gates 34/34, vitest 4083, tsc), claude lane PASS (CLI 2.1.354), mutation 3/3, GUI smoke a–e PASS; CI run 50970541841 success. Final acceptance on bb20c56b: AC1, AC3–AC7 PASS; AC8, AC9 in the unit runs. Re-run: `.claude/skill-bindings/qa.md`, `qa-verify.md`.
-- Caveat: the lock check read "locked" during the last GUI smoke (13:09–13:15); the scenes passed with CDP input, OS foreground focus was not measured. The U8 / U9 GUI run earlier that day was unlocked.
-- Not run: AC2 Korean IME, physical keys, Shift+F10 / native menus (user rows in docs/unverified-tests.md); anything with S25 merged in.
-- Labels: no 「미커밋」, no 「게이트 미통과」.
+- S72 at d96bf890: workspace 8704 passed, frontend 5362 passed, 45 gate steps, stop_smoke real-daemon lane 6 passed, GUI scenes by injected input (band, title row under a dialog, restore question, picker, logs, pointer), mutation 2 of 2 caught. After d96bf890 only docs and the merge of master came (tsc and src/util tests run again: green). CI: green on 29d35462; the run on 11cbff81 was queued at save time — unverified.
+- S72 unverified: 5 rows in docs/unverified-tests.md marked S72 (mouse drag; 1 s hold after a tray show; a held quit brought back by tray Quit; tray log lines; the look of the band). Nothing run on Linux or macOS.
+- S73: CI green on f8b67a09, QA pass (real chain through run-detached.ps1, a cleaning started by a build, repeated builds compile nothing). Unverified: a build-started cleaning of real output older than a day, and the time to delete tens of GB. Check `target/debug/.engram-build-output/log.txt` in a worktree in use after a day or two.
+- Seen once: LibraryListPane test under load (T-292).
 
-## Failed approaches (do-not)
-- Do not patch label target-spelling cases one by one (window_id vs label, uppercase UUID, null): new ones appeared every review round; held as T-258.
-- Do not patch slot-menu placement in very small windows inside another unit: same pattern, T-259.
-- Do not turn off React Flow's keys to fix swallowed Shift+Space: it removes hold-Space panning; inputs keep a bare stopPropagation, source fix = T-260.
-- Do not take a tracking number from this branch alone: take the max across all refs (T-159 — third collision).
-- Do not report CI from "in progress": read the conclusion of the exact SHA.
-- In the REPL, a loop left running after the script returns is stopped; wait for CI inside one awaited shell command. `rm` is blocked by a hook (use ~/.claude/references/recycle.sh, or a new file name).
+## Failed approaches
+- Cleaning only while no cargo runs on the PC: with several sessions building, it never got a quiet moment. Recording builds by running each command a second time: waits for other builds and re-links their files. Both are in ADR-0543.
 
 ## Resume command
-`cd I:/Engram/apps/engram-dashboard-wt4 && git fetch origin && git status -sb | head -3 && git rev-list --left-right --count HEAD...origin/master && git merge-tree --write-tree --name-only HEAD origin/master | grep -c ^CONFLICT`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -5; gh run list -w ci.yml -b v0.5.0/fix/tray-test-followups -L 2`
 
 ## Decisions
-### User decided (this session)
-- (묻지 않음) 구조도 HTML 브리핑 · 상황: U3 재작업 직전, 기존 spec-brief.html 있음 · 선택지 없음 · 고른 것 「일단 진행은 쭉하고, 구조도 html 브리핑 만들어서 펼쳐봐.」 · 추천과 —
-- (묻지 않음) 끊긴 세션 잇기 · 상황: 세션 재시작으로 U6 QA가 중간에 멈춤 · 선택지 없음 · 고른 것 「끊겼는데 이어서 작업하면 될듯.」 · 추천과 —
-- (묻지 않음) 남은 일 진행 방식 · 상황: U8·U9 로컬 커밋, U5는 IME 측정 대기, 결정 대기 여러 개 · 선택지 없음 · 고른 것 「할거 쭉쭉 진행하면 됨.」 · 추천과 —
-- PC 잠그지 않기 · 상황: 앱 확인이 잠금 때문에 두 번 막힘 · 선택지 잠그지 않음 ★ / 안 함 · 고른 것 「ㅇㅇ pc 잠그지 않을게 쭉쭉 진행해.」 · 추천과 같음 · 근거(Claude): 잠기면 GUI 확인이 막힘
-- (묻지 않음) 핸드오프 시점 · 상황: 컨텍스트 16% 남음, master 머지 답 대기 · 선택지 없음 · 고른 것 「야 너 완전 핸드오프 해야겠네 16프로 남았네」 · 추천과 —
-### Claude decided (this session)
-- U5 without the IME measurement: a 229 non-character key passes as text, the chat's behaviour before S68 (T-254, decision pending). Dropped: waiting for the user.
-- Chat and tab-rename inputs keep a bare stopPropagation (U7 regression fixed in U5); dropped: disabling React Flow's keys.
-- Menus register as open popups (ADR-0533, amends 0530); key labels show only a key that would act on that place (ADR-0535); default rows list exact combinations (ADR-0536); Modal's lightDismiss for the picker only (ADR-0537, amends 0518 / 0531).
-- humanOnly commands stay out of close-id suggestions (llm-command-conventions.md:58). planSet's JS number equality stays (listed only).
-- Four keybindings.* English strings reworded after a convention check; "unusable" kept to match the app's state.json notice.
-### Open (user) — asked together in the closing report, unanswered
-- Master merge and its order (above) · B13 dropped key combinations and graph Space+wheel zoom (ADR-0536) · tab-bar area name `tabbar` / `tab` (T-253) · focus after choosing in the picker (T-252) · label target spellings (T-258) · T-number allocation rule (T-159) · T-250, T-251, T-255.
-- TRD §12 "Ask at the closing report" B1–B15 were not walked through one by one; only B13 was named to the user.
-### Tracked, not fixed
-- T-254, T-256, T-257 (WindowLayout flake, passed over provisionally once — tell the user if it returns), T-259 – T-263.
-
-## Worker conversations to resume
-- None needed: every review is closed. A merge of S25 is a new target — use fresh reviewers. (Agent ids did survive a session restart on this machine, but start fresh coders for the merge.)
+User:
+- 팝업이 떠 있을 때 창 이동·최소화 · 상황: 승인 팝업의 배경이 제목 줄까지 덮어 창을 못 옮기고 최소화도 못 했고, 창이 화면 밖에 걸치면 버튼을 못 누름, 관례(Win32·WinUI)는 막는 쪽 · 선택지 풀기 ★ / 지금대로 막기 · 고른 것 「어쨋든 최소화 이동은 되는게 맞음.」 · 추천과 같음 · 근거(Claude): 이 팝업은 에이전트가 갑자기 띄우고 혼자 옮길 수 없음
+- 빌드 폴더를 지우는 기준 · 상황: 워크트리마다 target 이 60~120G 까지 쌓임, 증분 캐시와 라이브러리가 설정별로 여러 벌 · 선택지 60G 넘으면 지우기 ★ / 다음 빌드가 쓸 것만 남기고 삭제 · 고른 것 「새로 컴파일만 안되게 캐싱된거(폴더단위인가?) 보관하고 나머지는 필요없으니 삭제하면 됨.」 · 추천과 갈림 · 근거: 「결국 활용될 빌드는 남기는게 좋지 않음?」
+- 빌드 폴더 정리를 무엇이 시작하나 · 상황: cargo 에는 자동 정리와 빌드 훅이 없음 · 선택지 Windows 작업 스케줄러 ★ / 빌드 스크립트 · 고른 것 「윈도우 자동 스퀘줄러보다는 engram 빌드나 뭐나 어쨋든 그쪽에서 트리거 되서 동작되게 하는게 좋아보이는데?」 · 추천과 갈림
+- 막힌 버튼의 금지 커서 · 상황: 1초 막기 중 버튼 위에서 not-allowed 커서가 나옴, 앱마다 관례가 갈림 · 선택지 빼기 ★ / 두기 · 고른 것 「금지 커서 빼 뭔 관례도 아닌 니 상상속의 구현 우겨넣고 있어.」 · 추천과 같음 · 근거: 「뭔가 걸리적거리는데?」
+- (묻지 않음) 여러 곳이 쓰는 창 동작의 위치 · 상황: 창 보이기·숨기기 함수가 tray 폴더에 있고 에이전트 명령도 그걸 거침, 동작은 안 바뀜 · 선택지 없음 · 고른 것 「공용 커맨드? 그게 트레이에 있으면 안될것같은데.」 · 추천과 —
+- (지적) 「왜 코드로 하면 되는걸 자꾸 문서로 남겨서 버그의 여지를 남기는거지?」 → 트레이의 OS별 차이를 tracking 메모 대신 platform 크레이트의 OS별 값으로 만듦
+- 트레이의 OS별 경계를 만드는 순서 · 상황: 트레이 등록은 Tauri 가 대신해 빈 함수로 잡히지 않음 · 선택지 TRD 후 구현 ★ / 안 함 · 고른 것 「테스트 후 TRD로 모양을 잡고 진행하면 되긴하는데」 · 추천과 같음
+- 밤사이 끝난 브랜치의 master 머지 · 상황: 트레이 수정과 빌드 정리 두 브랜치, 조건은 리뷰·QA 통과와 CI green · 선택지 머지 ★ / 안 함 · 고른 것 「ㅇㅇ 다 끝나면 마스터에 머지하고 핸드오프 하면 될듯.」 · 추천과 같음
+Claude (defaults the user has not seen — ask when they look):
+- The look of the notice band: red tint, line above and below, icon, Reconnect after the text (ADR-0542, decision pending). Screenshot: C:/Users/kimsunzun/AppData/Local/Temp/claude/84f3b99300f99da6/3dfc8206-7d7a-4a05-a835-0917d6364a6f/scratchpad/notice-band-dark-2026-12-24.png (temporary folder). Basis: WinUI, Fluent, Primer, Firefox. Rejected: keeping the left bar, the action at the far edge.
+- S73 forgets a build nobody ran for 14 days (T-294). The user named no limit; without one, records of one-off builds stay until the toolchain moves.
+- A pop-out's ✕ stays blocked while a dialog is open in it (typed input would be lost); main's hide button works.
+- macOS: a click on the tray icon opens the menu; Linux: menu only (ADR-0541).
+- The tray notice's new text (en / ko) as shown to the user in the chat.
+Open, not started: T-289 (agents after a daemon restart — the user wants to talk about it), T-290, T-291 (approval question's content, in the PC-link session), T-293.
 
 ## Stop conditions
-- Before merging into master or pushing master: the user's answer.
-- If the S25 merge needs a behaviour decision about its own shortcuts (new areas, moving its handlers into the keymap): ask.
+- Merging S72 without the drag check or the user's word.
 
 ## Reference paths
-- docs/process/S68-keybindings/{README,trd,prd}.md · spec-brief.html (Korean, current; its "남은 일" box says only the merge and the user's items remain) · ime-keylog.html
-- docs/decisions/0505, 0526–0531, 0533, 0535–0537
-- src/keymap/** · src/commands/{keybindings,keybindingsCommands,dispatch,registry,chatCommands,agentCommands}.ts · src-tauri/src/keybindings/**
-- docs/handbook/branch-commit.md (integration) · docs/tracking.md T-159, T-250 – T-263
+- docs/process/S72-tray-test-followups/trd.md · docs/decisions/0540–0543 · docs/unverified-tests.md (rows "S72") · docs/tracking.md T-289 to T-294 · scripts/README.md (build output cleanup)
