@@ -1,6 +1,6 @@
 # S72 TRD — Tray test follow-ups
 
-Status: v2 · 2026-12-24 · ADRs touched: ADR-0306 (decision 3 — the title row stays blocked during the restore question — is replaced by D10), ADR-0484 and ADR-0518 (what the modal does with a press outside the box, D9), ADR-0276 · 0277 (notice layer), ADR-0456 (first-hide notice), ADR-0266 (platform boundary), ADR-0444 · 0460 (tray menu).
+Status: v2 · Implemented 2026-12-24 · ADRs touched: ADR-0306 (decision 3 — the title row stays blocked during the restore question — is replaced by D10), ADR-0484 and ADR-0518 (what the modal does with a press outside the box, D9), ADR-0276 · 0277 (notice layer), ADR-0456 (first-hide notice), ADR-0266 (platform boundary), ADR-0444 · 0460 (tray menu).
 
 What to build was decided by the user in the hand test (2026-12-20 – 12-24), so there is no PRD. The quotes below are the requirements. Research: `docs/research/tray-followups-band-title-row-tray-clicks-2026-12-24.md` (R1) · `docs/research/disabled-cursor-modal-title-bar-tray-notice-2026-12-20.md` (R2).
 
