@@ -1,7 +1,7 @@
 # ADR-0526: Keybinding areas use the app's existing words and are resolved from DOM focus, deepest first, with text inputs deeper than their owner
 
-- Status: Accepted (2026-12-20, basis: user decision in conversation, recorded as S68 TRD §12 A3; chain rules TRD §4-1, §4-2, C5, C25)
-- Related: ADR-0505 (decisions 1 to 3, the area model this names) · `docs/process/S68-keybindings/trd.md` §4-1, §4-2, §12 A3 · `docs/research/keybinding-system-conventions-2026-12-13.md` D2, D15
+- Status: Accepted (2026-12-20, basis: user decision in conversation, recorded as S68 TRD §12 A3; chain rules TRD §4-1, §4-2, C5, C25) · partly replaced by ADR-0538 (decision 1, two more area values)
+- Related: ADR-0505 (decisions 1 to 3, the area model this names) · `docs/process/S68-keybindings/trd.md` §4-1, §4-2, §12 A3 · `docs/research/keybinding-system-conventions-2026-12-13.md` D2, D15 · Amended by ADR-0538 (decision 1, two more area values)
 
 ## Context
 ADR-0505 makes a binding key + command + area and resolves a key from the deepest focused area outward, but leaves the area names and how the chain is found open. The names are what the LLM and a person type in `keybindings.set`, `list`, `reset` and in file rows, so they must be words the LLM already meets in this app. The research and TRD v5 recommended PascalCase context names as Zed and Claude Code spell them (`Global`, `TabBar`, `AgentTree`, …). The user chose the app's own words instead: 「일단 음.. 기존 명령접두어? 어쨋든 기존 명령걸 유지하는게 좋을듯.」

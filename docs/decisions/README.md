@@ -572,7 +572,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0523](0523-a-preset-save-changes-only-the-lists-the-user-changed-and.md) | A preset save changes only the lists the user changed and never drops entries the editor cannot show | Accepted |
 | [0524](0524-preset-editor-lock-and-the-source-the-last-selection-in-any.md) | Preset editor lock and the ⇐ source - the last selection in any library slot, dimmed when nothing can be added | Accepted |
 | [0525](0525-shared-preset-draft-mechanism-the-shell-performs-every-save.md) | Shared preset draft mechanism - the shell performs every save, structural replies rewrite every draft of the daemon, switching presets does not ask | Accepted |
-| [0526](0526-keybinding-areas-use-the-apps-existing-words-and-are.md) | Keybinding areas use the app's existing words and are resolved from DOM focus, deepest first, with text inputs deeper than their owner | Accepted |
+| [0526](0526-keybinding-areas-use-the-apps-existing-words-and-are.md) | Keybinding areas use the app's existing words and are resolved from DOM focus, deepest first, with text inputs deeper than their owner | Accepted (partly replaced by ADR-0538: decision 1, two more area values) |
 | [0527](0527-user-keybindings-live-in-shell-config-keybindingsjson-as-one.md) | User keybindings live in shell/config/keybindings.json as one row per binding, the latest row wins and a null command unbinds | Accepted |
 | [0528](0528-keybinding-llm-commands-are-frontend-registry-commands-the.md) | Keybinding LLM commands are frontend registry commands, the shell only stores the file, and the frontend validates rows and keeps human-only commands out of user rows | Accepted |
 | [0529](0529-no-keybindings-file-watcher-a-hand-edit-applies-at-the-next.md) | No keybindings file watcher, a hand edit applies at the next app start or when the next app write finds it by its byte check | Accepted |
@@ -584,3 +584,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0535](0535-a-shown-shortcut-key-is-one-that-would-act-on-that-very.md) | A shown shortcut key is one that would act on that very place | Accepted |
 | [0536](0536-default-keymap-rows-list-every-key-variant-they-accept.md) | Default keymap rows list every key variant they accept | Accepted |
 | [0537](0537-modal-keeps-one-light-dismiss-prop-for-the-agent-monitoring.md) | Modal keeps one light-dismiss prop, for the agent monitoring picker only | Accepted |
+| [0538](0538-the-library-screens-and-the-preset-editors-keys-are-default.md) | The library screen's and the preset editor's keys are default keymap rows in two new areas, libraryScreen and presetEditor | Accepted |
