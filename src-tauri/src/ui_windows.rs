@@ -413,7 +413,7 @@ pub(crate) fn for_each_ui_window<'a>(
         .into_iter()
         .partition(|&label| is_popup_label(label) && spare(label));
     skipped(&spares);
-    for label in ui_windows(rest, is_popup_label) {
+    for label in ui_windows(rest) {
         if visible {
             usage.set_visible(label, true);
             os(label);
@@ -427,16 +427,13 @@ pub(crate) fn for_each_ui_window<'a>(
 // Main last is the contract: the caller shows · unminimizes · focuses in the order received, and all three activate the window (tao 0.35 Windows = `SW_SHOW` · `SW_RESTORE` · `SetForegroundWindow`) — a popout handled after main takes the focus; for the same reason the largest-number popout sits right below main.
 // Do not keep popouts in received order: the `webview_windows()` the caller passes is a new HashMap with a random hasher on every call (tauri 2.11.3 `src/lib.rs:588-601`), so that order would shuffle the popout stacking on every show.
 // ADR-0229
-fn ui_windows<'a>(
-    labels: impl IntoIterator<Item = &'a str>,
-    is_popout: impl Fn(&str) -> bool,
-) -> Vec<&'a str> {
+fn ui_windows<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut main = None;
     let mut windows = Vec::new();
     for label in labels {
         if label == MAIN_WINDOW_LABEL {
             main = Some(label);
-        } else if is_popout(label) {
+        } else if is_popup_label(label) {
             windows.push(label);
         }
     }
@@ -1004,21 +1001,17 @@ mod tests {
     }
 
     // ── Target windows for show·hide ──
-    // Pass the same canonical popout decision as production — a separate decision for tests would stay green even if the canonical one changes.
     #[test]
     fn ui_windows_puts_popouts_first_and_main_last() {
         let labels = ["main", "slot-popup-1", "slot-popup-2"];
-        assert_eq!(
-            ui_windows(labels, is_popup_label),
-            ["slot-popup-1", "slot-popup-2", "main"],
-        );
+        assert_eq!(ui_windows(labels), ["slot-popup-1", "slot-popup-2", "main"]);
     }
 
     #[test]
     fn ui_windows_keeps_main_last_wherever_it_arrives() {
         let labels = ["slot-popup-1", "main", "slot-popup-2"];
         assert_eq!(
-            ui_windows(labels, is_popup_label).last(),
+            ui_windows(labels).last(),
             Some(&"main"),
             "if main is not last, a pop-out spread after it takes the focus",
         );
@@ -1027,20 +1020,20 @@ mod tests {
     #[test]
     fn ui_windows_excludes_unknown_windows() {
         let labels = ["main", "slot-popup-7", "devtools", "Main"];
-        assert_eq!(ui_windows(labels, is_popup_label), ["slot-popup-7", "main"]);
+        assert_eq!(ui_windows(labels), ["slot-popup-7", "main"]);
     }
 
     #[test]
     fn ui_windows_without_main_returns_popouts_only() {
         let labels = ["devtools", "slot-popup-3"];
-        assert_eq!(ui_windows(labels, is_popup_label), ["slot-popup-3"]);
+        assert_eq!(ui_windows(labels), ["slot-popup-3"]);
     }
 
     #[test]
     fn ui_windows_orders_popouts_by_number_not_by_arrival() {
         let labels = ["slot-popup-10", "main", "slot-popup-2", "slot-popup-1"];
         assert_eq!(
-            ui_windows(labels, is_popup_label),
+            ui_windows(labels),
             ["slot-popup-1", "slot-popup-2", "slot-popup-10", "main"],
         );
     }
@@ -1051,13 +1044,10 @@ mod tests {
         use crate::commands::popout::popup_label;
         let (ten, two) = (popup_label(10), popup_label(2));
         let labels = [ten.as_str(), "main", two.as_str()];
-        assert_eq!(
-            ui_windows(labels, is_popup_label),
-            [two.as_str(), ten.as_str(), "main"],
-        );
+        assert_eq!(ui_windows(labels), [two.as_str(), ten.as_str(), "main"]);
         let digits = ["slot-popup-12345678-10", "slot-popup-12345678-9"];
         assert_eq!(
-            ui_windows(digits, is_popup_label),
+            ui_windows(digits),
             ["slot-popup-12345678-9", "slot-popup-12345678-10"],
         );
     }
@@ -1066,7 +1056,7 @@ mod tests {
     fn ui_windows_order_does_not_depend_on_arrival_order() {
         let a = ["slot-popup-3", "slot-popup-1", "slot-popup-2", "main"];
         let b = ["main", "slot-popup-2", "slot-popup-3", "slot-popup-1"];
-        assert_eq!(ui_windows(a, is_popup_label), ui_windows(b, is_popup_label));
+        assert_eq!(ui_windows(a), ui_windows(b));
     }
 
     #[test]
@@ -1079,7 +1069,7 @@ mod tests {
             "slot-popup-9",
         ];
         assert_eq!(
-            ui_windows(labels, is_popup_label),
+            ui_windows(labels),
             [
                 "slot-popup-9",
                 "slot-popup-",
@@ -1094,20 +1084,14 @@ mod tests {
         // "007" and "7" are the same number — split by label so the order does not lean on arrival order.
         let a = ["slot-popup-7", "slot-popup-007"];
         let b = ["slot-popup-007", "slot-popup-7"];
-        assert_eq!(
-            ui_windows(a, is_popup_label),
-            ["slot-popup-007", "slot-popup-7"]
-        );
-        assert_eq!(
-            ui_windows(b, is_popup_label),
-            ["slot-popup-007", "slot-popup-7"]
-        );
+        assert_eq!(ui_windows(a), ["slot-popup-007", "slot-popup-7"]);
+        assert_eq!(ui_windows(b), ["slot-popup-007", "slot-popup-7"]);
     }
 
     #[test]
     fn ui_windows_main_only_and_empty() {
-        assert_eq!(ui_windows(["main"], is_popup_label), ["main"]);
-        assert!(ui_windows([], is_popup_label).is_empty());
-        assert!(ui_windows(["devtools"], is_popup_label).is_empty());
+        assert_eq!(ui_windows(["main"]), ["main"]);
+        assert!(ui_windows([]).is_empty());
+        assert!(ui_windows(["devtools"]).is_empty());
     }
 }

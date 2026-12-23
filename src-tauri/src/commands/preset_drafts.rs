@@ -243,11 +243,7 @@ pub(crate) fn quit_held_by_drafts(app: &AppHandle) -> bool {
                 saving = held.drafts.iter().filter(|draft| draft.saving).count(),
                 "quit held: draft files not written or saves still out"
             );
-            crate::ui_windows::show_main_ui(
-                app,
-                crate::layout::window_ctl::Activation::TrayClick,
-                crate::ui_windows::AskedBy::Person,
-            );
+            show_quit_question(app);
             true
         }
         QuitStep::Waiting(hold) => {
@@ -261,6 +257,22 @@ pub(crate) fn quit_held_by_drafts(app: &AppHandle) -> bool {
             true
         }
     }
+}
+
+/// Whether a held quit's question is up in main: some drafts were not written, or their saves ran out of time. A quit that waits
+/// for saves unasked has none.
+pub(crate) fn quit_question_up(app: &AppHandle) -> bool {
+    app.try_state::<Arc<PresetDrafts>>()
+        .is_some_and(|drafts| drafts.quit_held().is_some())
+}
+
+/// Brings main forward, where a held quit's question is.
+pub(crate) fn show_quit_question(app: &AppHandle) {
+    crate::ui_windows::show_main_ui(
+        app,
+        crate::layout::window_ctl::Activation::TrayClick,
+        crate::ui_windows::AskedBy::Person,
+    );
 }
 
 // ── Webview invokes ───────────────────────────────────────────────────────────────────────────

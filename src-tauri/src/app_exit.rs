@@ -1,4 +1,5 @@
-//! Quitting the app: the final draft writes, the exiting flag, the end of the daemon this app started, then the exit ([`quit_app`]).
+//! Quitting the app: the final draft writes, the exiting flag, the end of the daemon, then the exit ([`quit_app`]). The daemon =
+//! a child this app spawned that has not published yet, and the one `daemon.json` names, whoever started it.
 //! Asking the person first is the caller's (`tray::quit`); the flag that says one is being asked about, under way or held is
 //! here ([`ASKING`]).
 
@@ -12,12 +13,12 @@ use crate::daemon_client::shutdown::{StopOrigin, StopOutcome, StopPlan};
 use crate::daemon_client::DaemonClient;
 use crate::ui_host::UiHost;
 
-/// A quit confirmation is open, or the quit it confirmed is under way or held for drafts — further Quit clicks are ignored.
+/// A quit confirmation is open, or the quit it confirmed is under way or held for drafts — a further Quit click starts no second quit.
 // One flag for all of it: a cancelled hold must also clear the mark its confirmation left, or Quit clicks would stay ignored.
 // ADR-0456 · ADR-0338 decision 10
 pub(crate) static ASKING: AtomicBool = AtomicBool::new(false);
 
-/// A quit held for drafts (`commands::preset_drafts::quit_held_by_drafts`): Quit clicks are ignored until it ends.
+/// A quit held for drafts (`commands::preset_drafts::quit_held_by_drafts`): no Quit click starts another until it ends.
 pub(crate) fn hold() {
     hold_flag(&ASKING);
 }
@@ -35,7 +36,7 @@ pub(crate) fn rearm_flag(asking: &AtomicBool) {
     asking.store(false, Ordering::Release);
 }
 
-// Quit the whole app — write the preset drafts (a failed write or a save in flight holds the quit here, ADR-0338 decision 10 — `commands::preset_drafts::quit_held_by_drafts`), set the UI exiting flag, end the daemon this app started, then exit whatever the outcome (ADR-0026 · ADR-0445): close the launch admission, wait for a launch call in flight (no cutoff), end a spawned daemon that has not published, then stop the published one on the one stop path's `Exit` plan — at most 4 s on this thread, with the identity-checked kill at its bound on Windows (unix never kills; a daemon that does not stop outlives the app there — ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is nothing to end, only the exit (R10).
+// Quit the whole app — write the preset drafts (a failed write or a save in flight holds the quit here, ADR-0338 decision 10 — `commands::preset_drafts::quit_held_by_drafts`), set the UI exiting flag, end the daemon, then exit whatever the outcome (ADR-0026 · ADR-0445): close the launch admission, wait for a launch call in flight (no cutoff), end a spawned daemon that has not published, then stop the one `daemon.json` names, whoever started it, on the one stop path's `Exit` plan — at most 4 s on this thread, with the identity-checked kill at its bound on Windows (unix never kills; a daemon that does not stop outlives the app there — ADR-0024). The stop runs on the daemon client's runtime, the only runtime the shell owns — with no client (setup failed to build it) there is nothing to end, only the exit (R10).
 // ADR-0451: only a person quits — the tray 「Quit」 item leads here; no command and no invoke.
 pub(crate) fn quit_app(app: &AppHandle) {
     let ui = app.try_state::<Arc<UiHost>>();
@@ -64,7 +65,7 @@ struct DraftsHeld;
 // The order of [`quit_app`] before its exit: the final draft writes (a failure or a save in flight holds the quit — nothing after them runs), the exiting flag, then the spawned, unpublished daemon, then the daemon stop.
 // ADR-0443 decision 9: a relaunch's `WM_COPYDATA` (a cross-process sent message) and a queued tray click are dispatched before tao's posted `RequestExit` that `app.exit(0)` sends — a flag set only at `ExitRequested` would let them start a UI build during quit.
 // ADR-0338 decision 10: the drafts are written before the daemon is stopped — the close question's [Save] needs the daemon.
-// A held quit keeps further Quit clicks ignored (`hold_clicks`) until the person answers it or cancels.
+// A held quit lets no further Quit click start another (`hold_clicks`) until the person answers it or cancels.
 fn quit_in_order(
     drafts_held: impl FnOnce() -> bool,
     hold_clicks: impl FnOnce(),
@@ -107,16 +108,33 @@ mod tests {
 
     use super::*;
     use crate::daemon_client::test_support::FakeControl;
+    use crate::discovery::{DiscoveryError, LaunchGate};
 
     // R10: without a client quit skips the stop; with one it stops through the real client from a blocking thread (an unconnected client finds no daemon to stop). The plan it picks is `quit_stops_on_the_exit_plan`'s.
+    // ADR-0445: the real client's launch admission is open before the quit and closed after it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quit_stops_through_the_client_and_skips_without_one() {
         assert_eq!(stop_before_exit(None), None);
         let client = Arc::new(DaemonClient::unconnected(tokio::runtime::Handle::current()));
-        let outcome = tokio::task::spawn_blocking(move || stop_before_exit(Some(&client)))
+        let admitted = client.launch_admission().launch(&mut || Ok(None));
+        assert!(matches!(admitted, Ok(None)), "{admitted:?}");
+
+        let quitting = client.clone();
+        let outcome = tokio::task::spawn_blocking(move || stop_before_exit(Some(&quitting)))
             .await
             .unwrap();
         assert_eq!(outcome, Some(StopOutcome::NoTarget));
+
+        let mut launched = false;
+        let refused = client.launch_admission().launch(&mut || {
+            launched = true;
+            Ok(None)
+        });
+        assert!(
+            matches!(refused, Err(DiscoveryError::LaunchClosed)),
+            "{refused:?}"
+        );
+        assert!(!launched, "refused without running the launch");
     }
 
     /// A client that writes its stop into a log shared with the exiting mark.

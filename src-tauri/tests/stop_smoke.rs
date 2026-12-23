@@ -378,7 +378,8 @@ impl TargetProcess for CountedKills {
 
 /// The daemon client's side of a quit on one data folder: the two calls [`stop_before_exit`] makes, on the parts the real client
 ///   gives them — the launch admission with the folder's record and the OS, and the stop flight. The real client itself needs an app
-///   handle, so its single flight around the stop is not in this run.
+///   handle, so two things of it are not in this run: its single flight around the stop, and its own `end_unpublished` with the ports it
+///   holds for it (this one calls the admission directly, on ports made here).
 struct QuitSide {
     rt: tokio::runtime::Runtime,
     clock: Arc<dyn Clock>,
@@ -431,7 +432,7 @@ struct QuitAfterLaunch {
     outcome: Option<StopOutcome>,
     /// The record names a daemon after the quit (the empty file a starting daemon claims first names none).
     published: bool,
-    /// Processes the quit ended itself.
+    /// Processes `end_unpublished` ended. A kill by the stop flight is not counted — it goes through that flight's own ports.
     kills: usize,
     gone: bool,
 }

@@ -6,7 +6,7 @@
 //! Reached only from the tray menu — Quit stays off the LLM surface (ADR-0451); the hidden set is reachable through `settings.*`.
 //! A quit that [`app_exit::quit_app`] holds for preset drafts (unwritten, or saves still out) keeps [`ASKING`] set
 //! ([`app_exit::hold`]) until the hold ends and the quit runs again; [Cancel] in the main window clears it ([`app_exit::rearm`]), so
-//! the next Quit asks again.
+//! the next Quit asks again. While main asks about those drafts, a Quit click brings main forward: the person may have hidden it.
 // ADR-0456 decisions 1–4 · T-234, ADR-0513
 // ADR-0338 decision 10
 
@@ -19,6 +19,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use crate::app_exit::{self, ASKING};
+use crate::commands::preset_drafts;
 use crate::settings::{hide_confirm_and_notify, SettingsService, CONFIRM_HIDDEN, QUIT_CONFIRM_ID};
 use crate::theme::EffectiveThemes;
 use crate::ui_text::{self, QuitConfirmText};
@@ -30,8 +31,10 @@ pub(crate) enum QuitClick {
     Now,
     /// Open the confirmation; `asking` is now set.
     Ask,
-    /// A confirmation is already open.
+    /// The confirmation is already open, or the quit is under way or waits unasked for draft saves.
     Ignored,
+    /// The quit is held and main asks about its drafts — bring that question forward.
+    ShowDraftQuestion,
 }
 
 // The open dialog is checked before the hidden set: an `app.quit` hidden while it is open must not let a second click quit past
@@ -48,9 +51,17 @@ pub(crate) fn quit_click(confirm_quit: bool, asking: &AtomicBool) -> QuitClick {
     }
 }
 
-/// [`quit_click`] with this app's settings — no settings service = ask.
-pub(crate) fn quit_click_for(settings: Option<&SettingsService>, asking: &AtomicBool) -> QuitClick {
-    quit_click(settings.is_none_or(SettingsService::confirms_quit), asking)
+/// [`quit_click`] with this app's settings — no settings service = ask. `draft_question_up` = main asks about a held quit's drafts
+///   ([`preset_drafts::quit_question_up`]); a click that would be ignored then shows that question.
+pub(crate) fn quit_click_for(
+    settings: Option<&SettingsService>,
+    draft_question_up: bool,
+    asking: &AtomicBool,
+) -> QuitClick {
+    match quit_click(settings.is_none_or(SettingsService::confirms_quit), asking) {
+        QuitClick::Ignored if draft_question_up => QuitClick::ShowDraftQuestion,
+        click => click,
+    }
 }
 
 /// What the confirmation needs from the outside — ADR-0012 seam (production = [`TauriQuitPorts`], tests = a fake).
@@ -114,10 +125,19 @@ fn confirm_and_quit(ports: &dyn QuitPorts) -> bool {
 /// The tray's Quit item — on the main thread.
 pub(crate) fn quit_clicked(app: &AppHandle) {
     let settings = app.try_state::<Arc<SettingsService>>();
-    match quit_click_for(settings.as_ref().map(|s| s.inner().as_ref()), &ASKING) {
+    let click = quit_click_for(
+        settings.as_ref().map(|s| s.inner().as_ref()),
+        preset_drafts::quit_question_up(app),
+        &ASKING,
+    );
+    match click {
         QuitClick::Now => app_exit::quit_app(app),
         QuitClick::Ignored => {
-            tracing::info!("[tray] quit confirmation already open; click ignored")
+            tracing::info!("[tray] quit already asked or under way; click ignored")
+        }
+        QuitClick::ShowDraftQuestion => {
+            tracing::info!("[tray] quit held for drafts; its question shown again");
+            preset_drafts::show_quit_question(app);
         }
         QuitClick::Ask => {
             let ports = TauriQuitPorts {
@@ -275,7 +295,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let settings = SettingsService::load_from_dir(&dir);
         settings.enable_writes();
-        let decide = |settings| quit_click_for(settings, &AtomicBool::new(false));
+        let decide = |settings| quit_click_for(settings, false, &AtomicBool::new(false));
 
         assert_eq!(decide(Some(&settings)), QuitClick::Ask, "asks by default");
         settings.set(CONFIRM_HIDDEN, QUIT_CONFIRM_ID).unwrap();
@@ -363,6 +383,34 @@ mod tests {
         assert_eq!(quit_click(false, &asking), QuitClick::Ignored, "held");
         rearm_flag(&asking);
         assert_eq!(quit_click(true, &asking), QuitClick::Ask);
+    }
+
+    // The person may have hidden main with the question up; a click ignored for any other reason shows nothing.
+    #[test]
+    fn a_click_while_main_asks_about_the_drafts_shows_that_question_again() {
+        let asking = AtomicBool::new(false);
+        assert_eq!(quit_click_for(None, false, &asking), QuitClick::Ask);
+        assert_eq!(
+            quit_click_for(None, false, &asking),
+            QuitClick::Ignored,
+            "the confirmation is open"
+        );
+        assert!(ask_then_quit(&FakePorts::answering(true, false), &asking));
+        hold_flag(&asking);
+        assert_eq!(
+            quit_click_for(None, false, &asking),
+            QuitClick::Ignored,
+            "held for saves in flight, nothing asked"
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                quit_click_for(None, true, &asking),
+                QuitClick::ShowDraftQuestion
+            );
+        }
+        assert!(asking.load(Ordering::Acquire), "the quit stays held");
+        rearm_flag(&asking);
+        assert_eq!(quit_click_for(None, false, &asking), QuitClick::Ask);
     }
 
     #[test]

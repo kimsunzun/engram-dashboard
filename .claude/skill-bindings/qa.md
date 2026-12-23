@@ -19,7 +19,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 | Shell change that alters a Tauri command · IPC response format | full regression | on · GUI |
 | Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | full regression | on · GUI |
 | claude · codex lane paths ("Local lanes") | full regression + that lane | per row |
-| `src-tauri/src/discovery/**` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` | full regression + shell real-daemon lane | per row |
+| `src-tauri/src/discovery/**` · `src-tauri/src/daemon_client/shutdown.rs` · `src-tauri/src/daemon_client/link/stop.rs` · `src-tauri/src/daemon_client/start.rs` · `src-tauri/src/daemon_client/control.rs` · `src-tauri/src/app_exit.rs` | full regression + shell real-daemon lane | per row |
 | `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | full regression + real host runtime lane | off |
 | Anything else · cannot decide | full regression | off |
 
@@ -154,7 +154,7 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 
 | Lane | Change that turns it on | Command |
 |---|---|---|
-| shell real daemon | the `discovery` · `shutdown.rs` · `link/stop.rs` rows of the table | `cargo build -p engram-dashboard-daemon --features runtime-fixtures` then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` |
+| shell real daemon | the `discovery` · `shutdown.rs` · `link/stop.rs` · `daemon_client/start.rs` · `daemon_client/control.rs` · `app_exit.rs` row of the table | `cargo build -p engram-dashboard-daemon --features runtime-fixtures` then `cargo test -p engram-dashboard --test stop_smoke -- --ignored --test-threads=1` |
 | real host runtime | the `runtime/**` · `runtime.lock.toml` rows of the table | `cargo test -p engram-dashboard-agent --test runtime_real_hosts -- --ignored --nocapture` |
 | real process Job | `crates/engram-dashboard-platform/src/group/**` · `crates/engram-dashboard-agent/src/reaper.rs` | `cargo test -p engram-dashboard-daemon --test ws_e2e -- --ignored --test-threads=4` · `cargo test -p engram-dashboard-platform -- --ignored msys --test-threads=4` (needs Git Bash) |
 

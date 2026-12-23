@@ -380,7 +380,7 @@ pub fn run() {
                         }),
                     ));
                     app.manage(launch_blocks.clone());
-                    // ADR-0525: the preset edit drafts — one store for every window's invokes, the tray quit and the `Destroyed` arm;
+                    // ADR-0525: the preset edit drafts — one store for every window's invokes, the app's quit and the `Destroyed` arm;
                     //   it saves over this client and keeps its files in the shell state folder.
                     let drafts = std::sync::Arc::new(crate::layout::preset_drafts::PresetDrafts::new(
                         std::sync::Arc::new(crate::commands::preset_drafts::DaemonDrafts {
