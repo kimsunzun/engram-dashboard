@@ -365,7 +365,7 @@ MSYS_NO_PATHCONV=1 taskkill /PID <PID of the 1420 owner launched this time> /F
   ```
 - Kill only what is printed, one by one, with `MSYS_NO_PATHCONV=1 taskkill /PID <PID> /F`. The shell that ran this query (`bash.exe` · `powershell.exe`) only has the path in its command line — do not kill it. Do not kill by name alone.
 - Once nothing is left, delete `$QA_TMP` in "Cleanup".
-- If the recycle command prints `FAIL` on `$QA_TMP` (in use), a grandchild the query did not catch may remain (codex JSON mode has no path in its command line) — do not kill it; report to the user.
+- If `rm` cannot delete `$QA_TMP` (in use), a grandchild the query did not catch may remain (codex JSON mode has no path in its command line) — do not kill it; report to the user.
 
 ## Costly checks (announce and proceed)
 
@@ -393,22 +393,22 @@ Before deleting, compare the working tree with the start — the start state (`s
 Then delete:
 
 ```bash
-find "$QA_TMP" -type l -print0 | xargs -0 -r bash ~/.claude/references/recycle.sh
+find "$QA_TMP" -type l -print0 | xargs -0 -r rm --
 LEFT="$(find "$QA_TMP" -type l 2>&1)"; if [ -n "$LEFT" ]; then echo "STOP — folder links left, nothing deleted: $LEFT"; else
 for w in wt base npm; do [ -d "$QA_TMP/$w" ] && git worktree remove --force "$QA_TMP/$w"; done
-bash ~/.claude/references/recycle.sh '<BAT= path printed by the split run>'… target/qa "$QA_TMP"
+rm -rf -- '<BAT= path printed by the split run>'… target/qa "$QA_TMP"
 git worktree prune; fi
 ```
 
 - The first two lines are the folder-link rule of `~/.claude/references/worker-rules.md`. On `STOP`, delete nothing and report the links.
 
-- Delete with the recycle command — `rm` is blocked by the global PreToolUse hook (only the cache folders inside Engram `target` · `node_modules` · `dist` · `__pycache__` pass). Two places do not use the recycle command — `git worktree remove --force`, which detaches the copy from git, and the `robocopy /MIR` emptying below. A line of `recycled` · `skip (missing)` each means done. If the command is missing or blocked, do not fall back to another command; report the remaining paths.
-- The `BAT=` path is a backslash Windows path — wrap it in single quotes. If not wrapped, bash eats the `\` and it becomes a nonexistent path, which looks as if it became `skip (missing)`.
-- `git worktree prune` detaches the copy that went to the recycle bin from git — nothing under `$QA_TMP` should remain in `git worktree list`.
+- `rm` deletes for good. Never put a trailing `/` on a folder-link path — `rm -rf <link>/` deletes what the link points to. If a deletion is denied, do not fall back to another command; report the remaining paths.
+- The `BAT=` path is a backslash Windows path — wrap it in single quotes. If not wrapped, bash eats the `\` and it becomes a nonexistent path, and `rm -rf` says nothing about it.
+- `git worktree prune` detaches the deleted copy from git — nothing under `$QA_TMP` should remain in `git worktree list`.
 - If `git worktree remove` fails on a long path, mirror that copy with an empty folder to empty it, then delete:
   ```bash
   if [ -n "$(find "$QA_TMP/<copy>" -type l 2>&1)" ]; then echo "STOP — folder links left"; else
-  mkdir -p "$QA_TMP/empty"; MSYS_NO_PATHCONV=1 robocopy "$QA_TMP/empty" "$QA_TMP/<copy>" /MIR /NFL /NDL /NJH /NJS /NP > "$QA_TMP/robocopy.log"; rc=$?; echo "robocopy rc=$rc"; [ "$rc" -lt 8 ] && bash ~/.claude/references/recycle.sh "$QA_TMP" && git worktree prune; fi
+  mkdir -p "$QA_TMP/empty"; MSYS_NO_PATHCONV=1 robocopy "$QA_TMP/empty" "$QA_TMP/<copy>" /MIR /NFL /NDL /NJH /NJS /NP > "$QA_TMP/robocopy.log"; rc=$?; echo "robocopy rc=$rc"; [ "$rc" -lt 8 ] && rm -rf -- "$QA_TMP" && git worktree prune; fi
   ```
 - robocopy exit codes 0–7 are success. At 8 or above, `$QA_TMP` remains — read `robocopy.log` and report.
 - robocopy output goes to a log — even with `/NFL` it prints one line per deleted file.
