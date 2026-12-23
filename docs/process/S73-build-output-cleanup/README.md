@@ -4,4 +4,4 @@ Each worktree's `target/` grew to 59–121 GB (2026-12-20) because Cargo never r
 
 - Canonical ADR: written with the design.
 - Tracking: none.
-- TRD files: `trd.md` — in review.
+- TRD files: `trd.md` — review passed 2026-12-24, not implemented.
