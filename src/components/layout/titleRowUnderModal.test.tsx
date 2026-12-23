@@ -163,7 +163,7 @@ describe('a window under an open modal (ADR-0540)', () => {
     expect(usable()).toEqual(allowed(MAIN_LIVE))
   })
 
-  it('the row itself is a drag spot, so a press that falls through a blocked tab head drags; the buttons run their commands', async () => {
+  it('the row itself is marked as a drag spot; its buttons run their commands and the focus stays in the dialog', async () => {
     await openWindow('main', 'tab-bar')
     openModal()
     expect(screen.getByTestId('title-row').getAttribute('data-tauri-drag-region')).toBe('')

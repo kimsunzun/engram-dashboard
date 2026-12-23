@@ -7,6 +7,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SHOW_AFTER_MS, type RunResult } from '../../components/ui/daemonWait'
+import { Modal } from '../../components/ui/Modal'
+import { MODAL_LIVE } from '../../components/ui/modalStack'
 import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
@@ -345,6 +347,24 @@ describe('LeavePrompt — the focus', () => {
     } finally {
       opener.remove()
     }
+  })
+
+  // ADR-0540: a title-row button is not inert under a modal, so it could take the focus out of the modal still open.
+  it('closing beneath another modal does not give the focus to a title-row button that had it', async () => {
+    render(<button type="button" data-testid="caption" {...MODAL_LIVE} />)
+    screen.getByTestId('caption').focus()
+    mount('s1', panel({ patch: { relay: 'https://r' } }).reg)
+    await leave(['s1'])
+    render(
+      <Modal testId="above" labelledBy="above-title">
+        <p id="above-title">above</p>
+      </Modal>,
+    )
+    const above = document.activeElement
+    expect(screen.getByTestId('above').contains(above)).toBe(true)
+    await act(async () => askedLeave()?.settle(false))
+    expect(prompt()).toBeNull()
+    expect(document.activeElement).toBe(above)
   })
 
   it('stays put when that element left the page meanwhile', async () => {

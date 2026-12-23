@@ -3,12 +3,13 @@
 //   `onClose` is called; `PcDialogHost` renders the dialog for `request` (`AddPcDialog.tsx`, `EditPcDialog.tsx` — each a modal of
 //   the shared `Modal`). ★Every request is a new dialog★: a new object (a new press) remounts it, so typed values, the add dialog's wait and
 //   its hold start again — a changed prefill is held again.
-// ★The focus goes back to what had it when the dialog opened★ (the button that opened it), after the dialog is gone and the window is
-//   no longer inert — if that element is still there.
+// ★The focus goes back to what had it when the dialog opened★ (the button that opened it), after the dialog is gone — if that element
+//   is still there and may take it (`mayTakeFocus`: not while another modal is open over it).
 
 import { useEffect, useRef } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
+import { mayTakeFocus } from '../../../components/ui/modalStack'
 import { AddPcDialog } from './AddPcDialog'
 import { EditPcDialog } from './EditPcDialog'
 
@@ -38,7 +39,7 @@ export function PcDialogHost({ request, state, onClose }: PcDialogHostProps) {
     if (open) return
     const el = returnTo.current
     returnTo.current = null
-    if (el instanceof HTMLElement && el !== document.body && el.isConnected && el.closest('[inert]') === null) el.focus()
+    if (mayTakeFocus(el)) el.focus()
   }, [open])
   if (request === null) return null
   return request.kind === 'add' ? (

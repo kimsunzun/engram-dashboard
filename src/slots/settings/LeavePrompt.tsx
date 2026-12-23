@@ -19,6 +19,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useDaemonWait, WaitLabel, WaitSpinner, type RunResult } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
+import { mayTakeFocus } from '../../components/ui/modalStack'
 import { useFollowsModal } from '../../components/ui/moveHold'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
@@ -30,7 +31,7 @@ import { Btn, MoveClockContext, muted, RunLine, useGeometry, useHold, type MoveC
 
 /**
  * Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. When the prompt closes the focus goes
- * back to what held it when the leave was asked (the leave control), if that is still in the page and not inert.
+ * back to what held it when the leave was asked (the leave control), if that may take it (`mayTakeFocus`).
  */
 export default function LeavePrompt({ label }: { label: string }) {
   const leave = useSyncExternalStore(subscribeLeave, askedLeave)
@@ -46,7 +47,7 @@ export default function LeavePrompt({ label }: { label: string }) {
     if (open) return
     const el = returnTo.current
     returnTo.current = null
-    if (el instanceof HTMLElement && el !== document.body && el.isConnected && el.closest('[inert]') === null) el.focus()
+    if (mayTakeFocus(el)) el.focus()
   }, [open])
   return leave === null ? null : <Prompt key={leave.id} leave={leave} label={label} />
 }

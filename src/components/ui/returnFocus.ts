@@ -1,8 +1,10 @@
 // The one focus return of menus and the agent monitoring picker when they close.
 
-/** Focuses `el` when it can take it — connected, not the body, no `[inert]` ancestor; `true` = it did take it (a disabled or hidden element refuses). */
+import { mayTakeFocus } from './modalStack'
+
+/** Focuses `el` when it may take it (`mayTakeFocus`); `true` = it did take it (a disabled or hidden element refuses). */
 function takesFocus(el: Element | null | undefined): boolean {
-  if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected || el.closest('[inert]') !== null) return false
+  if (!mayTakeFocus(el)) return false
   el.focus()
   return document.activeElement === el
 }

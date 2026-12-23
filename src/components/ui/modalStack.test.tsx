@@ -8,7 +8,7 @@ import { useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { MODAL_LIVE, useModalLayer, useModalOpen } from './modalStack'
+import { mayTakeFocus, MODAL_LIVE, useModalLayer, useModalOpen } from './modalStack'
 
 function Layer({ id }: { id: string }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -180,6 +180,30 @@ describe('what carries MODAL_LIVE under a modal (ADR-0540)', () => {
     upper.unmount()
     lower.unmount()
     expect(tabStops().map(x => [x.dataset.el, x.getAttribute('tabindex')])).toEqual(before)
+  })
+})
+
+describe('mayTakeFocus', () => {
+  it('with no modal open: anything in the page but the body and what is inert', () => {
+    render(<Row />)
+    const gone = document.createElement('button')
+    expect([el('min'), el('field'), document.body, gone, null, undefined].map(mayTakeFocus)).toEqual([true, true, false, false, false, false])
+    el('canvas').setAttribute('inert', '')
+    expect(mayTakeFocus(el('field'))).toBe(false)
+  })
+
+  it('under a modal: only what is inside the top one — not a live title-row button', () => {
+    render(<Row />)
+    const lower = render(<Layer id="a" />)
+    const inLower = layer('a').appendChild(document.createElement('button'))
+    expect([el('min'), el('field'), inLower].map(mayTakeFocus)).toEqual([false, false, true])
+    const upper = render(<Layer id="b" />)
+    const inUpper = layer('b').appendChild(document.createElement('button'))
+    expect([el('min'), inLower, inUpper].map(mayTakeFocus)).toEqual([false, false, true])
+    upper.unmount()
+    expect([el('min'), inLower].map(mayTakeFocus)).toEqual([false, true])
+    lower.unmount()
+    expect(mayTakeFocus(el('min'))).toBe(true)
   })
 })
 

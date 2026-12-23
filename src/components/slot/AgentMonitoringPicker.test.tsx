@@ -1,5 +1,5 @@
 // ADR-0531: the agent monitoring picker renders through the shared `Modal` — its own keys, the keymap paused, no overlay marker — and
-//   returns focus to the element focused when it opened after Esc or a backdrop press, never after a selection.
+//   returns focus to the element focused when it opened after Esc or a press outside its box (backdrop, title row), never after a selection.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -163,8 +163,8 @@ describe('AgentMonitoringPicker — keymap paused while open', () => {
   })
 })
 
-// ADR-0531 decision 4–5: focus goes back after Esc or a backdrop press — to the element focused when the picker opened, else into the
-//   target slot's frame — and is not moved after a selection.
+// ADR-0531 decision 4–5: focus goes back after Esc or a press outside the box (backdrop, title row) — to the element focused when the
+//   picker opened, else into the target slot's frame — and is not moved after a selection.
 describe('AgentMonitoringPicker — focus return', () => {
   /** Tab `v1` with slot `s1`: a frame holding a rich-slot-like root (`tabIndex` -1) and the opener button. */
   function slotFixture({ richRoot = true }: { richRoot?: boolean } = {}) {
@@ -216,6 +216,23 @@ describe('AgentMonitoringPicker — focus return', () => {
     expect(fireEvent.mouseDown(screen.getByTestId('row'), { button: 0 })).toBe(false)
     expect(overlay()).toBeNull()
     expect(document.activeElement).toBe(opener)
+  })
+
+  it('closing beneath another modal does not give the focus to a title-row button that had it (ADR-0540)', () => {
+    render(<button type="button" data-testid="caption" {...MODAL_LIVE} />)
+    render(<Host />)
+    act(() => screen.getByTestId('caption').focus())
+    open()
+    render(
+      <Modal testId="above" labelledBy="above-title">
+        <p id="above-title">above</p>
+      </Modal>,
+    )
+    const above = document.activeElement
+    expect(screen.getByTestId('above').contains(above)).toBe(true)
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    expect(overlay()).toBeNull()
+    expect(document.activeElement).toBe(above)
   })
 
   it('opened from the slot menu: Esc returns focus to the element focused before the menu opened', () => {

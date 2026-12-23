@@ -1,7 +1,8 @@
 // One band of the notice layer (`NoticeOverlay`): tint, lines, severity icon, text, action, ✕. When a band shows, what it says and what closing
 // remembers belong to the notice that draws it.
 // ★Bands must be direct siblings in the layer's stack★ — each draws its bottom line and only the first a top line, so stacked bands share one.
-// ADR-0276 · ADR-0277: a band covers the canvas, so its background stays opaque.
+// ADR-0542: every band is drawn here; a new one adds no classes or colours of its own. It covers the canvas, so its background stays opaque
+//   (ADR-0276 · ADR-0277).
 
 import { OctagonAlert, TriangleAlert, X } from 'lucide-react'
 import type { ReactNode } from 'react'

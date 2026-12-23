@@ -27,7 +27,7 @@ export default function NoticeOverlay({ children }: { children: ReactNode }) {
       style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 40 }}
     >
       <ScrollArea viewportClassName="max-h-[33vh]">
-        {/* No gap between rows — the bands' own lines separate them (`NoticeBand`). */}
+        {/* ADR-0542: no gap between rows — the bands' own lines separate them (`NoticeBand`). */}
         <div data-testid="notice-stack" className="flex flex-col">
           {children}
           <KeyFailureNotices />

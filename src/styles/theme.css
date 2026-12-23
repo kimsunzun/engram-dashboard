@@ -54,7 +54,7 @@
 :root[data-theme='light'] { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
 :root[data-theme='e-ink']  { --usage-vendor-claude: var(--vendor-claude); --usage-vendor-codex: var(--vendor-codex); }
 
-/* Notice bands (`NoticeBand`) — a severity tint and the 1px line above and below it, which together set a band apart from the tab bar.
+/* ADR-0542: notice bands (`NoticeBand`) — a severity tint and the 1px line above and below it, which together set a band apart from the tab bar.
    The background is mixed over an opaque token: a band covers the canvas and must not let it through (ADR-0276 · ADR-0277). The tint shares are
    our own, picked so dark danger lands next to WinUI InfoBar's #442726.
    ★e-ink separates by shape, not color★ — one surface and a black line for both severities, told apart by the icon. */

@@ -197,6 +197,8 @@ describe('the move hold', () => {
     render(<Host hold alternativeLabel="Other" defaultAnswer="confirm" />)
     const confirm = screen.getByTestId('c-confirm')
     expect(isOff(confirm)).toBe(true)
+    // ui-rules R16
+    expect(confirm.style.cursor).toBe('default')
     expect(isOff(screen.getByTestId('c-alternative'))).toBe(true)
     expect(isOff(screen.getByTestId('c-cancel'))).toBe(false)
     fireEvent.click(confirm)

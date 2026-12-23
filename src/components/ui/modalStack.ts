@@ -74,6 +74,15 @@ export function followsModal(withinMs: number): boolean {
   return stack.length > 0 || performance.now() - closedAt < withinMs
 }
 
+// ADR-0540: a live title-row button has no inert ancestor under a modal — without the stack check a popup closing beneath another modal
+//   would hand it the focus.
+/** Whether `el` may be given the focus now: in the page, not the body, not inert, and inside the top modal while one is open. */
+export function mayTakeFocus(el: Element | null | undefined): el is HTMLElement {
+  if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected || el.closest('[inert]') !== null) return false
+  const top = stack[stack.length - 1]
+  return top === undefined || top.overlay.contains(el)
+}
+
 /** Tests only: forget when a modal last closed — one test's cleanup is not a dialog the next test's follows. */
 export function resetModalCloseForTest(): void {
   closedAt = -Infinity
